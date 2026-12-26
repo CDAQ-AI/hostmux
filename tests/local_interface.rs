@@ -17,6 +17,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use hostmux::adapter::{AdapterError, Scope};
+use hostmux::coordinator::view::Repair;
 use hostmux::coordinator::{Caller, Coordinator};
 use hostmux::local::{self, Limits, OPERATIONS, Server};
 use hostmux::names::Class;
@@ -407,6 +408,26 @@ fn every_error_code_in_the_code_is_in_the_document() {
         .map(|code| code.as_str().expect("a code").to_owned())
         .collect();
     assert_eq!(used, written);
+}
+
+#[test]
+fn every_repair_is_in_the_document() {
+    // A new one does not compile until it is given its place here.
+    let next = |repair| match repair {
+        Repair::Rehearsal => Some(Repair::Blocks),
+        Repair::Blocks => Some(Repair::Machine),
+        Repair::Machine => Some(Repair::Storage),
+        Repair::Storage => None,
+    };
+    let mut served: Vec<Value> = std::iter::successors(Some(Repair::Rehearsal), |last| next(*last))
+        .map(|repair| json!(repair))
+        .collect();
+    served.push(Value::Null);
+    let document = Document::read();
+    let written = document
+        .0
+        .pointer("/components/schemas/Status/properties/repair/x-extensible-enum");
+    assert_eq!(written, Some(&json!(served)));
 }
 
 fn hold(world: &World, reference: &str, gpu: usize) -> Value {

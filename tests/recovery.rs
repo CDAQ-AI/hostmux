@@ -558,6 +558,28 @@ fn a_first_hold_proves_sharing_beside_another_one() {
 }
 
 #[test]
+fn a_gpu_that_must_stay_blocked_has_not_come_back_although_it_is_open() {
+    // For a standing hold on the same GPU, or because the whole machine is
+    // blocked for another one. That block is lost between the release's looks.
+    for (scope, kept) in [(Scope::Machine, 1), (Scope::Gpu, 0)] {
+        let world = World::new(2, &[scope]);
+        let coordinator = world.start();
+        let standing = HoldRequest {
+            kind: Kind::Standing,
+            marketplace: Some(name("cdaq")),
+            ..world.request("kept", &[kept])
+        };
+        assert!(coordinator.create_hold(&Caller::Host, &standing).is_ok());
+        let hold = coordinator.create_hold(&cdaq(), &world.request("a", &[0]));
+        world.markets[0].inside_next_observe(|market| market.lose_blocks());
+        let released = coordinator.release_hold(&cdaq(), &hold.expect("a hold").id, None);
+        assert!(released.is_ok());
+        let sharing = world.disk.book().sharing.state;
+        assert_eq!(sharing, Proof::NotYetProven, "{scope:?}");
+    }
+}
+
+#[test]
 fn a_gpu_that_stays_blocked_beside_another_hold_is_for_the_host_to_judge() {
     // A marketplace may block more than it is asked to while it blocks anything.
     let cases = [

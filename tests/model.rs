@@ -185,7 +185,8 @@ fn release(stage: &Stage, coordinator: &Coordinator, id: &str, outcome: Option<O
     }
     if before != Proof::Proven && after == Proof::Proven {
         let mut gpus = hold.gpus.iter();
-        let is_back = !gpus.any(|gpu| stage.is_shown_wrong(gpu, false));
+        let is_back =
+            !stage.was_needed(&hold.gpus) && !gpus.any(|gpu| stage.is_shown_wrong(gpu, false));
         // While others hold something, a marketplace may block too much, and
         // only the host can say whether the GPUs came back.
         let is_said = outcome == Some(Outcome::Passed) && stage.was_any_held();

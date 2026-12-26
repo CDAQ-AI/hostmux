@@ -406,8 +406,9 @@ struct Seen {
 enum End {
     /// Its GPUs can be rented again on every one.
     Returned,
-    /// One is still blocked, and so must something else be there. An adapter may
-    /// block more than it is asked to, so that need not be a failure.
+    /// On one, a GPU must stay blocked for someone else, or is still blocked
+    /// while something else must be. An adapter may block more than it is asked
+    /// to, so that need not be a failure.
     Unclear,
     /// One could not be read.
     Unseen,
@@ -1372,15 +1373,15 @@ impl Coordinator {
             return;
         }
         // What is needed now is what the blocks were just brought in line with.
-        let is_needed: Vec<bool> = {
+        let needed: Vec<BTreeSet<GpuId>> = {
             let state = self.state();
             let adapters = self.parts.adapters.iter();
             let needs =
                 adapters.map(|adapter| Need::of(&state, adapter.marketplace(), adapter.scope()));
-            needs.map(|need| !need.is_empty()).collect()
+            needs.map(Need::into_gpus).collect()
         };
         let seen = self.look(desk);
-        let end = self.end_of(hold, &seen, &is_needed);
+        let end = self.end_of(hold, &seen, &needed);
         let proof = match (rehearsal, end, outcome) {
             (true, End::Wrong, _) | (true, _, Some(Outcome::Failed)) => Some(Proof::Failed),
             (_, End::Returned, _) | (true, End::Unclear, Some(Outcome::Passed)) => {
@@ -1408,8 +1409,8 @@ impl Coordinator {
     }
 
     /// How the end of a released hold looks in the look after its release.
-    /// `is_needed` says where anything was still to be blocked then.
-    fn end_of(&self, hold: &Hold, seen: &Seen, is_needed: &[bool]) -> End {
+    /// `needed` is what was still to be blocked on each marketplace then.
+    fn end_of(&self, hold: &Hold, seen: &Seen, needed: &[BTreeSet<GpuId>]) -> End {
         let mut end = match hold.conflict_since.is_some() || hold.lost_a_block {
             true => End::Wrong,
             false => End::Returned,
@@ -1417,8 +1418,11 @@ impl Coordinator {
         for (index, seen) in seen.adapters.iter().enumerate() {
             end = end.max(match seen {
                 Err(_) => End::Unseen,
+                // One that must stay blocked cannot have come back, even if it
+                // is open: its block was lost.
+                Ok(_) if !needed[index].is_disjoint(&hold.gpus) => End::Unclear,
                 Ok(seen) if seen.blocked.is_disjoint(&hold.gpus) => End::Returned,
-                Ok(_) if is_needed[index] => End::Unclear,
+                Ok(_) if !needed[index].is_empty() => End::Unclear,
                 Ok(_) => {
                     let marketplace = self.parts.adapters[index].marketplace().clone();
                     self.parts.alerts.raise(&Alert::StillBlocked(marketplace));

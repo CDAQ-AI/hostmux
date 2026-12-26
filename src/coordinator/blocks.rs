@@ -105,8 +105,9 @@ impl Need {
         }
     }
 
-    pub(super) fn is_empty(&self) -> bool {
-        self.keep.gpus.is_empty()
+    /// The GPUs that must stay blocked.
+    pub(super) fn into_gpus(self) -> BTreeSet<GpuId> {
+        self.keep.gpus
     }
 
     /// Whether the machine has the GPU. Before the first reading nothing says

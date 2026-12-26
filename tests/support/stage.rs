@@ -974,9 +974,11 @@ impl Machine for On {
         let is_needed = |gpu: &&GpuId| {
             let mut markets = 0..self.0.markets.len();
             markets.any(|index| {
-                let mut all = self.0.gpus.iter();
-                self.0.is_held(&notes, index, gpu)
-                    || (is_whole(index) && all.any(|gpu| self.0.is_held(&notes, index, gpu)))
+                // A request that waits needs its GPUs blocked too.
+                let is_needed = |gpu: &GpuId| {
+                    self.0.is_held(&notes, index, gpu) || notes.requested.contains(gpu)
+                };
+                is_needed(gpu) || (is_whole(index) && self.0.gpus.iter().any(is_needed))
             })
         };
         let needed: Gpus = self.0.gpus.iter().filter(is_needed).cloned().collect();
