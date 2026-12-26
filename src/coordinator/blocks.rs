@@ -157,6 +157,10 @@ struct Stand {
     asked: BTreeSet<GpuId>,
     displace: BTreeSet<GpuId>,
     disk_gb: u64,
+    /// The part of that which was in a block that it accepted. Only this is
+    /// ground for a grant.
+    taken: BTreeSet<GpuId>,
+    taken_gb: u64,
     /// What it reports as blocked. Nothing if it did not answer.
     reported: Option<BTreeSet<GpuId>>,
     /// Every GPU that is wanted, asked for or reported.
@@ -236,6 +240,8 @@ impl Desk {
             asked: BTreeSet::new(),
             displace: BTreeSet::new(),
             disk_gb: 0,
+            taken: BTreeSet::new(),
+            taken_gb: 0,
             reported: None,
             records: BTreeMap::new(),
         };
@@ -260,6 +266,19 @@ impl Desk {
     /// block any more does not make it well again: only one that it takes does.
     pub(super) fn has_refused(&self, index: usize) -> bool {
         self.stands[index].block_due
+    }
+
+    /// Whether the marketplace accepted a block of these GPUs, and of all the
+    /// disk that is needed, since the last unblock that may have given them back.
+    /// One that is merely shown may be left over, and nothing keeps its disk.
+    pub(super) fn has_taken(&self, index: usize, need: &Need, gpus: &BTreeSet<GpuId>) -> bool {
+        let stand = &self.stands[index];
+        gpus.is_subset(&stand.taken) && need.keep.disk_gb <= stand.taken_gb
+    }
+
+    /// The same for all that can be asked for now.
+    pub(super) fn has_taken_all(&self, index: usize, need: &Need) -> bool {
+        need.ask.gpus.is_empty() || self.has_taken(index, need, &need.ask.gpus)
     }
 
     /// Someone waits for the blocks that are missing, so each is asked for now
@@ -358,12 +377,12 @@ impl Stand {
 
     fn block(&mut self, adapter: &dyn Adapter, need: &Need) -> Result<(), AdapterError> {
         let ask = &need.ask;
-        // A GPU that is reported as blocked and was not asked for since the last
-        // unblock may be about to open.
+        // A GPU that is reported as blocked, and whose block was not accepted
+        // since the last unblock, may be about to open.
         let mut is_due = self.block_due
-            || !ask.gpus.is_subset(&self.asked)
+            || !ask.gpus.is_subset(&self.taken)
             || !ask.displace.is_subset(&self.displace)
-            || ask.disk_gb > self.disk_gb;
+            || ask.disk_gb > self.taken_gb;
         for record in self.records.values_mut() {
             // A renter who is to make way is asked at every look.
             is_due |= record.wrong && record.want == Want::Clear;
@@ -379,6 +398,8 @@ impl Stand {
         self.block_due = true;
         adapter.block(ask)?;
         self.block_due = false;
+        self.taken.extend(ask.gpus.iter().cloned());
+        self.taken_gb = self.taken_gb.max(ask.disk_gb);
         self.tried(Record::is_missing, BLOCK_TRIES);
         Ok(())
     }
@@ -430,6 +451,8 @@ impl Stand {
         self.asked.retain(|gpu| keep.gpus.contains(gpu));
         self.displace.retain(|gpu| keep.displace.contains(gpu));
         self.disk_gb = self.disk_gb.min(keep.disk_gb);
+        self.taken.retain(|gpu| keep.gpus.contains(gpu));
+        self.taken_gb = self.taken_gb.min(keep.disk_gb);
         self.unblock_due = true;
         adapter.unblock(&keep)?;
         self.unblock_due = false;

@@ -9,8 +9,8 @@
 //!   a row, counted from when the GPU was held, there and not blocked;
 //! - it leaves a block that nobody needs, or a renter asked to go for nobody;
 //! - it displaces a renter although it knew of a block that is missing;
-//! - it grants a hold without asking for its disk after the last unblock that
-//!   may have given it back;
+//! - it grants a hold although a marketplace has not accepted a block of its
+//!   GPUs, or its disk, since the last unblock that may have given them back;
 //! - it takes sharing for proven, or for failed, and nothing showed that;
 //! - it tells the host something twice, or something that is not so, or does
 //!   not tell of a block that stays missing or for which it refused a request.
@@ -137,6 +137,9 @@ struct Pass {
 struct Market {
     rates: Rates,
     late: VecDeque<(usize, bool, Block)>,
+    /// A block that failed and is made all the same after so many looks, also
+    /// after an unblock that came later.
+    stray: Option<(usize, Block)>,
     pass: Pass,
     /// Renters the coordinator was told of, and since when a look misses them.
     seen: BTreeMap<GpuId, Option<Duration>>,
@@ -159,6 +162,10 @@ struct Market {
     covered: Gpus,
     /// The disk that was asked for and not given back.
     covered_gb: u64,
+    /// The GPUs whose block, and the disk that, it accepted and was not asked to
+    /// give back since.
+    taken: Gpus,
+    taken_gb: u64,
     /// The GPUs whose block it did not show, so that a request was refused, and
     /// has not shown since.
     unshown: Gpus,
@@ -189,6 +196,8 @@ struct Notes {
     /// The last look could read them.
     is_read: bool,
     book: Book,
+    /// The holds that were granted when a book was last written, or was to be.
+    granted: BTreeSet<String>,
     disk_is_full: bool,
     failed_at_release: bool,
     /// The hold that is being released, until the look before that is over.
@@ -277,6 +286,7 @@ impl Stage {
                 .iter()
                 .filter(|hold| hold.phase == Phase::Granted);
             notes.holds = holds.map(Held::from).collect();
+            notes.granted = notes.holds.iter().map(|hold| hold.id.clone()).collect();
             for (market, fake) in notes.markets.iter_mut().zip(&self.markets) {
                 let rentals = book.rentals.iter();
                 market.seen = rentals
@@ -401,6 +411,14 @@ impl Stage {
         for (looks, ..) in &mut market.late {
             *looks = if all { 0 } else { looks.saturating_sub(1) };
         }
+        if let Some((looks, block)) = market.stray.take() {
+            match all || looks <= 1 {
+                true => {
+                    let _ = fake.block(&block);
+                }
+                false => market.stray = Some((looks - 1, block)),
+            }
+        }
         while market.late.front().is_some_and(|(looks, ..)| *looks == 0) {
             let (_, is_block, block) = market.late.pop_front().expect("one is there");
             let _ = match is_block {
@@ -443,6 +461,37 @@ impl Stage {
     }
 
     // The judgement.
+
+    /// Judges each new grant as it is written down, before anything is asked for
+    /// after it.
+    fn judge_the_grants(&self, notes: &mut Notes, book: &Book) {
+        let holds = book.holds.iter();
+        let granted: Vec<&Hold> = holds.filter(|hold| hold.phase == Phase::Granted).collect();
+        let ids = granted.iter().map(|hold| hold.id.clone()).collect();
+        let before = std::mem::replace(&mut notes.granted, ids);
+        for hold in granted.iter().filter(|hold| !before.contains(&hold.id)) {
+            for (index, fake) in self.markets.iter().enumerate() {
+                if *fake.marketplace() == hold.marketplace {
+                    continue;
+                }
+                let others = granted
+                    .iter()
+                    .filter(|other| other.marketplace != *fake.marketplace());
+                let disk_gb = others.map(|other| other.disk_gb).sum::<u64>();
+                let market = &notes.markets[index];
+                let (has_gpus, taken_gb) = (hold.gpus.is_subset(&market.taken), market.taken_gb);
+                let name = self.name(index);
+                if !has_gpus {
+                    notes.accuse(format!("a grant on a block that was not asked for: {name}"));
+                }
+                if taken_gb < disk_gb {
+                    notes.accuse(format!(
+                        "a grant on a disk that was not asked for: {taken_gb} of {disk_gb} GB on {name}"
+                    ));
+                }
+            }
+        }
+    }
 
     /// Judges what was done since the last look.
     fn end_pass(&self, notes: &mut Notes) {
@@ -810,6 +859,11 @@ impl Door {
             false => ("unblock", rates.unblock_fails),
         };
         let result = self.fails(notes, call, times);
+        if result.is_err() && !block.displace.is_empty() && is_block && notes.once_in(2) {
+            let looks = 1 + notes.roll(3);
+            notes.markets[self.1].stray = Some((looks, block.clone()));
+            return result;
+        }
         if result.is_ok() || notes.roll(3) == 0 {
             let looks = notes.roll(rates.late + 1);
             let late = &mut notes.markets[self.1].late;
@@ -931,6 +985,8 @@ impl Adapter for Door {
         if result.is_ok() {
             pass.accepted.extend(block.gpus.iter().cloned());
             market.covered_gb = market.covered_gb.max(block.disk_gb);
+            market.taken.extend(block.gpus.iter().cloned());
+            market.taken_gb = market.taken_gb.max(block.disk_gb);
         }
         result
     }
@@ -951,6 +1007,8 @@ impl Adapter for Door {
         let market = &mut notes.markets[self.1];
         market.covered.retain(|gpu| keep.gpus.contains(gpu));
         market.covered_gb = market.covered_gb.min(keep.disk_gb);
+        market.taken.retain(|gpu| keep.gpus.contains(gpu));
+        market.taken_gb = market.taken_gb.min(keep.disk_gb);
         market.pass.kept = Some(keep.gpus.clone());
         let result = self.change(&mut notes, false, keep);
         let market = &mut notes.markets[self.1];
@@ -1020,6 +1078,7 @@ impl Clock for On {
 impl Storage for On {
     fn save(&self, book: &Book) -> io::Result<()> {
         let mut notes = self.0.notes();
+        self.0.judge_the_grants(&mut notes, book);
         // A save that fails can have reached the disk.
         if !notes.disk_is_full || notes.once_in(4) {
             notes.book = book.clone();

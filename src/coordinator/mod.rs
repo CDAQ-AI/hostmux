@@ -421,7 +421,8 @@ enum End {
 enum Verdict {
     Clear,
     Granted(HoldView),
-    /// A displaced renter has not cleared yet.
+    /// A displaced renter has not cleared yet, or a block is shown that was not
+    /// asked for.
     Waiting,
     Refused(Refusal),
 }
@@ -856,8 +857,8 @@ impl Coordinator {
         self.tell(desk, &mut state);
     }
 
-    /// Whether every block that anyone needs is confirmed, but for those that
-    /// wait for a renter to make way.
+    /// Whether every block that anyone needs was accepted and is shown, but for
+    /// those that wait for a renter to make way.
     fn is_all_confirmed(&self, desk: &Desk, state: &State) -> bool {
         !state.is_troubled()
             && self
@@ -867,7 +868,7 @@ impl Coordinator {
                 .enumerate()
                 .all(|(index, adapter)| {
                     let need = Need::of(state, adapter.marketplace(), adapter.scope());
-                    desk.missing(index, &need).next().is_none()
+                    desk.has_taken_all(index, &need) && desk.missing(index, &need).next().is_none()
                 })
     }
 
@@ -955,7 +956,7 @@ impl Coordinator {
             let verdict = {
                 let mut state = self.state();
                 self.absorb(&desk, &mut state, &seen);
-                match self.judge(&state, &seen, &id) {
+                match self.judge(&desk, &state, &seen, &id) {
                     // Losing the race explains a failed block better than the
                     // failure does. A block that is missing for someone else
                     // refuses this hold too.
@@ -1169,7 +1170,7 @@ impl Coordinator {
     }
 
     /// Whether the GPUs of a pending hold are its holder's alone.
-    fn judge(&self, state: &State, seen: &Seen, id: &str) -> Verdict {
+    fn judge(&self, desk: &Desk, state: &State, seen: &Seen, id: &str) -> Verdict {
         let Some(hold) = state.hold(id) else {
             return Verdict::Refused(Refusal::UnknownHold);
         };
@@ -1208,13 +1209,19 @@ impl Coordinator {
                 waiting = true;
             }
         }
-        for (adapter, seen) in self.parts.adapters.iter().zip(&seen.adapters) {
+        for (index, seen) in seen.adapters.iter().enumerate() {
+            let adapter = &self.parts.adapters[index];
             let Ok(seen) = seen else {
                 return Verdict::Refused(Refusal::MarketplaceUnavailable);
             };
-            let confirmed =
-                hold.marketplace == *adapter.marketplace() || hold.gpus.is_subset(&seen.blocked);
-            if !confirmed {
+            if hold.marketplace == *adapter.marketplace() {
+                continue;
+            }
+            // A block that merely appears is no ground for a grant. It is asked
+            // for like one that is missing, and the next look decides.
+            let need = Need::of(state, adapter.marketplace(), adapter.scope());
+            waiting |= !desk.has_taken(index, &need, &hold.gpus);
+            if !hold.gpus.is_subset(&seen.blocked) {
                 if hold.displacing.is_empty() {
                     return Verdict::Refused(Refusal::BlockUnconfirmed);
                 }

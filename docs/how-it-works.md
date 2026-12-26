@@ -33,6 +33,8 @@ Each GPU has one holder or none.
 3. reads again what those marketplaces report and what is running on the GPUs;
 4. grants the hold only if every block is confirmed and nothing appeared. Otherwise it undoes the blocks and refuses.
 
+A block is confirmed when the marketplace accepted it, with the disk that the hold needs, and a later look shows it. It must have been accepted since the coordinator last took back a block of those GPUs. A block that is there although nobody asked for it, such as one left over from an earlier try, does not count: the coordinator asks for it and looks again.
+
 Each step is written to disk before it is taken: the request before the first block, and the grant before the marketplace hears of it. If the coordinator stops in the middle, the next start finds a request that was never granted, and undoes it.
 
 At each look, the coordinator compares what every marketplace reports as blocked with what should be. It makes a missing block again and takes one back that nobody needs.

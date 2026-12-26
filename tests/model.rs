@@ -372,12 +372,23 @@ impl Play {
                 let kind = kinds.get(self.dice.roll(sides)).copied();
                 let gpus = self.some_gpus();
                 let mut request = self.request(gpus, kind.unwrap_or(Kind::Renter));
-                if self.priority != Priority::NeverDisplace && self.dice.once_in(2) {
+                let aims = self.priority != Priority::NeverDisplace && self.dice.once_in(2);
+                if aims {
                     self.aim_at_a_renter(&mut request);
                 }
                 self.stage.begin(format!("{request:?}"));
                 self.plan_the_wait();
-                self.ask(&request);
+                let mut refusal = self.ask(&request);
+                // An agent tries again at once, while what the refused request
+                // asked for may still be on its way.
+                while aims && refusal.is_some() && self.dice.once_in(2) {
+                    let gpus = self.some_gpus();
+                    let mut request = self.request(gpus, Kind::Renter);
+                    self.aim_at_a_renter(&mut request);
+                    self.stage.end();
+                    self.stage.begin(format!("{request:?}"));
+                    refusal = self.ask(&request);
+                }
             }
             6..=9 => {
                 let holds = self.stage.holds();
