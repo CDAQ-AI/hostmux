@@ -1,0 +1,24 @@
+# What a dependency must satisfy before it can be built into hostmux.
+# Run with `make deny`.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+
+# hostmux is GPL version 3, so every dependency's licence must be compatible
+# with it. A licence is added here only with the dependency that needs it.
+[licenses]
+version = 2
+allow = ["GPL-3.0-only"]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

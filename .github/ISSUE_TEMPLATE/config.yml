@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security problem
+    url: https://github.com/CDAQ-AI/hostmux/security/advisories/new
+    about: Privately, never as a public issue.
+  - name: Hosting on CDAQ
+    url: https://www.cdaq.ai/host
+    about: Questions about selling GPU time on CDAQ's marketplace.

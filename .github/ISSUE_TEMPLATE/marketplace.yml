@@ -1,0 +1,30 @@
+name: Marketplace request
+description: Ask for hostmux to work with another GPU marketplace
+labels: [marketplace]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A marketplace is added in two steps: a test on a real machine that shows it can share one, then its adapter. What you know about the points below decides how soon the test can run.
+  - type: input
+    id: name
+    attributes:
+      label: Marketplace
+    validations:
+      required: true
+  - type: textarea
+    id: block
+    attributes:
+      label: How a host takes a GPU off the market there
+      description: An API call, a setting, pausing its software. Link its documentation if you can.
+  - type: textarea
+    id: rules
+    attributes:
+      label: Its rules about what else may run on a listed machine
+      description: Quote its own words and link the page.
+  - type: checkboxes
+    id: host
+    attributes:
+      label: You
+      options:
+        - label: I host on this marketplace and could run a test on a machine of mine

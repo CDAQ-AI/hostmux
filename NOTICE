@@ -1,0 +1,20 @@
+hostmux
+Copyright (C) 2026 CDAQ and the hostmux contributors
+
+hostmux was first developed by CDAQ (https://www.cdaq.ai).
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License, version 3, as published by the
+Free Software Foundation. It is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+or FITNESS FOR A PARTICULAR PURPOSE. See the LICENSE file for the full text.
+
+Trademarks
+
+The CDAQ name, the CDAQ logo and the files under assets/cdaq/ are marks of CDAQ.
+The licence above does not grant any right to use them. A version of hostmux
+that you change and distribute may say that it is based on hostmux by CDAQ, and
+must not present itself as CDAQ's.
+
+The names of other marketplaces belong to their owners. hostmux is not
+affiliated with or endorsed by any of them.
