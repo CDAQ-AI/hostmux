@@ -10,9 +10,16 @@
 //!   The state has a lock of its own, held only for moments, so that a slow
 //!   marketplace never delays a reader. `desk` is always taken first.
 //! - **Blocks follow the state.** What must be blocked on a marketplace is
-//!   worked out from who holds what, and never remembered as a list of things
-//!   to do. A failure or a restart is put right by working it out again.
+//!   worked out from who holds what, and compared both ways with what the
+//!   marketplace reports. A failure, a restart, a block that was lost and one
+//!   that did not come off are all put right by comparing again.
+//! - **A block is not taken off lightly.** Asking for a block and leaving one
+//!   in place are two questions. A renter of a marketplace's own is a reason
+//!   not to ask there for a block, and never a reason to remove one that
+//!   another holder needs. A renter has gone once two looks in a row do not
+//!   find them.
 
+mod blocks;
 pub mod book;
 #[cfg(test)]
 mod tests;
@@ -23,11 +30,12 @@ use std::fmt;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
+use blocks::{Desk, Need};
 use book::{Book, Hold, Kind, Phase, Proof, Rental, Sharing, Storage};
 use view::{HoldView, View};
 
-use crate::adapter::{Adapter, AdapterError, Block, Observation, Scope};
-use crate::clock::Clock;
+use crate::adapter::{Adapter, AdapterError, Observation};
+use crate::clock::{Clock, Timestamp};
 use crate::machine::{Machine, MachineError, Reading};
 use crate::names::{Class, GpuId, Marketplace, REHEARSAL_HOLDER, Reference};
 
@@ -126,6 +134,11 @@ pub enum Refusal {
     BlockUnconfirmed,
     /// The last rehearsal failed.
     SharingFailed,
+    /// The hold with this reference is the caller's, and another marketplace's
+    /// renter was seen on it.
+    HoldConflicted,
+    /// The caller left before it had an answer.
+    CallerGone,
     /// The caller already uses this reference for something else.
     ReferenceInUse,
     /// The same request is still being worked on.
@@ -156,6 +169,10 @@ impl fmt::Display for Refusal {
             }
             Self::BlockUnconfirmed => "a block was not confirmed",
             Self::SharingFailed => "the last rehearsal failed: holds wait until one passes",
+            Self::HoldConflicted => {
+                "this hold is the caller's, and another marketplace's renter was seen on it"
+            }
+            Self::CallerGone => "the caller closed its side before the answer",
             Self::ReferenceInUse => "this reference names a hold with other terms",
             Self::InProgress => "this hold is still being made",
             Self::UnknownHold => "there is no such hold",
@@ -191,12 +208,12 @@ pub enum Alert {
     MachineUnreadable(MachineError),
     /// The GPUs can be read again.
     MachineRecovered,
-    /// A held GPU is no longer on the machine.
+    /// A GPU that someone has is no longer on the machine.
     GpuGone {
         /// The GPU.
         gpu: GpuId,
-        /// The hold on it.
-        hold: String,
+        /// The hold on it, or the marketplace whose renter is on it.
+        had_by: String,
     },
     /// The state could not be written down.
     StorageFailed(String),
@@ -228,10 +245,10 @@ impl fmt::Display for Alert {
                 )
             }
             Self::MachineRecovered => f.write_str("the GPUs can be read again"),
-            Self::GpuGone { gpu, hold } => {
+            Self::GpuGone { gpu, had_by } => {
                 write!(
                     f,
-                    "{gpu} has gone from the machine and {hold} still holds it"
+                    "{gpu} has gone from the machine and {had_by} still has it"
                 )
             }
             Self::StorageFailed(error) => write!(f, "the state cannot be written: {error}"),
@@ -276,8 +293,9 @@ struct State {
     machine_error: Option<MachineError>,
     /// One for each adapter.
     troubles: Vec<Trouble>,
-    /// The GPUs whose loss or double rental the host has been told of.
-    told: BTreeSet<GpuId>,
+    /// The lost GPUs and double rentals that the host has been told of and that
+    /// are still so.
+    told: Vec<Alert>,
     version: u64,
 }
 
@@ -289,46 +307,35 @@ impl State {
             .filter(move |hold| hold.gpus.contains(gpu))
     }
 
+    /// The renters that the last look found.
+    fn renters(&self) -> impl Iterator<Item = &Rental> {
+        self.book.rentals.iter().filter(|rental| !rental.missed)
+    }
+
     fn rentals_on<'a>(&'a self, gpu: &'a GpuId) -> impl Iterator<Item = &'a Rental> {
-        self.book
-            .rentals
-            .iter()
-            .filter(move |rental| rental.gpu == *gpu)
+        self.renters().filter(move |rental| rental.gpu == *gpu)
     }
 
     fn hold(&self, id: &str) -> Option<&Hold> {
         self.book.holds.iter().find(|hold| hold.id == id)
     }
 
-    /// Everything that must be blocked on `marketplace` for the sake of the
-    /// others.
-    fn block_on(&self, marketplace: &Marketplace, scope: Scope) -> Block {
-        let mut block = Block::default();
-        for hold in &self.book.holds {
-            if hold.marketplace != *marketplace {
-                block.gpus.extend(hold.gpus.iter().cloned());
-                block.disk_gb = block.disk_gb.saturating_add(hold.disk_gb);
-                block.displace.extend(hold.displacing.iter().cloned());
-            }
+    /// Until when this hold's agent has to give way, if anyone is waiting for
+    /// its GPUs. With several waiting it is the earliest.
+    fn reclaim_by(&self, hold: &Hold) -> Option<Timestamp> {
+        if hold.phase == Phase::Pending || hold.kind == Kind::Standing {
+            return None;
         }
-        for rental in &self.book.rentals {
-            if rental.marketplace != *marketplace {
-                block.gpus.insert(rental.gpu.clone());
-            }
-        }
-        if scope == Scope::Machine && !block.gpus.is_empty() {
-            block
-                .gpus
-                .extend(self.reading.gpus.iter().map(|gpu| gpu.id.clone()));
-        }
-        // Its own renter keeps the GPU, and it can only be blocked behind them.
-        // When they finish, the GPU joins the block.
-        for rental in &self.book.rentals {
-            if rental.marketplace == *marketplace && !block.displace.contains(&rental.gpu) {
-                block.gpus.remove(&rental.gpu);
-            }
-        }
-        block
+        self.book
+            .holds
+            .iter()
+            .filter(|other| !other.displacing.is_disjoint(&hold.gpus))
+            .filter_map(|other| other.waits_until)
+            .min()
+    }
+
+    fn show(&self, hold: &Hold) -> HoldView {
+        HoldView::new(hold, self.reclaim_by(hold))
     }
 }
 
@@ -336,23 +343,6 @@ impl State {
 struct Seen {
     machine: Result<Reading, MachineError>,
     adapters: Vec<Result<Observation, AdapterError>>,
-}
-
-/// What each marketplace last did as asked. Nothing means that it is not known.
-struct Desk {
-    applied: Vec<Option<Block>>,
-}
-
-impl Desk {
-    /// Forgets the blocks that a marketplace does not report, so that they are
-    /// made again.
-    fn forget_lost_blocks(&mut self, seen: &Seen) {
-        for (applied, seen) in self.applied.iter_mut().zip(&seen.adapters) {
-            if let (Some(block), Ok(seen)) = (applied, seen) {
-                block.gpus.retain(|gpu| seen.blocked.contains(gpu));
-            }
-        }
-    }
 }
 
 enum Verdict {
@@ -390,6 +380,21 @@ pub struct Coordinator {
     desk: Mutex<Desk>,
     state: Mutex<State>,
     changed: Condvar,
+    /// The requests that wait for the desk or work at it, so that asking again
+    /// meanwhile is answered at once.
+    asking: Mutex<BTreeSet<(Marketplace, Reference)>>,
+}
+
+/// One request's entry in `asking`.
+struct Asking<'a> {
+    coordinator: &'a Coordinator,
+    key: (Marketplace, Reference),
+}
+
+impl Drop for Asking<'_> {
+    fn drop(&mut self) {
+        self.coordinator.asking().remove(&self.key);
+    }
 }
 
 /// A thread that panicked while it held a lock may have left a change half
@@ -428,19 +433,18 @@ impl Coordinator {
         let coordinator = Self {
             parts,
             everyone,
-            desk: Mutex::new(Desk {
-                applied: vec![None; count],
-            }),
+            desk: Mutex::new(Desk::new(count)),
             state: Mutex::new(State {
                 book,
                 unsaved: true,
                 reading: Reading::default(),
                 machine_error: None,
                 troubles: vec![Trouble::default(); count],
-                told: BTreeSet::new(),
+                told: Vec::new(),
                 version: 0,
             }),
             changed: Condvar::new(),
+            asking: Mutex::default(),
         };
         coordinator.tick();
         coordinator
@@ -454,12 +458,16 @@ impl Coordinator {
         self.state.lock().expect(POISONED)
     }
 
+    fn asking(&self) -> MutexGuard<'_, BTreeSet<(Marketplace, Reference)>> {
+        self.asking.lock().expect(POISONED)
+    }
+
     /// Looks at the machine and at every marketplace, and puts right what does
     /// not agree: blocks a GPU everywhere else once a renter is seen on it,
     /// unblocks it once they are gone, and tries again what failed.
     pub fn tick(&self) {
         let mut desk = self.desk();
-        let seen = self.look();
+        let seen = self.look(&mut desk);
         {
             let mut state = self.state();
             self.absorb(&mut state, &seen);
@@ -468,15 +476,19 @@ impl Coordinator {
                 // next tick.
                 let _ = self.save(&mut state);
             }
+            if !state.unsaved && state.book.holds.iter().any(|hold| hold.abandoned) {
+                // The disk now has them as pending, which is as good as gone.
+                state.book.holds.retain(|hold| !hold.abandoned);
+                let _ = self.save(&mut state);
+            }
             self.announce(&mut state);
         }
-        desk.forget_lost_blocks(&seen);
         self.settle(&mut desk);
     }
 
     /// Reads everything. This is slow, so the state is not locked meanwhile.
-    fn look(&self) -> Seen {
-        Seen {
+    fn look(&self, desk: &mut Desk) -> Seen {
+        let seen = Seen {
             machine: self.parts.machine.read(),
             adapters: self
                 .parts
@@ -484,11 +496,15 @@ impl Coordinator {
                 .iter()
                 .map(|adapter| adapter.health().and_then(|()| adapter.observe()))
                 .collect(),
-        }
+        };
+        desk.hear(&seen.adapters);
+        seen
     }
 
     /// Takes what was seen into the state. A marketplace that could not be
-    /// read keeps the renters it had.
+    /// read keeps the renters it had. One that no longer reports a renter keeps
+    /// their GPU blocked elsewhere until the next look says the same, so that
+    /// one wrong answer takes no block off.
     fn absorb(&self, state: &mut State, seen: &Seen) {
         let now = self.parts.clock.now();
         match &seen.machine {
@@ -507,16 +523,22 @@ impl Coordinator {
             }
         }
 
-        let before = state.book.rentals.clone();
         for (index, seen) in seen.adapters.iter().enumerate() {
             let marketplace = self.parts.adapters[index].marketplace();
             self.note(state, index, |trouble| {
                 trouble.look = seen.as_ref().err().cloned()
             });
             let Ok(seen) = seen else { continue };
-            state.book.rentals.retain(|rental| {
-                rental.marketplace != *marketplace || seen.rentals.contains_key(&rental.gpu)
+            let count = state.book.rentals.len();
+            state.book.rentals.retain_mut(|rental| {
+                if rental.marketplace != *marketplace {
+                    return true;
+                }
+                let gone_before = rental.missed;
+                rental.missed = !seen.rentals.contains_key(&rental.gpu);
+                !(gone_before && rental.missed)
             });
+            state.unsaved |= state.book.rentals.len() != count;
             for (gpu, class) in &seen.rentals {
                 let known = state
                     .book
@@ -524,22 +546,29 @@ impl Coordinator {
                     .iter_mut()
                     .find(|rental| rental.marketplace == *marketplace && rental.gpu == *gpu);
                 match known {
-                    Some(rental) => rental.class = *class,
-                    None => state.book.rentals.push(Rental {
-                        marketplace: marketplace.clone(),
-                        gpu: gpu.clone(),
-                        class: *class,
-                        since: now,
-                    }),
+                    Some(rental) => {
+                        state.unsaved |= rental.class != *class;
+                        rental.class = *class;
+                    }
+                    None => {
+                        state.book.rentals.push(Rental {
+                            marketplace: marketplace.clone(),
+                            gpu: gpu.clone(),
+                            class: *class,
+                            since: now,
+                            missed: false,
+                        });
+                        state.unsaved = true;
+                    }
                 }
             }
         }
-        state.unsaved |= before != state.book.rentals;
         self.find_conflicts(state);
     }
 
-    /// Finds the GPUs that two marketplaces have a renter on, and the held ones
-    /// that have gone.
+    /// Finds the GPUs that two marketplaces have a renter on, and the ones that
+    /// have gone while someone has them. The host is told of each once, for as
+    /// long as it is so.
     fn find_conflicts(&self, state: &mut State) {
         let now = self.parts.clock.now();
         let State {
@@ -550,62 +579,62 @@ impl Coordinator {
             unsaved,
             ..
         } = state;
-        let mut wrong = BTreeSet::new();
-        let mut raise = |gpu: &GpuId, alert: Alert| {
-            wrong.insert(gpu.clone());
-            if !told.contains(gpu) {
+        let mut wrong = Vec::new();
+        let mut raise = |alert: Alert| {
+            if !told.contains(&alert) && !wrong.contains(&alert) {
                 self.parts.alerts.raise(&alert);
             }
+            wrong.push(alert);
         };
+        let has_gone = |gpu: &GpuId| {
+            machine_error.is_none() && !reading.gpus.iter().any(|known| known.id == *gpu)
+        };
+        let renters: Vec<&Rental> = book.rentals.iter().filter(|seen| !seen.missed).collect();
         for hold in &mut book.holds {
             if hold.phase == Phase::Pending {
                 continue;
             }
-            for rental in &book.rentals {
+            for rental in &renters {
                 if hold.gpus.contains(&rental.gpu) && hold.marketplace != rental.marketplace {
                     if hold.conflict_since.is_none() {
                         hold.conflict_since = Some(now);
                         *unsaved = true;
                     }
-                    raise(
-                        &rental.gpu,
-                        Alert::DoubleBooking {
-                            gpu: rental.gpu.clone(),
-                            marketplaces: [hold.marketplace.clone(), rental.marketplace.clone()],
-                        },
-                    );
+                    raise(Alert::DoubleBooking {
+                        gpu: rental.gpu.clone(),
+                        marketplaces: [hold.marketplace.clone(), rental.marketplace.clone()],
+                    });
                 }
             }
-            for gpu in &hold.gpus {
-                if machine_error.is_none() && !reading.gpus.iter().any(|known| known.id == *gpu) {
-                    raise(
-                        gpu,
-                        Alert::GpuGone {
-                            gpu: gpu.clone(),
-                            hold: hold.id.clone(),
-                        },
-                    );
-                }
+            for gpu in hold.gpus.iter().filter(|gpu| has_gone(gpu)) {
+                raise(Alert::GpuGone {
+                    gpu: gpu.clone(),
+                    had_by: hold.id.clone(),
+                });
             }
         }
-        for (index, first) in book.rentals.iter().enumerate() {
-            for second in &book.rentals[index + 1..] {
+        for (index, first) in renters.iter().enumerate() {
+            if has_gone(&first.gpu) {
+                raise(Alert::GpuGone {
+                    gpu: first.gpu.clone(),
+                    had_by: first.marketplace.to_string(),
+                });
+            }
+            for second in &renters[index + 1..] {
                 if first.gpu == second.gpu {
-                    raise(
-                        &first.gpu,
-                        Alert::DoubleBooking {
-                            gpu: first.gpu.clone(),
-                            marketplaces: [first.marketplace.clone(), second.marketplace.clone()],
-                        },
-                    );
+                    raise(Alert::DoubleBooking {
+                        gpu: first.gpu.clone(),
+                        marketplaces: [first.marketplace.clone(), second.marketplace.clone()],
+                    });
                 }
             }
         }
         // While the GPUs cannot be read, nothing says that one came back.
-        if machine_error.is_none() {
-            *told = wrong;
+        if machine_error.is_some() {
+            told.retain(|alert| matches!(alert, Alert::GpuGone { .. }));
+            told.append(&mut wrong);
         } else {
-            told.extend(wrong);
+            *told = wrong;
         }
     }
 
@@ -671,27 +700,9 @@ impl Coordinator {
     }
 
     fn settle_one(&self, desk: &mut Desk, index: usize) -> Result<(), AdapterError> {
-        let adapter = &self.parts.adapters[index];
-        let block = self
-            .state()
-            .block_on(adapter.marketplace(), adapter.scope());
-        let applied = &mut desk.applied[index];
-        let shrinks = match applied {
-            Some(old) if old.gpus == block.gpus && old.disk_gb == block.disk_gb => return Ok(()),
-            Some(old) => !old.gpus.is_subset(&block.gpus) || old.disk_gb > block.disk_gb,
-            // After a start or a failure, there may be blocks nobody needs.
-            None => true,
-        };
-        // Until both calls succeed, what is blocked there is not known.
-        *applied = None;
-        if !block.gpus.is_empty() {
-            adapter.block(&block)?;
-        }
-        if shrinks {
-            adapter.unblock(&block)?;
-        }
-        *applied = Some(block);
-        Ok(())
+        let adapter = &*self.parts.adapters[index];
+        let need = Need::of(&self.state(), adapter.marketplace(), adapter.scope());
+        desk.settle(index, adapter, &need)
     }
 
     /// Asks for GPUs. The answer is the hold, or a refusal after which nothing
@@ -704,19 +715,49 @@ impl Coordinator {
     ///
     /// Says why the GPUs were not granted.
     pub fn create_hold(&self, caller: &Caller, request: &HoldRequest) -> Result<HoldView, Refusal> {
+        self.create_hold_while(caller, request, &|| true)
+    }
+
+    /// Asks for GPUs on behalf of a caller that may leave while it waits. One
+    /// that has left is granted nothing, since nobody would know of the hold.
+    ///
+    /// `present` is asked while the state is locked, so it must answer at once.
+    ///
+    /// # Errors
+    ///
+    /// Says why the GPUs were not granted.
+    pub fn create_hold_while(
+        &self,
+        caller: &Caller,
+        request: &HoldRequest,
+        present: &dyn Fn() -> bool,
+    ) -> Result<HoldView, Refusal> {
         let holder = holder(caller, request, &self.everyone)?;
+        // Asking again must not wait for the desk, or a caller that asks often
+        // could not get through to release anything.
+        if let Some(known) = self.known(&holder, request)? {
+            return Ok(known);
+        }
+        let _asking = self.enter(&holder, request)?;
         let mut desk = self.desk();
         if let Some(known) = self.known(&holder, request)? {
             return Ok(known);
         }
+        if !present() {
+            return Err(Refusal::CallerGone);
+        }
 
         // Step 1: refuse if any of the GPUs is held or in use.
-        let seen = self.look();
+        let seen = self.look(&mut desk);
         let admitted = {
             let mut state = self.state();
             self.absorb(&mut state, &seen);
             let admitted = self
                 .admit(&state, &seen, &holder, request)
+                .and_then(|displacing| match present() {
+                    true => Ok(displacing),
+                    false => Err(Refusal::CallerGone),
+                })
                 .and_then(|displacing| self.record(&mut state, &holder, request, displacing));
             self.announce(&mut state);
             admitted
@@ -735,7 +776,7 @@ impl Coordinator {
             // Step 2: block the GPUs on every watched marketplace.
             let blocked = self.settle(&mut desk);
             // Step 3: read again what they report and what is running.
-            let seen = self.look();
+            let seen = self.look(&mut desk);
             // Step 4: grant, or undo.
             let verdict = {
                 let mut state = self.state();
@@ -745,6 +786,9 @@ impl Coordinator {
                     // failure does.
                     Verdict::Clear | Verdict::Waiting if !blocked => {
                         Verdict::Refused(Refusal::BlockUnconfirmed)
+                    }
+                    Verdict::Clear | Verdict::Waiting if !present() => {
+                        Verdict::Refused(Refusal::CallerGone)
                     }
                     Verdict::Clear => match self.grant(&mut state, &id) {
                         Ok(view) => return Ok(view),
@@ -764,13 +808,24 @@ impl Coordinator {
                 }
                 _ => {}
             }
-            desk.forget_lost_blocks(&seen);
             // The renter that has to clear may be another caller's hold, whose
             // release needs the desk.
             drop(desk);
             self.parts.clock.sleep(DISPLACEMENT_POLL);
             desk = self.desk();
         }
+    }
+
+    /// Notes that this request is being worked on, unless it already is.
+    fn enter(&self, holder: &Marketplace, request: &HoldRequest) -> Result<Asking<'_>, Refusal> {
+        let key = (holder.clone(), request.reference.clone());
+        if !self.asking().insert(key.clone()) {
+            return Err(Refusal::InProgress);
+        }
+        Ok(Asking {
+            coordinator: self,
+            key,
+        })
     }
 
     /// The hold this holder already has under the request's reference.
@@ -794,8 +849,11 @@ impl Coordinator {
             && hold.kind == request.kind;
         match (same, hold.phase) {
             (false, _) => Err(Refusal::ReferenceInUse),
+            (true, Phase::Pending) if hold.abandoned => Err(Refusal::StorageFailed),
             (true, Phase::Pending) => Err(Refusal::InProgress),
-            (true, Phase::Granted) => Ok(Some(HoldView::from(hold))),
+            // Whoever asks may be about to start a renter on it.
+            (true, Phase::Granted) if hold.conflict_since.is_some() => Err(Refusal::HoldConflicted),
+            (true, Phase::Granted) => Ok(Some(state.show(hold))),
         }
     }
 
@@ -821,7 +879,9 @@ impl Coordinator {
             return Err(Refusal::MarketplaceUnavailable);
         }
 
+        // Without time for a renter to clear, nobody is asked to.
         let may_displace = self.parts.priority.may_displace()
+            && !request.wait.is_zero()
             && request.class == Class::OnDemand
             && request.kind == Kind::Renter;
         let yields = |marketplace: &Marketplace, class: Class| {
@@ -894,22 +954,13 @@ impl Coordinator {
             phase: Phase::Pending,
             since: now,
             conflict_since: None,
-            reclaim_by: None,
-            displacing: displacing.clone(),
+            abandoned: false,
+            waits_until: (!displacing.is_empty()).then(|| now.plus(request.wait)),
+            displacing,
         });
         if let Err(refusal) = self.save(state) {
             state.book.holds.pop();
             return Err(refusal);
-        }
-        // A cooperating marketplace gives its GPU back itself: its agent sees
-        // this and stops its renter.
-        for hold in &mut state.book.holds {
-            if hold.phase == Phase::Granted
-                && hold.kind != Kind::Standing
-                && !hold.gpus.is_disjoint(&displacing)
-            {
-                hold.reclaim_by = Some(now.plus(request.wait));
-            }
         }
         Ok(id)
     }
@@ -922,6 +973,10 @@ impl Coordinator {
         let Ok(reading) = &seen.machine else {
             return Verdict::Refused(Refusal::MachineUnreadable);
         };
+        // It may have failed while this hold waited for a renter to clear.
+        if state.book.sharing.state == Proof::Failed && hold.kind != Kind::Rehearsal {
+            return Verdict::Refused(Refusal::SharingFailed);
+        }
         let mut waiting = false;
         for gpu in &hold.gpus {
             let displacing = hold.displacing.contains(gpu);
@@ -973,36 +1028,47 @@ impl Coordinator {
     /// Writes the grant down. Only then may the caller hear of it.
     fn grant(&self, state: &mut State, id: &str) -> Result<HoldView, Refusal> {
         let now = self.parts.clock.now();
-        let hold = state
+        let at = state
             .book
             .holds
-            .iter_mut()
-            .find(|hold| hold.id == id)
+            .iter()
+            .position(|hold| hold.id == id)
             .ok_or(Refusal::UnknownHold)?;
+        let pending = state.book.holds[at].clone();
+        let hold = &mut state.book.holds[at];
         hold.phase = Phase::Granted;
         hold.since = now;
         hold.displacing.clear();
-        let view = HoldView::from(&*hold);
-        self.save(state)?;
+        hold.waits_until = None;
+        if let Err(refusal) = self.save(state) {
+            state.book.holds[at] = pending;
+            return Err(refusal);
+        }
         self.announce(state);
-        Ok(view)
+        Ok(state.show(&state.book.holds[at]))
     }
 
     /// Takes a hold that was not granted out of the state and removes its
     /// blocks. What cannot be removed now is tried again at every tick.
+    ///
+    /// If the grant could not be written down, the disk may have it all the
+    /// same, and a restart would then take the hold up. So its blocks stay
+    /// until the disk is known not to have it.
     fn undo(&self, desk: &mut Desk, id: &str, refusal: Refusal) {
         {
             let mut state = self.state();
             let Some(at) = state.book.holds.iter().position(|hold| hold.id == id) else {
                 return;
             };
-            let hold = state.book.holds.remove(at);
-            // This was the only hold that could be waiting for these GPUs.
-            for other in &mut state.book.holds {
-                if !other.gpus.is_disjoint(&hold.gpus) {
-                    other.reclaim_by = None;
-                }
+            if refusal == Refusal::StorageFailed && self.save(&mut state).is_err() {
+                let hold = &mut state.book.holds[at];
+                hold.abandoned = true;
+                hold.displacing.clear();
+                hold.waits_until = None;
+                self.announce(&mut state);
+                return;
             }
+            let hold = state.book.holds.remove(at);
             let block_failed = matches!(
                 refusal,
                 Refusal::BlockUnconfirmed | Refusal::MarketplaceUnavailable
@@ -1033,27 +1099,14 @@ impl Coordinator {
         outcome: Option<Outcome>,
     ) -> Result<HoldView, Refusal> {
         let mut desk = self.desk();
+        releasable(&self.state(), caller, id, outcome)?;
+        // A renter who came since the last tick counts, and so does what the
+        // marketplaces report now. One that does not answer stops no release.
+        let seen = self.look(&mut desk);
         let hold = {
             let mut state = self.state();
-            let at = state
-                .book
-                .holds
-                .iter()
-                .position(|hold| {
-                    hold.id == id
-                        && (caller.is_host() || caller.marketplace() == Some(&hold.marketplace))
-                })
-                .ok_or(Refusal::UnknownHold)?;
-            let hold = &state.book.holds[at];
-            if hold.kind == Kind::Standing && !caller.is_host() {
-                return Err(Refusal::Forbidden);
-            }
-            if hold.phase == Phase::Pending {
-                return Err(Refusal::InProgress);
-            }
-            if outcome.is_some() && hold.kind != Kind::Rehearsal {
-                return Err(Refusal::NotARehearsal);
-            }
+            self.absorb(&mut state, &seen);
+            let at = releasable(&state, caller, id, outcome)?;
             let hold = state.book.holds.remove(at);
             if let Err(refusal) = self.save(&mut state) {
                 state.book.holds.insert(at, hold);
@@ -1064,7 +1117,7 @@ impl Coordinator {
         };
         let settled = self.settle(&mut desk);
         self.learn(&hold, outcome, settled);
-        Ok(HoldView::from(&hold))
+        Ok(HoldView::new(&hold, None))
     }
 
     /// What a hold that has run its course says about sharing.
@@ -1075,7 +1128,10 @@ impl Coordinator {
         if !rehearsal && !first {
             return;
         }
-        let returned = if settled {
+        let conflicted = hold.conflict_since.is_some();
+        let returned = if conflicted {
+            Some(false)
+        } else if settled {
             self.came_back(hold)
         } else {
             Some(false)
@@ -1101,10 +1157,8 @@ impl Coordinator {
     fn came_back(&self, hold: &Hold) -> Option<bool> {
         let mut returned = Some(true);
         for adapter in &self.parts.adapters {
-            let block = self
-                .state()
-                .block_on(adapter.marketplace(), adapter.scope());
-            if !block.gpus.is_empty() {
+            let need = Need::of(&self.state(), adapter.marketplace(), adapter.scope());
+            if !need.is_empty() {
                 returned = returned.and(None);
                 continue;
             }
@@ -1167,6 +1221,37 @@ impl Coordinator {
             left = left.saturating_sub(start.elapsed());
         }
     }
+}
+
+/// Where the hold is that this caller may release.
+fn releasable(
+    state: &State,
+    caller: &Caller,
+    id: &str,
+    outcome: Option<Outcome>,
+) -> Result<usize, Refusal> {
+    let at = state
+        .book
+        .holds
+        .iter()
+        .position(|hold| {
+            hold.id == id && (caller.is_host() || caller.marketplace() == Some(&hold.marketplace))
+        })
+        .ok_or(Refusal::UnknownHold)?;
+    let hold = &state.book.holds[at];
+    if hold.kind == Kind::Standing && !caller.is_host() {
+        return Err(Refusal::Forbidden);
+    }
+    if hold.abandoned {
+        return Err(Refusal::StorageFailed);
+    }
+    if hold.phase == Phase::Pending {
+        return Err(Refusal::InProgress);
+    }
+    if outcome.is_some() && hold.kind != Kind::Rehearsal {
+        return Err(Refusal::NotARehearsal);
+    }
+    Ok(at)
 }
 
 /// Whose the hold would be, if this caller may ask for it at all.

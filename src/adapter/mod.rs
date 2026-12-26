@@ -11,6 +11,7 @@ mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::time::Duration;
 
 use crate::names::{Class, GpuId, Marketplace};
 
@@ -35,8 +36,14 @@ pub struct Observation {
     /// The GPUs a renter there has now, with the kind of renter. The host's
     /// own instances and renters that are paused are left out.
     pub rentals: BTreeMap<GpuId, Class>,
-    /// The GPUs that the marketplace itself confirms it cannot rent, because
-    /// of a block this adapter made. Never what was merely asked for.
+    /// Every GPU that the marketplace itself confirms it cannot rent because of
+    /// a block this adapter made, now or in an earlier run. Never what was
+    /// merely asked for.
+    ///
+    /// If the marketplace can only block more than was asked, the extra GPUs
+    /// are here too: the adapter does not know what the coordinator wants, and
+    /// must not guess. The coordinator asks for them back a few times and then
+    /// about once a minute.
     pub blocked: BTreeSet<GpuId>,
 }
 
@@ -76,10 +83,35 @@ impl fmt::Display for AdapterError {
 
 impl std::error::Error for AdapterError {}
 
+/// How long one call to an adapter may take, all its requests and repeats
+/// included. The coordinator makes the calls one after another, and nobody is
+/// granted or released anything meanwhile.
+pub const CALL_LIMIT: Duration = Duration::from_secs(10);
+
 /// One watched marketplace.
 ///
-/// Every call must return within a bounded time: the coordinator makes them
-/// one after another.
+/// An adapter keeps what follows, or a GPU can be booked twice.
+/// `tests/support/contract.rs` tests it, and every adapter passes that test
+/// against the double of its marketplace.
+///
+/// - **Fresh.** [`Adapter::observe`] tells how things are after the last
+///   [`Adapter::block`] or [`Adapter::unblock`] returned, or fails. A
+///   marketplace that serves a list of rentals from a cache can leave out a
+///   renter who came just before the block: the adapter then waits the cache
+///   out, reads something that is not cached, or fails.
+/// - **Blocks before rentals.** `observe` reads the blocks first and the
+///   rentals after them. No renter gets in behind a block that is there, so
+///   whoever got in before it is then in the list. The other way round, a
+///   renter could come after the rentals were read and before the block took
+///   effect, and be missed.
+/// - **No memory.** An adapter knows its own blocks from what the marketplace
+///   says, by a name or a mark on them, and never from what it remembers. The
+///   coordinator can stop at any moment, and its next run has to find them.
+/// - **Any order.** The first call after a start may be an `unblock` with
+///   nothing to keep, on a marketplace with no block at all. Every call may
+///   come again.
+/// - **In time.** Every call returns within [`CALL_LIMIT`], whatever the
+///   marketplace does. One that takes longer fails.
 pub trait Adapter: Send + Sync {
     /// The marketplace.
     fn marketplace(&self) -> &Marketplace;
@@ -95,17 +127,19 @@ pub trait Adapter: Send + Sync {
     /// Says what is wrong. No hold is granted while it does.
     fn health(&self) -> Result<(), AdapterError>;
 
-    /// Reads the marketplace's rentals and blocks on this machine. It changes
-    /// nothing.
+    /// Reads the marketplace's blocks on this machine and then its rentals. It
+    /// changes nothing.
     ///
     /// # Errors
     ///
-    /// Fails rather than leave out a rental it could not read.
+    /// Fails rather than leave out a rental it could not read, or give an
+    /// answer that may be older than the last block or unblock.
     fn observe(&self) -> Result<Observation, AdapterError>;
 
-    /// Makes sure that at least `block` is blocked. Repeating it is harmless.
-    /// It may block more than asked, and never unblocks. What it achieved is
-    /// read afterwards with [`Adapter::observe`].
+    /// Makes sure that at least `block` is blocked. It may block more than
+    /// asked, and never unblocks. A running renter stays, unless `displace`
+    /// names the GPU and the renter is interruptible. What it achieved is read
+    /// afterwards with [`Adapter::observe`].
     ///
     /// # Errors
     ///
@@ -113,7 +147,9 @@ pub trait Adapter: Send + Sync {
     fn block(&self, block: &Block) -> Result<(), AdapterError>;
 
     /// Removes this adapter's blocks that `keep` does not need, without
-    /// uncovering a GPU of `keep` on the way. Repeating it is harmless.
+    /// uncovering a GPU of `keep` on the way. It makes no block: `keep` may name
+    /// GPUs that are not blocked, such as one with a renter of the
+    /// marketplace's own.
     ///
     /// # Errors
     ///

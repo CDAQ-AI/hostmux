@@ -9,6 +9,7 @@ mod world;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::net::Shutdown;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -143,7 +144,7 @@ fn eventually<T>(mut attempt: impl FnMut() -> Option<T>) -> T {
 struct Document(Value);
 
 /// The keywords of a schema that say nothing a value can break.
-const NOTES: &[&str] = &["description", "format", "default"];
+const NOTES: &[&str] = &["description", "format", "default", "then"];
 
 impl Document {
     fn read() -> Self {
@@ -185,6 +186,9 @@ impl Document {
 
     /// Checks a value against a schema. It fails on a keyword it does not
     /// know, so that nothing in the document goes unchecked.
+    ///
+    /// It is stricter than the document, which lets answers grow: what this
+    /// build answers has no field and no value that the document leaves out.
     fn check(&self, schema: &Value, value: &Value) -> Result<(), String> {
         let schema = self.follow(schema);
         let wrong = |why: &str| Err(format!("{value} {why}"));
@@ -197,7 +201,7 @@ impl Document {
                         "object" => value.is_object(),
                         "array" => value.is_array(),
                         "string" => value.is_string(),
-                        "integer" => value.is_i64() || value.is_u64(),
+                        "integer" => value.as_f64().is_some_and(|number| number.fract() == 0.0),
                         "boolean" => value.is_boolean(),
                         "null" => value.is_null(),
                         other => panic!("an unknown type {other}"),
@@ -206,7 +210,17 @@ impl Document {
                         return wrong(&format!("is not of type {rule}"));
                     }
                 }
-                "enum" => {
+                "const" => {
+                    if value != rule {
+                        return wrong(&format!("is not {rule}"));
+                    }
+                }
+                "if" => {
+                    if self.check(rule, value).is_ok() {
+                        self.check(&schema["then"], value)?;
+                    }
+                }
+                "enum" | "x-extensible-enum" => {
                     if !rule.as_array().expect("a list").contains(value) {
                         return wrong("is not one of the values");
                     }
@@ -230,19 +244,20 @@ impl Document {
                     }
                 }
                 "properties" => {
+                    let is_condition = rule.as_object().is_some_and(|fields| {
+                        fields.values().all(|field| field.get("const").is_some())
+                    });
                     for (name, value) in value.as_object().into_iter().flatten() {
                         if !rule[name].is_null() {
                             self.check(&rule[name], value)?;
+                        } else if !is_condition {
+                            return wrong(&format!("has {name}, which is not in the document"));
                         }
                     }
                 }
                 "additionalProperties" => {
+                    // `properties` above refuses what this one would.
                     assert_eq!(rule, &Value::Bool(false));
-                    for name in value.as_object().into_iter().flat_map(|map| map.keys()) {
-                        if schema["properties"][name].is_null() {
-                            return wrong(&format!("has {name}, which is not in the document"));
-                        }
-                    }
                 }
                 "items" => {
                     for item in value.as_array().into_iter().flatten() {
@@ -263,8 +278,8 @@ impl Document {
                     }
                 }
                 "minimum" | "maximum" => {
-                    let limit = rule.as_i64().expect("a number");
-                    let number = value.as_i64().unwrap_or(limit);
+                    let limit = rule.as_f64().expect("a number");
+                    let number = value.as_f64().unwrap_or(limit);
                     if number < limit && keyword == "minimum"
                         || number > limit && keyword == "maximum"
                     {
@@ -384,7 +399,7 @@ fn every_error_code_in_the_code_is_in_the_document() {
     let document = Document::read();
     let written = document
         .0
-        .pointer("/components/schemas/Error/properties/error/properties/code/enum")
+        .pointer("/components/schemas/Error/properties/error/properties/code/x-extensible-enum")
         .and_then(Value::as_array)
         .expect("the codes");
     let written: BTreeSet<_> = written
@@ -522,6 +537,12 @@ fn the_server_refuses_the_bodies_that_the_document_refuses() {
         json!(-1),
         json!(0),
         json!(1.5),
+        json!(5.0),
+        json!(-0.0),
+        json!(-5.0),
+        json!(900.0),
+        json!(1e6),
+        json!(1e30),
         json!(900),
         json!(901),
         json!(1_000_000),
@@ -559,6 +580,38 @@ fn the_server_refuses_the_bodies_that_the_document_refuses() {
         accepted += usize::from(allowed.is_ok());
     }
     assert!(accepted > 10 && accepted < bodies.len() - 50, "{accepted}");
+}
+
+/// An agent made from the document must not break when an answer grows.
+#[test]
+fn answers_may_grow_and_requests_are_strict() {
+    let document = Document::read();
+    let schemas = document.0["components"]["schemas"]
+        .as_object()
+        .expect("the schemas");
+    fn closed(at: &str, value: &Value, found: &mut Vec<String>) {
+        if value["additionalProperties"] == false {
+            found.push(at.to_owned());
+        }
+        for (name, inner) in value.as_object().into_iter().flatten() {
+            closed(&format!("{at}.{name}"), inner, found);
+        }
+        for inner in value.as_array().into_iter().flatten() {
+            closed(at, inner, found);
+        }
+    }
+    let mut found = Vec::new();
+    for (name, schema) in schemas {
+        closed(name, schema, &mut found);
+    }
+    assert_eq!(found, ["CreateHold", "ReleaseHold"]);
+
+    let rules = document.0["info"]["description"].as_str().expect("a text");
+    for rule in ["Ignore a field", "HTTP status", "but `granted`", "`repair`"] {
+        assert!(rules.contains(rule), "no rule on {rule}");
+    }
+    let status = &World::new(1, &[]).start().view(&cdaq()).status;
+    assert_eq!(status.interface, document.0["info"]["version"]);
 }
 
 // Callers that misbehave.
@@ -628,6 +681,32 @@ fn a_user_with_too_many_connections_is_turned_away_and_nobody_else_is() {
     drop(_silent);
     drop(first);
     eventually(|| (door.ask("GET", "/v1/status", None).0 == 200).then_some(()));
+}
+
+/// The answer still reaches a caller that closed only its sending side.
+#[test]
+fn a_caller_that_has_left_is_granted_nothing() {
+    let document = Document::read();
+    let world = World::new(1, &[Scope::Gpu]);
+    let coordinator = world.start();
+    let door = open_door(&coordinator, Some(cdaq()), Limits::default());
+    let body = hold(&world, "a", 0).to_string();
+    let length = body.len();
+    let mut stream = door.connect();
+    write!(
+        stream,
+        "POST /v1/holds HTTP/1.1\r\nContent-Length: {length}\r\n\r\n{body}"
+    )
+    .expect("a request");
+    stream.shutdown(Shutdown::Write).expect("half a close");
+    let (status, answer) = answer(&mut stream);
+    document.check_answer("POST", "/v1/holds", "application/json", status, &answer);
+    assert_eq!((status, code(&answer)), (409, "caller_gone"));
+    assert!(world.disk.book().counts.is_empty(), "nothing was written");
+    assert_eq!(
+        door.ask("POST", "/v1/holds", Some(&hold(&world, "a", 0))).0,
+        201
+    );
 }
 
 // The event stream.

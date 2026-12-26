@@ -1,5 +1,7 @@
 # Dependencies are built from the copies in vendor/, never from the network.
-# After changing one in Cargo.toml, run `make vendor`.
+# So a cargo command that has to ask the registry, such as `cargo update` or
+# `cargo add`, does not work in this folder. Edit Cargo.toml and run
+# `make vendor`, or run `make update`.
 [source.crates-io]
 replace-with = "vendored-sources"
 

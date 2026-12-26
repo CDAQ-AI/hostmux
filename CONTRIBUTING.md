@@ -23,7 +23,7 @@ No GPU, Docker or marketplace account is needed for any test.
 - **Small and about one thing.** A pull request that does one thing gets reviewed quickly.
 - **Tested.** New behaviour has a test. A fixed bug has a test that failed before the fix.
 - **Documented in the same pull request.** If a command, an option or an exit status changes, so do the README, `docs/agent-setup.md` and the help text. Tests compare them.
-- **Free of new dependencies, or clear about why not.** hostmux is kept small on purpose. If a change needs a crate, say in the pull request what the standard library cannot do, who maintains the crate, what it pulls in and what its licence is. The build uses the copies in `vendor/` and not the network, so run `make vendor` after changing `Cargo.toml` or `Cargo.lock` and commit the result. CI makes the copies again and compares.
+- **Free of new dependencies, or clear about why not.** hostmux is kept small on purpose. If a change needs a crate, say in the pull request what the standard library cannot do, who maintains the crate, what it pulls in and what its licence is. The build uses the copies in `vendor/` and not the network. To add, change or remove a crate, edit `Cargo.toml` and run `make vendor`. To take a newer version of one that is there, run `make update CRATE=<name>`. `cargo add` and `cargo update` do not work here, because they cannot see the registry. Commit `Cargo.lock` and `vendor/` with the change. CI makes the copies again and compares.
 
 [AGENTS.md](AGENTS.md) has the layout of the code and the rules a change must keep.
 

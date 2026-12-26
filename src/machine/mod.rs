@@ -10,10 +10,11 @@ mod tests;
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::time::Duration;
 
 use serde::Deserialize;
 
-pub use exec::{Exec, SystemExec};
+pub use exec::{COMMAND_LIMIT, Exec, SystemExec};
 
 use crate::names::GpuId;
 
@@ -60,16 +61,22 @@ impl fmt::Display for MachineError {
 
 impl std::error::Error for MachineError {}
 
+/// How long [`Machine::read`] may take: two commands.
+pub const READ_LIMIT: Duration = Duration::from_secs(2 * COMMAND_LIMIT.as_secs());
+
 /// A machine with GPUs.
+///
+/// Everything that changes who holds a GPU waits for these calls, so each
+/// returns in time or fails, whatever the machine does.
 pub trait Machine: Send + Sync {
-    /// Reads the GPUs and what runs on them.
+    /// Reads the GPUs and what runs on them, within [`READ_LIMIT`].
     ///
     /// # Errors
     ///
     /// Fails rather than leave out a GPU or a process it could not read.
     fn read(&self) -> Result<Reading, MachineError>;
 
-    /// Reads the running containers.
+    /// Reads the running containers, within three times [`COMMAND_LIMIT`].
     ///
     /// # Errors
     ///

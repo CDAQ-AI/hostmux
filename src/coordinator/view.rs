@@ -75,8 +75,8 @@ pub struct HoldView {
     pub reclaim_by: Option<Timestamp>,
 }
 
-impl From<&Hold> for HoldView {
-    fn from(hold: &Hold) -> Self {
+impl HoldView {
+    pub(super) fn new(hold: &Hold, reclaim_by: Option<Timestamp>) -> Self {
         Self {
             id: hold.id.clone(),
             reference: hold.reference.clone(),
@@ -88,7 +88,7 @@ impl From<&Hold> for HoldView {
             phase: hold.phase,
             since: hold.since,
             conflict_since: hold.conflict_since,
-            reclaim_by: hold.reclaim_by,
+            reclaim_by,
         }
     }
 }
@@ -106,9 +106,14 @@ pub enum Repair {
     Machine,
 }
 
+/// The version of the interface's document that this build serves.
+pub const INTERFACE: &str = "1.0.0";
+
 /// The status read's answer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct StatusView {
+    /// The version of the interface's document.
+    pub interface: &'static str,
     /// The version of hostmux.
     pub version: &'static str,
     /// The caller's marketplace, or nothing for the host.
@@ -143,6 +148,7 @@ pub(super) fn status(state: &State, caller: &Caller, everyone: &[Marketplace]) -
         None
     };
     StatusView {
+        interface: INTERFACE,
         version: VERSION,
         marketplace: caller.marketplace().cloned(),
         can_take_holds: repair.is_none(),
@@ -171,13 +177,14 @@ pub(super) fn gpus(state: &State, caller: &Caller, may_displace: bool) -> Option
             view
         })
         .collect();
-    // A hold on a GPU that has gone must still be visible to its holder.
+    // Whoever has a GPU that has gone must still be seen to have it.
     let known: Vec<&GpuId> = state.reading.gpus.iter().map(|gpu| &gpu.id).collect();
     let mut gone: Vec<&GpuId> = state
         .book
         .holds
         .iter()
         .flat_map(|hold| &hold.gpus)
+        .chain(state.renters().map(|rental| &rental.gpu))
         .filter(|gpu| !known.contains(gpu))
         .collect();
     gone.sort();
@@ -240,7 +247,7 @@ fn one(state: &State, caller: &Caller, may_displace: bool, gpu: &GpuId) -> GpuVi
         holds: holds
             .into_iter()
             .filter(|hold| caller.is_host() || own(&hold.marketplace))
-            .map(HoldView::from)
+            .map(|hold| state.show(hold))
             .collect(),
     }
 }

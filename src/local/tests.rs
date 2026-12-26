@@ -100,3 +100,18 @@ fn the_kernel_says_who_is_calling() {
     let user = peer::user(&far).expect("a user");
     assert_eq!(user, nix::unistd::geteuid().as_raw());
 }
+
+#[test]
+fn a_caller_that_closes_its_sending_side_has_left() {
+    let (mut near, far) = UnixStream::pair().expect("a pair of sockets");
+    assert!(peer::is_there(&far));
+    near.write_all(b"more").expect("a write");
+    assert!(peer::is_there(&far), "looking takes nothing in");
+    let mut more = [0; 4];
+    std::io::Read::read_exact(&mut &far, &mut more).expect("what was sent");
+    near.shutdown(std::net::Shutdown::Write).expect("a half");
+    assert!(!peer::is_there(&far));
+    let (near, far) = UnixStream::pair().expect("a pair of sockets");
+    drop(near);
+    assert!(!peer::is_there(&far));
+}

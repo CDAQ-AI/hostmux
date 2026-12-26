@@ -18,7 +18,7 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 | `src/cli/` | What each argument does and what it exits with | Anything that touches a machine or a marketplace |
 | `src/commands/` | The list of commands and whether this build has each | The commands' own code |
 | `src/coordinator/` | Who holds each GPU: the grant, its undo, the release, what is kept on disk and what a caller may see | A marketplace's name or API |
-| `src/adapter/` | What a watched marketplace must be able to do, and a double of one for tests | |
+| `src/adapter/` | What a watched marketplace must be able to do, and a double of one for tests. Every adapter passes `tests/support/contract.rs`. | |
 | `src/machine/` | Reading the GPUs and containers, and a simulated machine for tests | Anything that changes the machine |
 | `src/local/` | The local interface's server | Decisions about holds |
 | `src/service/` | The service's settings and start | |
@@ -39,7 +39,8 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 | Format | `make fmt` |
 | Test on the oldest supported Rust | `make msrv` |
 | Check dependencies | `make deny` |
-| Copy the dependencies into `vendor/` after changing `Cargo.toml` | `make vendor` |
+| Update `Cargo.lock` and `vendor/` after changing `Cargo.toml` | `make vendor` |
+| Take a newer version of a dependency | `make update CRATE=<name>` |
 
 ## Rules
 

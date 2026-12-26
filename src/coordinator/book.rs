@@ -64,13 +64,17 @@ pub struct Hold {
     pub since: Timestamp,
     /// When another marketplace's renter was first seen on one of the GPUs.
     pub conflict_since: Option<Timestamp>,
-    /// The moment until which an on-demand renter elsewhere waits for this
-    /// hold to be released. The wait ends with the process, so it is not kept.
-    #[serde(skip)]
-    pub reclaim_by: Option<Timestamp>,
-    /// The GPUs whose interruptible renter this pending hold may displace.
+    /// The GPUs whose interruptible renter this pending hold may displace. The
+    /// wait ends with the process, so neither this nor its end is kept.
     #[serde(skip)]
     pub displacing: BTreeSet<GpuId>,
+    /// Until when this pending hold waits for those renters to clear.
+    #[serde(skip)]
+    pub waits_until: Option<Timestamp>,
+    /// This pending hold was refused because its grant could not be written
+    /// down. The disk may have the grant, so its blocks stay for now.
+    #[serde(skip)]
+    pub abandoned: bool,
 }
 
 /// A renter seen on a watched marketplace.
@@ -85,6 +89,9 @@ pub struct Rental {
     pub class: Class,
     /// When it was first seen.
     pub since: Timestamp,
+    /// The last look did not find it. If the next does not either, it has gone.
+    #[serde(skip)]
+    pub missed: bool,
 }
 
 /// Whether sharing has been shown to work on this machine.
@@ -225,6 +232,14 @@ pub struct Directory {
     // Held for as long as this value lives. The system drops it with the
     // process, however the process ends.
     _lock: Flock<File>,
+    /// [`flush`], except in the test that watches when it is called.
+    pub(super) flush: fn(&File) -> io::Result<()>,
+}
+
+/// Returns once the file or directory is on the disk and survives a loss of
+/// power.
+pub(super) fn flush(file: &File) -> io::Result<()> {
+    file.sync_all()
 }
 
 impl Directory {
@@ -240,6 +255,11 @@ impl Directory {
             let at = at.to_owned();
             move |error| StorageError::Io(at, error)
         };
+        // Only the directory itself is closed to others. What it is in may
+        // hold the socket too, which others have to reach.
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(failed(parent))?;
+        }
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -266,6 +286,7 @@ impl Directory {
         let directory = Self {
             path: path.to_owned(),
             _lock: lock,
+            flush,
         };
         let file = directory.file();
         let book = match fs::read(&file) {
@@ -313,9 +334,9 @@ impl Storage for Directory {
             .open(&new)?;
         file.write_all(&serde_json::to_vec(book)?)?;
         file.write_all(b"\n")?;
-        file.sync_all()?;
+        (self.flush)(&file)?;
         fs::rename(&new, self.file())?;
         // The rename itself reaches the disk with the directory.
-        File::open(&self.path)?.sync_all()
+        (self.flush)(&File::open(&self.path)?)
     }
 }

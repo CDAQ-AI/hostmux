@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use super::{Exec, Machine, MachineError, RealMachine, SystemExec};
 use crate::names::GpuId;
+use crate::temp::TempDir;
 
 const GPUS: &str = "0, GPU-aaaa, NVIDIA GeForce RTX 4090\n1, GPU-bbbb, NVIDIA H100, 80GB\n";
 
@@ -161,11 +162,55 @@ fn a_command_that_fails_is_missing_or_writes_nonsense_is_an_error() {
 
 #[test]
 fn a_command_that_hangs_is_ended_at_its_limit() {
-    let exec = SystemExec {
-        limit: Duration::from_millis(50),
-    };
+    let exec = SystemExec::new(Duration::from_millis(50));
     let start = Instant::now();
     let hung = exec.run("/bin/sh", &["-c", "exec sleep 60"]);
     assert!(hung.expect_err("a limit").0.contains("did not finish"));
     assert!(start.elapsed() < Duration::from_secs(30));
+}
+
+#[test]
+fn a_command_that_closes_its_output_and_stays_is_ended_at_its_limit() {
+    let exec = SystemExec::new(Duration::from_millis(50));
+    let start = Instant::now();
+    let hung = exec.run("/bin/sh", &["-c", "exec >&-; exec sleep 60"]);
+    assert!(hung.expect_err("a limit").0.contains("did not finish"));
+    // It was ended: had it been left to sleep, this would wait for a minute.
+    while exec.run("/bin/sh", &["-c", "echo"]).is_err() {
+        assert!(start.elapsed() < Duration::from_secs(30), "it still runs");
+        std::thread::yield_now();
+    }
+}
+
+/// A process that keeps the output open and that no kill reaches stands for one
+/// that the system cannot end.
+#[test]
+fn a_command_that_cannot_be_ended_is_not_started_again() {
+    let temp = TempDir::new();
+    let (started, over) = (temp.path().join("started"), temp.path().join("over"));
+    let script = format!(
+        "echo >> '{}'; (until [ -e '{}' ]; do sleep 0.01; done) & wait",
+        started.display(),
+        over.display()
+    );
+    let count = || std::fs::read_to_string(&started).map_or(0, |text| text.lines().count());
+    let exec = SystemExec::new(Duration::from_millis(500));
+    let first = exec.run("/bin/sh", &["-c", &script]);
+    assert!(first.expect_err("a limit").0.contains("did not finish"));
+    assert_eq!(count(), 1);
+    for _ in 0..5 {
+        let start = Instant::now();
+        let again = exec.run("/bin/sh", &["-c", &script]);
+        let error = again.expect_err("the first is still there");
+        assert!(error.0.contains("has not ended"), "{error}");
+        assert!(start.elapsed() < Duration::from_millis(500), "at once");
+    }
+    assert_eq!(count(), 1, "nothing piled up");
+
+    std::fs::write(&over, "").expect("a file");
+    let start = Instant::now();
+    while exec.run("/bin/sh", &["-c", "echo"]).is_err() {
+        assert!(start.elapsed() < Duration::from_secs(30), "it never ended");
+        std::thread::yield_now();
+    }
 }

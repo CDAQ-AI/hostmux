@@ -26,3 +26,7 @@ pub const REPOSITORY: &str = "https://github.com/CDAQ-AI/hostmux";
 /// The credit to the tool's original developer, printed wherever the tool
 /// introduces itself.
 pub const CREDIT: &str = "Built by CDAQ. https://www.cdaq.ai";
+
+#[cfg(test)]
+#[path = "../tests/support/temp.rs"]
+mod temp;

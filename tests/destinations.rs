@@ -58,7 +58,11 @@ fn found(text: &str, allowed: &[(&str, &str)]) -> Vec<String> {
             });
         // The files the coordinator keeps look like hosts and are not.
         let is_file = literal.ends_with(".json") || literal.ends_with(".new");
-        if is_host && !is_file && !allowed.iter().any(|(_, known)| *known == literal) {
+        // Three numbers are a version. Four are an address.
+        let is_version =
+            labels.len() == 3 && labels.iter().all(|label| label.parse::<u32>().is_ok());
+        if is_host && !is_file && !is_version && !allowed.iter().any(|(_, known)| *known == literal)
+        {
             found.push(literal.to_owned());
         }
     }
@@ -120,6 +124,7 @@ fn the_sweep_finds_what_it_is_for() {
     for (text, expected) in [
         (r#"get("https://www.cdaq.ai/v1")"#, "://www.cdaq.ai"),
         (r#"connect("telemetry.example")"#, "telemetry.example"),
+        (r#"connect("203.0.113.7")"#, "203.0.113.7"),
         ("TcpStream::connect(address)", "TcpStream"),
         (r#"run("curl", args)"#, "curl"),
         (r#"format!("https://{host}/")"#, "://{host}"),

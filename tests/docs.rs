@@ -242,3 +242,26 @@ fn the_readme_says_that_the_coordinator_is_built() {
         .expect("a row for the coordinator");
     assert!(row.ends_with("| Done |"), "{row}");
 }
+
+#[test]
+fn every_make_target_that_a_document_names_exists() {
+    let makefile = read("Makefile");
+    let mut found = 0;
+    for page in [
+        "AGENTS.md",
+        "CONTRIBUTING.md",
+        ".cargo/config.toml",
+        "deny.toml",
+    ] {
+        for part in read(page).split("`make ").skip(1) {
+            let target: String = part
+                .chars()
+                .take_while(|c| c.is_ascii_lowercase() || *c == '-')
+                .collect();
+            let rule = format!("\n{target}:");
+            assert!(makefile.contains(&rule), "{page} names `make {target}`");
+            found += 1;
+        }
+    }
+    assert!(found >= 8, "{found}");
+}

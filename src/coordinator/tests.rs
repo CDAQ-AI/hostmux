@@ -1,16 +1,18 @@
 //! The book on a real disk. The coordinator's behaviour is tested through its
 //! public interface, in `tests/coordinator.rs`.
 
-#[path = "../../tests/support/temp.rs"]
-mod temp;
-
-use std::fs;
+use std::cell::RefCell;
+use std::fs::{self, File};
+use std::io;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
 
 use serde_json::{Value, json};
 
-use super::book::{Book, Directory, Proof, Storage, StorageError};
-use temp::TempDir;
+use crate::temp::TempDir;
+
+use super::book::{Book, Directory, Proof, Storage, StorageError, flush};
 
 fn full_book() -> Value {
     json!({
@@ -123,4 +125,69 @@ fn a_book_that_cannot_be_trusted_is_refused_and_left_as_it_is() {
         assert!(error.to_string().contains(why), "{error}");
         assert_eq!(fs::read_to_string(&file).expect("the file"), text);
     }
+}
+
+thread_local! {
+    /// For each flush, whether it was of a directory, and the size it found.
+    static FLUSHED: RefCell<Vec<(bool, u64)>> = const { RefCell::new(Vec::new()) };
+    static BROKEN: RefCell<Option<usize>> = const { RefCell::new(None) };
+}
+
+fn watched_flush(file: &File) -> io::Result<()> {
+    let found = file.metadata()?;
+    let size = if found.is_dir() { 0 } else { found.len() };
+    let count = FLUSHED.with_borrow_mut(|flushed| {
+        flushed.push((found.is_dir(), size));
+        flushed.len()
+    });
+    if BROKEN.with_borrow(|broken| *broken == Some(count)) {
+        return Err(io::ErrorKind::StorageFull.into());
+    }
+    Ok(())
+}
+
+/// A rename that reaches the disk before the file's content would leave an
+/// empty book after a loss of power, and one that never does, the old book.
+#[test]
+fn a_book_is_on_the_disk_before_it_takes_the_old_ones_place_and_after() {
+    let temp = TempDir::new();
+    let (mut directory, empty) = Directory::open(temp.path()).expect("a directory");
+    let file = temp.path().join("holds.json");
+    let on_disk = || fs::read_to_string(&file).ok();
+    directory.save(&empty).expect("a save");
+    let old = on_disk();
+    directory.flush = watched_flush;
+    let book: Book = serde_json::from_value(full_book()).expect("a book");
+
+    BROKEN.set(Some(1));
+    assert!(directory.save(&book).is_err());
+    assert_eq!(on_disk(), old, "the content comes first");
+    BROKEN.set(Some(3));
+    assert!(directory.save(&book).is_err(), "the rename must last too");
+    BROKEN.set(None);
+    directory.save(&book).expect("a save");
+    let size = fs::metadata(&file).expect("the book").len();
+    let whole = [(false, size), (true, 0)];
+    assert_eq!(FLUSHED.take()[1..], [whole, whole].concat());
+}
+
+/// A socket has nothing to flush, and the system says so if it is asked.
+#[test]
+fn a_flush_really_asks_the_system() {
+    let (socket, _other) = UnixStream::pair().expect("a pair of sockets");
+    assert!(flush(&File::from(OwnedFd::from(socket))).is_err());
+}
+
+#[test]
+fn only_the_directory_itself_is_closed_to_others() {
+    let temp = TempDir::new();
+    let parent = temp.path().join("shared");
+    let _open = Directory::open(&parent.join("state")).expect("a directory");
+    let mode = |path| fs::metadata(path).expect("it").permissions().mode() & 0o777;
+    assert_eq!(mode(parent.join("state")), 0o700);
+    assert_ne!(
+        mode(parent) & 0o055,
+        0,
+        "the socket beside it can be reached"
+    );
 }

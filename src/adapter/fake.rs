@@ -35,6 +35,9 @@ pub struct Faults {
     pub unblock_has_no_effect: bool,
     /// A displaced renter keeps running until [`FakeAdapter::clear`].
     pub slow_to_clear: bool,
+    /// GPUs that the marketplace blocks along with any other, and cannot let
+    /// go on their own.
+    pub blocks_too: BTreeSet<GpuId>,
 }
 
 type Hook = Box<dyn FnOnce(&FakeAdapter) + Send>;
@@ -49,6 +52,7 @@ struct Inner {
     calls: Vec<Call>,
     before_block: VecDeque<Hook>,
     after_block: VecDeque<Hook>,
+    inside_observe: VecDeque<Hook>,
 }
 
 /// The marketplace.
@@ -119,6 +123,12 @@ impl FakeAdapter {
         self.inner().after_block.push_back(Box::new(hook));
     }
 
+    /// Runs `hook` inside the next observation, after the blocks are read and
+    /// before the rentals are.
+    pub fn inside_next_observe(&self, hook: impl FnOnce(&Self) + Send + 'static) {
+        self.inner().inside_observe.push_back(Box::new(hook));
+    }
+
     /// The blocks and unblocks asked for so far, oldest first.
     #[must_use]
     pub fn calls(&self) -> Vec<Call> {
@@ -167,11 +177,17 @@ impl Adapter for FakeAdapter {
     }
 
     fn observe(&self) -> Result<Observation, AdapterError> {
-        let inner = self.inner();
-        answer(inner.faults.observe.as_ref())?;
+        let (blocked, hook) = {
+            let mut inner = self.inner();
+            answer(inner.faults.observe.as_ref())?;
+            (inner.blocked.clone(), inner.inside_observe.pop_front())
+        };
+        if let Some(hook) = hook {
+            hook(self);
+        }
         Ok(Observation {
-            rentals: inner.rentals.clone(),
-            blocked: inner.blocked.clone(),
+            rentals: self.rentals(),
+            blocked,
         })
     }
 
@@ -197,6 +213,8 @@ impl Adapter for FakeAdapter {
                         Some(_) => {}
                     }
                 }
+                let more = inner.faults.blocks_too.clone();
+                inner.blocked.extend(more);
             }
         }
         if !self.inner().faults.slow_to_clear {
@@ -216,8 +234,11 @@ impl Adapter for FakeAdapter {
         if inner.faults.unblock_has_no_effect {
             return Ok(());
         }
-        inner.blocked.retain(|gpu| keep.gpus.contains(gpu));
-        inner.leaving.retain(|gpu| keep.gpus.contains(gpu));
+        let more = inner.faults.blocks_too.clone();
+        let is_kept =
+            |gpu: &GpuId| keep.gpus.contains(gpu) || (!keep.gpus.is_empty() && more.contains(gpu));
+        inner.blocked.retain(is_kept);
+        inner.leaving.retain(|gpu| keep.displace.contains(gpu));
         // The marketplace resumes its own renters once a GPU is free again.
         let resumed: Vec<GpuId> = inner.paused.difference(&keep.gpus).cloned().collect();
         for gpu in resumed {

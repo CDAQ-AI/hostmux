@@ -18,7 +18,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::de::Error;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::coordinator::book::Kind;
 use crate::coordinator::view::View;
@@ -177,11 +178,11 @@ impl Server {
         if (request.method.as_str(), request.path.as_str()) == ("GET", "/v1/events") {
             return self.stream(stream, caller, slot);
         }
-        let (status, body) = self.reply(caller, &request);
+        let (status, body) = self.reply(stream, caller, &request);
         http::respond(stream, status, &body)
     }
 
-    fn reply(&self, caller: &Caller, request: &Request) -> (u16, Vec<u8>) {
+    fn reply(&self, stream: &UnixStream, caller: &Caller, request: &Request) -> (u16, Vec<u8>) {
         let release = request
             .path
             .strip_prefix("/v1/holds/")
@@ -190,7 +191,7 @@ impl Server {
         let reply = match (request.method.as_str(), request.path.as_str(), release) {
             ("GET", "/v1/status", _) => Ok(ok(200, &self.coordinator.view(caller).status)),
             ("GET", "/v1/gpus", _) => self.gpus(caller),
-            ("POST", "/v1/holds", _) => self.create(caller, &request.body),
+            ("POST", "/v1/holds", _) => self.create(stream, caller, &request.body),
             ("POST", _, Some(id)) => self.release(caller, id, &request.body),
             (_, "/v1/status" | "/v1/gpus" | "/v1/holds" | "/v1/events", _) | (_, _, Some(_)) => {
                 let message = "this path does not take that method";
@@ -210,11 +211,11 @@ impl Server {
         Ok(ok(200, &serde_json::json!({ "gpus": gpus })))
     }
 
-    fn create(&self, caller: &Caller, body: &[u8]) -> Reply {
+    fn create(&self, stream: &UnixStream, caller: &Caller, body: &[u8]) -> Reply {
         let request = read_body::<CreateHold>(body)?.check()?;
         let hold = self
             .coordinator
-            .create_hold(caller, &request)
+            .create_hold_while(caller, &request, &|| peer::is_there(stream))
             .map_err(refused)?;
         Ok(ok(201, &hold))
     }
@@ -352,6 +353,8 @@ fn refused(refusal: Refusal) -> (u16, Vec<u8>) {
         Refusal::DisplacementTimedOut => (409, "displacement_timed_out"),
         Refusal::BlockUnconfirmed => (409, "block_unconfirmed"),
         Refusal::SharingFailed => (409, "sharing_failed"),
+        Refusal::HoldConflicted => (409, "hold_conflicted"),
+        Refusal::CallerGone => (409, "caller_gone"),
         Refusal::ReferenceInUse => (409, "ref_in_use"),
         Refusal::InProgress => (409, "in_progress"),
         Refusal::UnknownHold => (404, "unknown_hold"),
@@ -367,10 +370,25 @@ fn read_body<'a, T: Deserialize<'a>>(body: &'a [u8]) -> Result<T, (u16, Vec<u8>)
     serde_json::from_slice(body).map_err(|error| bad(&error.to_string()))
 }
 
+/// Reads a whole number however it is written: in JSON, `5.0` is the integer 5.
+fn whole<'de, D: Deserializer<'de>>(from: D) -> Result<u64, D::Error> {
+    let number = serde_json::Number::deserialize(from)?;
+    if let Some(whole) = number.as_u64() {
+        return Ok(whole);
+    }
+    match number.as_f64() {
+        // Beyond this every number is whole, and far over any limit here.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        Some(value) if value.fract() == 0.0 && (0.0..=9e15).contains(&value) => Ok(value as u64),
+        _ => Err(D::Error::custom("a number here is whole and not negative")),
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreateHold {
     gpus: Vec<GpuId>,
+    #[serde(deserialize_with = "whole")]
     disk_gb: u64,
     #[serde(rename = "ref")]
     reference: Reference,
@@ -379,7 +397,7 @@ struct CreateHold {
     standing: bool,
     #[serde(default)]
     rehearsal: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "whole")]
     wait_s: u64,
     marketplace: Option<Marketplace>,
 }
