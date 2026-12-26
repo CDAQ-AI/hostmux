@@ -13,7 +13,10 @@ TOOLCHAIN := $(shell sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
 REGISTRY_CARGO := cd / && cargo +$(TOOLCHAIN)
 MANIFEST := --manifest-path "$(CURDIR)/Cargo.toml"
 
-.PHONY: help check fmt lint test msrv deny vendor vendor-check update build
+# How many random histories `make model` plays. SEED=<number> plays one alone.
+HISTORIES ?= 200000
+
+.PHONY: help check fmt lint test model msrv deny vendor vendor-check update build
 
 help: ## List the targets
 	@awk -F':.*## ' '/^[a-z-]+:.*## /{printf "  %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -37,6 +40,10 @@ lint: ## Clippy with warnings as errors
 test: ## Run every test
 	cargo test --workspace --locked
 	cargo test --workspace --locked $(PRIORITY)
+
+model: ## Play many random histories (HISTORIES=<number>), or one again with all that happens (SEED=<number>)
+	HISTORIES=$(HISTORIES) SEED=$(SEED) cargo test --release --locked --test model -- --nocapture
+	HISTORIES=$(HISTORIES) SEED=$(SEED) cargo test --release --locked $(PRIORITY) --test model -- --nocapture
 
 msrv: ## Test on the oldest supported Rust (rustup toolchain install $(MSRV))
 	cargo +$(MSRV) test --workspace --locked

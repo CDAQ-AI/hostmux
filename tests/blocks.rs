@@ -5,7 +5,6 @@
 #[allow(dead_code)]
 mod world;
 
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -46,6 +45,8 @@ fn an_unblock_that_did_nothing_is_tried_again() {
         .expect("a release");
     assert_eq!(market.blocked(), world.gpus(&[0]));
     market.fault(|faults| *faults = Default::default());
+    // The release looked twice, so the prompt second try is made already.
+    coordinator.tick();
     coordinator.tick();
     assert!(market.blocked().is_empty());
 }
@@ -464,79 +465,6 @@ fn each_gpu_has_its_own_urgent_requests_and_together_they_get_rare() {
     look(720);
     let calls = other.calls().len() - before;
     assert!((59..=61).contains(&calls), "{calls} calls in an hour");
-}
-
-/// Renters come and go, and the marketplace loses blocks, does not make them,
-/// and fails, in many orders.
-#[test]
-fn a_held_gpu_that_is_not_blocked_is_asked_for_at_three_looks_in_any_order_of_events() {
-    for seed in 1..=60_u64 {
-        let scope = [Scope::Gpu, Scope::Machine][usize::from(seed % 2 == 0)];
-        let world = World::new(3, &[Scope::Gpu, scope]);
-        let coordinator = world.start();
-        let [first, other] = &world.markets[..] else {
-            panic!("two marketplaces");
-        };
-        let mut random = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        let mut roll = move |sides: u64| {
-            random ^= random << 13;
-            random ^= random >> 7;
-            random ^= random << 17;
-            (random >> 11) % sides
-        };
-        let error = || Some(AdapterError::Failed("no".to_owned()));
-        let mut own = BTreeMap::new();
-        // The looks in a row that found each GPU held and not blocked.
-        let mut open = [0; 3];
-        for look in 0..150 {
-            let gpu = world.gpu(usize::try_from(roll(3)).expect("a small number"));
-            match roll(12) {
-                0 => _ = first.rent(&gpu, Class::OnDemand),
-                1 => first.finish(&gpu),
-                2 => _ = other.rent(&gpu, Class::OnDemand),
-                3 => other.finish(&gpu),
-                4 => other.lose_blocks(),
-                5 => other.fault(|faults| faults.never_blocks.extend([gpu])),
-                6 => other.fault(|faults| faults.never_blocks.retain(|other| *other != gpu)),
-                _ => {}
-            }
-            let (is_unread, is_refused) = (roll(8) == 0, roll(8) == 0);
-            other.fault(|faults| {
-                faults.observe = is_unread.then(error).flatten();
-                faults.block = is_refused.then(error).flatten();
-            });
-            if !is_unread {
-                own = other.rentals();
-            }
-            let blocked = other.blocked();
-            let before = other.calls().len();
-            tick_later(&world, &coordinator);
-            let calls = &other.calls()[before..];
-            let held: Vec<GpuId> = world
-                .disk
-                .book()
-                .rentals
-                .into_iter()
-                .filter(|rental| rental.marketplace == name("watched-1"))
-                .map(|rental| rental.gpu)
-                .collect();
-            for (index, open) in open.iter_mut().enumerate() {
-                let gpu = world.gpu(index);
-                let is_shown = !is_unread && blocked.contains(&gpu);
-                if !held.contains(&gpu) || own.contains_key(&gpu) || is_shown {
-                    *open = 0;
-                } else if !is_unread && *open < 3 {
-                    let is_asked = is_asked(calls, &gpu);
-                    assert!(is_asked, "seed {seed}, look {look}, GPU {index}, {open}");
-                    // A request that failed was not one.
-                    *open += usize::from(!is_refused);
-                } else if (1..3).contains(open) {
-                    // Nothing says that it is blocked by now.
-                    assert!(is_asked(calls, &gpu), "seed {seed}, look {look}, unread");
-                }
-            }
-        }
-    }
 }
 
 // What the host is told.

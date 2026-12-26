@@ -1,0 +1,507 @@
+//! Random histories, judged by what a host would see.
+//!
+//! Every history has its own machine, marketplaces, faults and callers, all
+//! from one seed. It ends with everything well again, and then a request must
+//! be served at once and every block must be right. `tests/support/stage.rs`
+//! says what else is held against the coordinator.
+//!
+//! `make model` plays many more histories than `make check` does: as many as
+//! `HISTORIES=<number>` says, from seed `FIRST=<number>` on, on `THREADS=<number>`
+//! threads or as many as the computer has. A failure names its seed, and
+//! `make model SEED=<number>` plays that one alone and prints all that happened.
+//! A build with and one without the option to displace a renter play different
+//! histories from the same seed.
+
+#[path = "support/stage.rs"]
+mod stage;
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, Weak};
+use std::thread;
+use std::time::Duration;
+
+use hostmux::adapter::{Adapter, Scope};
+use hostmux::coordinator::book::{Kind, Proof};
+use hostmux::coordinator::{Caller, Coordinator, HoldRequest, Outcome, Priority, Refusal, TICK};
+use hostmux::names::{Class, GpuId, Marketplace, Reference};
+use stage::{Dice, Gpus, Rates, Stage};
+
+/// The histories that `make check` plays.
+const HISTORIES: u64 = 1500;
+const STEPS: usize = 50;
+
+const PRIORITIES: &[Priority] = &[
+    Priority::NeverDisplace,
+    #[cfg(feature = "priority")]
+    Priority::OnDemandFirst,
+    #[cfg(feature = "priority")]
+    Priority::OnDemandFirst,
+];
+
+struct Play {
+    stage: Arc<Stage>,
+    dice: Dice,
+    priority: Priority,
+    coordinator: Arc<Coordinator>,
+    requests: usize,
+    /// Whether the machine, or the disk, goes wrong in this history.
+    machine_fails: bool,
+    disk_fails: bool,
+}
+
+fn set_up(seed: u64) -> Play {
+    let mut dice = Dice::new(seed);
+    let gpus = 1 + u32::try_from(dice.roll(4)).expect("a small number");
+    let markets = 1 + dice.roll(3);
+    let scopes: Vec<Scope> = (0..markets)
+        .map(|_| [Scope::Gpu, Scope::Gpu, Scope::Machine][dice.roll(3)])
+        .collect();
+    // Few things go wrong in one history, so that each fault is seen alone too.
+    let mut some = |rates: &[usize]| match dice.roll(3) {
+        0 => rates[dice.roll(rates.len())],
+        _ => 0,
+    };
+    let rates = (0..markets)
+        .map(|_| Rates {
+            health_fails: some(&[3, 10]),
+            look_fails: some(&[3, 10]),
+            block_fails: some(&[1, 2, 8]),
+            unblock_fails: some(&[1, 2, 8]),
+            wrong_look: some(&[10]),
+            late: some(&[1, 3]),
+        })
+        .collect();
+    let priority = PRIORITIES[dice.roll(PRIORITIES.len())];
+    let stage = Arc::new(Stage::new(seed, gpus, &scopes, rates));
+    let coordinator = stage.start(priority);
+    Play {
+        machine_fails: dice.once_in(2),
+        disk_fails: dice.once_in(4),
+        stage,
+        dice,
+        priority,
+        coordinator,
+        requests: 0,
+    }
+}
+
+/// Something happens on a marketplace, on the machine or to the disk.
+fn event(stage: &Stage, dice: &mut Dice, machine_fails: bool, disk_fails: bool) {
+    let index = dice.roll(stage.markets.len());
+    let gpu = stage.gpus[dice.roll(stage.gpus.len())].clone();
+    let market = &stage.markets[index];
+    let one = Gpus::from([gpu.clone()]);
+    let what = match dice.roll(16) {
+        0..=3 => {
+            let class = [Class::OnDemand, Class::Interruptible][dice.roll(2)];
+            return stage.rent(index, &gpu, class);
+        }
+        4..=6 => {
+            market.finish(&gpu);
+            "finishes"
+        }
+        7 => {
+            stage.lose_block(index, &one);
+            "loses the block of"
+        }
+        8 => {
+            market.fault(|faults| faults.never_blocks.extend(one));
+            "no longer blocks"
+        }
+        9 | 10 => {
+            market.fault(|faults| faults.never_blocks.retain(|other| *other != gpu));
+            "can block"
+        }
+        11 => {
+            let is_slow = dice.once_in(2);
+            market.fault(|faults| faults.slow_to_clear = is_slow);
+            market.clear();
+            "clears"
+        }
+        12 if machine_fails => {
+            // Its renter goes too. A marketplace may forget the GPU's block at
+            // once, or go on showing it.
+            stage.machine.lose_gpu(&gpu);
+            for index in 0..stage.markets.len() {
+                stage.markets[index].finish(&gpu);
+                if dice.once_in(3) {
+                    continue;
+                }
+                stage.lose_block(index, &one);
+                let one = one.clone();
+                stage.markets[index].fault(|faults| faults.never_blocks.extend(one));
+            }
+            "and all others lose, or have only on paper,"
+        }
+        13 if machine_fails => {
+            stage.machine.return_gpus();
+            for market in &stage.markets {
+                market.fault(|faults| faults.never_blocks.clear());
+            }
+            "and all others have every GPU, not only"
+        }
+        14 if machine_fails => {
+            let is_broken = dice.once_in(2);
+            stage.machine.set_broken(is_broken);
+            ["sees the machine work:", "sees the machine break:"][usize::from(is_broken)]
+        }
+        15 if disk_fails => {
+            let is_full = dice.once_in(2);
+            stage.set_disk_full(is_full);
+            ["sees the disk work:", "sees the disk full:"][usize::from(is_full)]
+        }
+        _ => return,
+    };
+    stage.write(format!("  watched-{} {what} {}", index + 1, gpu.as_str()));
+}
+
+/// A marketplace loses a block and does not make it again.
+fn lose_a_block_for_good(stage: &Stage, dice: &mut Dice) {
+    let index = dice.roll(stage.markets.len());
+    let gpu = stage.gpus[dice.roll(stage.gpus.len())].clone();
+    let market = stage.markets[index].marketplace();
+    stage.write(format!("  {market} loses {} for good", gpu.as_str()));
+    let one = Gpus::from([gpu]);
+    stage.lose_block(index, &one);
+    stage.markets[index].fault(|faults| faults.never_blocks.extend(one));
+}
+
+fn release(stage: &Stage, coordinator: &Coordinator, id: &str, outcome: Option<Outcome>) {
+    let Some(hold) = stage.takes_back(id) else {
+        return;
+    };
+    let sharing = |of: &Coordinator| of.view(&Caller::Host).status.sharing.state;
+    let before = sharing(coordinator);
+    let released = coordinator.release_hold(&Caller::Host, id, outcome);
+    let is_met = released
+        .as_ref()
+        .is_ok_and(|hold| hold.conflict_since.is_some());
+    let after = sharing(coordinator);
+    let is_rehearsal = hold.kind == Kind::Rehearsal;
+    let has_lost = stage.has_lost_a_block(id);
+    let has_failed = is_met || has_lost == Some(true) || outcome == Some(Outcome::Failed);
+    if released.is_ok() && is_rehearsal && has_failed && after != Proof::Failed {
+        stage.accuse("a rehearsal that went wrong is not taken for one".to_owned());
+    }
+    if before != Proof::Proven && after == Proof::Proven {
+        let mut gpus = hold.gpus.iter();
+        let is_back = !gpus.any(|gpu| stage.is_shown_wrong(gpu, false));
+        // While others hold something, a marketplace may block too much, and
+        // only the host can say whether the GPUs came back.
+        let is_said = outcome == Some(Outcome::Passed) && stage.was_any_held();
+        let is_shown = stage.is_all_read() && (is_back || is_said);
+        let may_show = is_rehearsal || before == Proof::NotYetProven;
+        if has_failed || !is_shown || !may_show {
+            stage.accuse("sharing is proven by a release that did not show it".to_owned());
+        }
+    }
+    if before != Proof::Failed && after == Proof::Failed {
+        stage.set_failed_at_release(true);
+        let mut gpus = hold.gpus.iter();
+        let is_own = is_met
+            || has_lost.is_some()
+            || outcome == Some(Outcome::Failed)
+            || gpus.any(|gpu| stage.is_shown_wrong(gpu, false));
+        if !is_own {
+            stage.accuse("sharing failed at a release that showed nothing wrong".to_owned());
+        }
+    }
+    stage.write(format!("  released {id}: {}", released.is_ok()));
+    stage.released(hold, released.is_ok());
+}
+
+impl Play {
+    fn event(&mut self) {
+        event(
+            &self.stage,
+            &mut self.dice,
+            self.machine_fails,
+            self.disk_fails,
+        );
+    }
+
+    fn some_gpus(&mut self) -> Gpus {
+        let gpus = self.stage.gpus.clone();
+        let mut some: Gpus = gpus
+            .iter()
+            .filter(|_| self.dice.once_in(2))
+            .cloned()
+            .collect();
+        if some.is_empty() {
+            some.insert(gpus[self.dice.roll(gpus.len())].clone());
+        }
+        some
+    }
+
+    fn request(&mut self, gpus: Gpus, kind: Kind) -> HoldRequest {
+        self.requests += 1;
+        let reference = format!("r{}", self.requests);
+        HoldRequest {
+            gpus,
+            disk_gb: 10 * self.dice.roll(3) as u64,
+            reference: Reference::try_from(reference.as_str()).expect("a reference"),
+            class: [Class::OnDemand, Class::OnDemand, Class::Interruptible][self.dice.roll(3)],
+            kind,
+            marketplace: (kind == Kind::Standing).then(|| self.agent()),
+            wait: [Duration::ZERO, Duration::from_secs(8)][self.dice.roll(2)],
+        }
+    }
+
+    /// Makes it a request that displaces a renter, if there is one to displace:
+    /// it asks for their GPU and for every idle one, since those come first.
+    fn aim_at_a_renter(&self, request: &mut HoldRequest) {
+        let stage = &self.stage;
+        let yields = |gpu: &&GpuId| {
+            let mut markets = stage.markets.iter();
+            markets.any(|market| market.rentals().get(*gpu) == Some(&Class::Interruptible))
+        };
+        let Some(gpu) = stage.gpus.iter().find(yields) else {
+            return;
+        };
+        let idle = stage.gpus.iter().filter(|gpu| stage.is_free(gpu));
+        request.gpus = idle.chain([gpu]).cloned().collect();
+        request.class = Class::OnDemand;
+        request.kind = Kind::Renter;
+        request.marketplace = None;
+        request.wait = Duration::from_secs(8);
+    }
+
+    fn agent(&mut self) -> Marketplace {
+        Marketplace::try_from(["cdaq", "second"][self.dice.roll(2)]).expect("a name")
+    }
+
+    /// Asks for a hold, and answers why it was refused.
+    fn ask(&mut self, request: &HoldRequest) -> Option<Refusal> {
+        let caller = match request.kind {
+            Kind::Renter => Caller::Marketplace(self.agent()),
+            Kind::Standing | Kind::Rehearsal => Caller::Host,
+        };
+        let stage = &self.stage;
+        stage.asks(&request.gpus);
+        stage.set_failed_at_release(false);
+        let before = self.coordinator.view(&Caller::Host).status.sharing.state;
+        let answer = self.coordinator.create_hold(&caller, request);
+        let after = self.coordinator.view(&Caller::Host).status.sharing.state;
+        let mut gpus = request.gpus.iter();
+        // A release while this request waited is judged there.
+        if before != Proof::Failed
+            && after == Proof::Failed
+            && !stage.set_failed_at_release(false)
+            && !gpus.any(|gpu| stage.is_shown_wrong(gpu, true))
+        {
+            stage.accuse("sharing failed at a rehearsal that showed nothing wrong".to_owned());
+        }
+        match answer {
+            Ok(hold) => {
+                stage.write(format!("  granted {}", hold.id));
+                stage.granted(&hold, request.disk_gb);
+                None
+            }
+            Err(refusal) => {
+                stage.write(format!("  refused: {refusal}"));
+                stage.refused(&request.gpus, refusal);
+                Some(refusal)
+            }
+        }
+    }
+
+    /// While a request waits, the world goes on.
+    fn plan_the_wait(&mut self) {
+        for _ in 0..2 {
+            let (stage, coordinator): (Weak<Stage>, _) = (
+                Arc::downgrade(&self.stage),
+                Arc::downgrade(&self.coordinator),
+            );
+            let mut dice = Dice::new(self.dice.roll(usize::MAX) as u64);
+            let (machine_fails, disk_fails) = (self.machine_fails, self.disk_fails);
+            self.stage.clock.during_sleep(move || {
+                let (Some(stage), Some(coordinator)) = (stage.upgrade(), coordinator.upgrade())
+                else {
+                    return;
+                };
+                event(&stage, &mut dice, machine_fails, disk_fails);
+                if dice.once_in(4) {
+                    lose_a_block_for_good(&stage, &mut dice);
+                }
+                if dice.once_in(2) {
+                    stage.write("  meanwhile a tick".to_owned());
+                    coordinator.tick();
+                }
+                for hold in stage.holds() {
+                    if hold.class == Class::Interruptible && dice.once_in(2) {
+                        release(&stage, &coordinator, &hold.id, None);
+                    }
+                }
+            });
+        }
+    }
+
+    fn step(&mut self) {
+        for _ in 0..self.dice.roll(3) {
+            self.event();
+        }
+        match self.dice.roll(20) {
+            0 => {
+                self.stage.begin("the coordinator starts again".to_owned());
+                self.coordinator = self.stage.start(self.priority);
+            }
+            1..=5 => {
+                let kinds = [Kind::Rehearsal, Kind::Rehearsal, Kind::Standing];
+                let is_failed =
+                    self.coordinator.view(&Caller::Host).status.sharing.state == Proof::Failed;
+                // Nothing else is served until a rehearsal passes.
+                let sides = if is_failed { 4 } else { 12 };
+                let kind = kinds.get(self.dice.roll(sides)).copied();
+                let gpus = self.some_gpus();
+                let mut request = self.request(gpus, kind.unwrap_or(Kind::Renter));
+                if self.priority != Priority::NeverDisplace && self.dice.once_in(2) {
+                    self.aim_at_a_renter(&mut request);
+                }
+                self.stage.begin(format!("{request:?}"));
+                self.plan_the_wait();
+                self.ask(&request);
+            }
+            6..=9 => {
+                let holds = self.stage.holds();
+                if let Some(hold) = holds.get(self.dice.roll(holds.len().max(1))) {
+                    let is_rehearsal = hold.kind == Kind::Rehearsal;
+                    let outcome = (is_rehearsal && self.dice.once_in(2)).then_some(Outcome::Passed);
+                    self.stage.begin(format!("release {}", hold.id));
+                    release(&self.stage, &self.coordinator, &hold.id, outcome);
+                }
+            }
+            _ => {
+                self.stage.begin("tick".to_owned());
+                self.stage.clock.advance(TICK);
+                self.coordinator.tick();
+            }
+        }
+        self.stage.end();
+    }
+
+    /// Everything is well again. The next request is served, and what is
+    /// blocked is what should be.
+    fn recover(&mut self) {
+        let stage = self.stage.clone();
+        stage.begin("everything is well again".to_owned());
+        stage.set_rates(|rates| *rates = Rates::default());
+        stage.set_disk_full(false);
+        stage.machine.set_broken(false);
+        stage.machine.return_gpus();
+        stage.arrive();
+        for market in &stage.markets {
+            market.fault(|faults| *faults = Default::default());
+            market.clear();
+        }
+        (self.machine_fails, self.disk_fails) = (false, self.disk_fails);
+        if self.disk_fails || self.dice.once_in(2) {
+            // A hold whose refusal could not be written down goes at a tick.
+            stage.clock.advance(TICK);
+            self.coordinator.tick();
+        }
+        let free = stage.gpus.iter().find(|gpu| stage.is_free(gpu)).cloned();
+        if let Some(gpu) = free {
+            let gpus = Gpus::from([gpu]);
+            if self.coordinator.view(&Caller::Host).status.sharing.state == Proof::Failed {
+                self.serve(&gpus, Kind::Rehearsal);
+            }
+            self.serve(&gpus, Kind::Renter);
+        }
+        for _ in 0..14 {
+            stage.clock.advance(TICK);
+            self.coordinator.tick();
+        }
+        stage.end();
+        stage.judge_the_end();
+        let status = self.coordinator.view(&Caller::Host).status;
+        if !status.can_take_holds && status.sharing.state != Proof::Failed {
+            stage.accuse(format!(
+                "no holds are taken at the end: {:?}",
+                status.repair
+            ));
+        }
+    }
+
+    fn serve(&mut self, gpus: &Gpus, kind: Kind) {
+        let request = self.request(gpus.clone(), kind);
+        if let Some(refusal) = self.ask(&request) {
+            self.stage
+                .accuse(format!("refused though all is well: {kind:?}, {refusal}"));
+            return;
+        }
+        let holds = self.stage.holds();
+        let id = holds.last().expect("it was granted").id.clone();
+        let outcome = (kind == Kind::Rehearsal).then_some(Outcome::Passed);
+        release(&self.stage, &self.coordinator, &id, outcome);
+        if self.coordinator.view(&Caller::Host).status.sharing.state == Proof::Failed {
+            self.stage
+                .accuse("sharing failed though all is well".to_owned());
+        }
+    }
+}
+
+/// Plays one history. The answer is what was wrong, and all that happened.
+fn play(seed: u64) -> (Vec<String>, Vec<String>) {
+    let mut play = set_up(seed);
+    play.stage.end();
+    for _ in 0..STEPS {
+        play.step();
+    }
+    play.recover();
+    play.stage.verdict()
+}
+
+fn number(name: &str) -> Option<u64> {
+    let text = std::env::var(name).ok().filter(|text| !text.is_empty())?;
+    Some(text.parse().expect("a number"))
+}
+
+#[test]
+fn whatever_goes_wrong_every_gpu_has_one_renter_and_the_host_is_told_the_truth() {
+    if let Some(seed) = number("SEED") {
+        let (faults, history) = play(seed);
+        println!("{}", history.join("\n"));
+        assert!(faults.is_empty(), "seed {seed}: {faults:#?}");
+        return;
+    }
+    let histories = number("HISTORIES").unwrap_or(HISTORIES);
+    let first = number("FIRST").unwrap_or(1);
+    let threads = number("THREADS").unwrap_or_else(|| {
+        thread::available_parallelism().map_or(1, |threads| threads.get() as u64)
+    });
+    // For each kind of fault: how many histories had it, the first seed, and
+    // what was wrong there.
+    let found: Mutex<BTreeMap<String, (u64, u64, String)>> = Mutex::default();
+    thread::scope(|scope| {
+        for thread in 0..threads {
+            let found = &found;
+            scope.spawn(move || {
+                for seed in (first + thread..first + histories).step_by(threads as usize) {
+                    let (faults, _) = play(seed);
+                    let mut kinds = BTreeMap::new();
+                    for fault in faults {
+                        let kind = fault.split(':').next().unwrap_or_default().to_owned();
+                        kinds.entry(kind).or_insert(fault);
+                    }
+                    for (kind, fault) in kinds {
+                        let mut found = found.lock().unwrap();
+                        let entry = found.entry(kind).or_insert((0, seed, fault.clone()));
+                        entry.0 += 1;
+                        if seed < entry.1 {
+                            (entry.1, entry.2) = (seed, fault);
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let found = found.into_inner().unwrap();
+    if let Some((_, seed, _)) = found.values().min_by_key(|(_, seed, _)| *seed) {
+        println!("{}", play(*seed).1.join("\n"));
+        let lines = found
+            .values()
+            .map(|(count, seed, fault)| format!("{count} times, first with seed {seed}: {fault}"));
+        let lines = lines.collect::<Vec<_>>().join("\n");
+        panic!("{histories} histories:\n{lines}\nSEED=<number> make model plays one again");
+    }
+}

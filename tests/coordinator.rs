@@ -1163,7 +1163,7 @@ mod displacing {
         });
         let asked = coordinator.create_hold(&cdaq(), &patient(&world, "a", &[0]));
         assert!(asked.is_ok(), "{asked:?}");
-        assert_eq!(blocks_asked(&world, 0), 3);
+        assert_eq!(blocks_asked(&world, 0), 4);
     }
 
     #[test]
@@ -1191,7 +1191,6 @@ mod displacing {
             let (Call::Block(block) | Call::Unblock(block)) = call;
             assert!(block.displace.is_empty(), "{block:?}");
         }
-        assert!(world.disk.book().counts.is_empty(), "nor written down");
 
         // Once the block is there, the same request is granted.
         other.fault(|faults| *faults = Default::default());

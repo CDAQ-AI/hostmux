@@ -65,10 +65,18 @@ pub struct Hold {
     pub since: Timestamp,
     /// When another marketplace's renter was first seen on one of the GPUs.
     pub conflict_since: Option<Timestamp>,
+    /// A look after the grant did not find it blocked everywhere else. It is
+    /// kept, so that a restart does not make a good end of it.
+    #[serde(default)]
+    pub lost_a_block: bool,
     /// The GPUs whose interruptible renter this pending hold may displace. The
     /// wait ends with the process, so neither this nor its end is kept.
     #[serde(skip)]
     pub displacing: BTreeSet<GpuId>,
+    /// They are being asked to make way now. Before that, every other block is
+    /// confirmed.
+    #[serde(skip)]
+    pub displaces: bool,
     /// Until when this pending hold waits for those renters to clear.
     #[serde(skip)]
     pub waits_until: Option<Timestamp>,

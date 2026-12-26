@@ -1,25 +1,50 @@
 //! Keeping each marketplace's blocks in line with who holds what.
+//!
+//! For each GPU on each marketplace there is one thing wanted and one record of
+//! how that is going. When something else is wanted of the GPU, or it comes
+//! back to the machine, the record starts afresh. So what was tried for one
+//! reason never delays, or is held against, another.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::State;
 use crate::adapter::{Adapter, AdapterError, Block, Observation, Scope};
-use crate::names::{GpuId, Marketplace};
+use crate::names::{Class, GpuId, Marketplace};
+
+/// What is wanted of one GPU on one marketplace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Want {
+    /// Nobody needs it blocked.
+    Open,
+    /// It stays as it is: a renter of the marketplace's own is on it, who
+    /// cannot be blocked away, or it has gone from a machine that is blocked as
+    /// a whole.
+    Leave,
+    /// Blocked, only because the machine is blocked as a whole.
+    Rest,
+    /// Blocked, once the marketplace's own renter has made way.
+    Clear,
+    /// Blocked, because someone has it.
+    Held,
+}
 
 /// What the others' holds and renters need of one marketplace now.
 pub(super) struct Need {
-    /// What to ask for. It leaves out a GPU with a renter of this marketplace's
-    /// own, who cannot be blocked away.
-    ask: Block,
-    /// What must stay blocked where it is, those GPUs included.
+    /// What must stay blocked where it is.
     keep: Block,
-    /// The GPUs that someone has. The rest of a machine that is blocked as a
-    /// whole is not among them.
+    /// What to ask for: `keep` without the GPUs that have a renter of this
+    /// marketplace's own.
+    ask: Block,
+    /// The GPUs that the last look found a renter of this marketplace's own on.
+    own: BTreeSet<GpuId>,
+    /// The GPUs that someone has.
     held: BTreeSet<GpuId>,
     /// This marketplace is blocked as a whole, so nothing of it is too much
     /// while anything is needed.
     whole: bool,
-    /// The machine's GPUs can be read, so `keep` is complete.
+    /// The GPUs of the last good reading, if there was one since the start, and
+    /// whether it is the latest one.
+    present: Option<BTreeSet<GpuId>>,
     known: bool,
 }
 
@@ -30,7 +55,9 @@ impl Need {
             if hold.marketplace != *marketplace {
                 keep.gpus.extend(hold.gpus.iter().cloned());
                 keep.disk_gb = keep.disk_gb.saturating_add(hold.disk_gb);
-                keep.displace.extend(hold.displacing.iter().cloned());
+                if hold.displaces {
+                    keep.displace.extend(hold.displacing.iter().cloned());
+                }
             }
         }
         // A renter that one look did not find still counts here.
@@ -40,22 +67,40 @@ impl Need {
             }
         }
         let held = keep.gpus.clone();
-        let whole = scope == Scope::Machine && !keep.gpus.is_empty();
+        let present: BTreeSet<GpuId> = state
+            .reading
+            .gpus
+            .iter()
+            .map(|gpu| gpu.id.clone())
+            .collect();
+        let whole = scope == Scope::Machine && !held.is_empty();
         if whole {
-            let all = state.reading.gpus.iter().map(|gpu| gpu.id.clone());
-            keep.gpus.extend(all);
+            keep.gpus.extend(present.iter().cloned());
         }
+        // Only where a renter is can they make way, and only an interruptible one
+        // does. One that a look missed may still be there.
+        let rentals = state.book.rentals.iter();
+        keep.displace.retain(|gpu| {
+            rentals.clone().any(|rental| {
+                rental.marketplace == *marketplace
+                    && rental.gpu == *gpu
+                    && rental.class == Class::Interruptible
+            })
+        });
+        let own: BTreeSet<GpuId> = rentals
+            .filter(|rental| rental.marketplace == *marketplace && !rental.missed)
+            .map(|rental| rental.gpu.clone())
+            .collect();
         let mut ask = keep.clone();
-        for rental in state.renters() {
-            if rental.marketplace == *marketplace && !keep.displace.contains(&rental.gpu) {
-                ask.gpus.remove(&rental.gpu);
-            }
-        }
+        ask.gpus
+            .retain(|gpu| !own.contains(gpu) || keep.displace.contains(gpu));
         Self {
-            ask,
             keep,
+            ask,
+            own,
             held,
             whole,
+            present: state.is_read.then_some(present),
             known: state.machine_error.is_none(),
         }
     }
@@ -64,10 +109,27 @@ impl Need {
         self.keep.gpus.is_empty()
     }
 
-    /// Whether a report should show this GPU as blocked, with nobody to make
-    /// way first.
-    fn must_appear(&self, gpu: &GpuId) -> bool {
-        self.ask.gpus.contains(gpu) && !self.ask.displace.contains(gpu)
+    /// Whether the machine has the GPU. Before the first reading nothing says
+    /// that it does not.
+    fn is_present(&self, gpu: &GpuId) -> bool {
+        self.present
+            .as_ref()
+            .is_none_or(|present| present.contains(gpu))
+    }
+
+    fn want(&self, gpu: &GpuId) -> Want {
+        if self.own.contains(gpu) && self.ask.displace.contains(gpu) {
+            Want::Clear
+        } else if !self.ask.gpus.contains(gpu) {
+            match self.whole || self.keep.gpus.contains(gpu) {
+                true => Want::Leave,
+                false => Want::Open,
+            }
+        } else if self.held.contains(gpu) {
+            Want::Held
+        } else {
+            Want::Rest
+        }
     }
 }
 
@@ -82,66 +144,65 @@ struct Stand {
     /// a block is made again, and removed again, whatever the report says.
     block_due: bool,
     unblock_due: bool,
-    /// What it accepted and was not asked to take back. It may take effect
-    /// after the next report.
+    /// What it was asked for and did not take back. It may take effect after
+    /// the next report, or although the call failed.
     asked: BTreeSet<GpuId>,
     displace: BTreeSet<GpuId>,
     disk_gb: u64,
     /// What it reports as blocked. Nothing if it did not answer.
     reported: Option<BTreeSet<GpuId>>,
-    /// The GPUs that should be blocked and that the last report left out. A GPU
-    /// whose renter is to make way first is not among them.
-    gaps: BTreeMap<GpuId, Gap>,
-    stubborn: Stubborn,
+    /// Every GPU that is wanted, asked for or reported.
+    records: BTreeMap<GpuId, Record>,
 }
 
-/// One GPU that should be blocked and is not reported so. Each has its own
-/// repeats, so that none waits because of what another did.
-#[derive(Default)]
-struct Gap {
-    /// Someone has the GPU. If not, it is only the rest of a machine that is
-    /// blocked as a whole.
-    held: bool,
-    /// How many looks did not find the block after it was accepted.
-    looks: u32,
-    repeats: Repeats,
-}
-
-/// GPUs that are still reported as blocked after an unblock was accepted.
-///
-/// It may have had no effect, so it is repeated. Or the marketplace can only
-/// block more than it is asked to, so it is repeated less and less often.
-#[derive(Default)]
-struct Stubborn {
-    gpus: BTreeSet<GpuId>,
-    repeats: Repeats,
-}
-
-/// When to ask again for something that was accepted and did not happen.
-#[derive(Default)]
-struct Repeats {
+/// How it is going with what is wanted of one GPU.
+struct Record {
+    want: Want,
+    /// The machine has the GPU.
+    present: bool,
+    /// The last report that came does not show what is wanted.
+    wrong: bool,
+    /// The requests that were accepted since it was right.
     tries: u32,
+    /// The looks that found it wrong after one was.
+    looks: u32,
+    /// The looks to let pass before the next request.
     skip: u32,
 }
 
 /// The most looks between two tries, which is a minute of ticks.
 const MOST_SKIPPED: u32 = 11;
 
-/// How often a missing block is asked for before the repeats get rarer. A GPU
-/// that someone has and that is not blocked is urgent.
-const URGENT_TRIES: u32 = 3;
+/// How often a missing block is asked for, one look after the other, before the
+/// requests get rarer. A GPU that someone has and that is not blocked is urgent.
+const BLOCK_TRIES: u32 = 4;
+
+/// The same for a block that nobody needs. The first request may have had no
+/// effect. After the second, the marketplace may block more than it is asked to.
+const UNBLOCK_TRIES: u32 = 2;
 
 /// The looks after which a block that was accepted and is not reported is
 /// trouble.
 const LOOKS_TO_APPEAR: u32 = 2;
 
-impl Repeats {
-    const fn has_begun(&self) -> bool {
-        self.tries > 0
+impl Record {
+    const fn new(want: Want, present: bool) -> Self {
+        Self {
+            want,
+            present,
+            wrong: false,
+            tries: 0,
+            looks: 0,
+            skip: 0,
+        }
     }
 
-    const fn is_urgent(&self) -> bool {
-        self.tries < URGENT_TRIES
+    const fn is_missing(&self) -> bool {
+        self.wrong && matches!(self.want, Want::Held | Want::Rest)
+    }
+
+    const fn is_spare(&self) -> bool {
+        self.wrong && matches!(self.want, Want::Open)
     }
 
     /// Whether to ask at this look.
@@ -151,30 +212,11 @@ impl Repeats {
         is_due
     }
 
-    /// Notes a try. The first `urgent` ones are each followed by another at the
-    /// next look.
+    /// Notes a try. The first `urgent` ones come at one look after the other.
     fn tried(&mut self, urgent: u32) {
-        self.tries = (self.tries + 1).min(urgent + 4);
-        let doublings = self.tries.saturating_sub(urgent);
+        self.tries = (self.tries + 1).min(urgent + 3);
+        let doublings = (self.tries + 1).saturating_sub(urgent);
         self.skip = (1_u32 << doublings).min(MOST_SKIPPED + 1) - 1;
-    }
-}
-
-impl Stubborn {
-    /// Whether to leave these GPUs alone this time.
-    fn is_left(&mut self, gpus: &BTreeSet<GpuId>) -> bool {
-        self.gpus == *gpus && !self.repeats.is_due()
-    }
-
-    fn tried(&mut self, gpus: BTreeSet<GpuId>) {
-        if self.gpus != gpus {
-            *self = Self {
-                gpus,
-                ..Self::default()
-            };
-        }
-        // The first repeat comes at the next look.
-        self.repeats.tried(1);
     }
 }
 
@@ -187,8 +229,7 @@ impl Desk {
             displace: BTreeSet::new(),
             disk_gb: 0,
             reported: None,
-            gaps: BTreeMap::new(),
-            stubborn: Stubborn::default(),
+            records: BTreeMap::new(),
         };
         Self {
             stands: (0..marketplaces).map(|_| stand()).collect(),
@@ -199,31 +240,57 @@ impl Desk {
     pub(super) fn hear(&mut self, seen: &[Result<Observation, AdapterError>]) {
         for (stand, seen) in self.stands.iter_mut().zip(seen) {
             stand.reported = seen.as_ref().ok().map(|seen| seen.blocked.clone());
-            if let Some(reported) = &stand.reported {
-                stand.gaps.retain(|gpu, gap| {
-                    if gap.repeats.has_begun() {
-                        gap.looks = gap.looks.saturating_add(1);
-                    }
-                    !reported.contains(gpu)
-                });
+            if stand.reported.is_some() {
+                for record in stand.records.values_mut() {
+                    record.looks = record.looks.saturating_add(u32::from(record.tries > 0));
+                }
             }
         }
     }
 
-    /// The GPUs that someone has, and whose block one marketplace accepted and
-    /// should have reported by now.
-    pub(super) fn overdue(&self, index: usize, need: &Need) -> BTreeSet<GpuId> {
-        let gaps = self.stands[index].gaps.iter();
-        gaps.filter(|(gpu, gap)| {
-            gap.looks >= LOOKS_TO_APPEAR && need.held.contains(*gpu) && need.must_appear(gpu)
-        })
-        .map(|(gpu, _)| gpu.clone())
-        .collect()
+    /// Someone waits for the blocks that are missing, so each is asked for now
+    /// however rare the requests have become.
+    pub(super) fn hurry(&mut self) {
+        for record in self
+            .stands
+            .iter_mut()
+            .flat_map(|stand| stand.records.values_mut())
+        {
+            record.skip = 0;
+        }
     }
 
-    /// Asks one marketplace for what is missing there and then takes back what
-    /// is too much. It fails too if a block that was accepted is still not
-    /// there.
+    /// The GPUs that someone has and that the last report leaves out.
+    pub(super) fn missing<'a>(
+        &'a self,
+        index: usize,
+        need: &'a Need,
+    ) -> impl Iterator<Item = &'a GpuId> {
+        let reported = self.stands[index].reported.as_ref();
+        need.held.iter().filter(move |gpu| {
+            need.want(gpu) == Want::Held
+                && reported.is_some_and(|reported| !reported.contains(*gpu))
+        })
+    }
+
+    /// Those among them whose block was accepted and should have been reported
+    /// by now.
+    pub(super) fn overdue(&self, index: usize, need: &Need) -> BTreeSet<GpuId> {
+        let stand = &self.stands[index];
+        // Without a report, the one before still counts.
+        let held = need.held.iter().filter(|gpu| {
+            stand.records.get(*gpu).is_some_and(|record| {
+                record.want == need.want(gpu)
+                    && record.is_missing()
+                    && record.looks >= LOOKS_TO_APPEAR
+            }) && !stand.reported.iter().flatten().any(|other| other == *gpu)
+        });
+        held.cloned().collect()
+    }
+
+    /// Asks one marketplace for what is missing there and takes back what is too
+    /// much. Each is tried, whatever becomes of the other: a block that cannot
+    /// be made is no reason to leave another one in place.
     pub(super) fn settle(
         &mut self,
         index: usize,
@@ -231,37 +298,62 @@ impl Desk {
         need: &Need,
     ) -> Result<(), AdapterError> {
         let stand = &mut self.stands[index];
-        let result = stand
-            .block(adapter, need)
-            .and_then(|()| stand.unblock(adapter, need));
-        if result.is_err() {
-            stand.block_due = true;
-            stand.unblock_due = true;
-        } else if !self.overdue(index, need).is_empty() {
-            return Err(AdapterError::Failed(
-                "it accepted a block and does not report it".to_owned(),
-            ));
-        }
-        result
+        stand.review(need);
+        let blocked = stand.block(adapter, need);
+        let unblocked = stand.unblock(adapter, need);
+        blocked.and(unblocked)
     }
 }
 
 impl Stand {
+    /// Brings the records in line with what is wanted and reported now.
+    fn review(&mut self, need: &Need) {
+        let blocked = self.asked.iter().chain(self.reported.iter().flatten());
+        for gpu in need.keep.gpus.iter().chain(blocked) {
+            if !self.records.contains_key(gpu) {
+                self.records.insert(
+                    gpu.clone(),
+                    Record::new(need.want(gpu), need.is_present(gpu)),
+                );
+            }
+        }
+        for (gpu, record) in &mut self.records {
+            let want = need.want(gpu);
+            let present = need.is_present(gpu);
+            if record.want != want || (present && !record.present) {
+                *record = Record::new(want, present);
+            }
+            record.present = present;
+            if let Some(reported) = &self.reported {
+                let is_blocked = reported.contains(gpu);
+                let is_wrong = match want {
+                    Want::Open => is_blocked,
+                    Want::Leave => false,
+                    Want::Rest | Want::Clear | Want::Held => !is_blocked,
+                };
+                if !is_wrong {
+                    *record = Record::new(want, present);
+                }
+                record.wrong = is_wrong;
+            }
+        }
+        let asked = &self.asked;
+        self.records
+            .retain(|gpu, record| record.want != Want::Open || record.wrong || asked.contains(gpu));
+    }
+
     fn block(&mut self, adapter: &dyn Adapter, need: &Need) -> Result<(), AdapterError> {
         let ask = &need.ask;
-        self.find_gaps(need);
-        let is_clearing = self
-            .reported
-            .as_ref()
-            .is_some_and(|reported| !ask.displace.is_subset(reported));
         // A GPU that is reported as blocked and was not asked for since the last
         // unblock may be about to open.
         let mut is_due = self.block_due
-            || is_clearing
             || !ask.gpus.is_subset(&self.asked)
+            || !ask.displace.is_subset(&self.displace)
             || ask.disk_gb > self.disk_gb;
-        for gap in self.gaps.values_mut() {
-            is_due |= gap.repeats.is_due();
+        for record in self.records.values_mut() {
+            // A renter who is to make way is asked at every look.
+            is_due |= record.wrong && record.want == Want::Clear;
+            is_due |= record.is_missing() && record.is_due();
         }
         if ask.gpus.is_empty() || !is_due {
             return Ok(());
@@ -269,90 +361,65 @@ impl Stand {
         // Part of it may be made even if it fails.
         self.asked.extend(ask.gpus.iter().cloned());
         self.displace.extend(ask.displace.iter().cloned());
-        adapter.block(ask)?;
-        // The request named every GPU, so it is a try for each. One that is
-        // still urgent was due by itself, so another's request takes none of
-        // its tries, and the rare ones fall together.
-        // While the marketplace cannot be read, nothing shows what an urgent one
-        // did, so it does not count.
-        let is_read = self.reported.is_some();
-        for gap in self.gaps.values_mut() {
-            if is_read || !gap.repeats.is_urgent() {
-                gap.repeats.tried(URGENT_TRIES);
-            }
-        }
         self.disk_gb = self.disk_gb.max(ask.disk_gb);
+        self.block_due = true;
+        adapter.block(ask)?;
         self.block_due = false;
+        self.tried(Record::is_missing, BLOCK_TRIES);
         Ok(())
     }
 
-    /// Notes which blocks the last report left out. Without a report, those of
-    /// the one before still count.
-    fn find_gaps(&mut self, need: &Need) {
-        self.gaps.retain(|gpu, _| need.must_appear(gpu));
-        if let Some(reported) = &self.reported {
-            for gpu in need.ask.gpus.difference(reported) {
-                if need.must_appear(gpu) {
-                    self.gaps.entry(gpu.clone()).or_default();
-                }
+    /// Notes an accepted request. It named every GPU, so it is a try for each.
+    /// One that is still urgent was due by itself, so another's request takes
+    /// none of its tries, and the rare ones fall together.
+    ///
+    /// While the marketplace cannot be read, nothing shows what a request did,
+    /// so none counts before they are rare.
+    fn tried(&mut self, is_wrong: fn(&Record) -> bool, urgent: u32) {
+        let is_read = self.reported.is_some();
+        for record in self.records.values_mut().filter(|record| is_wrong(record)) {
+            if is_read || record.tries >= urgent {
+                record.tried(urgent);
             }
-        }
-        for (gpu, gap) in &mut self.gaps {
-            let held = need.held.contains(gpu);
-            if held && !gap.held {
-                // It was not urgent before.
-                gap.repeats = Repeats::default();
-            }
-            gap.held = held;
         }
     }
 
     fn unblock(&mut self, adapter: &dyn Adapter, need: &Need) -> Result<(), AdapterError> {
+        let mut keep = need.keep.clone();
+        if need.whole {
+            if !need.known && self.reported.is_none() {
+                // Neither what the machine has nor what is blocked is known, so
+                // nothing says what would be taken off.
+                return Ok(());
+            }
+            keep.gpus.extend(self.asked.iter().cloned());
+            keep.gpus.extend(self.reported.iter().flatten().cloned());
+        }
         // A renter who was to be displaced and is to be left alone after all.
         let is_reprieved = self
             .displace
             .iter()
-            .any(|gpu| !need.keep.displace.contains(gpu) && !need.ask.gpus.contains(gpu));
-        let blocked = self.asked.iter().chain(self.reported.iter().flatten());
-        let mut keep = need.keep.clone();
-        if need.whole {
-            keep.gpus.extend(blocked.cloned());
-            if !need.known {
-                // Which GPUs the machine has is not known, so neither is what
-                // may go. A renter can be left alone without that, once all
-                // that is blocked there is known.
-                if is_reprieved && self.reported.is_some() {
-                    keep.disk_gb = keep.disk_gb.max(self.disk_gb);
-                    adapter.unblock(&keep)?;
-                    self.displace = keep.displace;
-                }
-                return Ok(());
-            }
-        } else {
-            let extra: BTreeSet<GpuId> = blocked
-                .filter(|gpu| !keep.gpus.contains(gpu))
-                .cloned()
-                .collect();
-            let is_new = !self.asked.is_subset(&keep.gpus);
-            if extra.is_empty() {
-                self.stubborn = Stubborn::default();
-            } else if is_new || self.unblock_due || !self.stubborn.is_left(&extra) {
-                self.stubborn.tried(extra);
-                self.unblock_due = true;
-            }
+            .any(|gpu| !keep.displace.contains(gpu) && !need.ask.gpus.contains(gpu));
+        let mut is_due = self.unblock_due
+            || is_reprieved
+            || self.disk_gb > keep.disk_gb
+            || !self.asked.is_subset(&keep.gpus);
+        for record in self.records.values_mut() {
+            is_due |= record.is_spare() && record.is_due();
         }
-        if !(self.unblock_due || is_reprieved || self.disk_gb > keep.disk_gb) {
+        if !is_due {
             return Ok(());
         }
+        // Part of it may be done even if it fails, and later. So whatever it
+        // gives back is asked for again if it is needed again: a GPU, the disk
+        // and a renter's leaving alike.
+        self.asked.retain(|gpu| keep.gpus.contains(gpu));
+        self.displace.retain(|gpu| keep.displace.contains(gpu));
+        self.disk_gb = self.disk_gb.min(keep.disk_gb);
+        self.unblock_due = true;
         adapter.unblock(&keep)?;
         self.unblock_due = false;
-        self.asked.retain(|gpu| keep.gpus.contains(gpu));
-        self.displace = keep.displace;
-        self.disk_gb = self.disk_gb.min(keep.disk_gb);
-        if let Some(reported) = &mut self.reported {
-            // Until the next look, what was taken back counts as gone.
-            reported.retain(|gpu| keep.gpus.contains(gpu));
-        }
+        self.tried(Record::is_spare, UNBLOCK_TRIES);
         Ok(())
     }
 }

@@ -37,6 +37,7 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 | --- | --- |
 | Run every check CI runs | `make check` |
 | Format | `make fmt` |
+| Play many random histories against the coordinator, or one again | `make model`, with `HISTORIES=<number>` or `SEED=<number>` |
 | Test on the oldest supported Rust | `make msrv` |
 | Check dependencies | `make deny` |
 | Update `Cargo.lock` and `vendor/` after changing `Cargo.toml` | `make vendor` |
@@ -47,7 +48,7 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 1. **A probe never changes anything.** Code that reads the machine or a marketplace to decide what to do must not write. Code that writes shows its plan first and records what it did.
 2. **A secret is never logged, printed, written to a plan or accepted as a command-line argument.**
 3. **No new dependency without the reason in the pull request:** what the standard library cannot do, who maintains the crate, what it pulls in, and its licence. Its licence must be compatible with GPL version 3 and is added to `deny.toml` in the same change.
-4. **Written before done.** The coordinator writes a hold down before it blocks for it, a grant before it answers, and a release before it unblocks. When in doubt, it refuses. A change to `src/coordinator/` keeps both, with a test for each new way to fail.
+4. **Written before done.** The coordinator writes a hold down before it blocks for it, a grant before it answers, and a release before it unblocks. When in doubt, it refuses. A change to `src/coordinator/` keeps both, with a test for each new way to fail, and passes `make model`.
 5. **`unsafe` is forbidden** unless the pull request says why the standard library cannot do the job, in a narrow block with a `// SAFETY:` comment.
 6. **Documents change with the code.** The README's command and status tables, `docs/agent-setup.md` and `hostmux help` say the same thing as the code, and `api/local/openapi.yaml` and `docs/local-interface.md` the same as the server. Tests in `tests/docs.rs` hold them to it.
 

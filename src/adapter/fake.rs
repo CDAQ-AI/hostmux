@@ -143,6 +143,12 @@ impl FakeAdapter {
         self.inner().blocked.clone()
     }
 
+    /// The GPUs whose interruptible renter was asked to go and still runs.
+    #[must_use]
+    pub fn leaving(&self) -> BTreeSet<GpuId> {
+        self.inner().leaving.clone()
+    }
+
     /// The GPUs whose interruptible renter is paused now.
     #[must_use]
     pub fn paused(&self) -> BTreeSet<GpuId> {
@@ -153,6 +159,11 @@ impl FakeAdapter {
     #[must_use]
     pub fn rentals(&self) -> BTreeMap<GpuId, Class> {
         self.inner().rentals.clone()
+    }
+
+    /// Has these blocks as well, whoever made them.
+    pub fn make_blocks(&self, gpus: &BTreeSet<GpuId>) {
+        self.inner().blocked.extend(gpus.iter().cloned());
     }
 
     /// Loses every block, as when they are removed by hand.

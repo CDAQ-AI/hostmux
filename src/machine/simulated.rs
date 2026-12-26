@@ -8,6 +8,7 @@ use crate::names::GpuId;
 #[derive(Default)]
 struct Inner {
     reading: Reading,
+    away: Vec<Gpu>,
     containers: Vec<Container>,
     broken: bool,
 }
@@ -63,7 +64,25 @@ impl SimulatedMachine {
 
     /// Takes a GPU away, as when it fails.
     pub fn lose_gpu(&self, gpu: &GpuId) {
-        self.inner().reading.gpus.retain(|known| known.id != *gpu);
+        let mut inner = self.inner();
+        if let Some(at) = inner.reading.gpus.iter().position(|had| had.id == *gpu) {
+            let lost = inner.reading.gpus.remove(at);
+            inner.away.push(lost);
+        }
+    }
+
+    /// Whether this GPU is there.
+    #[must_use]
+    pub fn has(&self, gpu: &GpuId) -> bool {
+        self.inner().reading.gpus.iter().any(|had| had.id == *gpu)
+    }
+
+    /// Brings back every GPU that was taken away.
+    pub fn return_gpus(&self) {
+        let mut inner = self.inner();
+        let away = std::mem::take(&mut inner.away);
+        inner.reading.gpus.extend(away);
+        inner.reading.gpus.sort_by_key(|gpu| gpu.index);
     }
 
     /// Makes every reading fail, or succeed again.
