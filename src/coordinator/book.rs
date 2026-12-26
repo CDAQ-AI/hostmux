@@ -6,6 +6,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
@@ -89,9 +90,13 @@ pub struct Rental {
     pub class: Class,
     /// When it was first seen.
     pub since: Timestamp,
-    /// The last look did not find it. If the next does not either, it has gone.
-    #[serde(skip)]
+    /// The last look did not find it. It is kept, so that a restart does not
+    /// take a renter who made way for one who is there.
+    #[serde(default)]
     pub missed: bool,
+    /// When a look first did not find it, by the clock of this process.
+    #[serde(skip)]
+    pub missed_at: Duration,
 }
 
 /// Whether sharing has been shown to work on this machine.

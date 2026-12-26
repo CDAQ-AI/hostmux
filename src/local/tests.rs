@@ -102,14 +102,14 @@ fn the_kernel_says_who_is_calling() {
 }
 
 #[test]
-fn a_caller_that_closes_its_sending_side_has_left() {
-    let (mut near, far) = UnixStream::pair().expect("a pair of sockets");
+fn a_caller_that_closes_its_sending_side_or_sends_more_has_left() {
+    let (near, far) = UnixStream::pair().expect("a pair of sockets");
     assert!(peer::is_there(&far));
-    near.write_all(b"more").expect("a write");
-    assert!(peer::is_there(&far), "looking takes nothing in");
-    let mut more = [0; 4];
-    std::io::Read::read_exact(&mut &far, &mut more).expect("what was sent");
     near.shutdown(std::net::Shutdown::Write).expect("a half");
+    assert!(!peer::is_there(&far));
+    // What it sent would hide that it went.
+    let (mut near, far) = UnixStream::pair().expect("a pair of sockets");
+    near.write_all(b"\n").expect("a write");
     assert!(!peer::is_there(&far));
     let (near, far) = UnixStream::pair().expect("a pair of sockets");
     drop(near);

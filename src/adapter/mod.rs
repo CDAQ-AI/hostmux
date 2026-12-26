@@ -151,6 +151,11 @@ pub trait Adapter: Send + Sync {
     /// GPUs that are not blocked, such as one with a renter of the
     /// marketplace's own.
     ///
+    /// Nothing may take effect after it returns. The GPU can be blocked again
+    /// and given to someone at once, and a late unblock would open it under
+    /// them. If the marketplace works later than it answers, the adapter waits
+    /// until it reports the change, or fails.
+    ///
     /// # Errors
     ///
     /// Some blocks may remain. The coordinator asks again.

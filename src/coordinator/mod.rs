@@ -16,8 +16,8 @@
 //! - **A block is not taken off lightly.** Asking for a block and leaving one
 //!   in place are two questions. A renter of a marketplace's own is a reason
 //!   not to ask there for a block, and never a reason to remove one that
-//!   another holder needs. A renter has gone once two looks in a row do not
-//!   find them.
+//!   another holder needs. A renter has gone once two looks that are a tick or
+//!   more apart do not find them, nor any look between.
 
 mod blocks;
 pub mod book;
@@ -172,7 +172,7 @@ impl fmt::Display for Refusal {
             Self::HoldConflicted => {
                 "this hold is the caller's, and another marketplace's renter was seen on it"
             }
-            Self::CallerGone => "the caller closed its side before the answer",
+            Self::CallerGone => "the caller closed its side, or sent more, before the answer",
             Self::ReferenceInUse => "this reference names a hold with other terms",
             Self::InProgress => "this hold is still being made",
             Self::UnknownHold => "there is no such hold",
@@ -296,6 +296,8 @@ struct State {
     /// The lost GPUs and double rentals that the host has been told of and that
     /// are still so.
     told: Vec<Alert>,
+    /// Why the last save failed, if it did.
+    storage_error: Option<String>,
     version: u64,
 }
 
@@ -341,6 +343,8 @@ impl State {
 
 /// What the machine and every marketplace said at one moment.
 struct Seen {
+    /// When the reading began, by the clock's `elapsed`.
+    since: Duration,
     machine: Result<Reading, MachineError>,
     adapters: Vec<Result<Observation, AdapterError>>,
 }
@@ -369,6 +373,9 @@ pub struct Parts {
     /// The host's setting.
     pub priority: Priority,
 }
+
+/// How often [`Coordinator::tick`] is to be called.
+pub const TICK: Duration = Duration::from_secs(5);
 
 /// How often a hold that displaces a renter looks whether they have gone.
 const DISPLACEMENT_POLL: Duration = Duration::from_secs(2);
@@ -423,6 +430,11 @@ impl Coordinator {
             }
             known
         });
+        // When they were first missed is not known by this process's clock.
+        let now = parts.clock.elapsed();
+        for rental in &mut book.rentals {
+            rental.missed_at = now;
+        }
         for marketplace in unwatched {
             parts.alerts.raise(&Alert::Unwatched(marketplace));
         }
@@ -441,6 +453,7 @@ impl Coordinator {
                 machine_error: None,
                 troubles: vec![Trouble::default(); count],
                 told: Vec::new(),
+                storage_error: None,
                 version: 0,
             }),
             changed: Condvar::new(),
@@ -489,6 +502,7 @@ impl Coordinator {
     /// Reads everything. This is slow, so the state is not locked meanwhile.
     fn look(&self, desk: &mut Desk) -> Seen {
         let seen = Seen {
+            since: self.parts.clock.elapsed(),
             machine: self.parts.machine.read(),
             adapters: self
                 .parts
@@ -503,10 +517,12 @@ impl Coordinator {
 
     /// Takes what was seen into the state. A marketplace that could not be
     /// read keeps the renters it had. One that no longer reports a renter keeps
-    /// their GPU blocked elsewhere until the next look says the same, so that
-    /// one wrong answer takes no block off.
+    /// their GPU blocked elsewhere until a look a tick later says the same, so
+    /// that a wrong answer that lasts a moment takes no block off.
     fn absorb(&self, state: &mut State, seen: &Seen) {
         let now = self.parts.clock.now();
+        let elapsed = self.parts.clock.elapsed();
+        let since = seen.since;
         match &seen.machine {
             Ok(reading) => {
                 if state.machine_error.take().is_some() {
@@ -529,16 +545,21 @@ impl Coordinator {
                 trouble.look = seen.as_ref().err().cloned()
             });
             let Ok(seen) = seen else { continue };
-            let count = state.book.rentals.len();
+            let mut has_changed = false;
             state.book.rentals.retain_mut(|rental| {
                 if rental.marketplace != *marketplace {
                     return true;
                 }
-                let gone_before = rental.missed;
+                let was_missed = rental.missed;
                 rental.missed = !seen.rentals.contains_key(&rental.gpu);
-                !(gone_before && rental.missed)
+                if rental.missed && !was_missed {
+                    rental.missed_at = elapsed;
+                }
+                let has_gone = rental.missed && since >= rental.missed_at + TICK;
+                has_changed |= has_gone || rental.missed != was_missed;
+                !has_gone
             });
-            state.unsaved |= state.book.rentals.len() != count;
+            state.unsaved |= has_changed;
             for (gpu, class) in &seen.rentals {
                 let known = state
                     .book
@@ -557,6 +578,7 @@ impl Coordinator {
                             class: *class,
                             since: now,
                             missed: false,
+                            missed_at: Duration::ZERO,
                         });
                         state.unsaved = true;
                     }
@@ -663,14 +685,17 @@ impl Coordinator {
         match self.parts.storage.save(&state.book) {
             Ok(()) => {
                 state.unsaved = false;
+                state.storage_error = None;
                 Ok(())
             }
             Err(error) => {
                 // The file may be the old one or the new one: write it again.
                 state.unsaved = true;
-                self.parts
-                    .alerts
-                    .raise(&Alert::StorageFailed(error.to_string()));
+                let why = error.to_string();
+                if state.storage_error.as_ref() != Some(&why) {
+                    self.parts.alerts.raise(&Alert::StorageFailed(why.clone()));
+                    state.storage_error = Some(why);
+                }
                 Err(Refusal::StorageFailed)
             }
         }

@@ -24,7 +24,7 @@ A marketplace takes part in one of two ways:
 
 Each GPU has one holder or none.
 
-**When a watched marketplace rents first,** the rental is already real when the coordinator sees it. The coordinator marks the GPU held, blocks it on every other watched marketplace, and tells the cooperating ones. It looks every few seconds. The blocks come off again once two looks in a row do not find the renter, so that one wrong answer from a marketplace frees nothing.
+**When a watched marketplace rents first,** the rental is already real when the coordinator sees it. The coordinator marks the GPU held, blocks it on every other watched marketplace, and tells the cooperating ones. It looks every few seconds. The blocks come off again once the renter has not been found for one whole interval between two looks, so that an answer that is wrong for a moment frees nothing.
 
 **When a cooperating marketplace asks first,** the coordinator:
 
@@ -83,6 +83,7 @@ Each failure has a chosen direction, and the direction is always away from a dou
 | The coordinator is down | Cooperating agents treat every GPU as taken and start nothing new. Running renters are untouched. |
 | A watched marketplace cannot be reached when a hold is requested | The hold is refused. An unconfirmed block is no block. |
 | A watched marketplace cannot be reached at release | The coordinator retries until it succeeds. The GPUs stay blocked there meanwhile. |
+| A marketplace accepts a block and does not show it | The coordinator asks again, at once and then less often. After two looks the service's log says so, and holds are refused until the block is there. |
 | A renter appears on a GPU that another marketplace holds | It should not happen. The holder's agent and the service's log are told at the next look, with the time it was first seen. The block there stays, so that no second renter follows. |
 | The machine's GPUs cannot be read, or the driver does not answer in time | Holds are refused, the service's log says so, and cooperating agents treat every GPU as taken. |
 | The coordinator cannot write to its disk | Nothing is granted or released. If the disk may have kept a grant that was refused, its block stays until the disk works again. |

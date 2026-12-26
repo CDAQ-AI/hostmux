@@ -1,6 +1,6 @@
 //! Keeping each marketplace's blocks in line with who holds what.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::State;
 use crate::adapter::{Adapter, AdapterError, Block, Observation, Scope};
@@ -13,6 +13,9 @@ pub(super) struct Need {
     ask: Block,
     /// What must stay blocked where it is, those GPUs included.
     keep: Block,
+    /// The GPUs that someone has. The rest of a machine that is blocked as a
+    /// whole is not among them.
+    held: BTreeSet<GpuId>,
     /// This marketplace is blocked as a whole, so nothing of it is too much
     /// while anything is needed.
     whole: bool,
@@ -36,6 +39,7 @@ impl Need {
                 keep.gpus.insert(rental.gpu.clone());
             }
         }
+        let held = keep.gpus.clone();
         let whole = scope == Scope::Machine && !keep.gpus.is_empty();
         if whole {
             let all = state.reading.gpus.iter().map(|gpu| gpu.id.clone());
@@ -50,6 +54,7 @@ impl Need {
         Self {
             ask,
             keep,
+            held,
             whole,
             known: state.machine_error.is_none(),
         }
@@ -78,6 +83,11 @@ struct Stand {
     disk_gb: u64,
     /// What it reports as blocked. Nothing if it did not answer.
     reported: Option<BTreeSet<GpuId>>,
+    /// The GPUs whose block was accepted and has not been reported since, and
+    /// how many looks did not find it. A GPU whose renter is to make way first
+    /// is not among them.
+    missing: BTreeMap<GpuId, u32>,
+    repeats: Repeats,
     stubborn: Stubborn,
 }
 
@@ -88,6 +98,12 @@ struct Stand {
 #[derive(Default)]
 struct Stubborn {
     gpus: BTreeSet<GpuId>,
+    repeats: Repeats,
+}
+
+/// When to ask again for something that was accepted and did not happen.
+#[derive(Default)]
+struct Repeats {
     tries: u32,
     skip: u32,
 }
@@ -95,17 +111,35 @@ struct Stubborn {
 /// The most looks between two tries, which is a minute of ticks.
 const MOST_SKIPPED: u32 = 11;
 
+/// How often a missing block is asked for before the repeats get rarer. A GPU
+/// that someone has and that is not blocked is urgent.
+const URGENT_TRIES: u32 = 3;
+
+/// The looks after which a block that was accepted and is not reported is
+/// trouble.
+const LOOKS_TO_APPEAR: u32 = 2;
+
+impl Repeats {
+    /// Whether to ask at this look.
+    fn is_due(&mut self) -> bool {
+        let is_due = self.skip == 0;
+        self.skip = self.skip.saturating_sub(1);
+        is_due
+    }
+
+    /// Notes a try. The first `urgent` ones are each followed by another at the
+    /// next look.
+    fn tried(&mut self, urgent: u32) {
+        self.tries = (self.tries + 1).min(urgent + 4);
+        let doublings = self.tries.saturating_sub(urgent);
+        self.skip = (1_u32 << doublings).min(MOST_SKIPPED + 1) - 1;
+    }
+}
+
 impl Stubborn {
     /// Whether to leave these GPUs alone this time.
     fn is_left(&mut self, gpus: &BTreeSet<GpuId>) -> bool {
-        if self.gpus != *gpus {
-            *self = Self::default();
-        }
-        if self.skip == 0 {
-            return false;
-        }
-        self.skip -= 1;
-        true
+        self.gpus == *gpus && !self.repeats.is_due()
     }
 
     fn tried(&mut self, gpus: BTreeSet<GpuId>) {
@@ -116,8 +150,7 @@ impl Stubborn {
             };
         }
         // The first repeat comes at the next look.
-        self.skip = (1_u32 << self.tries).min(MOST_SKIPPED + 1) - 1;
-        self.tries = (self.tries + 1).min(4);
+        self.repeats.tried(1);
     }
 }
 
@@ -130,6 +163,8 @@ impl Desk {
             displace: BTreeSet::new(),
             disk_gb: 0,
             reported: None,
+            missing: BTreeMap::new(),
+            repeats: Repeats::default(),
             stubborn: Stubborn::default(),
         };
         Self {
@@ -141,11 +176,18 @@ impl Desk {
     pub(super) fn hear(&mut self, seen: &[Result<Observation, AdapterError>]) {
         for (stand, seen) in self.stands.iter_mut().zip(seen) {
             stand.reported = seen.as_ref().ok().map(|seen| seen.blocked.clone());
+            if let Some(reported) = &stand.reported {
+                stand.missing.retain(|gpu, looks| {
+                    *looks = looks.saturating_add(1);
+                    !reported.contains(gpu)
+                });
+            }
         }
     }
 
     /// Asks one marketplace for what is missing there and then takes back what
-    /// is too much.
+    /// is too much. It fails too if a block that was accepted is still not
+    /// there.
     pub(super) fn settle(
         &mut self,
         index: usize,
@@ -159,6 +201,10 @@ impl Desk {
         if result.is_err() {
             stand.block_due = true;
             stand.unblock_due = true;
+        } else if stand.is_overdue(need) {
+            return Err(AdapterError::Failed(
+                "it accepted a block and does not report it".to_owned(),
+            ));
         }
         result
     }
@@ -167,29 +213,68 @@ impl Desk {
 impl Stand {
     fn block(&mut self, adapter: &dyn Adapter, need: &Need) -> Result<(), AdapterError> {
         let ask = &need.ask;
-        let blocked = self.reported.as_ref().unwrap_or(&self.asked);
-        let is_missing = !ask.gpus.is_subset(blocked) || ask.disk_gb > self.disk_gb;
-        if ask.gpus.is_empty() || !(is_missing || self.block_due) {
+        let must_appear = |gpu: &GpuId| ask.gpus.contains(gpu) && !ask.displace.contains(gpu);
+        self.missing.retain(|gpu, _| must_appear(gpu));
+        let reported = self.reported.as_ref();
+        let unseen: Vec<&GpuId> = ask
+            .gpus
+            .iter()
+            .filter(|gpu| reported.is_some_and(|reported| !reported.contains(*gpu)))
+            .collect();
+        // A GPU that is reported as blocked and was not asked for since the last
+        // unblock may be about to open.
+        let is_new = !ask.gpus.is_subset(&self.asked)
+            || ask.disk_gb > self.disk_gb
+            || unseen.iter().any(|gpu| !self.missing.contains_key(*gpu));
+        if is_new || unseen.is_empty() {
+            self.repeats = Repeats::default();
+        }
+        let is_due = is_new || self.block_due || (!unseen.is_empty() && self.repeats.is_due());
+        if ask.gpus.is_empty() || !is_due {
             return Ok(());
         }
         // Part of it may be made even if it fails.
         self.asked.extend(ask.gpus.iter().cloned());
         self.displace.extend(ask.displace.iter().cloned());
         adapter.block(ask)?;
+        for gpu in ask.gpus.iter().filter(|gpu| must_appear(gpu)) {
+            self.missing.entry(gpu.clone()).or_default();
+        }
+        self.repeats.tried(URGENT_TRIES);
         self.disk_gb = self.disk_gb.max(ask.disk_gb);
         self.block_due = false;
         Ok(())
     }
 
+    /// Whether a GPU that someone has should have been reported as blocked by
+    /// now.
+    fn is_overdue(&self, need: &Need) -> bool {
+        self.missing
+            .iter()
+            .any(|(gpu, looks)| *looks >= LOOKS_TO_APPEAR && need.held.contains(gpu))
+    }
+
     fn unblock(&mut self, adapter: &dyn Adapter, need: &Need) -> Result<(), AdapterError> {
-        if need.whole && !need.known {
-            // Which GPUs the machine has is not known, so neither is what may go.
-            return Ok(());
-        }
+        // A renter who was to be displaced and is to be left alone after all.
+        let is_reprieved = self
+            .displace
+            .iter()
+            .any(|gpu| !need.keep.displace.contains(gpu) && !need.ask.gpus.contains(gpu));
         let blocked = self.asked.iter().chain(self.reported.iter().flatten());
         let mut keep = need.keep.clone();
         if need.whole {
             keep.gpus.extend(blocked.cloned());
+            if !need.known {
+                // Which GPUs the machine has is not known, so neither is what
+                // may go. A renter can be left alone without that, once all
+                // that is blocked there is known.
+                if is_reprieved && self.reported.is_some() {
+                    keep.disk_gb = keep.disk_gb.max(self.disk_gb);
+                    adapter.unblock(&keep)?;
+                    self.displace = keep.displace;
+                }
+                return Ok(());
+            }
         } else {
             let extra: BTreeSet<GpuId> = blocked
                 .filter(|gpu| !keep.gpus.contains(gpu))
@@ -203,11 +288,6 @@ impl Stand {
                 self.unblock_due = true;
             }
         }
-        // A renter who was to be displaced and is to be left alone after all.
-        let is_reprieved = self
-            .displace
-            .iter()
-            .any(|gpu| !keep.displace.contains(gpu) && !need.ask.gpus.contains(gpu));
         if !(self.unblock_due || is_reprieved || self.disk_gb > keep.disk_gb) {
             return Ok(());
         }

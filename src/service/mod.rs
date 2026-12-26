@@ -12,14 +12,13 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
 
 use serde::Deserialize;
 
 use crate::adapter::{self, Adapter};
 use crate::clock::SystemClock;
 use crate::coordinator::book::{Directory, StorageError};
-use crate::coordinator::{Alert, Alerts, Caller, Coordinator, Parts, Priority};
+use crate::coordinator::{Alert, Alerts, Caller, Coordinator, Parts, Priority, TICK};
 use crate::local::{self, Limits, Server};
 use crate::machine::{RealMachine, SystemExec};
 use crate::names::{Marketplace, REHEARSAL_HOLDER};
@@ -30,9 +29,6 @@ pub const SETTINGS: &str = "/etc/hostmux/coordinator.json";
 pub const STATE_DIRECTORY: &str = "/var/lib/hostmux";
 /// Where the local interface is, unless the settings say otherwise.
 pub const SOCKET: &str = "/run/hostmux/hostmux.sock";
-
-/// How often the machine and the marketplaces are looked at.
-const TICK: Duration = Duration::from_secs(5);
 
 /// The version of the settings' format.
 const FORMAT: u32 = 1;

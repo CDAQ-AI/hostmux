@@ -189,9 +189,11 @@ fn a_command_that_cannot_be_ended_is_not_started_again() {
     let temp = TempDir::new();
     let (started, over) = (temp.path().join("started"), temp.path().join("over"));
     let script = format!(
-        "echo >> '{}'; (until [ -e '{}' ]; do sleep 0.01; done) & wait",
+        "echo >> '{}'; (until [ -e '{}' ] || [ ! -e '{}' ]; do sleep 0.01; done) & wait",
         started.display(),
-        over.display()
+        over.display(),
+        // A test that fails removes its directory, and that ends this too.
+        started.display()
     );
     let count = || std::fs::read_to_string(&started).map_or(0, |text| text.lines().count());
     let exec = SystemExec::new(Duration::from_millis(500));

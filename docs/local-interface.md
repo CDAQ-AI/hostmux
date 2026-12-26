@@ -67,7 +67,7 @@ A grant asks every marketplace, one after another, and waits its turn behind oth
 
 A timeout is not a refusal: the hold may have been granted. Ask again with the same reference.
 
-**Keep the connection fully open until the answer arrives.** If you close it, or only your sending side, the coordinator takes it that you have left and drops a request that is still waiting. A client that sends a request and then closes its sending side, as `nc -N` does, gets `caller_gone`.
+**Keep the connection fully open until the answer arrives.** If you close it, or only your sending side, the coordinator takes it that you have left and drops a request that is still waiting. A client that sends a request and then closes its sending side, as `nc -N` does, gets `caller_gone`. So does one that sends anything after its request, even an empty line.
 
 `wait_s` is how long a renter who has to be displaced may take to clear, at most 900 seconds. Without it nobody is displaced, and you get `gpu_held`.
 

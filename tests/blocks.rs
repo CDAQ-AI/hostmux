@@ -15,11 +15,18 @@ use hostmux::adapter::{Adapter, AdapterError, Block, Scope};
 use hostmux::coordinator::book::{Phase, Proof, Storage};
 use hostmux::coordinator::{Alert, Caller, HoldRequest, Outcome, Refusal};
 use hostmux::names::Class;
-use world::{SharedDisk, World, cdaq, name, refusal, second, see};
+use world::{SharedDisk, World, cdaq, name, refusal, second, see, tick_later};
 
 fn unblocks(calls: &[Call]) -> usize {
     let is_unblock = |call: &&Call| matches!(call, Call::Unblock(_));
     calls.iter().filter(is_unblock).count()
+}
+
+/// How many blocks were asked for that name the first GPU.
+fn asks_for(calls: &[Call], world: &World) -> usize {
+    let is_ask =
+        |call: &&Call| matches!(call, Call::Block(block) if block.gpus.contains(&world.gpu(0)));
+    calls.iter().filter(is_ask).count()
 }
 
 // What is reported against what is wanted.
@@ -55,7 +62,7 @@ fn a_block_that_takes_effect_late_comes_off() {
     // The renter goes while the block is accepted and not yet reported.
     world.markets[0].finish(&world.gpu(0));
     coordinator.tick();
-    coordinator.tick();
+    tick_later(&world, &coordinator);
     assert_eq!(unblocks(&slow.calls()[before..]), 1, "it is taken back");
 
     // It takes effect after that all the same.
@@ -197,11 +204,185 @@ fn one_wrong_answer_takes_no_block_off() {
     first.finish(&gpu);
     let coordinator = world.start();
     assert_eq!(other.blocked(), world.gpus(&[0]));
+    tick_later(&world, &coordinator);
+    assert!(other.blocked().is_empty());
+}
+
+#[test]
+fn looks_that_follow_at_once_count_as_one() {
+    let world = World::new(1, &[Scope::Gpu, Scope::Gpu]);
+    let coordinator = world.start();
+    let gpu = world.gpu(0);
+    assert!(world.markets[0].rent(&gpu, Class::OnDemand));
+    coordinator.tick();
+    // The renter is left out for a moment, in which a request looks twice.
+    world.markets[0].finish(&gpu);
+    let other = &world.markets[1];
+    let error = AdapterError::Failed("no".to_owned());
+    other.fault(|faults| faults.block = Some(error));
+    let asked = coordinator.create_hold(&cdaq(), &world.request("a", &[0]));
+    assert_eq!(refusal(asked), Refusal::BlockUnconfirmed);
+    coordinator.tick();
+    assert_eq!(other.blocked(), world.gpus(&[0]));
+    world.clock.advance(Duration::from_millis(4999));
+    coordinator.tick();
+    assert_eq!(other.blocked(), world.gpus(&[0]));
+    world.clock.advance(Duration::from_millis(1));
     coordinator.tick();
     assert!(other.blocked().is_empty());
 }
 
+#[test]
+fn a_restart_knows_which_renters_were_missed_and_waits_a_tick_again() {
+    let world = World::new(1, &[Scope::Gpu, Scope::Gpu]);
+    let coordinator = world.start();
+    let gpu = world.gpu(0);
+    let is_missed = || world.disk.book().rentals[0].missed;
+    world.clock.advance(Duration::from_secs(60));
+    for _ in 0..2 {
+        assert!(world.markets[0].rent(&gpu, Class::OnDemand));
+        coordinator.tick();
+        assert!(!is_missed());
+        world.markets[0].finish(&gpu);
+        coordinator.tick();
+        assert!(is_missed());
+    }
+    let coordinator = world.start();
+    assert_eq!(world.markets[1].blocked(), world.gpus(&[0]));
+    tick_later(&world, &coordinator);
+    assert!(world.markets[1].blocked().is_empty());
+}
+
+/// An unblock that was accepted may still be on its way, so that a GPU which is
+/// reported as blocked is not safe unless it was asked for since.
+#[test]
+fn a_gpu_that_is_needed_again_is_asked_for_though_it_is_still_blocked() {
+    for scope in [Scope::Gpu, Scope::Machine] {
+        // For a hold.
+        let world = World::new(1, &[scope]);
+        let coordinator = world.start();
+        let request = |reference: &str| HoldRequest {
+            disk_gb: 0,
+            ..world.request(reference, &[0])
+        };
+        let hold = coordinator
+            .create_hold(&cdaq(), &request("a"))
+            .expect("a hold");
+        let market = &world.markets[0];
+        market.fault(|faults| faults.unblock_has_no_effect = true);
+        coordinator
+            .release_hold(&cdaq(), &hold.id, None)
+            .expect("a release");
+        let before = market.calls().len();
+        let asked = coordinator.create_hold(&second(), &request("b"));
+        assert!(asked.is_ok());
+        assert_eq!(asks_for(&market.calls()[before..], &world), 1);
+
+        // For a renter on another marketplace.
+        let world = World::new(1, &[Scope::Gpu, scope]);
+        let coordinator = world.start();
+        let [first, other] = &world.markets[..] else {
+            panic!("two marketplaces");
+        };
+        assert!(first.rent(&world.gpu(0), Class::OnDemand));
+        coordinator.tick();
+        other.fault(|faults| faults.unblock_has_no_effect = true);
+        first.finish(&world.gpu(0));
+        coordinator.tick();
+        tick_later(&world, &coordinator);
+        let before = other.calls().len();
+        assert!(unblocks(&other.calls()) > 1, "it was taken back");
+        assert!(first.rent(&world.gpu(0), Class::OnDemand));
+        coordinator.tick();
+        assert_eq!(asks_for(&other.calls()[before..], &world), 1);
+    }
+}
+
+#[test]
+fn a_block_that_never_appears_is_told_once_and_asked_for_less_and_less() {
+    let world = World::new(2, &[Scope::Gpu, Scope::Gpu]);
+    let coordinator = world.start();
+    let other = &world.markets[1];
+    let blocks = || asks_for(&other.calls(), &world);
+    let can_take_holds = || coordinator.view(&cdaq()).status.can_take_holds;
+    other.fault(|faults| faults.block_has_no_effect = true);
+    assert!(world.markets[0].rent(&world.gpu(0), Class::OnDemand));
+    coordinator.tick();
+    coordinator.tick();
+    assert!(world.alerts.take().is_empty(), "it may take a moment");
+    assert!(can_take_holds());
+    coordinator.tick();
+    let alerts = world.alerts.take();
+    assert!(
+        matches!(&alerts[..], [Alert::Unhealthy { marketplace, .. }] if *marketplace == name("watched-2")),
+        "{alerts:?}"
+    );
+    assert!(!can_take_holds());
+    assert_eq!(blocks(), 3, "the first repeats are not delayed");
+    for _ in 0..720 {
+        coordinator.tick();
+    }
+    assert!((60..=70).contains(&blocks()), "{}", blocks());
+    assert!(world.alerts.take().is_empty(), "once");
+
+    // Another GPU's block does not wait for the next repeat.
+    let before = blocks();
+    assert!(world.markets[0].rent(&world.gpu(1), Class::OnDemand));
+    coordinator.tick();
+    assert_eq!(blocks(), before + 1);
+    assert!(world.alerts.take().is_empty(), "still the same trouble");
+
+    other.fault(|faults| *faults = Default::default());
+    coordinator.tick();
+    coordinator.tick();
+    assert_eq!(other.blocked(), world.gpus(&[0, 1]));
+    let alerts = world.alerts.take();
+    assert_eq!(alerts, [Alert::Recovered(name("watched-2"))]);
+    assert!(can_take_holds());
+
+    // A block that is lost later is again repaired at the next look.
+    other.lose_blocks();
+    coordinator.tick();
+    assert_eq!(other.blocked(), world.gpus(&[0, 1]));
+}
+
 // What the host is told.
+
+#[test]
+fn a_disk_that_stays_full_is_told_once() {
+    let world = World::new(1, &[Scope::Gpu]);
+    let coordinator = world.start();
+    for _ in 0..2 {
+        world.disk.set_full(true);
+        assert!(world.markets[0].rent(&world.gpu(0), Class::OnDemand));
+        for _ in 0..5 {
+            coordinator.tick();
+        }
+        let asked = coordinator.create_hold(&cdaq(), &world.request("a", &[0]));
+        assert!(asked.is_err());
+        let alerts = world.alerts.take();
+        assert!(
+            matches!(alerts[..], [Alert::StorageFailed(_)]),
+            "{alerts:?}"
+        );
+        // It fails in another way.
+        world
+            .disk
+            .on_save(|_| Err(std::io::ErrorKind::PermissionDenied.into()));
+        coordinator.tick();
+        coordinator.tick();
+        assert_eq!(world.alerts.take().len(), 1);
+        world.disk.set_full(true);
+        coordinator.tick();
+        assert_eq!(world.alerts.take().len(), 1);
+        // Once it has worked again, the next failure is news.
+        world.disk.set_full(false);
+        world.markets[0].finish(&world.gpu(0));
+        coordinator.tick();
+        tick_later(&world, &coordinator);
+        assert!(world.alerts.take().is_empty());
+    }
+}
 
 #[test]
 fn a_second_double_booking_on_one_gpu_is_told_too() {

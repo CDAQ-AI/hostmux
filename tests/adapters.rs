@@ -67,6 +67,19 @@ impl Playground for Double {
     }
 }
 
+/// An unblock that takes effect after it returned could open a GPU that was
+/// blocked again meanwhile.
+#[test]
+#[should_panic(expected = "fresh")]
+fn an_adapter_whose_unblock_takes_effect_later_breaks_the_contract() {
+    contract::check(|| {
+        let name = Marketplace::try_from("watched").expect("a name");
+        let market = FakeAdapter::new(name, Scope::Gpu);
+        market.fault(|faults| faults.unblock_has_no_effect = true);
+        Double(Arc::new(market))
+    });
+}
+
 #[test]
 fn the_double_keeps_the_contract_of_an_adapter() {
     for scope in [Scope::Gpu, Scope::Machine] {

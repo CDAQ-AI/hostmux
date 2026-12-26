@@ -11,23 +11,27 @@ use hostmux::clock::ManualClock;
 use hostmux::coordinator::book::{Book, Kind, Storage};
 use hostmux::coordinator::view::{GpuView, HoldView};
 use hostmux::coordinator::{
-    Alert, Alerts, Caller, Coordinator, HoldRequest, Parts, Priority, Refusal,
+    Alert, Alerts, Caller, Coordinator, HoldRequest, Parts, Priority, Refusal, TICK,
 };
 use hostmux::machine::simulated::SimulatedMachine;
 use hostmux::names::{Class, GpuId, Marketplace, Reference};
 
 type OnSave = Box<dyn FnMut(&Book) -> io::Result<()> + Send>;
 
-/// The disk: the last book saved, and what happens at each save.
+/// The disk: the last book saved, and what happens at each save. It keeps the
+/// text, so that a restart finds only what the file would hold.
 #[derive(Default)]
 pub struct Disk {
-    book: Mutex<Book>,
+    book: Mutex<Option<String>>,
     on_save: Mutex<Option<OnSave>>,
 }
 
 impl Disk {
     pub fn book(&self) -> Book {
-        self.book.lock().unwrap().clone()
+        let text = self.book.lock().unwrap().clone();
+        text.map_or_else(Book::default, |text| {
+            serde_json::from_str(&text).expect("a book")
+        })
     }
 
     pub fn on_save(&self, hook: impl FnMut(&Book) -> io::Result<()> + Send + 'static) {
@@ -52,7 +56,7 @@ impl Storage for SharedDisk {
         if let Some(hook) = self.0.on_save.lock().unwrap().as_mut() {
             hook(book)?;
         }
-        *self.0.book.lock().unwrap() = book.clone();
+        *self.0.book.lock().unwrap() = Some(serde_json::to_string(book)?);
         Ok(())
     }
 }
@@ -161,6 +165,12 @@ impl World {
             ..self.request(reference, &[index])
         }
     }
+}
+
+/// The next tick, when it is due.
+pub fn tick_later(world: &World, coordinator: &Coordinator) {
+    world.clock.advance(TICK);
+    coordinator.tick();
 }
 
 /// What a caller sees of one GPU.

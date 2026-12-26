@@ -13,7 +13,7 @@ use std::net::Shutdown;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use hostmux::adapter::{AdapterError, Scope};
@@ -707,6 +707,34 @@ fn a_caller_that_has_left_is_granted_nothing() {
         door.ask("POST", "/v1/holds", Some(&hold(&world, "a", 0))).0,
         201
     );
+}
+
+#[test]
+fn a_caller_that_sends_more_and_leaves_is_granted_nothing() {
+    let world = World::new(1, &[Scope::Gpu]);
+    let coordinator = world.start();
+    let door = open_door(&coordinator, Some(cdaq()), Limits::default());
+    let (reach, reached) = mpsc::channel();
+    let (go_on, may_go_on) = mpsc::channel();
+    world.markets[0].before_next_block(move |_| {
+        reach.send(()).expect("the test is waiting");
+        may_go_on.recv().expect("the test goes on");
+    });
+    let body = hold(&world, "a", 0).to_string();
+    let length = body.len();
+    let mut stream = door.connect();
+    write!(
+        stream,
+        "POST /v1/holds HTTP/1.1\r\nContent-Length: {length}\r\n\r\n{body}"
+    )
+    .expect("a request");
+    reached.recv().expect("a block");
+    stream.write_all(b"\r\n").expect("a little more");
+    drop(stream);
+    go_on.send(()).expect("the block is waiting");
+    // This waits until the first request is done with.
+    let next = coordinator.create_hold(&second(), &world.request("b", &[0]));
+    assert!(next.is_ok(), "{next:?}");
 }
 
 // The event stream.

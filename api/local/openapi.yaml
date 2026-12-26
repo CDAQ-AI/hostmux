@@ -24,7 +24,8 @@ info:
 
     Keep your sending side open until the answer arrives. A caller that closes it, even
     if it still reads, is taken to have left: a `createHold` that is still waiting is then
-    dropped, and answered with `caller_gone`.
+    dropped, and answered with `caller_gone`. So is one of a caller that sent anything
+    after its request.
 
     **When the coordinator cannot be reached,** or answers with a status of 500 or more,
     treat every GPU as taken and start nothing new. Leave running renters alone.
@@ -236,7 +237,7 @@ components:
         rehearsal has to pass first. `idle_gpus_available`: ask for idle GPUs before one that has
         a renter. `displacement_timed_out`: the renter did not clear within `wait_s`.
         `ref_in_use`, `in_progress`, `hold_conflicted`: see `createHold`. `caller_gone`: the
-        caller closed its sending side before the answer.
+        caller closed its sending side, or sent more, before the answer.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
