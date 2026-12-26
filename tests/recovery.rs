@@ -491,6 +491,46 @@ fn a_block_that_merely_appears_is_no_ground_for_a_hold() {
     }
 }
 
+/// Nobody is displaced here. The block of a GPU fails, and one that leaves the
+/// GPU out, for the marketplace's own renter is on it, is accepted after that.
+#[test]
+fn a_block_that_was_accepted_without_a_gpu_is_no_ground_for_it() {
+    for still_fails in [false, true] {
+        let world = World::new(2, &[Scope::Machine]);
+        let coordinator = world.start();
+        let market = world.markets[0].clone();
+        let request = |reference: &str, index: usize| HoldRequest {
+            disk_gb: 0,
+            ..world.request(reference, &[index])
+        };
+        let gpu = world.gpu(1);
+        assert!(market.rent(&gpu, Class::OnDemand));
+        assert!(coordinator.create_hold(&cdaq(), &request("a", 0)).is_ok());
+        market.finish(&gpu);
+        market.fault(|faults| faults.block = down("no more blocks"));
+        // Two looks, until the renter counts as gone and the GPU is asked for.
+        ticks(&world, &coordinator, 2);
+        let last = market.calls().pop();
+        assert!(matches!(last, Some(Call::Block(block)) if block.gpus.contains(&gpu)));
+        assert!(market.rent(&gpu, Class::OnDemand));
+        market.fault(|faults| *faults = Default::default());
+        tick_later(&world, &coordinator);
+        let last = market.calls().pop();
+        assert!(matches!(last, Some(Call::Block(block)) if !block.gpus.contains(&gpu)));
+        // The renter goes again, and the block that failed is made after all.
+        market.finish(&gpu);
+        market.make_blocks(&[gpu].into());
+        if still_fails {
+            market.fault(|faults| faults.block = down("no more blocks"));
+        }
+        let was_asked = watch_the_next_request(&world, 0, || {});
+        let asked = coordinator.create_hold(&second(), &request("b", 1));
+        assert_eq!(asked.is_ok(), !still_fails, "{asked:?}");
+        let expected = (!still_fails).then_some(true);
+        assert_eq!(*was_asked.lock().unwrap(), expected);
+    }
+}
+
 // What a rehearsal shows.
 
 #[test]
@@ -769,6 +809,43 @@ fn what_the_end_of_a_hold_shows() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Where the machine is blocked as a whole, a GPU that is not in the last
+/// reading must stay blocked too. It comes back as the release looks again.
+#[test]
+fn a_gpu_that_comes_back_at_the_release_has_not_shown_its_return() {
+    for is_restarted in [false, true] {
+        let world = World::new(2, &[Scope::Machine]);
+        let mut coordinator = world.start();
+        let standing = HoldRequest {
+            kind: Kind::Standing,
+            marketplace: Some(name("cdaq")),
+            ..world.request("kept", &[1])
+        };
+        assert!(coordinator.create_hold(&Caller::Host, &standing).is_ok());
+        let hold = coordinator.create_hold(&Caller::Host, &world.rehearsal("a", 0));
+        let kept = world.gpus(&[1]);
+        if is_restarted {
+            world.machine.set_broken(true);
+            coordinator = world.start();
+        } else {
+            world.machine.lose_gpu(&world.gpu(0));
+            tick_later(&world, &coordinator);
+        }
+        // Inside the first look of the release, once the machine was read.
+        let machine = world.machine.clone();
+        world.markets[0].inside_next_observe(move |market| {
+            machine.set_broken(false);
+            machine.return_gpus();
+            market.lose_blocks();
+            market.make_blocks(&kept);
+        });
+        let released = coordinator.release_hold(&Caller::Host, &hold.expect("a hold").id, None);
+        assert!(released.is_ok());
+        let shown = world.disk.book().sharing.state;
+        assert_eq!(shown, Proof::NotYetProven, "restarted: {is_restarted}");
+    }
 }
 
 #[test]

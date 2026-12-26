@@ -859,7 +859,7 @@ impl Door {
             false => ("unblock", rates.unblock_fails),
         };
         let result = self.fails(notes, call, times);
-        if result.is_err() && !block.displace.is_empty() && is_block && notes.once_in(2) {
+        if result.is_err() && is_block && notes.once_in(2) {
             let looks = 1 + notes.roll(3);
             notes.markets[self.1].stray = Some((looks, block.clone()));
             return result;
