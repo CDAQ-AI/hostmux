@@ -1,4 +1,4 @@
-use super::{COMMANDS, Status, find, push_string, to_json};
+use super::{COMMANDS, SERVICE, Status, find, to_json};
 
 #[test]
 fn names_are_unique_lowercase_words() {
@@ -64,26 +64,16 @@ fn json_lists_every_command_once() {
             command.name,
             command.summary,
             command.changes,
-            command.status.as_str()
+            match command.status {
+                Status::Available => "available",
+                Status::Planned => "planned",
+            }
         );
         assert!(json.contains(&entry), "missing {entry}");
     }
 }
 
 #[test]
-fn json_strings_are_escaped() {
-    let cases = [
-        ("plain", "\"plain\""),
-        ("say \"yes\"", "\"say \\\"yes\\\"\""),
-        ("back\\slash", "\"back\\\\slash\""),
-        ("two\nlines\tand a tab\r", "\"two\\nlines\\tand a tab\\r\""),
-        ("bell\u{7}", "\"bell\\u0007\""),
-        ("café ✓", "\"café ✓\""),
-        ("", "\"\""),
-    ];
-    for (input, expected) in cases {
-        let mut json = String::new();
-        push_string(&mut json, input);
-        assert_eq!(json, expected, "escaping {input:?}");
-    }
+fn the_services_word_is_not_offered_to_a_host() {
+    assert_eq!(find(SERVICE), None);
 }

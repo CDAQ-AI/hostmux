@@ -8,7 +8,7 @@ fn main() -> ExitCode {
         .skip(1)
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
-    let mut out = io::stdout().lock();
-    let mut err = io::stderr().lock();
-    hostmux::run(&args, &mut out, &mut err).into()
+    // Not locked: the service's threads write to the error stream too, and
+    // would wait for ever on a lock that is held here.
+    hostmux::run(&args, &mut io::stdout(), &mut io::stderr()).into()
 }

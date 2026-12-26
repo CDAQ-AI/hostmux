@@ -39,6 +39,8 @@ One line of JSON comes back:
 | `commands[].changes` | `true` if the command can change the machine or a listing. Rule 2 applies to it. |
 | `commands[].status` | `available`: this build can run it. `planned`: it cannot yet. |
 
+The list leaves out `hostmux run`. That is the coordinator, and the system's service runs it. Never run it yourself, and never write its settings by hand.
+
 `hostmux help <command>` describes one command. Where it and this guide differ, the tool is right.
 
 Every command exits with one of these:

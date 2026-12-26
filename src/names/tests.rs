@@ -1,0 +1,29 @@
+use super::{GpuId, Marketplace, Reference};
+
+#[test]
+fn names_are_checked_when_they_are_made() {
+    let long = "a".repeat(200);
+    for good in ["cdaq", "market-2", &long[..32]] {
+        assert!(Marketplace::try_from(good).is_ok(), "{good}");
+    }
+    for bad in ["", "Cdaq", "a b", "a/b", "é", "a\n", &long[..33]] {
+        assert!(Marketplace::try_from(bad).is_err(), "{bad:?}");
+    }
+    assert!(GpuId::try_from("GPU-1f0c9d3e-aa").is_ok());
+    for bad in ["", "0", "GPU-", "GPU-a b", "GPU-a,b", "gpu-1", "MIG-1"] {
+        assert!(GpuId::try_from(bad).is_err(), "{bad:?}");
+    }
+    for good in ["lease_1", "a:b.c-d", &long[..128]] {
+        assert!(Reference::try_from(good).is_ok(), "{good}");
+    }
+    for bad in ["", "a b", "a\"b", "a/b", &long[..129]] {
+        assert!(Reference::try_from(bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_bad_name_is_refused_when_it_is_read_from_json() {
+    assert!(serde_json::from_str::<Marketplace>("\"cdaq\"").is_ok());
+    let error = serde_json::from_str::<Marketplace>("\"../x\"").expect_err("a bad name");
+    assert!(error.to_string().contains("lowercase"), "{error}");
+}

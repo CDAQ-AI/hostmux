@@ -4,9 +4,11 @@
 mod tests;
 
 use std::io::{self, Write};
+use std::path::Path;
 use std::process::ExitCode;
 
-use crate::commands::{COMMANDS, Command, Status, find, to_json};
+use crate::commands::{COMMANDS, Command, SERVICE, Status, find, to_json};
+use crate::service::{self, StartError};
 use crate::{CREDIT, REPOSITORY, VERSION};
 
 /// What a run of the tool exits with.
@@ -64,6 +66,12 @@ fn dispatch(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> io::Re
             write_help(out)?;
             Ok(Exit::Ok)
         }
+        ("help", [SERVICE]) => {
+            write_service_help(out)?;
+            Ok(Exit::Ok)
+        }
+        (SERVICE, []) => serve(err, service::SETTINGS),
+        (SERVICE, ["--settings", file]) => serve(err, file),
         ("help", [name]) => match find(name) {
             Some(command) => {
                 write_command_help(out, command)?;
@@ -83,7 +91,7 @@ fn dispatch(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> io::Re
             writeln!(out, "{}", to_json(VERSION))?;
             Ok(Exit::Ok)
         }
-        ("help" | "commands" | "-h" | "--help" | "-V" | "--version", _) => {
+        ("help" | "commands" | SERVICE | "-h" | "--help" | "-V" | "--version", _) => {
             writeln!(err, "hostmux: unexpected arguments after `{first}`.")?;
             writeln!(err, "Run `hostmux help` for the list of commands.")?;
             Ok(Exit::Usage)
@@ -93,6 +101,15 @@ fn dispatch(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> io::Re
             None => unknown(err, name),
         },
     }
+}
+
+fn serve(err: &mut dyn Write, settings: &str) -> io::Result<Exit> {
+    let Err(error) = service::run(Path::new(settings));
+    writeln!(err, "hostmux: the coordinator did not start: {error}.")?;
+    Ok(match error {
+        StartError::NotInThisBuild(_) => Exit::NotBuilt,
+        StartError::Settings(..) | StartError::Storage(_) | StartError::Socket(..) => Exit::Failed,
+    })
 }
 
 fn unknown(err: &mut dyn Write, name: &str) -> io::Result<Exit> {
@@ -130,6 +147,12 @@ fn write_help(out: &mut dyn Write) -> io::Result<()> {
     writeln!(out)?;
     writeln!(
         out,
+        "The coordinator is a service that the system runs, as `hostmux {SERVICE}`."
+    )?;
+    writeln!(out, "Run `hostmux help {SERVICE}` to read about it.")?;
+    writeln!(out)?;
+    writeln!(
+        out,
         "A command marked \"not built yet\" changes nothing and exits with status {}.",
         Exit::NotBuilt.code()
     )?;
@@ -163,6 +186,30 @@ fn write_command_rows(out: &mut dyn Write) -> io::Result<()> {
         writeln!(out, "  {:width$}  {}{note}", command.name, command.summary)?;
     }
     Ok(())
+}
+
+fn write_service_help(out: &mut dyn Write) -> io::Result<()> {
+    writeln!(out, "hostmux {SERVICE} [--settings <file>]")?;
+    writeln!(
+        out,
+        "Keep one holder per GPU and answer the marketplaces' agents."
+    )?;
+    writeln!(out)?;
+    writeln!(
+        out,
+        "This is the coordinator. The system's service runs it: setup installs that"
+    )?;
+    writeln!(
+        out,
+        "service, and there is no need to run this by hand. It runs until it is stopped."
+    )?;
+    writeln!(out)?;
+    writeln!(out, "Options:")?;
+    writeln!(
+        out,
+        "  --settings <file>  Read the settings from here, not from {}",
+        service::SETTINGS
+    )
 }
 
 fn write_command_help(out: &mut dyn Write, command: &Command) -> io::Result<()> {

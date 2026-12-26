@@ -1,0 +1,534 @@
+# SPDX-License-Identifier: Apache-2.0
+openapi: 3.1.0
+info:
+  title: hostmux local interface
+  version: 1.0.0
+  summary: How a marketplace's own agent asks the machine's coordinator for GPUs.
+  description: |
+    HTTP/1.1 with JSON on a Unix socket, `/run/hostmux/hostmux.sock` unless the host
+    chose another.
+
+    This document is licensed under the Apache License, version 2.0, apart from hostmux
+    itself. An agent written or generated from it takes on neither hostmux's licence nor
+    its language.
+
+    **Who is calling.** The coordinator asks the system which user opened the connection
+    and knows the marketplace from that. There is no key and no header. Root is the
+    host.
+
+    **One request on each connection.** The server closes the connection after its
+    answer. A request with a body gives its Content-Length; a chunked body is refused.
+    The head is at most 8 KiB and the body at most 64 KiB, and the whole request must
+    arrive within 10 seconds. One user may have 16 connections open, 4 of them event
+    streams.
+
+    Keep your sending side open until the answer arrives. A caller that closes it, even
+    if it still reads, is taken to have left: a `createHold` that is still waiting is then
+    dropped, and answered with `caller_gone`. So is one of a caller that sent anything
+    after its request.
+
+    **When the coordinator cannot be reached,** or answers with a status of 500 or more,
+    treat every GPU as taken and start nothing new. Leave running renters alone.
+
+    **How long to wait.** `getStatus` and `listGpus` answer from memory: give them 10
+    seconds. `createHold` and `releaseHold` ask every marketplace, one after another, and
+    wait their turn: give `releaseHold` 300 seconds and `createHold` 300 seconds more than
+    its `wait_s`. A wait that ran out is not a refusal. Ask again with the same `ref`.
+
+    **After a restart of the agent,** or whenever it lost an answer, compare before
+    starting anything:
+
+    1. Read `listGpus`. The caller's holds are there with their references.
+    2. If one is `pending`, an earlier request is still being worked on. Read again until
+       it is `granted` or gone.
+    3. Release each granted hold whose renter is not running.
+    4. Ask again, with the same `ref` and terms, for each renter that is running.
+
+    **What stays the same.** The path says the version of the contract, `/v1`, and
+    `interface` in `getStatus` says which version of this document the coordinator serves.
+    Within `/v1` only additions are made, and an agent must bear them:
+
+    - Ignore a field you do not know in an answer, and an event whose `type` you do not
+      know. A request is strict: a field the coordinator does not know is refused, so send
+      a newer field only to an `interface` that has it.
+    - A string marked `x-extensible-enum` can get new values. Take an error `code` you do
+      not know by its HTTP status. Take any `phase` but `granted` as not granted. Take a
+      `repair` you do not know as holds that cannot be taken, a `state` of sharing you do
+      not know as not proven, and a hold of a `kind` you do not know as not yours to use.
+    - An `enum` without that mark gets no new value within `/v1`.
+
+    **What a caller learns of another marketplace.** `getStatus` gives the names of the
+    other marketplaces on the machine and nothing else about them: no listing, no state
+    of a key, no time. When holds cannot be granted because of one of them, it does not
+    say which. `listGpus` and `streamEvents` also say which marketplace holds a GPU, the
+    kind of renter, whether that renter may be displaced, and since when. A hold's id,
+    reference, disk, reserve and conflicts are shown to its own holder and to the host
+    alone.
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+servers:
+  - url: http://localhost
+    description: The host name is not looked at. The connection is the Unix socket.
+paths:
+  /v1/status:
+    get:
+      operationId: getStatus
+      summary: Whether this caller can take holds, and whether sharing works here.
+      responses:
+        "200":
+          description: The state, for this caller.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Status" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "408": { $ref: "#/components/responses/TooSlow" }
+        "413": { $ref: "#/components/responses/TooLong" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/gpus:
+    get:
+      operationId: listGpus
+      summary: Every GPU, who holds it, and this caller's own holds.
+      description: |
+        A GPU that has gone from the machine is still listed while someone holds it,
+        with no index and no name. Release a hold on such a GPU once its renter has
+        gone: if another marketplace can no longer block it, every new `createHold` is
+        refused with `block_unconfirmed` until then.
+      responses:
+        "200":
+          description: The GPUs.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GpuList" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "408": { $ref: "#/components/responses/TooSlow" }
+        "413": { $ref: "#/components/responses/TooLong" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/holds:
+    post:
+      operationId: createHold
+      summary: Ask for GPUs, all or none.
+      description: |
+        Ask before starting a renter, and start nothing without a 201. The coordinator
+        refuses if a GPU is held or busy, blocks the GPUs on every marketplace it
+        watches, reads everything again, and grants the hold only if every block is
+        confirmed and nothing appeared. That takes as long as the marketplaces take to
+        answer, and up to `wait_s` more when a renter has to be displaced.
+
+        A hold lasts until it is released. It has no timer.
+
+        Asking again with the same `ref` and terms gives the same hold. If the answer was
+        lost, ask again: `in_progress` means that the first request is still being worked
+        on, and comes at once. The same `ref` with other terms is refused. A hold on which
+        another marketplace's renter was seen is not given again: `hold_conflicted`.
+
+        After `storage_failed`, start nothing. The hold can still turn up in `listGpus` once
+        the coordinator has restarted, so compare then, as after a restart of the agent.
+
+        An agent asks only for its own renters. `standing`, `rehearsal` and `marketplace`
+        are the host's.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateHold" }
+      responses:
+        "201":
+          description: The GPUs are the caller's.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Hold" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "408": { $ref: "#/components/responses/TooSlow" }
+        "409": { $ref: "#/components/responses/Refused" }
+        "413": { $ref: "#/components/responses/TooLong" }
+        "500": { $ref: "#/components/responses/Failed" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/holds/{id}/release:
+    post:
+      operationId: releaseHold
+      summary: Give a hold's GPUs back.
+      description: |
+        Release a hold once its renter's work has gone from the GPUs. The coordinator
+        writes the release down and then removes the blocks. It keeps trying a
+        marketplace that cannot be reached, so a caller never releases twice.
+
+        `unknown_hold` means that this caller has no such hold, which after a lost answer
+        is what a finished release looks like. Only the host releases a standing hold.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReleaseHold" }
+      responses:
+        "200":
+          description: The hold as it was.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Hold" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "408": { $ref: "#/components/responses/TooSlow" }
+        "409": { $ref: "#/components/responses/Refused" }
+        "413": { $ref: "#/components/responses/TooLong" }
+        "500": { $ref: "#/components/responses/Failed" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/events:
+    get:
+      operationId: streamEvents
+      summary: This caller's view, now and each time it changes.
+      description: |
+        One JSON object on each line, until either side closes the connection. The first
+        line is the whole view, and so is every later one, so there is nothing to add up
+        and nothing to catch up on after a new connection. A caller that reads slowly
+        gets the latest view next and may miss one that was already over. A caller that
+        reads nothing for 10 seconds while there is something to send is disconnected.
+
+        A `heartbeat` comes after 15 seconds without a change. If none comes for longer,
+        treat the coordinator as down.
+      responses:
+        "200":
+          description: The stream.
+          content:
+            application/x-ndjson:
+              schema: { $ref: "#/components/schemas/Event" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "408": { $ref: "#/components/responses/TooSlow" }
+        "413": { $ref: "#/components/responses/TooLong" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+components:
+  responses:
+    BadRequest:
+      description: |
+        `bad_request`. The request does not say what it must, or not in the right form.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Forbidden:
+      description: |
+        `unknown_caller`, this user is no marketplace's agent; or `forbidden`, only the host may do that.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: |
+        `unknown_hold`. This caller has no such hold.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    TooSlow:
+      description: |
+        `too_slow`. The request did not arrive in time.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Refused:
+      description: |
+        Nothing is held for this request. `unknown_gpu`, `gpu_held`, `gpu_busy`: a GPU cannot be
+        had. `block_unconfirmed`: a marketplace did not confirm its block. `sharing_failed`: a
+        rehearsal has to pass first. `idle_gpus_available`: ask for idle GPUs before one that has
+        a renter. `displacement_timed_out`: the renter did not clear within `wait_s`.
+        `ref_in_use`, `in_progress`, `hold_conflicted`: see `createHold`. `caller_gone`: the
+        caller closed its sending side, or sent more, before the answer.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    TooLong:
+      description: |
+        `too_long`. The request is over a limit.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Failed:
+      description: |
+        `storage_failed`. The coordinator cannot write to its directory. Nothing was granted or released. If it restarts, a grant or a release that was answered so may turn out to have happened: compare then.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Unavailable:
+      description: |
+        `marketplace_unavailable`, `machine_unreadable`: nothing can be confirmed now. `too_many_connections`: this user is over its limit.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Marketplace:
+      type: string
+      description: A marketplace's short name. `hostmux` is the host's own rehearsal.
+      pattern: "^[a-z0-9-]{1,32}$"
+    GpuId:
+      type: string
+      description: The driver's identifier for the GPU, which stays the same when its index changes.
+      pattern: "^GPU-[A-Za-z0-9-]{1,60}$"
+    Ref:
+      type: string
+      description: The caller's own reference, unique among its holds.
+      pattern: "^[A-Za-z0-9._:-]{1,128}$"
+    Time:
+      type: string
+      format: date-time
+      description: In UTC, to the second.
+    Class:
+      type: string
+      description: The kind of renter. An on-demand renter is never displaced.
+      enum: [on_demand, interruptible]
+    Status:
+      type: object
+      required: [interface, version, marketplace, can_take_holds, repair, sharing, other_marketplaces]
+      properties:
+        interface:
+          type: string
+          description: The version of this document that the coordinator serves.
+        version:
+          type: string
+          description: The version of hostmux. It says nothing about the interface.
+        marketplace:
+          description: The caller's marketplace, or null for the host.
+          oneOf:
+            - $ref: "#/components/schemas/Marketplace"
+            - type: "null"
+        can_take_holds:
+          type: boolean
+          description: |
+            Whether this caller can be granted holds now. A GPU that is free can still
+            not be had while this is false.
+        repair:
+          description: |
+            If not, what the host has to put right: `rehearsal`, the last rehearsal failed
+            and one must pass; `blocks`, a block cannot be made or confirmed; `machine`,
+            the GPUs cannot be read; `storage`, the coordinator cannot write to its
+            directory.
+          type: [string, "null"]
+          x-extensible-enum: [rehearsal, blocks, machine, storage, null]
+        sharing:
+          type: object
+          required: [state, since]
+          properties:
+            state:
+              type: string
+              description: |
+                `not_yet_proven`: holds are granted, and each confirms its own block.
+                `proven`: a rehearsal passed, or a hold was granted and released.
+                `failed`: a rehearsal failed, and holds are refused until one passes.
+              x-extensible-enum: [not_yet_proven, proven, failed]
+            since:
+              oneOf:
+                - $ref: "#/components/schemas/Time"
+                - type: "null"
+        other_marketplaces:
+          type: array
+          description: The names of the other marketplaces on the machine.
+          items: { $ref: "#/components/schemas/Marketplace" }
+    GpuList:
+      type: object
+      required: [gpus]
+      properties:
+        gpus:
+          type: array
+          items: { $ref: "#/components/schemas/Gpu" }
+    Gpu:
+      type: object
+      required: [id, index, name, state, available, holder, class, reclaimable, since, holds]
+      properties:
+        id: { $ref: "#/components/schemas/GpuId" }
+        index:
+          type: [integer, "null"]
+          description: The GPU's number today. It can change when the machine restarts.
+        name:
+          type: [string, "null"]
+          description: The model.
+        state:
+          type: string
+          enum: [free, held]
+        available:
+          type: boolean
+          description: |
+            Whether a hold from this caller could be granted without displacing anyone.
+            False for a free GPU that something is running on, and true for one that is
+            held by nothing but this caller's own reserve.
+        holder:
+          oneOf:
+            - $ref: "#/components/schemas/Marketplace"
+            - type: "null"
+        class:
+          oneOf:
+            - $ref: "#/components/schemas/Class"
+            - type: "null"
+        reclaimable:
+          type: boolean
+          description: |
+            Whether the host's setting lets an on-demand renter of this caller take the
+            GPU from the interruptible renter who has it, by asking with a `wait_s`.
+        since:
+          description: Since when it is held.
+          oneOf:
+            - $ref: "#/components/schemas/Time"
+            - type: "null"
+        holds:
+          type: array
+          description: This caller's own holds on the GPU. The host sees everyone's.
+          items: { $ref: "#/components/schemas/Hold" }
+    Hold:
+      type: object
+      required:
+        [id, ref, marketplace, gpus, disk_gb, class, kind, phase, since, conflict_since, reclaim_by]
+      properties:
+        id: { type: string }
+        ref: { $ref: "#/components/schemas/Ref" }
+        marketplace: { $ref: "#/components/schemas/Marketplace" }
+        gpus:
+          type: array
+          items: { $ref: "#/components/schemas/GpuId" }
+        disk_gb: { type: integer }
+        class: { $ref: "#/components/schemas/Class" }
+        kind:
+          type: string
+          description: |
+            `renter`: asked for by an agent. `standing`: the host reserves the GPUs for this
+            marketplace, whose agent asks for a hold inside it for each renter.
+            `rehearsal`: the host is testing that blocks work.
+          x-extensible-enum: [renter, standing, rehearsal]
+        phase:
+          type: string
+          description: A `pending` hold is not granted. Start nothing on it.
+          x-extensible-enum: [pending, granted]
+        since: { $ref: "#/components/schemas/Time" }
+        conflict_since:
+          description: |
+            When another marketplace's renter was first seen on one of these GPUs. It should
+            never happen. It stays set until the hold is released, and the holder decides
+            what its own renter gets.
+          oneOf:
+            - $ref: "#/components/schemas/Time"
+            - type: "null"
+        reclaim_by:
+          description: |
+            Set when the host's setting gives these GPUs to an on-demand renter elsewhere.
+            Stop the interruptible renter and release the hold before this time. If it
+            passes, the other request is refused. With several waiting this is the earliest
+            time, and it is null once nobody waits.
+          oneOf:
+            - $ref: "#/components/schemas/Time"
+            - type: "null"
+    CreateHold:
+      type: object
+      additionalProperties: false
+      required: [gpus, disk_gb, ref, class]
+      properties:
+        gpus:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: { $ref: "#/components/schemas/GpuId" }
+        disk_gb:
+          type: integer
+          minimum: 0
+          maximum: 1000000
+          description: The disk the renter needs, kept from the other marketplaces' renters.
+        ref: { $ref: "#/components/schemas/Ref" }
+        class: { $ref: "#/components/schemas/Class" }
+        wait_s:
+          type: integer
+          minimum: 0
+          maximum: 900
+          default: 0
+          description: |
+            How long to wait for a displaced renter to clear. With 0 nobody is displaced: a GPU
+            that has a renter is refused with `gpu_held`, whatever `reclaimable` says.
+        standing:
+          type: boolean
+          default: false
+          description: The host only. Reserve the GPUs for `marketplace`.
+        rehearsal:
+          type: boolean
+          default: false
+          description: |
+            The host only. Test that the GPUs can be blocked and freed. It is allowed while
+            sharing has failed, and its result sets the state of sharing.
+        marketplace:
+          description: The host only, with `standing`.
+          oneOf:
+            - $ref: "#/components/schemas/Marketplace"
+            - type: "null"
+    ReleaseHold:
+      type: object
+      additionalProperties: false
+      properties:
+        outcome:
+          description: |
+            The host only, for a rehearsal: whether the GPUs were seen to leave each
+            marketplace's offers and come back. The coordinator's own findings count too,
+            and a failure outweighs a pass. If a marketplace still shows a GPU as blocked
+            while something else has to be blocked there, the coordinator cannot tell
+            whether it came back, and `passed` settles it. The same goes for a GPU that must
+            stay blocked there, one that has gone from the machine, and any GPU while the
+            machine's GPUs cannot be read. If a marketplace cannot be read, `passed` shows
+            nothing.
+          type: [string, "null"]
+          enum: [passed, failed, null]
+    Event:
+      type: object
+      required: [type]
+      properties:
+        type:
+          type: string
+          description: |
+            `state`: the caller's whole view, in `status` and `gpus`. `heartbeat`: nothing has
+            changed. Ignore any other.
+          x-extensible-enum: [state, heartbeat]
+        status: { $ref: "#/components/schemas/Status" }
+        gpus:
+          description: Every GPU, or null while the machine cannot be read.
+          oneOf:
+            - type: array
+              items: { $ref: "#/components/schemas/Gpu" }
+            - type: "null"
+      if: { properties: { type: { const: state } } }
+      then: { required: [status, gpus] }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              x-extensible-enum:
+                - bad_request
+                - unknown_caller
+                - forbidden
+                - not_found
+                - unknown_hold
+                - method_not_allowed
+                - too_slow
+                - too_long
+                - storage_failed
+                - marketplace_unavailable
+                - machine_unreadable
+                - too_many_connections
+                - unknown_gpu
+                - gpu_held
+                - gpu_busy
+                - idle_gpus_available
+                - displacement_timed_out
+                - block_unconfirmed
+                - sharing_failed
+                - ref_in_use
+                - in_progress
+                - hold_conflicted
+                - caller_gone
+            message:
+              type: string
+              description: For a person. It can change; the code does not.
