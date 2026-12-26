@@ -470,8 +470,10 @@ components:
             marketplace's offers and come back. The coordinator's own findings count too,
             and a failure outweighs a pass. If a marketplace still shows a GPU as blocked
             while something else has to be blocked there, the coordinator cannot tell
-            whether it came back, and `passed` settles it. If one cannot be read, `passed`
-            shows nothing.
+            whether it came back, and `passed` settles it. The same goes for a GPU that must
+            stay blocked there, one that has gone from the machine, and any GPU while the
+            machine's GPUs cannot be read. If a marketplace cannot be read, `passed` shows
+            nothing.
           type: [string, "null"]
           enum: [passed, failed, null]
     Event:

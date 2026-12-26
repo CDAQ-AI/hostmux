@@ -579,6 +579,121 @@ fn a_gpu_that_must_stay_blocked_has_not_come_back_although_it_is_open() {
     }
 }
 
+/// What the machine does before a release.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Machine {
+    IsRead,
+    IsNotRead,
+    IsNotReadSinceTheStart,
+    LostTheGpu,
+}
+
+#[test]
+fn what_the_end_of_a_hold_shows() {
+    use Machine::{IsNotRead, IsNotReadSinceTheStart, IsRead, LostTheGpu};
+    use Proof::{Failed, NotYetProven, Proven};
+    // The scope, the GPU that a standing hold keeps blocked, the machine, whether
+    // the released GPU 0 is still shown as blocked, and what a rehearsal shows.
+    // None: the marketplace does not answer.
+    let rows = [
+        // Nobody can see it.
+        (Scope::Gpu, None, IsRead, None, NotYetProven),
+        (Scope::Machine, Some(1), IsRead, None, NotYetProven),
+        // It must stay blocked, so it cannot come back.
+        (Scope::Machine, Some(1), IsRead, Some(true), NotYetProven),
+        (Scope::Machine, Some(1), IsRead, Some(false), NotYetProven),
+        (
+            Scope::Machine,
+            Some(1),
+            IsNotRead,
+            Some(false),
+            NotYetProven,
+        ),
+        (
+            Scope::Machine,
+            Some(1),
+            IsNotReadSinceTheStart,
+            Some(false),
+            NotYetProven,
+        ),
+        (
+            Scope::Machine,
+            Some(1),
+            LostTheGpu,
+            Some(false),
+            NotYetProven,
+        ),
+        // It is open again.
+        (Scope::Gpu, None, IsRead, Some(false), Proven),
+        (Scope::Gpu, Some(1), IsRead, Some(false), Proven),
+        (Scope::Machine, None, IsRead, Some(false), Proven),
+        // It is open, and perhaps only because it has gone.
+        (Scope::Gpu, None, IsNotRead, Some(false), NotYetProven),
+        (Scope::Gpu, None, LostTheGpu, Some(false), NotYetProven),
+        (Scope::Gpu, Some(1), LostTheGpu, Some(false), NotYetProven),
+        (Scope::Machine, None, LostTheGpu, Some(false), NotYetProven),
+        // It is still blocked, and more may be blocked than is asked for.
+        (Scope::Gpu, Some(1), IsRead, Some(true), NotYetProven),
+        // It is still blocked for no reason.
+        (Scope::Gpu, None, IsRead, Some(true), Failed),
+        (Scope::Machine, None, IsRead, Some(true), Failed),
+        (Scope::Gpu, None, LostTheGpu, Some(true), Failed),
+    ];
+    let mut wrong = Vec::new();
+    for row in rows {
+        let (scope, kept, machine, is_blocked, expected) = row;
+        // A renter's first hold proves the same and never that sharing fails.
+        for is_rehearsal in [true, false] {
+            let world = World::new(2, &[scope]);
+            let mut coordinator = world.start();
+            if let Some(kept) = kept {
+                let standing = HoldRequest {
+                    kind: Kind::Standing,
+                    marketplace: Some(name("cdaq")),
+                    ..world.request("kept", &[kept])
+                };
+                assert!(coordinator.create_hold(&Caller::Host, &standing).is_ok());
+            }
+            let (caller, request) = match is_rehearsal {
+                true => (Caller::Host, world.rehearsal("a", 0)),
+                false => (cdaq(), world.request("a", &[0])),
+            };
+            let hold = coordinator.create_hold(&caller, &request).expect("a hold");
+            let (gpu, others) = (world.gpus(&[0]), world.gpus(kept.as_slice()));
+            match machine {
+                IsRead => {}
+                LostTheGpu => world.machine.lose_gpu(&world.gpu(0)),
+                IsNotRead => world.machine.set_broken(true),
+                IsNotReadSinceTheStart => {
+                    world.machine.set_broken(true);
+                    coordinator = world.start();
+                }
+            }
+            // The release looks twice, and this is what the second look finds.
+            world.markets[0].fault(|faults| faults.unblock_has_no_effect = true);
+            world.markets[0].inside_next_observe(move |market| {
+                market.lose_blocks();
+                market.make_blocks(&others);
+                match is_blocked {
+                    None => market.fault(|faults| faults.observe = down("no answer")),
+                    Some(true) => market.make_blocks(&gpu),
+                    Some(false) => {}
+                }
+            });
+            assert!(coordinator.release_hold(&caller, &hold.id, None).is_ok());
+            let expected = match (is_rehearsal, expected) {
+                (false, Failed) => NotYetProven,
+                (_, expected) => expected,
+            };
+            let shown = world.disk.book().sharing.state;
+            if shown != expected {
+                wrong.push(format!("{row:?}, rehearsal {is_rehearsal}: {shown:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn a_gpu_that_stays_blocked_beside_another_hold_is_for_the_host_to_judge() {
     // A marketplace may block more than it is asked to while it blocks anything.

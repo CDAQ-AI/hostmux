@@ -74,7 +74,7 @@ A machine is in one of three states:
 
 A **rehearsal** takes one free GPU for a few seconds, checks that it left the other marketplaces, and gives it back. Only you can start one.
 
-A rehearsal answers for its own GPU alone. One that is refused because another GPU's block is missing, or whose end cannot be seen because a marketplace does not answer, shows nothing, even if you say that it passed: the state stays what it was, and you start it again later. If you say that it failed, it has failed. A marketplace may block more than it is asked to while anything is blocked there. So if it still shows the GPU as blocked beside another hold or renter, hostmux cannot tell whether it came back, and what you say decides. If you say nothing, nothing is shown.
+A rehearsal answers for its own GPU alone. One that is refused because another GPU's block is missing, or whose end cannot be seen because a marketplace does not answer, shows nothing, even if you say that it passed: the state stays what it was, and you start it again later. If you say that it failed, it has failed. A marketplace may block more than it is asked to while anything is blocked there. So if it still shows the GPU as blocked beside another hold or renter, hostmux cannot tell whether it came back, and what you say decides. The same goes for a GPU that must stay blocked there for someone else, one that has gone from the machine, and any GPU while the machine's GPUs cannot be read. If you say nothing, nothing is shown.
 
 ## When something fails
 

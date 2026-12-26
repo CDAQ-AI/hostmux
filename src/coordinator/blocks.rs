@@ -105,9 +105,15 @@ impl Need {
         }
     }
 
-    /// The GPUs that must stay blocked.
-    pub(super) fn into_gpus(self) -> BTreeSet<GpuId> {
-        self.keep.gpus
+    pub(super) fn is_empty(&self) -> bool {
+        self.keep.gpus.is_empty()
+    }
+
+    /// Whether one of these GPUs must stay blocked. Where the machine is blocked
+    /// as a whole that is so for every one, also for one that the last reading
+    /// does not have.
+    pub(super) fn includes(&self, gpus: &BTreeSet<GpuId>) -> bool {
+        self.whole || !self.keep.gpus.is_disjoint(gpus)
     }
 
     /// Whether the machine has the GPU. Before the first reading nothing says

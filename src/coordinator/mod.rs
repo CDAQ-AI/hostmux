@@ -408,7 +408,8 @@ enum End {
     Returned,
     /// On one, a GPU must stay blocked for someone else, or is still blocked
     /// while something else must be. An adapter may block more than it is asked
-    /// to, so that need not be a failure.
+    /// to, so that need not be a failure. Or a GPU is open, and it has gone from
+    /// the machine or the machine could not be read.
     Unclear,
     /// One could not be read.
     Unseen,
@@ -1373,15 +1374,15 @@ impl Coordinator {
             return;
         }
         // What is needed now is what the blocks were just brought in line with.
-        let needed: Vec<BTreeSet<GpuId>> = {
+        let needs: Vec<Need> = {
             let state = self.state();
             let adapters = self.parts.adapters.iter();
-            let needs =
-                adapters.map(|adapter| Need::of(&state, adapter.marketplace(), adapter.scope()));
-            needs.map(Need::into_gpus).collect()
+            adapters
+                .map(|adapter| Need::of(&state, adapter.marketplace(), adapter.scope()))
+                .collect()
         };
         let seen = self.look(desk);
-        let end = self.end_of(hold, &seen, &needed);
+        let end = self.end_of(hold, &seen, &needs);
         let proof = match (rehearsal, end, outcome) {
             (true, End::Wrong, _) | (true, _, Some(Outcome::Failed)) => Some(Proof::Failed),
             (_, End::Returned, _) | (true, End::Unclear, Some(Outcome::Passed)) => {
@@ -1409,20 +1410,29 @@ impl Coordinator {
     }
 
     /// How the end of a released hold looks in the look after its release.
-    /// `needed` is what was still to be blocked on each marketplace then.
-    fn end_of(&self, hold: &Hold, seen: &Seen, needed: &[BTreeSet<GpuId>]) -> End {
+    /// `needs` is what was still to be blocked on each marketplace then. The worst
+    /// marketplace decides, and what is in doubt shows nothing.
+    fn end_of(&self, hold: &Hold, seen: &Seen, needs: &[Need]) -> End {
         let mut end = match hold.conflict_since.is_some() || hold.lost_a_block {
             true => End::Wrong,
             false => End::Returned,
         };
+        let has_all = seen.machine.as_ref().is_ok_and(|reading| {
+            let mut gpus = hold.gpus.iter();
+            gpus.all(|gpu| reading.gpus.iter().any(|known| known.id == *gpu))
+        });
         for (index, seen) in seen.adapters.iter().enumerate() {
             end = end.max(match seen {
                 Err(_) => End::Unseen,
                 // One that must stay blocked cannot have come back, even if it
                 // is open: its block was lost.
-                Ok(_) if !needed[index].is_disjoint(&hold.gpus) => End::Unclear,
-                Ok(seen) if seen.blocked.is_disjoint(&hold.gpus) => End::Returned,
-                Ok(_) if !needed[index].is_empty() => End::Unclear,
+                Ok(_) if needs[index].includes(&hold.gpus) => End::Unclear,
+                // One that has gone from the machine is open for that reason.
+                Ok(seen) if seen.blocked.is_disjoint(&hold.gpus) => match has_all {
+                    true => End::Returned,
+                    false => End::Unclear,
+                },
+                Ok(_) if !needs[index].is_empty() => End::Unclear,
                 Ok(_) => {
                     let marketplace = self.parts.adapters[index].marketplace().clone();
                     self.parts.alerts.raise(&Alert::StillBlocked(marketplace));

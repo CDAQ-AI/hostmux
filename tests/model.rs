@@ -185,11 +185,14 @@ fn release(stage: &Stage, coordinator: &Coordinator, id: &str, outcome: Option<O
     }
     if before != Proof::Proven && after == Proof::Proven {
         let mut gpus = hold.gpus.iter();
-        let is_back =
-            !stage.was_needed(&hold.gpus) && !gpus.any(|gpu| stage.is_shown_wrong(gpu, false));
-        // While others hold something, a marketplace may block too much, and
-        // only the host can say whether the GPUs came back.
-        let is_said = outcome == Some(Outcome::Passed) && stage.was_any_held();
+        let is_back = !stage.was_needed(&hold.gpus)
+            && stage.has_all(&hold.gpus)
+            && !gpus.any(|gpu| stage.is_shown_wrong(gpu, false));
+        // While others hold something, a marketplace may block too much, and a
+        // GPU that has gone is open for that reason. Then only the host can say
+        // whether the GPUs came back.
+        let is_said = outcome == Some(Outcome::Passed)
+            && (stage.was_any_held() || !stage.has_all(&hold.gpus));
         let is_shown = stage.is_all_read() && (is_back || is_said);
         let may_show = is_rehearsal || before == Proof::NotYetProven;
         if has_failed || !is_shown || !may_show {
@@ -204,6 +207,7 @@ fn release(stage: &Stage, coordinator: &Coordinator, id: &str, outcome: Option<O
         && has_lost.is_none()
         && stage.is_all_read()
         && !stage.was_needed(&hold.gpus)
+        && stage.has_all(&hold.gpus)
         && !gpus.any(|gpu| stage.is_shown_wrong(gpu, false))
         && after != Proof::Proven
     {
@@ -483,9 +487,8 @@ fn whatever_goes_wrong_every_gpu_has_one_renter_and_the_host_is_told_the_truth()
     let threads = number("THREADS").unwrap_or_else(|| {
         thread::available_parallelism().map_or(1, |threads| threads.get() as u64)
     });
-    // For each kind of fault: how many histories had it, the first seed, and
-    // what was wrong there.
-    let found: Mutex<BTreeMap<String, (u64, u64, String)>> = Mutex::default();
+    // For each kind of fault: the seeds that had it, and what was wrong there.
+    let found: Mutex<BTreeMap<String, BTreeMap<u64, String>>> = Mutex::default();
     thread::scope(|scope| {
         for thread in 0..threads {
             let found = &found;
@@ -499,22 +502,22 @@ fn whatever_goes_wrong_every_gpu_has_one_renter_and_the_host_is_told_the_truth()
                     }
                     for (kind, fault) in kinds {
                         let mut found = found.lock().unwrap();
-                        let entry = found.entry(kind).or_insert((0, seed, fault.clone()));
-                        entry.0 += 1;
-                        if seed < entry.1 {
-                            (entry.1, entry.2) = (seed, fault);
-                        }
+                        found.entry(kind).or_default().insert(seed, fault);
                     }
                 }
             });
         }
     });
     let found = found.into_inner().unwrap();
-    if let Some((_, seed, _)) = found.values().min_by_key(|(_, seed, _)| *seed) {
+    if let Some(seed) = found.values().flat_map(BTreeMap::keys).min() {
         println!("{}", play(*seed).1.join("\n"));
-        let lines = found
-            .values()
-            .map(|(count, seed, fault)| format!("{count} times, first with seed {seed}: {fault}"));
+        let lines = found.values().map(|seeds| {
+            let (count, first) = (seeds.len(), seeds.iter().next());
+            let (seed, fault) = first.expect("one had it");
+            let some: Vec<_> = seeds.keys().take(20).map(u64::to_string).collect();
+            let some = some.join(" ");
+            format!("{count} times, first with seed {seed}: {fault}\n  seeds {some}")
+        });
         let lines = lines.collect::<Vec<_>>().join("\n");
         panic!("{histories} histories:\n{lines}\nSEED=<number> make model plays one again");
     }

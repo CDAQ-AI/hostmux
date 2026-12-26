@@ -186,6 +186,8 @@ struct Notes {
     doubtful: Gpus,
     /// The GPUs of the last good reading.
     present: Gpus,
+    /// The last look could read them.
+    is_read: bool,
     book: Book,
     disk_is_full: bool,
     failed_at_release: bool,
@@ -693,6 +695,12 @@ impl Stage {
         })
     }
 
+    /// Whether the last look found all these GPUs on the machine.
+    pub fn has_all(&self, gpus: &Gpus) -> bool {
+        let notes = self.notes();
+        notes.is_read && gpus.is_subset(&notes.present)
+    }
+
     /// Whether every marketplace was read at the last look.
     pub fn is_all_read(&self) -> bool {
         let notes = self.notes();
@@ -983,7 +991,9 @@ impl Machine for On {
         };
         let needed: Gpus = self.0.gpus.iter().filter(is_needed).cloned().collect();
         notes.were_needed = needed;
+        notes.is_read = false;
         let reading = self.0.machine.read()?;
+        notes.is_read = true;
         notes.present = reading.gpus.iter().map(|gpu| gpu.id.clone()).collect();
         Ok(reading)
     }
