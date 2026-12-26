@@ -140,9 +140,10 @@ pub(super) struct Desk {
 }
 
 struct Stand {
-    /// What is blocked there may be anything, as after a start or a failure:
-    /// a block is made again, and removed again, whatever the report says.
+    /// The last block failed, so it is made again whatever the report says.
     block_due: bool,
+    /// The same for an unblock, and after a start, when what is blocked there may
+    /// be anything.
     unblock_due: bool,
     /// What it was asked for and did not take back. It may take effect after
     /// the next report, or although the call failed.
@@ -223,7 +224,7 @@ impl Record {
 impl Desk {
     pub(super) fn new(marketplaces: usize) -> Self {
         let stand = || Stand {
-            block_due: true,
+            block_due: false,
             unblock_due: true,
             asked: BTreeSet::new(),
             displace: BTreeSet::new(),
@@ -246,6 +247,12 @@ impl Desk {
                 }
             }
         }
+    }
+
+    /// Whether the marketplace refused the last block. That nobody needs the
+    /// block any more does not make it well again: only one that it takes does.
+    pub(super) fn has_refused(&self, index: usize) -> bool {
+        self.stands[index].block_due
     }
 
     /// Someone waits for the blocks that are missing, so each is asked for now

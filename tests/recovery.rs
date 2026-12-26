@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use hostmux::adapter::fake::{Call, Faults};
 use hostmux::adapter::{AdapterError, Scope};
 use hostmux::coordinator::book::{Kind, Proof};
+use hostmux::coordinator::view::Repair;
 use hostmux::coordinator::{Alert, Caller, Coordinator, HoldRequest, Outcome, Refusal};
 use hostmux::names::{Class, GpuId};
 use world::{World, cdaq, name, refusal, second, tick_later};
@@ -508,6 +509,91 @@ fn a_marketplace_that_never_blocks_is_told_of_once_and_stops_no_request() {
     let served = coordinator.create_hold(&cdaq(), &world.request("other", &[1]));
     assert!(served.is_ok());
     assert_eq!(world.alerts.take(), [Alert::Recovered(name("watched-1"))]);
+}
+
+#[test]
+fn a_marketplace_that_refuses_every_block_is_told_of_once_and_stops_no_request() {
+    // Also where the GPU is shown as blocked all along, and the call fails for
+    // another reason, such as the disk.
+    for is_shown in [false, true] {
+        let world = World::new(1, &[Scope::Gpu]);
+        let coordinator = world.start();
+        let market = &world.markets[0];
+        market.fault(|faults| {
+            faults.block = down("no");
+            faults.unblock_has_no_effect = is_shown;
+        });
+        if is_shown {
+            market.make_blocks(&world.gpus(&[0]));
+        }
+        for number in 0..4 {
+            let request = world.request(&format!("{number}"), &[0]);
+            let asked = coordinator.create_hold(&cdaq(), &request);
+            assert_eq!(refusal(asked), Refusal::BlockUnconfirmed);
+            assert!(coordinator.view(&cdaq()).status.can_take_holds);
+            tick_later(&world, &coordinator);
+        }
+        let alerts = world.alerts.take();
+        assert!(
+            matches!(&alerts[..], [Alert::Unhealthy { .. }]),
+            "{alerts:?}"
+        );
+        market.fault(|faults| *faults = Default::default());
+        let served = coordinator.create_hold(&cdaq(), &world.request("served", &[0]));
+        assert!(served.is_ok());
+        assert_eq!(world.alerts.take(), [Alert::Recovered(name("watched-1"))]);
+    }
+}
+
+#[test]
+fn a_first_hold_proves_sharing_beside_another_one() {
+    let world = World::new(2, &[Scope::Gpu]);
+    let coordinator = world.start();
+    let other = coordinator.create_hold(&cdaq(), &world.request("other", &[1]));
+    assert!(other.is_ok());
+    let hold = coordinator.create_hold(&cdaq(), &world.request("a", &[0]));
+    let released = coordinator.release_hold(&cdaq(), &hold.expect("a hold").id, None);
+    assert!(released.is_ok());
+    assert_eq!(world.disk.book().sharing.state, Proof::Proven);
+}
+
+#[test]
+fn a_gpu_that_stays_blocked_beside_another_hold_is_for_the_host_to_judge() {
+    // A marketplace may block more than it is asked to while it blocks anything.
+    let cases = [
+        (None, Proof::NotYetProven),
+        (Some(Outcome::Passed), Proof::Proven),
+        (Some(Outcome::Failed), Proof::Failed),
+    ];
+    for (outcome, expected) in cases {
+        let world = World::new(2, &[Scope::Gpu]);
+        let coordinator = world.start();
+        let other = coordinator.create_hold(&cdaq(), &world.request("other", &[1]));
+        assert!(other.is_ok());
+        let hold = coordinator.create_hold(&Caller::Host, &world.rehearsal("a", 0));
+        world.markets[0].fault(|faults| faults.blocks_too = world.gpus(&[0]));
+        let id = hold.expect("a rehearsal").id;
+        let released = coordinator.release_hold(&Caller::Host, &id, outcome);
+        assert!(released.is_ok());
+        assert_eq!(world.disk.book().sharing.state, expected);
+    }
+}
+
+#[test]
+fn no_holds_can_be_taken_while_the_disk_cannot_be_written() {
+    let world = World::new(1, &[Scope::Gpu]);
+    let coordinator = world.start();
+    world.disk.set_full(true);
+    let asked = coordinator.create_hold(&cdaq(), &world.request("a", &[0]));
+    assert_eq!(refusal(asked), Refusal::StorageFailed);
+    let status = coordinator.view(&cdaq()).status;
+    assert_eq!(
+        (status.can_take_holds, status.repair),
+        (false, Some(Repair::Storage))
+    );
+    world.disk.set_full(false);
+    tick_later(&world, &coordinator);
+    assert!(coordinator.view(&cdaq()).status.can_take_holds);
 }
 
 #[test]

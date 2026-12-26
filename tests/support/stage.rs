@@ -151,6 +151,8 @@ struct Market {
     to_go: Gpus,
     /// The last call failed.
     is_failing: bool,
+    /// The last block failed, so only one that it takes shows it well again.
+    has_refused: bool,
     /// Something was wrong at some moment of this step.
     had_trouble: bool,
     /// The GPUs whose block was asked for and not taken back.
@@ -191,6 +193,8 @@ struct Notes {
     leaves: Option<(Held, bool)>,
     /// Whether anyone had a GPU between the two looks of a release.
     was_any_held: bool,
+    /// The GPUs that were still to be blocked somewhere then.
+    were_needed: Gpus,
     /// The holds that a look did not find blocked everywhere else, and whether
     /// the coordinator must still know of it.
     lost: BTreeMap<String, bool>,
@@ -281,6 +285,7 @@ impl Stage {
                 market.spare.clear();
                 market.is_told = false;
                 market.is_failing = false;
+                market.has_refused = false;
                 market.unshown.clear();
                 market.may_be_unshown = false;
             }
@@ -701,6 +706,12 @@ impl Stage {
         self.notes().lost.get(id).copied()
     }
 
+    /// Whether one of these GPUs was still to be blocked somewhere when the hold
+    /// was given back.
+    pub fn was_needed(&self, gpus: &Gpus) -> bool {
+        !self.notes().were_needed.is_disjoint(gpus)
+    }
+
     /// Whether anyone else still had a GPU when the hold was given back.
     pub fn was_any_held(&self) -> bool {
         self.notes().was_any_held
@@ -742,7 +753,8 @@ impl Stage {
             }
             // Nothing asked of it since says that it is well again.
             let market = &notes.markets[index];
-            let is_unshown = !market.unshown.is_empty() || market.may_be_unshown;
+            let is_unshown =
+                !market.unshown.is_empty() || market.may_be_unshown || market.has_refused;
             if market.is_told && !is_unshown {
                 notes.accuse(format!("no recovery was told: {name}"));
             }
@@ -907,6 +919,7 @@ impl Adapter for Door {
         pass.asked.extend(block.gpus.iter().cloned());
         market.covered.extend(block.gpus.iter().cloned());
         market.to_go.extend(block.displace.iter().cloned());
+        market.has_refused = result.is_err();
         if result.is_ok() {
             pass.accepted.extend(block.gpus.iter().cloned());
             market.covered_gb = market.covered_gb.max(block.disk_gb);
@@ -957,6 +970,17 @@ impl Machine for On {
             Some((hold, false)) => Some((hold, true)),
             _ => None,
         };
+        let is_whole = |index: usize| self.0.markets[index].scope() == Scope::Machine;
+        let is_needed = |gpu: &&GpuId| {
+            let mut markets = 0..self.0.markets.len();
+            markets.any(|index| {
+                let mut all = self.0.gpus.iter();
+                self.0.is_held(&notes, index, gpu)
+                    || (is_whole(index) && all.any(|gpu| self.0.is_held(&notes, index, gpu)))
+            })
+        };
+        let needed: Gpus = self.0.gpus.iter().filter(is_needed).cloned().collect();
+        notes.were_needed = needed;
         let reading = self.0.machine.read()?;
         notes.present = reading.gpus.iter().map(|gpu| gpu.id.clone()).collect();
         Ok(reading)
@@ -1044,7 +1068,8 @@ impl Alerts for On {
                 market.is_claimed |= !market.unshown.is_empty();
                 market.may_be_unshown = false;
                 let was_told = std::mem::replace(&mut market.is_told, false);
-                (!was_told || market.pass.failed || is_open).then_some("not so")
+                (!was_told || market.pass.failed || market.has_refused || is_open)
+                    .then_some("not so")
             }
             Alert::MachineUnreadable(_) => {
                 let was_told = std::mem::replace(&mut notes.machine_told, true);

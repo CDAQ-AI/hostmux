@@ -195,6 +195,19 @@ fn release(stage: &Stage, coordinator: &Coordinator, id: &str, outcome: Option<O
             stage.accuse("sharing is proven by a release that did not show it".to_owned());
         }
     }
+    // Open again on every marketplace is proof, whatever else is blocked there.
+    let mut gpus = hold.gpus.iter();
+    if released.is_ok()
+        && (is_rehearsal || (hold.kind == Kind::Renter && before == Proof::NotYetProven))
+        && !has_failed
+        && has_lost.is_none()
+        && stage.is_all_read()
+        && !stage.was_needed(&hold.gpus)
+        && !gpus.any(|gpu| stage.is_shown_wrong(gpu, false))
+        && after != Proof::Proven
+    {
+        stage.accuse("a release that shows that sharing works is not taken for proof".to_owned());
+    }
     if before != Proof::Failed && after == Proof::Failed {
         stage.set_failed_at_release(true);
         let mut gpus = hold.gpus.iter();

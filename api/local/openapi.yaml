@@ -251,7 +251,7 @@ components:
           schema: { $ref: "#/components/schemas/Error" }
     Failed:
       description: |
-        `storage_failed`. The coordinator cannot write to its directory. Nothing was granted or released.
+        `storage_failed`. The coordinator cannot write to its directory. Nothing was granted or released. If it restarts, a grant or a release that was answered so may turn out to have happened: compare then.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -306,9 +306,10 @@ components:
           description: |
             If not, what the host has to put right: `rehearsal`, the last rehearsal failed
             and one must pass; `blocks`, a block cannot be made or confirmed; `machine`,
-            the GPUs cannot be read.
+            the GPUs cannot be read; `storage`, the coordinator cannot write to its
+            directory.
           type: [string, "null"]
-          x-extensible-enum: [rehearsal, blocks, machine, null]
+          x-extensible-enum: [rehearsal, blocks, machine, storage, null]
         sharing:
           type: object
           required: [state, since]
@@ -467,7 +468,10 @@ components:
           description: |
             The host only, for a rehearsal: whether the GPUs were seen to leave each
             marketplace's offers and come back. The coordinator's own findings count too,
-            and a failure outweighs a pass.
+            and a failure outweighs a pass. If a marketplace still shows a GPU as blocked
+            while something else has to be blocked there, the coordinator cannot tell
+            whether it came back, and `passed` settles it. If one cannot be read, `passed`
+            shows nothing.
           type: [string, "null"]
           enum: [passed, failed, null]
     Event:

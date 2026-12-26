@@ -104,6 +104,8 @@ pub enum Repair {
     Blocks,
     /// The machine's GPUs cannot be read.
     Machine,
+    /// The coordinator cannot write to its directory.
+    Storage,
 }
 
 /// The version of the interface's document that this build serves.
@@ -140,6 +142,8 @@ pub struct View {
 pub(super) fn status(state: &State, caller: &Caller, everyone: &[Marketplace]) -> StatusView {
     let repair = if state.machine_error.is_some() {
         Some(Repair::Machine)
+    } else if state.storage_error.is_some() {
+        Some(Repair::Storage)
     } else if state.book.sharing.state == Proof::Failed {
         Some(Repair::Rehearsal)
     } else if state.troubles.iter().any(super::Trouble::is_any) {

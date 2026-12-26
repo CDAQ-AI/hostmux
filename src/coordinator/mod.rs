@@ -406,8 +406,8 @@ struct Seen {
 enum End {
     /// Its GPUs can be rented again on every one.
     Returned,
-    /// Something else is still blocked on one, whose adapter may block more than
-    /// it is asked to.
+    /// One is still blocked, and so must something else be there. An adapter may
+    /// block more than it is asked to, so that need not be a failure.
     Unclear,
     /// One could not be read.
     Unseen,
@@ -779,10 +779,12 @@ impl Coordinator {
     /// Tells the host when a marketplace's trouble starts and when it is over.
     /// One outage can show in several ways, one after the other, and is told
     /// once. What is wrong now is in the status.
-    fn tell(&self, state: &mut State) {
-        for (trouble, adapter) in state.troubles.iter_mut().zip(&self.parts.adapters) {
+    fn tell(&self, desk: &Desk, state: &mut State) {
+        for (index, adapter) in self.parts.adapters.iter().enumerate() {
+            let trouble = &mut state.troubles[index];
             let error = trouble.error();
-            if trouble.is_told == error.is_some() {
+            let is_over = error.is_none() && !desk.has_refused(index);
+            if (trouble.is_told && !is_over) || (!trouble.is_told && error.is_none()) {
                 continue;
             }
             trouble.is_told = error.is_some();
@@ -849,7 +851,7 @@ impl Coordinator {
             self.announce(&mut state);
         }
         self.find_gone(&mut state);
-        self.tell(&mut state);
+        self.tell(desk, &mut state);
     }
 
     /// Whether every block that anyone needs is confirmed, but for those that
@@ -1415,8 +1417,8 @@ impl Coordinator {
         for (index, seen) in seen.adapters.iter().enumerate() {
             end = end.max(match seen {
                 Err(_) => End::Unseen,
-                Ok(_) if is_needed[index] => End::Unclear,
                 Ok(seen) if seen.blocked.is_disjoint(&hold.gpus) => End::Returned,
+                Ok(_) if is_needed[index] => End::Unclear,
                 Ok(_) => {
                     let marketplace = self.parts.adapters[index].marketplace().clone();
                     self.parts.alerts.raise(&Alert::StillBlocked(marketplace));
