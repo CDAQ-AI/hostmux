@@ -158,6 +158,7 @@ If you host GPUs, [cdaq.ai/host](https://www.cdaq.ai/host) says what selling on 
 - [How it works](docs/how-it-works.md): the parts, who holds a GPU, setup, keys and what is stored
 - [Guide for AI agents](docs/agent-setup.md): setting hostmux up on a host's behalf
 - [Contributing](CONTRIBUTING.md): building, testing and sending a change
+- [Requests from marketplaces](docs/marketplace-requests.md): asking for one to be added, corrected or removed
 - [Security](SECURITY.md): reporting a vulnerability
 - [AGENTS.md](AGENTS.md): for AI agents working on this code
 
