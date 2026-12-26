@@ -1,0 +1,42 @@
+name: Marketplace correction or removal
+description: For a marketplace that wants its support in hostmux corrected or removed
+labels: [marketplace]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        [Requests from marketplaces](https://github.com/CDAQ-AI/hostmux/blob/main/docs/marketplace-requests.md) says how a request is checked and decided.
+        **This issue is public.** Do not paste a key, a contract or anyone's personal details. To write privately, use CDAQ's [contact page](https://www.cdaq.ai/contact) and say that it concerns hostmux.
+  - type: input
+    id: name
+    attributes:
+      label: Marketplace
+    validations:
+      required: true
+  - type: dropdown
+    id: request
+    attributes:
+      label: Request
+      options:
+        - Correct something
+        - Remove the marketplace
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What should change, and why
+      description: For a correction, link the page or code that is wrong and the source that is right. For a removal, a reason is optional but helps.
+    validations:
+      required: true
+  - type: input
+    id: contact
+    attributes:
+      label: Where we can confirm the request
+      description: A page on the marketplace's own website that lists a contact, such as a support address. A removal needs this.
+  - type: checkboxes
+    id: role
+    attributes:
+      label: You
+      options:
+        - label: I represent this marketplace and may make this request for it

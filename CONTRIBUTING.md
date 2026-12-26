@@ -31,6 +31,8 @@ No GPU, Docker or marketplace account is needed for any test.
 
 Open an issue with the "Marketplace request" form. A marketplace is added in two steps: first a test on a real machine that shows it can share one, then its adapter. Until its adapter is released it is shown as coming soon.
 
+If you run a marketplace and want its support in hostmux corrected or removed, see [Requests from marketplaces](docs/marketplace-requests.md).
+
 ## Sending a pull request
 
 1. Branch from `main`.
