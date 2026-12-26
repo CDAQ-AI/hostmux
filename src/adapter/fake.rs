@@ -31,6 +31,8 @@ pub struct Faults {
     pub unblock: Option<AdapterError>,
     /// A block is accepted and does nothing.
     pub block_has_no_effect: bool,
+    /// GPUs whose block is accepted and does nothing.
+    pub never_blocks: BTreeSet<GpuId>,
     /// An unblock is accepted and does nothing.
     pub unblock_has_no_effect: bool,
     /// A displaced renter keeps running until [`FakeAdapter::clear`].
@@ -202,7 +204,8 @@ impl Adapter for FakeAdapter {
             inner.calls.push(Call::Block(block.clone()));
             answer(inner.faults.block.as_ref())?;
             if !inner.faults.block_has_no_effect {
-                for gpu in &block.gpus {
+                let never = inner.faults.never_blocks.clone();
+                for gpu in block.gpus.difference(&never) {
                     match inner.rentals.get(gpu) {
                         None => {
                             inner.blocked.insert(gpu.clone());

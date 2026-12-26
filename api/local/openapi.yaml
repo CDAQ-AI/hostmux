@@ -92,7 +92,9 @@ paths:
       summary: Every GPU, who holds it, and this caller's own holds.
       description: |
         A GPU that has gone from the machine is still listed while someone holds it,
-        with no index and no name.
+        with no index and no name. Release a hold on such a GPU once its renter has
+        gone: if another marketplace can no longer block it, every new `createHold` is
+        refused with `block_unconfirmed` until then.
       responses:
         "200":
           description: The GPUs.

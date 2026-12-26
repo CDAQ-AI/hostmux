@@ -214,6 +214,9 @@ pub enum Alert {
         gpu: GpuId,
         /// The hold on it, or the marketplace whose renter is on it.
         had_by: String,
+        /// A marketplace that should block it does not show the block any more,
+        /// and that stops every new request.
+        stops_requests: bool,
     },
     /// The state could not be written down.
     StorageFailed(String),
@@ -245,11 +248,23 @@ impl fmt::Display for Alert {
                 )
             }
             Self::MachineRecovered => f.write_str("the GPUs can be read again"),
-            Self::GpuGone { gpu, had_by } => {
+            Self::GpuGone {
+                gpu,
+                had_by,
+                stops_requests,
+            } => {
                 write!(
                     f,
                     "{gpu} has gone from the machine and {had_by} still has it"
-                )
+                )?;
+                if *stops_requests {
+                    write!(
+                        f,
+                        ". It cannot be blocked elsewhere any more, so every new request is \
+                         refused until {had_by} gives it up"
+                    )?;
+                }
+                Ok(())
             }
             Self::StorageFailed(error) => write!(f, "the state cannot be written: {error}"),
             Self::StillBlocked(marketplace) => {
@@ -293,6 +308,8 @@ struct State {
     machine_error: Option<MachineError>,
     /// One for each adapter.
     troubles: Vec<Trouble>,
+    /// For each adapter, the GPUs whose block should have appeared by now.
+    overdue: Vec<BTreeSet<GpuId>>,
     /// The lost GPUs and double rentals that the host has been told of and that
     /// are still so.
     told: Vec<Alert>,
@@ -452,6 +469,7 @@ impl Coordinator {
                 reading: Reading::default(),
                 machine_error: None,
                 troubles: vec![Trouble::default(); count],
+                overdue: vec![BTreeSet::new(); count],
                 told: Vec::new(),
                 storage_error: None,
                 version: 0,
@@ -597,13 +615,23 @@ impl Coordinator {
             book,
             reading,
             machine_error,
+            overdue,
             told,
             unsaved,
             ..
         } = state;
         let mut wrong = Vec::new();
         let mut raise = |alert: Alert| {
-            if !told.contains(&alert) && !wrong.contains(&alert) {
+            // That a lost GPU no longer stops requests is told by the
+            // marketplace's recovery.
+            let is_told = told.contains(&alert)
+                || matches!(&alert, Alert::GpuGone { gpu, had_by, .. }
+                if told.contains(&Alert::GpuGone {
+                    gpu: gpu.clone(),
+                    had_by: had_by.clone(),
+                    stops_requests: true,
+                }));
+            if !is_told && !wrong.contains(&alert) {
                 self.parts.alerts.raise(&alert);
             }
             wrong.push(alert);
@@ -611,6 +639,7 @@ impl Coordinator {
         let has_gone = |gpu: &GpuId| {
             machine_error.is_none() && !reading.gpus.iter().any(|known| known.id == *gpu)
         };
+        let stops_requests = |gpu: &GpuId| overdue.iter().any(|gpus| gpus.contains(gpu));
         let renters: Vec<&Rental> = book.rentals.iter().filter(|seen| !seen.missed).collect();
         for hold in &mut book.holds {
             if hold.phase == Phase::Pending {
@@ -632,6 +661,7 @@ impl Coordinator {
                 raise(Alert::GpuGone {
                     gpu: gpu.clone(),
                     had_by: hold.id.clone(),
+                    stops_requests: stops_requests(gpu),
                 });
             }
         }
@@ -640,6 +670,7 @@ impl Coordinator {
                 raise(Alert::GpuGone {
                     gpu: first.gpu.clone(),
                     had_by: first.marketplace.to_string(),
+                    stops_requests: stops_requests(&first.gpu),
                 });
             }
             for second in &renters[index + 1..] {
@@ -712,9 +743,16 @@ impl Coordinator {
     fn settle(&self, desk: &mut Desk) -> bool {
         let mut settled = true;
         for index in 0..self.parts.adapters.len() {
-            let result = self.settle_one(desk, index);
+            let adapter = &*self.parts.adapters[index];
+            let need = Need::of(&self.state(), adapter.marketplace(), adapter.scope());
+            let result = desk.settle(index, adapter, &need);
             settled &= result.is_ok();
             let mut state = self.state();
+            let overdue = desk.overdue(index, &need);
+            if state.overdue[index] != overdue {
+                state.overdue[index] = overdue;
+                self.find_conflicts(&mut state);
+            }
             let before = state.troubles[index].clone();
             self.note(&mut state, index, |trouble| trouble.act = result.err());
             if state.troubles[index] != before {
@@ -724,10 +762,17 @@ impl Coordinator {
         settled
     }
 
-    fn settle_one(&self, desk: &mut Desk, index: usize) -> Result<(), AdapterError> {
-        let adapter = &*self.parts.adapters[index];
-        let need = Need::of(&self.state(), adapter.marketplace(), adapter.scope());
-        desk.settle(index, adapter, &need)
+    /// Whether a block that should have appeared by now is still not there.
+    /// Nothing can be granted until it is.
+    fn is_overdue(&self, desk: &Desk, state: &State) -> bool {
+        self.parts
+            .adapters
+            .iter()
+            .enumerate()
+            .any(|(index, adapter)| {
+                let need = Need::of(state, adapter.marketplace(), adapter.scope());
+                !desk.overdue(index, &need).is_empty()
+            })
     }
 
     /// Asks for GPUs. The answer is the hold, or a refusal after which nothing
@@ -779,6 +824,13 @@ impl Coordinator {
             self.absorb(&mut state, &seen);
             let admitted = self
                 .admit(&state, &seen, &holder, request)
+                .and_then(|displacing| {
+                    // Nobody makes way for a hold that cannot be granted.
+                    if !displacing.is_empty() && self.is_overdue(&desk, &state) {
+                        return Err(Refusal::BlockUnconfirmed);
+                    }
+                    Ok(displacing)
+                })
                 .and_then(|displacing| match present() {
                     true => Ok(displacing),
                     false => Err(Refusal::CallerGone),

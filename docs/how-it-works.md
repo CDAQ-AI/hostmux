@@ -83,7 +83,8 @@ Each failure has a chosen direction, and the direction is always away from a dou
 | The coordinator is down | Cooperating agents treat every GPU as taken and start nothing new. Running renters are untouched. |
 | A watched marketplace cannot be reached when a hold is requested | The hold is refused. An unconfirmed block is no block. |
 | A watched marketplace cannot be reached at release | The coordinator retries until it succeeds. The GPUs stay blocked there meanwhile. |
-| A marketplace accepts a block and does not show it | The coordinator asks again, at once and then less often. After two looks the service's log says so, and holds are refused until the block is there. |
+| A marketplace accepts a block and does not show it | The coordinator asks again, at the next two looks and then less often. Each GPU has its own turn, so one whose block is lost is asked for at once whatever the others do. After two looks the service's log says so, and holds are refused until the block is there. No renter is displaced meanwhile. |
+| A GPU that someone has goes from the machine | The service's log says so, and the GPU stays listed as held. If a marketplace then no longer shows it as blocked, every new request is refused until its holder gives it up, and the log says that too. |
 | A renter appears on a GPU that another marketplace holds | It should not happen. The holder's agent and the service's log are told at the next look, with the time it was first seen. The block there stays, so that no second renter follows. |
 | The machine's GPUs cannot be read, or the driver does not answer in time | Holds are refused, the service's log says so, and cooperating agents treat every GPU as taken. |
 | The coordinator cannot write to its disk | Nothing is granted or released. If the disk may have kept a grant that was refused, its block stays until the disk works again. |

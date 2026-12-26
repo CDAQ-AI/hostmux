@@ -5,6 +5,7 @@
 #[allow(dead_code)]
 mod world;
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -13,8 +14,8 @@ use std::time::Duration;
 use hostmux::adapter::fake::Call;
 use hostmux::adapter::{Adapter, AdapterError, Block, Scope};
 use hostmux::coordinator::book::{Phase, Proof, Storage};
-use hostmux::coordinator::{Alert, Caller, HoldRequest, Outcome, Refusal};
-use hostmux::names::Class;
+use hostmux::coordinator::{Alert, Caller, Coordinator, HoldRequest, Outcome, Refusal};
+use hostmux::names::{Class, GpuId};
 use world::{SharedDisk, World, cdaq, name, refusal, second, see, tick_later};
 
 fn unblocks(calls: &[Call]) -> usize {
@@ -346,7 +347,263 @@ fn a_block_that_never_appears_is_told_once_and_asked_for_less_and_less() {
     assert_eq!(other.blocked(), world.gpus(&[0, 1]));
 }
 
+// A GPU that someone has and that is not blocked is urgent, whatever the
+// marketplace does with the others.
+
+/// Looks `count` times. Each time, the second marketplace must be asked for
+/// that GPU.
+fn is_urgent(world: &World, coordinator: &Coordinator, gpu: usize, count: usize) {
+    let market = &world.markets[1];
+    for look in 1..=count {
+        assert!(!market.blocked().contains(&world.gpu(gpu)));
+        let before = market.calls().len();
+        tick_later(world, coordinator);
+        assert!(
+            is_asked(&market.calls()[before..], &world.gpu(gpu)),
+            "GPU {gpu} waits at look {look}"
+        );
+    }
+}
+
+fn is_asked(calls: &[Call], gpu: &GpuId) -> bool {
+    calls
+        .iter()
+        .any(|call| matches!(call, Call::Block(block) if block.gpus.contains(gpu)))
+}
+
+#[test]
+fn a_lost_block_does_not_wait_for_another_gpus_repeat() {
+    // The other GPU's repeats are at another stage each time.
+    for looks in 1..=40 {
+        let world = World::new(2, &[Scope::Gpu, Scope::Gpu]);
+        let coordinator = world.start();
+        let [first, other] = &world.markets[..] else {
+            panic!("two marketplaces");
+        };
+        other.fault(|faults| faults.never_blocks = world.gpus(&[1]));
+        assert!(first.rent(&world.gpu(0), Class::OnDemand));
+        assert!(first.rent(&world.gpu(1), Class::OnDemand));
+        for _ in 0..looks {
+            tick_later(&world, &coordinator);
+        }
+        assert_eq!(other.blocked(), world.gpus(&[0]));
+        other.lose_blocks();
+        other.fault(|faults| faults.never_blocks = world.gpus(&[0, 1]));
+        is_urgent(&world, &coordinator, 0, 3);
+    }
+}
+
+#[test]
+fn a_gpu_that_someone_takes_does_not_wait_for_the_repeat_it_had_as_a_spare() {
+    for looks in 1..=40 {
+        let world = World::new(2, &[Scope::Gpu, Scope::Machine]);
+        let coordinator = world.start();
+        let [first, other] = &world.markets[..] else {
+            panic!("two marketplaces");
+        };
+        other.fault(|faults| faults.never_blocks = world.gpus(&[1]));
+        assert!(first.rent(&world.gpu(0), Class::OnDemand));
+        for _ in 0..looks {
+            tick_later(&world, &coordinator);
+        }
+        assert!(first.rent(&world.gpu(1), Class::OnDemand));
+        is_urgent(&world, &coordinator, 1, 3);
+    }
+}
+
+#[test]
+fn each_gpu_has_its_own_urgent_requests_and_together_they_get_rare() {
+    let world = World::new(3, &[Scope::Gpu, Scope::Machine]);
+    let coordinator = world.start();
+    let [first, other] = &world.markets[..] else {
+        panic!("two marketplaces");
+    };
+    let look = |count: usize| {
+        for _ in 0..count {
+            tick_later(&world, &coordinator);
+        }
+    };
+    let never = |gpus: &[usize]| other.fault(|faults| faults.never_blocks = world.gpus(gpus));
+    // GPU 0 never appears, GPU 1 does, and nobody has GPU 2.
+    never(&[0, 2]);
+    assert!(first.rent(&world.gpu(0), Class::OnDemand));
+    assert!(first.rent(&world.gpu(1), Class::OnDemand));
+    look(18);
+    other.lose_blocks();
+    never(&[0, 1, 2]);
+    is_urgent(&world, &coordinator, 1, 2);
+    // GPU 2 starts while GPU 1 is at its second request.
+    assert!(first.rent(&world.gpu(2), Class::OnDemand));
+    is_urgent(&world, &coordinator, 2, 3);
+    look(20);
+    // GPU 1 appears and is lost again.
+    never(&[0, 2]);
+    while !other.blocked().contains(&world.gpu(1)) {
+        look(1);
+    }
+    look(1);
+    other.lose_blocks();
+    never(&[0, 1, 2]);
+    is_urgent(&world, &coordinator, 1, 3);
+    look(20);
+    // GPU 2 is given back and taken again.
+    first.finish(&world.gpu(2));
+    look(20);
+    assert!(first.rent(&world.gpu(2), Class::OnDemand));
+    is_urgent(&world, &coordinator, 2, 3);
+
+    look(40);
+    let before = other.calls().len();
+    look(720);
+    let calls = other.calls().len() - before;
+    assert!((59..=61).contains(&calls), "{calls} calls in an hour");
+    // Nor does a marketplace that cannot be read bring them back.
+    let error = AdapterError::Unreachable("no route".to_owned());
+    other.fault(|faults| faults.observe = Some(error));
+    let before = other.calls().len();
+    look(720);
+    let calls = other.calls().len() - before;
+    assert!((59..=61).contains(&calls), "{calls} calls in an hour");
+}
+
+/// Renters come and go, and the marketplace loses blocks, does not make them,
+/// and fails, in many orders.
+#[test]
+fn a_held_gpu_that_is_not_blocked_is_asked_for_at_three_looks_in_any_order_of_events() {
+    for seed in 1..=60_u64 {
+        let scope = [Scope::Gpu, Scope::Machine][usize::from(seed % 2 == 0)];
+        let world = World::new(3, &[Scope::Gpu, scope]);
+        let coordinator = world.start();
+        let [first, other] = &world.markets[..] else {
+            panic!("two marketplaces");
+        };
+        let mut random = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut roll = move |sides: u64| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            (random >> 11) % sides
+        };
+        let error = || Some(AdapterError::Failed("no".to_owned()));
+        let mut own = BTreeMap::new();
+        // The looks in a row that found each GPU held and not blocked.
+        let mut open = [0; 3];
+        for look in 0..150 {
+            let gpu = world.gpu(usize::try_from(roll(3)).expect("a small number"));
+            match roll(12) {
+                0 => _ = first.rent(&gpu, Class::OnDemand),
+                1 => first.finish(&gpu),
+                2 => _ = other.rent(&gpu, Class::OnDemand),
+                3 => other.finish(&gpu),
+                4 => other.lose_blocks(),
+                5 => other.fault(|faults| faults.never_blocks.extend([gpu])),
+                6 => other.fault(|faults| faults.never_blocks.retain(|other| *other != gpu)),
+                _ => {}
+            }
+            let (is_unread, is_refused) = (roll(8) == 0, roll(8) == 0);
+            other.fault(|faults| {
+                faults.observe = is_unread.then(error).flatten();
+                faults.block = is_refused.then(error).flatten();
+            });
+            if !is_unread {
+                own = other.rentals();
+            }
+            let blocked = other.blocked();
+            let before = other.calls().len();
+            tick_later(&world, &coordinator);
+            let calls = &other.calls()[before..];
+            let held: Vec<GpuId> = world
+                .disk
+                .book()
+                .rentals
+                .into_iter()
+                .filter(|rental| rental.marketplace == name("watched-1"))
+                .map(|rental| rental.gpu)
+                .collect();
+            for (index, open) in open.iter_mut().enumerate() {
+                let gpu = world.gpu(index);
+                let is_shown = !is_unread && blocked.contains(&gpu);
+                if !held.contains(&gpu) || own.contains_key(&gpu) || is_shown {
+                    *open = 0;
+                } else if !is_unread && *open < 3 {
+                    let is_asked = is_asked(calls, &gpu);
+                    assert!(is_asked, "seed {seed}, look {look}, GPU {index}, {open}");
+                    // A request that failed was not one.
+                    *open += usize::from(!is_refused);
+                } else if (1..3).contains(open) {
+                    // Nothing says that it is blocked by now.
+                    assert!(is_asked(calls, &gpu), "seed {seed}, look {look}, unread");
+                }
+            }
+        }
+    }
+}
+
 // What the host is told.
+
+#[test]
+fn a_gone_gpu_that_stops_other_requests_says_so() {
+    let world = World::new(2, &[Scope::Gpu]);
+    let coordinator = world.start();
+    let market = &world.markets[0];
+    let hold = coordinator
+        .create_hold(&cdaq(), &world.request("a", &[0]))
+        .expect("a hold");
+    let gone = || -> Vec<String> {
+        let alerts = world.alerts.take().into_iter();
+        let gone = alerts.filter(|alert| matches!(alert, Alert::GpuGone { .. }));
+        gone.map(|alert| alert.to_string()).collect()
+    };
+    let (lost, request) = (world.gpus(&[0]), world.request("b", &[1]));
+    world.machine.lose_gpu(&world.gpu(0));
+    coordinator.tick();
+    coordinator.tick();
+    let told = gone();
+    assert_eq!(told.len(), 1);
+    assert!(!told[0].contains("refused"), "{told:?}");
+    // It is still blocked, so the other GPU can be had.
+    let other = coordinator.create_hold(&second(), &request);
+    let other = other.expect("a hold").id;
+    coordinator
+        .release_hold(&second(), &other, None)
+        .expect("a release");
+
+    // The marketplace does not know the GPU any more either.
+    market.fault(|faults| faults.never_blocks = lost.clone());
+    market.lose_blocks();
+    coordinator.tick();
+    coordinator.tick();
+    assert!(gone().is_empty(), "it may take a moment");
+    for _ in 0..5 {
+        coordinator.tick();
+    }
+    let told = gone();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("every new request is refused"), "{told:?}");
+    let asked = coordinator.create_hold(&second(), &request);
+    assert_eq!(refusal(asked), Refusal::BlockUnconfirmed);
+    assert!(gone().is_empty());
+    // The block appears after all, and that is no news of the GPU.
+    market.fault(|faults| *faults = Default::default());
+    for _ in 0..12 {
+        coordinator.tick();
+    }
+    let alerts = world.alerts.take();
+    assert_eq!(alerts, [Alert::Recovered(name("watched-1"))]);
+    market.fault(|faults| faults.never_blocks = lost);
+    market.lose_blocks();
+    for _ in 0..5 {
+        coordinator.tick();
+    }
+    assert_eq!(gone().len(), 1, "and it can stop them again");
+
+    coordinator
+        .release_hold(&cdaq(), &hold.id, None)
+        .expect("a release");
+    assert!(coordinator.create_hold(&second(), &request).is_ok());
+    coordinator.tick();
+    assert!(gone().is_empty());
+}
 
 #[test]
 fn a_disk_that_stays_full_is_told_once() {

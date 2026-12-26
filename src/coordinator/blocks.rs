@@ -63,6 +63,12 @@ impl Need {
     pub(super) fn is_empty(&self) -> bool {
         self.keep.gpus.is_empty()
     }
+
+    /// Whether a report should show this GPU as blocked, with nobody to make
+    /// way first.
+    fn must_appear(&self, gpu: &GpuId) -> bool {
+        self.ask.gpus.contains(gpu) && !self.ask.displace.contains(gpu)
+    }
 }
 
 /// What the coordinator last asked of each marketplace, and what each last
@@ -83,12 +89,22 @@ struct Stand {
     disk_gb: u64,
     /// What it reports as blocked. Nothing if it did not answer.
     reported: Option<BTreeSet<GpuId>>,
-    /// The GPUs whose block was accepted and has not been reported since, and
-    /// how many looks did not find it. A GPU whose renter is to make way first
-    /// is not among them.
-    missing: BTreeMap<GpuId, u32>,
-    repeats: Repeats,
+    /// The GPUs that should be blocked and that the last report left out. A GPU
+    /// whose renter is to make way first is not among them.
+    gaps: BTreeMap<GpuId, Gap>,
     stubborn: Stubborn,
+}
+
+/// One GPU that should be blocked and is not reported so. Each has its own
+/// repeats, so that none waits because of what another did.
+#[derive(Default)]
+struct Gap {
+    /// Someone has the GPU. If not, it is only the rest of a machine that is
+    /// blocked as a whole.
+    held: bool,
+    /// How many looks did not find the block after it was accepted.
+    looks: u32,
+    repeats: Repeats,
 }
 
 /// GPUs that are still reported as blocked after an unblock was accepted.
@@ -120,6 +136,14 @@ const URGENT_TRIES: u32 = 3;
 const LOOKS_TO_APPEAR: u32 = 2;
 
 impl Repeats {
+    const fn has_begun(&self) -> bool {
+        self.tries > 0
+    }
+
+    const fn is_urgent(&self) -> bool {
+        self.tries < URGENT_TRIES
+    }
+
     /// Whether to ask at this look.
     fn is_due(&mut self) -> bool {
         let is_due = self.skip == 0;
@@ -163,8 +187,7 @@ impl Desk {
             displace: BTreeSet::new(),
             disk_gb: 0,
             reported: None,
-            missing: BTreeMap::new(),
-            repeats: Repeats::default(),
+            gaps: BTreeMap::new(),
             stubborn: Stubborn::default(),
         };
         Self {
@@ -177,12 +200,25 @@ impl Desk {
         for (stand, seen) in self.stands.iter_mut().zip(seen) {
             stand.reported = seen.as_ref().ok().map(|seen| seen.blocked.clone());
             if let Some(reported) = &stand.reported {
-                stand.missing.retain(|gpu, looks| {
-                    *looks = looks.saturating_add(1);
+                stand.gaps.retain(|gpu, gap| {
+                    if gap.repeats.has_begun() {
+                        gap.looks = gap.looks.saturating_add(1);
+                    }
                     !reported.contains(gpu)
                 });
             }
         }
+    }
+
+    /// The GPUs that someone has, and whose block one marketplace accepted and
+    /// should have reported by now.
+    pub(super) fn overdue(&self, index: usize, need: &Need) -> BTreeSet<GpuId> {
+        let gaps = self.stands[index].gaps.iter();
+        gaps.filter(|(gpu, gap)| {
+            gap.looks >= LOOKS_TO_APPEAR && need.held.contains(*gpu) && need.must_appear(gpu)
+        })
+        .map(|(gpu, _)| gpu.clone())
+        .collect()
     }
 
     /// Asks one marketplace for what is missing there and then takes back what
@@ -201,7 +237,7 @@ impl Desk {
         if result.is_err() {
             stand.block_due = true;
             stand.unblock_due = true;
-        } else if stand.is_overdue(need) {
+        } else if !self.overdue(index, need).is_empty() {
             return Err(AdapterError::Failed(
                 "it accepted a block and does not report it".to_owned(),
             ));
@@ -213,23 +249,20 @@ impl Desk {
 impl Stand {
     fn block(&mut self, adapter: &dyn Adapter, need: &Need) -> Result<(), AdapterError> {
         let ask = &need.ask;
-        let must_appear = |gpu: &GpuId| ask.gpus.contains(gpu) && !ask.displace.contains(gpu);
-        self.missing.retain(|gpu, _| must_appear(gpu));
-        let reported = self.reported.as_ref();
-        let unseen: Vec<&GpuId> = ask
-            .gpus
-            .iter()
-            .filter(|gpu| reported.is_some_and(|reported| !reported.contains(*gpu)))
-            .collect();
+        self.find_gaps(need);
+        let is_clearing = self
+            .reported
+            .as_ref()
+            .is_some_and(|reported| !ask.displace.is_subset(reported));
         // A GPU that is reported as blocked and was not asked for since the last
         // unblock may be about to open.
-        let is_new = !ask.gpus.is_subset(&self.asked)
-            || ask.disk_gb > self.disk_gb
-            || unseen.iter().any(|gpu| !self.missing.contains_key(*gpu));
-        if is_new || unseen.is_empty() {
-            self.repeats = Repeats::default();
+        let mut is_due = self.block_due
+            || is_clearing
+            || !ask.gpus.is_subset(&self.asked)
+            || ask.disk_gb > self.disk_gb;
+        for gap in self.gaps.values_mut() {
+            is_due |= gap.repeats.is_due();
         }
-        let is_due = is_new || self.block_due || (!unseen.is_empty() && self.repeats.is_due());
         if ask.gpus.is_empty() || !is_due {
             return Ok(());
         }
@@ -237,21 +270,41 @@ impl Stand {
         self.asked.extend(ask.gpus.iter().cloned());
         self.displace.extend(ask.displace.iter().cloned());
         adapter.block(ask)?;
-        for gpu in ask.gpus.iter().filter(|gpu| must_appear(gpu)) {
-            self.missing.entry(gpu.clone()).or_default();
+        // The request named every GPU, so it is a try for each. One that is
+        // still urgent was due by itself, so another's request takes none of
+        // its tries, and the rare ones fall together.
+        // While the marketplace cannot be read, nothing shows what an urgent one
+        // did, so it does not count.
+        let is_read = self.reported.is_some();
+        for gap in self.gaps.values_mut() {
+            if is_read || !gap.repeats.is_urgent() {
+                gap.repeats.tried(URGENT_TRIES);
+            }
         }
-        self.repeats.tried(URGENT_TRIES);
         self.disk_gb = self.disk_gb.max(ask.disk_gb);
         self.block_due = false;
         Ok(())
     }
 
-    /// Whether a GPU that someone has should have been reported as blocked by
-    /// now.
-    fn is_overdue(&self, need: &Need) -> bool {
-        self.missing
-            .iter()
-            .any(|(gpu, looks)| *looks >= LOOKS_TO_APPEAR && need.held.contains(gpu))
+    /// Notes which blocks the last report left out. Without a report, those of
+    /// the one before still count.
+    fn find_gaps(&mut self, need: &Need) {
+        self.gaps.retain(|gpu, _| need.must_appear(gpu));
+        if let Some(reported) = &self.reported {
+            for gpu in need.ask.gpus.difference(reported) {
+                if need.must_appear(gpu) {
+                    self.gaps.entry(gpu.clone()).or_default();
+                }
+            }
+        }
+        for (gpu, gap) in &mut self.gaps {
+            let held = need.held.contains(gpu);
+            if held && !gap.held {
+                // It was not urgent before.
+                gap.repeats = Repeats::default();
+            }
+            gap.held = held;
+        }
     }
 
     fn unblock(&mut self, adapter: &dyn Adapter, need: &Need) -> Result<(), AdapterError> {

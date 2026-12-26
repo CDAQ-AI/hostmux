@@ -1151,6 +1151,57 @@ mod displacing {
     }
 
     #[test]
+    fn a_displacement_that_had_no_effect_is_asked_for_again_at_every_look() {
+        let world = world(1);
+        let coordinator = world.start();
+        let market = world.markets[0].clone();
+        assert!(market.rent(&world.gpu(0), Class::Interruptible));
+        market.fault(|faults| faults.block_has_no_effect = true);
+        let (clock, later) = (world.clock.clone(), market.clone());
+        world.clock.during_sleep(move || {
+            clock.during_sleep(move || later.fault(|faults| *faults = Default::default()));
+        });
+        let asked = coordinator.create_hold(&cdaq(), &patient(&world, "a", &[0]));
+        assert!(asked.is_ok(), "{asked:?}");
+        assert_eq!(blocks_asked(&world, 0), 3);
+    }
+
+    #[test]
+    fn nobody_is_displaced_while_a_block_that_should_be_there_is_not() {
+        let world = World {
+            priority: Priority::OnDemandFirst,
+            ..World::new(2, &[Scope::Gpu, Scope::Gpu])
+        };
+        let coordinator = world.start();
+        let [first, other] = &world.markets[..] else {
+            panic!("two marketplaces");
+        };
+        other.fault(|faults| faults.never_blocks = world.gpus(&[0]));
+        assert!(first.rent(&world.gpu(0), Class::OnDemand));
+        assert!(first.rent(&world.gpu(1), Class::Interruptible));
+        for _ in 0..3 {
+            coordinator.tick();
+        }
+        let request = patient(&world, "a", &[1]);
+        let asked = coordinator.create_hold(&cdaq(), &request);
+        assert_eq!(refusal(asked), Refusal::BlockUnconfirmed);
+        assert_eq!(first.rentals().len(), 2, "the renter stays");
+        assert!(first.paused().is_empty());
+        for call in [first.calls(), other.calls()].concat() {
+            let (Call::Block(block) | Call::Unblock(block)) = call;
+            assert!(block.displace.is_empty(), "{block:?}");
+        }
+        assert!(world.disk.book().counts.is_empty(), "nor written down");
+
+        // Once the block is there, the same request is granted.
+        other.fault(|faults| *faults = Default::default());
+        coordinator.tick();
+        coordinator.tick();
+        assert!(coordinator.create_hold(&cdaq(), &request).is_ok());
+        assert_eq!(first.paused(), world.gpus(&[1]));
+    }
+
+    #[test]
     fn a_displaced_renter_is_not_taken_for_a_new_one_after_a_restart() {
         let world = World {
             priority: Priority::OnDemandFirst,
