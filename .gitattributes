@@ -1,0 +1,2 @@
+# Copies of the dependencies' source: kept byte for byte, and folded in reviews.
+vendor/** -text linguist-vendored linguist-generated

@@ -1,0 +1,7 @@
+# Dependencies are built from the copies in vendor/, never from the network.
+# After changing one in Cargo.toml, run `make vendor`.
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "vendor"

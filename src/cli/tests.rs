@@ -169,3 +169,35 @@ fn a_reader_that_went_away_ends_the_run_as_a_failure() {
     let exit = run(&["help".to_owned()], &mut Closed, &mut err);
     assert_eq!(exit, Exit::Failed);
 }
+
+#[test]
+fn the_service_is_explained_and_not_listed() {
+    let help = hostmux(&["help", "run"]);
+    assert_eq!(help.exit, Exit::Ok);
+    assert!(help.out.contains("--settings <file>"), "{}", help.out);
+    assert!(hostmux(&["help"]).out.contains("`hostmux help run`"));
+    assert!(!hostmux(&["commands"]).out.contains("  run "));
+}
+
+#[test]
+fn the_service_refuses_arguments_it_does_not_know() {
+    for args in [
+        &["run", "now"][..],
+        &["run", "--settings"],
+        &["run", "--settings", "a", "b"],
+    ] {
+        assert_eq!(hostmux(args).exit, Exit::Usage, "{args:?}");
+    }
+}
+
+#[test]
+fn the_service_without_settings_fails_and_says_which_file() {
+    let run = hostmux(&["run", "--settings", "/nonexistent/hostmux.json"]);
+    assert_eq!(run.exit, Exit::Failed);
+    assert!(run.out.is_empty());
+    assert!(
+        run.err.contains("did not start: /nonexistent/hostmux.json"),
+        "{}",
+        run.err
+    );
+}

@@ -12,7 +12,7 @@ A host who lists one machine on two marketplaces can be rented twice at the same
 | --- | --- |
 | Coordinator | A small service on the machine. It tracks who holds each GPU, watches for rentals, and blocks and releases GPUs on each marketplace. |
 | Adapters | One per marketplace that hostmux watches from outside. An adapter detects that marketplace's rentals and blocks or releases GPUs there. |
-| Local interface | A socket on the machine through which a marketplace's own agent asks for GPUs and learns when they are taken. |
+| [Local interface](local-interface.md) | A socket on the machine through which a marketplace's own agent asks for GPUs and learns when they are taken. |
 | Setup engine | Detects the machine, builds a plan, applies it after a yes, and records every change so that it can be reversed. |
 
 A marketplace takes part in one of two ways:
@@ -24,7 +24,7 @@ A marketplace takes part in one of two ways:
 
 Each GPU has one holder or none.
 
-**When a watched marketplace rents first,** the rental is already real when the coordinator sees it. The coordinator marks the GPU held, blocks it on every other watched marketplace, and tells the cooperating ones.
+**When a watched marketplace rents first,** the rental is already real when the coordinator sees it. The coordinator marks the GPU held, blocks it on every other watched marketplace, and tells the cooperating ones. It looks every few seconds.
 
 **When a cooperating marketplace asks first,** the coordinator:
 
@@ -33,7 +33,15 @@ Each GPU has one holder or none.
 3. reads again what those marketplaces report and what is running on the GPUs;
 4. grants the hold only if every block is confirmed and nothing appeared. Otherwise it undoes the blocks and refuses.
 
-**On release,** the coordinator removes the blocks and the GPUs are free everywhere.
+Each step is written to disk before it is taken: the request before the first block, and the grant before the marketplace hears of it. If the coordinator stops in the middle, the next start finds a request that was never granted, and undoes it.
+
+**On release,** the coordinator removes the blocks and the GPUs are free everywhere. A block that another holder still needs stays.
+
+**A hold has no timer.** It lasts until its marketplace releases it, because a renter's work outlives a restart of an agent. A forgotten hold costs you exposure on the other marketplaces, never a double booking.
+
+**Some marketplaces can be blocked only as a whole machine.** One of those is blocked while any GPU is held by another marketplace, and free again when none is.
+
+**You can keep some GPUs for one marketplace.** Until you say otherwise, they are blocked on every other one, and only that marketplace's renters get them.
 
 The rule is first come, first served. A watched marketplace wins a tie only because its rental cannot be undone.
 
@@ -48,7 +56,19 @@ One setting per machine:
 | Never displace (the default) | A running renter keeps the GPU until they finish, on every marketplace. |
 | On-demand over interruptible | An on-demand renter on one marketplace may take a GPU from an interruptible renter on another. hostmux uses the losing marketplace's own mechanism for this. |
 
-An on-demand renter is never displaced under either setting. Idle GPUs are always used first. Setup states what the second setting risks on each marketplace before you can turn it on.
+An on-demand renter is never displaced under either setting. Idle GPUs are always used first. A new setting applies to new requests only. The new renter gets the GPU once the old one has gone from it. If that takes too long, the request is refused and the old renter keeps the GPU. The second setting can be left out of a build altogether. Setup states what the second setting risks on each marketplace before you can turn it on.
+
+## Whether sharing works here
+
+A machine is in one of three states:
+
+| State | When | What the coordinator does |
+| --- | --- | --- |
+| Not yet proven | Nothing has shown it yet | Grants holds. Each one confirms its own blocks before it is granted. |
+| Proven | A rehearsal passed, or a hold was granted and released | Grants holds. |
+| Failed | A rehearsal ran and a block did not take effect or did not come off | Refuses holds until a rehearsal passes. |
+
+A **rehearsal** takes one free GPU for a few seconds, checks that it left the other marketplaces, and gives it back. Only you can start one.
 
 ## When something fails
 
@@ -59,6 +79,10 @@ Each failure has a chosen direction, and the direction is always away from a dou
 | The coordinator is down | Cooperating agents treat every GPU as taken and start nothing new. Running renters are untouched. |
 | A watched marketplace cannot be reached when a hold is requested | The hold is refused. An unconfirmed block is no block. |
 | A watched marketplace cannot be reached at release | The coordinator retries until it succeeds. The GPUs stay blocked there meanwhile. |
+| A renter appears on a GPU that another marketplace holds | It should not happen. The holder's agent and the service's log are told at once, with the time it was first seen. |
+| The machine's GPUs cannot be read | Holds are refused, and cooperating agents treat every GPU as taken. |
+| The coordinator cannot write to its disk | Nothing is granted or released. |
+| The record of holds is damaged | The coordinator does not start, and leaves the file and every block as they are. Starting without it could free a GPU that has a renter. |
 | A key is revoked or lacks a permission | That marketplace is marked unhealthy, holds are refused, and `status` says how to fix it. |
 | A setup step no longer holds | `status` names it, new holds that depend on it are refused, and `repair` re-applies it after your yes. |
 
@@ -85,10 +109,11 @@ A key is typed at a prompt that does not echo, or read from a file or environmen
 
 ## What is stored, and where
 
-hostmux has no database. It keeps plain files on the machine: the record of setup's changes, the current holds, and, once usage is built, one small file per month of who held each GPU and when. Nothing is sent anywhere.
+hostmux has no database. It keeps plain files on the machine, under `/var/lib/hostmux`, which only its own user can enter: the current holds with the renters last seen (`holds.json`), the record of setup's changes, and, once usage is built, one small file per month of who held each GPU and when. Nothing is sent anywhere.
 
 ## How it is built
 
-- **Rust, kept small.** One static binary, synchronous code, few dependencies, each one justified.
+- **Rust, kept small.** One static binary, synchronous code, few dependencies, each one justified. Their source is in `vendor/`, so everything a release contains can be read in one place.
+- **The coordinator is a service,** `hostmux run`, which the system starts and starts again if it stops. It runs as a user of its own. Its settings are in `/etc/hostmux/coordinator.json`, which setup will write.
 - **The web page is served by the tool itself,** from the machine's loopback address, with the pages rendered on the server and no build step for the front end.
 - **Everything is tested without hardware.** Each adapter has a double that plays its marketplace's API, and a simulated machine plays Docker and the GPUs, so the whole hold-and-release cycle runs in CI. Real machines are used to measure a marketplace before its adapter is written, and to check a release.

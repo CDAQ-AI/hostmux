@@ -30,6 +30,11 @@ jobs:
           rustup toolchain install "$channel" --profile minimal --component rustfmt,clippy
       - name: Format, compile, lint and test
         run: make check
+      - name: Compare vendor/ with what the registry has
+        run: |
+          make vendor
+          git add --all --force vendor
+          git diff --cached --exit-code --stat -- vendor
 
   msrv:
     name: msrv

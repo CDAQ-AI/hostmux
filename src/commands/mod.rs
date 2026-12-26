@@ -7,8 +7,11 @@
 #[cfg(test)]
 mod tests;
 
+use serde::Serialize;
+
 /// Whether this build can run a command.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Status {
     /// The command works in this build.
     Available,
@@ -16,19 +19,8 @@ pub enum Status {
     Planned,
 }
 
-impl Status {
-    /// The word used for this status in every listing.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Available => "available",
-            Self::Planned => "planned",
-        }
-    }
-}
-
 /// One command of the tool.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Command {
     /// The word typed after `hostmux`.
     pub name: &'static str,
@@ -110,6 +102,10 @@ pub const COMMANDS: &[Command] = &[
     available("help", "Show help for hostmux or for one command"),
 ];
 
+/// The word that starts the coordinator. The system's service runs it, not a
+/// host, so it is not in the list above.
+pub const SERVICE: &str = "run";
+
 /// Finds a command by the word typed after `hostmux`.
 #[must_use]
 pub fn find(name: &str) -> Option<&'static Command> {
@@ -120,44 +116,22 @@ pub fn find(name: &str) -> Option<&'static Command> {
 ///
 /// The document has a `schema` number that changes only when a field is
 /// removed or changes meaning.
+///
+/// # Panics
+///
+/// Never: the list has nothing in it that JSON cannot hold.
 #[must_use]
 pub fn to_json(version: &str) -> String {
-    let mut json = String::from("{\"schema\":1,\"hostmux\":");
-    push_string(&mut json, version);
-    json.push_str(",\"commands\":[");
-    for (index, command) in COMMANDS.iter().enumerate() {
-        if index > 0 {
-            json.push(',');
-        }
-        json.push_str("{\"name\":");
-        push_string(&mut json, command.name);
-        json.push_str(",\"summary\":");
-        push_string(&mut json, command.summary);
-        json.push_str(",\"changes\":");
-        json.push_str(if command.changes { "true" } else { "false" });
-        json.push_str(",\"status\":");
-        push_string(&mut json, command.status.as_str());
-        json.push('}');
+    #[derive(Serialize)]
+    struct List<'a> {
+        schema: u32,
+        hostmux: &'a str,
+        commands: &'a [Command],
     }
-    json.push_str("]}");
-    json
-}
-
-/// Appends `text` to `json` as a JSON string.
-fn push_string(json: &mut String, text: &str) {
-    json.push('"');
-    for character in text.chars() {
-        match character {
-            '"' => json.push_str("\\\""),
-            '\\' => json.push_str("\\\\"),
-            '\n' => json.push_str("\\n"),
-            '\r' => json.push_str("\\r"),
-            '\t' => json.push_str("\\t"),
-            control if u32::from(control) < 0x20 => {
-                json.push_str(&format!("\\u{:04x}", u32::from(control)));
-            }
-            other => json.push(other),
-        }
-    }
-    json.push('"');
+    let list = List {
+        schema: 1,
+        hostmux: version,
+        commands: COMMANDS,
+    };
+    serde_json::to_string(&list).expect("text, numbers and truth values")
 }

@@ -1,0 +1,35 @@
+# The coordinator, as a systemd service.
+#
+# It runs as a user of its own. That user is in the docker group, which on this
+# machine is as good as root: docker is how the coordinator sees containers.
+# A marketplace's agent reaches the socket by being in the hostmux group.
+
+[Unit]
+Description=hostmux coordinator: one renter per GPU
+Documentation=https://github.com/CDAQ-AI/hostmux
+After=docker.service network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/hostmux/coordinator.json
+
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/hostmux run
+User=hostmux
+Group=hostmux
+SupplementaryGroups=docker
+StateDirectory=hostmux
+StateDirectoryMode=0700
+RuntimeDirectory=hostmux
+RuntimeDirectoryMode=0750
+# While it is down nothing new is granted, so it always comes back.
+Restart=always
+RestartSec=2
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

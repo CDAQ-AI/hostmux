@@ -12,7 +12,7 @@ yanked = "deny"
 # with it. A licence is added here only with the dependency that needs it.
 [licenses]
 version = 2
-allow = ["GPL-3.0-only"]
+allow = ["GPL-3.0-only", "MIT", "Unicode-3.0"]
 confidence-threshold = 0.9
 
 [bans]

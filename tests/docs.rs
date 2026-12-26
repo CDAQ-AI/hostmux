@@ -6,7 +6,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use hostmux::commands::{COMMANDS, Status};
+use hostmux::commands::{COMMANDS, SERVICE, Status};
+use hostmux::local::OPERATIONS;
+use hostmux::service;
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -171,4 +173,72 @@ fn the_documents_say_what_the_manifest_says() {
         contributing.contains(&format!("Rust {msrv}")),
         "CONTRIBUTING.md does not name Rust {msrv} as the oldest supported version"
     );
+}
+
+fn read(path: &str) -> String {
+    fs::read_to_string(root().join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
+}
+
+#[test]
+fn the_page_on_the_local_interface_lists_its_operations() {
+    let page = read("docs/local-interface.md");
+    let rows = page.lines().filter(|line| line.contains("` | `")).count();
+    assert_eq!(rows, OPERATIONS.len(), "one row for each operation");
+    for (method, path, name) in OPERATIONS {
+        let row = format!("| `{name}` | `{method} {path}` |");
+        assert!(page.contains(&row), "the page has no row {row}");
+    }
+    assert!(page.contains(service::SOCKET));
+    let document = read("api/local/openapi.yaml");
+    assert!(document.contains(service::SOCKET));
+    // Every code the page gives advice on is one the server can answer with.
+    let cells = page
+        .lines()
+        .skip_while(|line| !line.starts_with("| Code |"))
+        .skip(2)
+        .take_while(|line| line.starts_with('|'))
+        .filter_map(|line| line.split('|').nth(1));
+    let codes: Vec<&str> = cells
+        .flat_map(|cell| cell.split('`').skip(1).step_by(2))
+        .collect();
+    assert!(codes.len() >= 5);
+    for code in codes {
+        let listed = format!("                - {code}\n");
+        assert!(document.contains(&listed), "{code} is not in the document");
+    }
+}
+
+#[test]
+fn the_interfaces_document_has_a_licence_of_its_own() {
+    assert!(read("api/local/openapi.yaml").contains("name: Apache-2.0"));
+    let licence = read("api/local/LICENSE");
+    assert!(licence.contains("Apache License"));
+    assert!(licence.contains("Version 2.0, January 2004"));
+}
+
+#[test]
+fn the_service_is_explained_wherever_the_commands_are() {
+    let run = format!("`hostmux {SERVICE}`");
+    for page in [
+        "README.md",
+        "docs/agent-setup.md",
+        "docs/how-it-works.md",
+        "docs/local-interface.md",
+    ] {
+        assert!(read(page).contains(&run), "{page} does not mention {run}");
+    }
+    let page = read("docs/how-it-works.md");
+    for path in [service::SETTINGS, service::STATE_DIRECTORY] {
+        assert!(page.contains(path), "how-it-works.md does not name {path}");
+    }
+}
+
+#[test]
+fn the_readme_says_that_the_coordinator_is_built() {
+    let readme = read("README.md");
+    let row = readme
+        .lines()
+        .find(|line| line.starts_with("| Coordinator |"))
+        .expect("a row for the coordinator");
+    assert!(row.ends_with("| Done |"), "{row}");
 }

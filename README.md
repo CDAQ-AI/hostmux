@@ -18,7 +18,7 @@ You list the same GPUs on every marketplace you choose. When a renter on one of 
 It is open source, it runs on your own machine, and your marketplace keys never leave it.
 
 > [!IMPORTANT]
-> **hostmux is in development and has no release yet.** This repository is being built in the open, one pull request at a time. Today it holds the project's foundation: the command list, the tests and the checks every change must pass. [Status](#status) shows what works now and what comes next.
+> **hostmux is in development and has no release yet.** This repository is being built in the open, one pull request at a time. Today it holds the coordinator, which keeps one holder per GPU, and the local interface through which a marketplace's agent asks it for GPUs. The commands a host runs are not built yet, and neither is support for any watched marketplace. [Status](#status) shows what works now and what comes next.
 
 ## Why
 
@@ -39,7 +39,7 @@ flowchart LR
 
 - **A coordinator on the machine** keeps one holder per GPU. It stores this on disk and rebuilds it from what it observes when it starts.
 - **Marketplaces that know nothing about hostmux are watched.** hostmux sees a rental there and blocks the same GPU on every other marketplace, using each marketplace's own means.
-- **Marketplaces that cooperate ask first.** Their agent asks hostmux for a GPU through a small local interface before it starts a renter. hostmux grants it only once every other marketplace is confirmed blocked. The interface is open so that any marketplace can use it.
+- **Marketplaces that cooperate ask first.** Their agent asks hostmux for a GPU through a small local interface before it starts a renter. hostmux grants it only once every other marketplace is confirmed blocked. [The interface](docs/local-interface.md) is open so that any marketplace can use it.
 - **First come, first served.** No marketplace is preferred. By default a running renter keeps the GPU until they finish.
 - **If hostmux stops, nothing new starts.** Cooperating agents treat every GPU as taken. Running renters are not touched.
 
@@ -53,7 +53,7 @@ More in [How it works](docs/how-it-works.md).
 | --- | --- | --- |
 | Foundation | This repository, the command list, tests and checks | Done |
 | Live-machine test | Blocking and releasing a GPU, measured on a real listed machine | Next |
-| Coordinator | One holder per GPU, and the local interface for cooperating marketplaces | Planned |
+| Coordinator | One holder per GPU, and the local interface for cooperating marketplaces | Done |
 | First watched marketplace | Seeing a rental there and blocking the GPU elsewhere | Planned |
 | Setup | `check`, `setup` and `uninstall`, with the plan and the record of changes | Planned |
 | Listing | Listing on each marketplace you choose, `verify`, and a rehearsal that proves sharing works | Planned |
@@ -136,6 +136,8 @@ The guide is [docs/agent-setup.md](docs/agent-setup.md). It tells the agent what
 
 A test keeps this table equal to what the tool itself reports, so it cannot drift.
 
+The coordinator is a service, not a command for you to run. The system runs it as `hostmux run`, and setup will install it.
+
 ## What hostmux will and will not do
 
 - **Your keys stay on your machine.** A key is read at a prompt that does not echo, or from a file you name. It is never accepted on the command line, never logged, and never sent anywhere but the marketplace it belongs to.
@@ -156,6 +158,7 @@ If you host GPUs, [cdaq.ai/host](https://www.cdaq.ai/host) says what selling on 
 ## Documentation
 
 - [How it works](docs/how-it-works.md): the parts, who holds a GPU, setup, keys and what is stored
+- [The local interface](docs/local-interface.md): how a marketplace's own agent asks for GPUs
 - [Guide for AI agents](docs/agent-setup.md): setting hostmux up on a host's behalf
 - [Contributing](CONTRIBUTING.md): building, testing and sending a change
 - [Security](SECURITY.md): reporting a vulnerability
