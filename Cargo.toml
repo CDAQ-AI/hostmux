@@ -13,14 +13,22 @@ publish = false
 # The host's option to let an on-demand renter take a GPU from an interruptible
 # renter on another marketplace. A build without it cannot displace anyone.
 priority = []
+# The adapter for Vast, and the HTTPS client that it needs. A build without it
+# holds no code that can open a network connection.
+vast = ["dep:rustls", "dep:ureq"]
 
 [dependencies]
 nix = { version = "0.32.0", default-features = false, features = ["fs", "socket", "user"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+ureq = { version = "3.6.1", default-features = false, features = ["rustls-no-provider"], optional = true }
 
 [dev-dependencies]
 yaml-rust2 = { version = "0.13.2", default-features = false }
+
+[patch.crates-io]
+windows-sys = { path = "vendor-stubs/windows-sys" }
 
 [lints.rust]
 unsafe_code = "forbid"
