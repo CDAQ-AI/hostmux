@@ -10,9 +10,10 @@ use std::os::unix::net::UnixStream;
 
 use serde_json::{Value, json};
 
+use crate::file::flush;
 use crate::temp::TempDir;
 
-use super::book::{Book, Directory, Proof, Storage, StorageError, flush};
+use super::book::{Book, Directory, Proof, Storage, StorageError};
 
 fn full_book() -> Value {
     json!({

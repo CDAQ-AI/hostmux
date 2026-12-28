@@ -2,7 +2,7 @@
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use super::{Container, Gpu, Machine, MachineError, Reading};
+use super::{Container, Gpu, Inventory, Machine, MachineError, Reading};
 use crate::names::GpuId;
 
 #[derive(Default)]
@@ -105,8 +105,9 @@ impl Machine for SimulatedMachine {
         Ok(inner.reading.clone())
     }
 
-    fn containers(&self) -> Result<Vec<Container>, MachineError> {
-        self.read()?;
-        Ok(self.inner().containers.clone())
+    fn containers(&self) -> Result<Inventory, MachineError> {
+        let gpus = self.read()?.gpus;
+        let containers = self.inner().containers.clone();
+        Ok(Inventory { gpus, containers })
     }
 }

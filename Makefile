@@ -2,9 +2,13 @@
 
 MSRV := $(shell sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml).0
 
-# The option to displace a renter can be left out of a build, so everything is
-# checked without it and with it.
+# The option to displace a renter can be left out of a build, and so can the
+# adapter for Vast. Clippy, which also compiles, sees all four builds. Every test
+# runs in the smallest and in the largest, and in the other two those that such a
+# build changes.
 PRIORITY := --features priority
+VAST := --features vast
+FULL := --features priority,vast
 
 # Cargo builds from vendor/ and not from the registry (.cargo/config.toml), so
 # whatever has to see the registry runs from outside the repository, with the
@@ -15,20 +19,23 @@ MANIFEST := --manifest-path "$(CURDIR)/Cargo.toml"
 
 # How many random histories `make model` plays. SEED=<number> plays one alone.
 HISTORIES ?= 200000
+VAST_HISTORIES ?= 4000
 
-.PHONY: help check fmt lint test model msrv deny vendor vendor-check update build
+.PHONY: help check fmt lint test model vast-model msrv deny vendor vendor-check update build
 
 help: ## List the targets
 	@awk -F':.*## ' '/^[a-z-]+:.*## /{printf "  %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-check: ## Format check, compile, lint and test, as CI does
+check: ## Format check, lint and test, as CI does
 	cargo fmt --all -- --check
-	cargo check --workspace --all-targets --locked
-	cargo check --workspace --all-targets --locked $(PRIORITY)
 	cargo clippy --workspace --all-targets --locked -- -D warnings
 	cargo clippy --workspace --all-targets --locked $(PRIORITY) -- -D warnings
+	cargo clippy --workspace --all-targets --locked $(VAST) -- -D warnings
+	cargo clippy --workspace --all-targets --locked $(FULL) -- -D warnings
 	cargo test --workspace --locked
 	cargo test --workspace --locked $(PRIORITY)
+	cargo test --locked $(VAST) --lib --bins --test adapters --test service --test vast --test vast_model
+	cargo test --workspace --locked $(FULL)
 
 fmt: ## Format the code
 	cargo fmt --all
@@ -36,18 +43,28 @@ fmt: ## Format the code
 lint: ## Clippy with warnings as errors
 	cargo clippy --workspace --all-targets --locked -- -D warnings
 	cargo clippy --workspace --all-targets --locked $(PRIORITY) -- -D warnings
+	cargo clippy --workspace --all-targets --locked $(VAST) -- -D warnings
+	cargo clippy --workspace --all-targets --locked $(FULL) -- -D warnings
 
 test: ## Run every test
 	cargo test --workspace --locked
 	cargo test --workspace --locked $(PRIORITY)
+	cargo test --locked $(VAST) --lib --bins --test adapters --test service --test vast --test vast_model
+	cargo test --workspace --locked $(FULL)
 
 model: ## Play many random histories (HISTORIES=<number>), or one again with all that happens (SEED=<number>)
 	HISTORIES=$(HISTORIES) SEED=$(SEED) cargo test --release --locked --test model -- --nocapture
 	HISTORIES=$(HISTORIES) SEED=$(SEED) cargo test --release --locked $(PRIORITY) --test model -- --nocapture
 
+vast-model: ## Play many random histories of the adapter for Vast, or one with SEED=<number>
+	HISTORIES=$(VAST_HISTORIES) SEED=$(SEED) cargo test --release --locked $(VAST) --test vast --test vast_model -- --nocapture
+	HISTORIES=$(VAST_HISTORIES) SEED=$(SEED) cargo test --release --locked $(FULL) --test vast --test vast_model -- --nocapture
+
 msrv: ## Test on the oldest supported Rust (rustup toolchain install $(MSRV))
 	cargo +$(MSRV) test --workspace --locked
 	cargo +$(MSRV) test --workspace --locked $(PRIORITY)
+	cargo +$(MSRV) test --locked $(VAST) --lib --bins --test adapters --test service --test vast
+	cargo +$(MSRV) test --workspace --locked $(FULL)
 
 # Without the registry's index, cargo-deny only warns that it cannot tell which
 # crates were withdrawn. `vendor-check` fetches the index, and the option makes

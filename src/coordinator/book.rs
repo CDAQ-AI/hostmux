@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
-use std::io::{self, Write};
+use std::io;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -13,6 +13,7 @@ use nix::fcntl::{Flock, FlockArg};
 use serde::{Deserialize, Serialize};
 
 use crate::clock::Timestamp;
+use crate::file::{flush, replace};
 use crate::names::{Class, GpuId, Marketplace, Reference};
 
 /// The version of the file's format.
@@ -213,17 +214,22 @@ pub enum StorageError {
 
 impl fmt::Display for StorageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The path is not repeated: it may be a key that was put in the wrong place.
         match self {
-            Self::InUse(dir) => {
-                write!(f, "another coordinator is using {}", dir.display())
-            }
-            Self::Io(path, error) => write!(f, "{}: {error}", path.display()),
-            Self::Unreadable(path, why) => write!(
+            Self::InUse(_) => write!(
                 f,
-                "{} cannot be understood: {why}. It says who holds each GPU, so the \
+                "another coordinator is using the directory that `state_directory` names"
+            ),
+            Self::Io(_, error) => write!(
+                f,
+                "the directory that `state_directory` names cannot be used: {error}"
+            ),
+            Self::Unreadable(_, why) => write!(
+                f,
+                "holds.json in the directory that `state_directory` names cannot be understood: \
+                 {why}. It says who holds each GPU, so the \
                  coordinator does not start without it and nothing is unblocked. Once no \
-                 marketplace has a renter on this machine, move the file away and start again",
-                path.display()
+                 marketplace has a renter on this machine, move the file away and start again"
             ),
         }
     }
@@ -247,12 +253,6 @@ pub struct Directory {
     _lock: Flock<File>,
     /// [`flush`], except in the test that watches when it is called.
     pub(super) flush: fn(&File) -> io::Result<()>,
-}
-
-/// Returns once the file or directory is on the disk and survives a loss of
-/// power.
-pub(super) fn flush(file: &File) -> io::Result<()> {
-    file.sync_all()
 }
 
 impl Directory {
@@ -338,18 +338,6 @@ fn read_book(bytes: &[u8]) -> Result<Book, String> {
 
 impl Storage for Directory {
     fn save(&self, book: &Book) -> io::Result<()> {
-        let new = self.path.join("holds.json.new");
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&new)?;
-        file.write_all(&serde_json::to_vec(book)?)?;
-        file.write_all(b"\n")?;
-        (self.flush)(&file)?;
-        fs::rename(&new, self.file())?;
-        // The rename itself reaches the disk with the directory.
-        (self.flush)(&File::open(&self.path)?)
+        replace(&self.file(), &serde_json::to_vec(book)?, self.flush)
     }
 }

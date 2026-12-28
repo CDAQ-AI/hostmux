@@ -58,8 +58,136 @@ fn a_marketplace_this_build_cannot_watch_stops_the_start() {
     let fault = read_settings(r#"{"format":1,"watched":["elsewhere"]}"#).err();
     assert_eq!(
         fault,
-        Some(Fault::NotBuilt("adapter for elsewhere".to_owned()))
+        Some(Fault::NotBuilt(
+            "adapter for the marketplace in entry 1 of `watched`".to_owned()
+        ))
     );
+}
+
+/// Vast's options are read, and a key file that is not there stops the start.
+#[cfg(feature = "vast")]
+#[test]
+fn a_marketplace_can_be_named_with_what_its_adapter_needs() {
+    let entry = |rest: &str| {
+        let text = format!(r#"{{"format":1,"watched":[{{"marketplace":"vast"{rest}}}]}}"#);
+        wrong(&text)
+    };
+    // The page on Vast shows an entry that is read.
+    let page = include_str!("../../docs/marketplaces/vast.md");
+    let shown = page
+        .lines()
+        .find(|line| line.starts_with("{ \"marketplace\""));
+    let shown = shown.expect("an example").replace("/etc/", "/nonexistent/");
+    let why = wrong(&format!(r#"{{"format":1,"watched":[{shown}]}}"#));
+    assert!(why.contains("`key_file` names: No such file"), "{why}");
+
+    assert!(entry("").contains("Vast's number for this machine"));
+    assert!(entry(r#","machine":7"#).contains("key_file"));
+    let secret = "/9b1deb4d3b7d4bad9bdd2b0d7b3dcb6d";
+    let missing = entry(&format!(r#","machine":7,"key_file":"{secret}""#));
+    assert!(
+        missing.contains("`key_file` names: No such file"),
+        "{missing}"
+    );
+    assert!(!missing.contains(secret), "{missing}");
+}
+
+/// A key that was put in the wrong place is not repeated, wherever that is.
+#[test]
+fn no_message_repeats_what_the_settings_hold() {
+    const SECRET: &str = "9b1deb4d3b7d4bad9bdd2b0d7b3dcb6d";
+    for (text, says) in [
+        (
+            r#"{"format":1,"watched":[{"marketplace":"vast","machine":7,"key_file":"SECRET"}]}"#,
+            "`key_file` in an entry of `watched` is not the absolute path",
+        ),
+        (
+            r#"{"format":1,"watched":[{"marketplace":"vast","SECRET":7}]}"#,
+            "unknown field in an entry of `watched`",
+        ),
+        (
+            r#"{"format":1,"watched":[{"marketplace":"SECRET","machine":7}]}"#,
+            "entry 1 of `watched`",
+        ),
+        (
+            r#"{"format":1,"watched":["SECRET"]}"#,
+            "entry 1 of `watched`",
+        ),
+        (r#"{"format":1,"watched":["a","SECRET SECRET"]}"#, "must be"),
+        (r#"{"format":1,"watched":"SECRET"}"#, "a sequence at line 1"),
+        (
+            r#"{"format":1,"watched":{"SECRET":"SECRET"}}"#,
+            "a sequence at line 1",
+        ),
+        (r#"{"format":1,"SECRET":1}"#, "unknown field, expected one"),
+        (
+            r#"{"format":1,"SECRET, expected `SECRET":1}"#,
+            "expected one of `format`",
+        ),
+        (r#"{"format":"SECRET"}"#, "expected u32 at line 1"),
+        (
+            r#"{"format":1,"priority":"SECRET"}"#,
+            "expected `never_displace` or `on_demand_first`",
+        ),
+        (r#"{"format":1,"cooperating":["SECRET"]}"#, "expected"),
+        (
+            r#"{"format":1,"cooperating":[{"marketplace":"a","uid":"SECRET"}]}"#,
+            "expected u32",
+        ),
+        (
+            r#"{"format":1,"cooperating":[{"marketplace":"a","SECRET":5}]}"#,
+            "unknown field",
+        ),
+        (
+            r#"{"format":1,"cooperating":[{"marketplace":"SECRET","uid":5}],"watched":["SECRET"]}"#,
+            "named twice",
+        ),
+        (
+            r#"{"format":1,"state_directory":"SECRET"}"#,
+            "`state_directory` is not an absolute path",
+        ),
+        (
+            r#"{"format":1,"socket":"SECRET"}"#,
+            "`socket` is not an absolute path",
+        ),
+        (r#"{"format":1,"socket":7}"#, "expected"),
+        (r#"SECRET"#, "line 1"),
+        (r#"{"format":1,"socket":"SECRET"#, "line 1"),
+    ] {
+        let why = match read_settings(&text.replace("SECRET", SECRET)) {
+            Err(Fault::Wrong(why) | Fault::NotBuilt(why)) => why,
+            Ok(_) => String::new(),
+        };
+        // A build without the adapter says so.
+        let is_missing = !cfg!(feature = "vast") && why == "adapter for vast";
+        assert!(why.contains(says) || is_missing, "{text}: {why}");
+        assert!(!why.contains(SECRET), "{text}: {why}");
+    }
+}
+
+/// Whoever wrote the entry is told which field is wrong. What it holds may be a
+/// key in the wrong place, and is not repeated.
+#[test]
+fn a_wrong_entry_of_what_is_watched_names_the_field() {
+    for (entry, says) in [
+        (r#"{"marketplace":"a","machine":"SECRET"}"#, "`machine`"),
+        (r#"{"marketplace":"a","machine":-1}"#, "`machine`"),
+        (r#"{"marketplace":"a","key_file":["SECRET"]}"#, "`key_file`"),
+        (
+            r#"{"marketplace":"a","key":"SECRET"}"#,
+            "unknown field in an entry",
+        ),
+        (r#"{"marketplace":"SECRET !"}"#, "`marketplace`"),
+        (r#"{"machine":7}"#, "no `marketplace`"),
+        ("7", "`watched`"),
+    ] {
+        let why = wrong(&format!(r#"{{"format":1,"watched":[{entry}]}}"#));
+        assert!(
+            why.contains(says) && why.contains("`watched`"),
+            "{entry}: {why}"
+        );
+        assert!(!why.contains("SECRET"), "{entry}: {why}");
+    }
 }
 
 #[test]

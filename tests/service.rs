@@ -183,7 +183,10 @@ fn a_service_that_cannot_start_says_why_and_exits() {
     let run = host.command().output().expect("the service ends");
     assert_eq!(run.status.code(), Some(1));
     let said = String::from_utf8_lossy(&run.stderr);
-    assert!(said.contains("holds.json cannot be understood"), "{said}");
+    assert!(
+        said.contains("`state_directory` names cannot be understood"),
+        "{said}"
+    );
     assert!(!host.path("s").exists());
 
     fs::write(
@@ -194,5 +197,43 @@ fn a_service_that_cannot_start_says_why_and_exits() {
     let run = host.command().output().expect("the service ends");
     assert_eq!(run.status.code(), Some(3));
     let said = String::from_utf8_lossy(&run.stderr);
-    assert!(said.contains("no adapter for elsewhere"), "{said}");
+    assert!(
+        said.contains("no adapter for the marketplace in entry 1"),
+        "{said}"
+    );
+}
+
+/// What stands there may be a key in the wrong place, so only the field is named.
+#[test]
+fn a_directory_or_a_socket_that_cannot_be_used_is_not_repeated() {
+    const SECRET: &str = "9b1deb4d3b7d4bad9bdd2b0d7b3dcb6d";
+    let host = Host::new();
+    fs::write(host.path("file"), "").expect("a file");
+    // Below a file there can be nothing.
+    let bad = host.path("file").join(SECRET);
+    for (state, socket, says) in [
+        (bad.clone(), host.path("s"), "`state_directory`"),
+        (bad.join("state"), host.path("s"), "`state_directory`"),
+        (host.path("state"), bad, "`socket`"),
+    ] {
+        let settings = json!({ "format": 1, "state_directory": state, "socket": socket });
+        fs::write(host.path("settings"), settings.to_string()).expect("the settings");
+        let run = host.command().output().expect("the service ends");
+        assert_eq!(run.status.code(), Some(1));
+        let said = String::from_utf8_lossy(&run.stderr);
+        assert!(said.contains(says) && said.contains("os error"), "{said}");
+        assert!(!said.contains(SECRET), "{said}");
+    }
+
+    let _running = {
+        let settings = json!({
+            "format": 1, "state_directory": host.path(SECRET), "socket": host.path("s"),
+        });
+        fs::write(host.path("settings"), settings.to_string()).expect("the settings");
+        host.start()
+    };
+    let run = host.command().output().expect("the second one ends");
+    let said = String::from_utf8_lossy(&run.stderr);
+    assert!(said.contains("another coordinator"), "{said}");
+    assert!(!said.contains(SECRET), "{said}");
 }

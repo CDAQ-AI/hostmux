@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::fake::FakeAdapter;
-use super::{Adapter, Block, Scope};
+use super::{Adapter, Block, Options, Scope};
 use crate::names::{Class, GpuId, Marketplace};
 
 fn gpu(name: &str) -> GpuId {
@@ -14,6 +14,7 @@ fn block(gpus: &[&GpuId], displace: &[&GpuId]) -> Block {
         gpus: set(gpus),
         disk_gb: 0,
         displace: set(displace),
+        held: BTreeSet::new(),
     }
 }
 
@@ -53,7 +54,11 @@ fn a_renter_is_displaced_only_with_leave_and_returns_after() {
 }
 
 #[test]
-fn this_build_has_no_adapter() {
-    let name = Marketplace::try_from("watched").expect("a name");
-    assert!(super::find(&name).is_none());
+fn a_build_has_only_the_adapters_it_was_made_with() {
+    let find = |name: &str| {
+        let name = Marketplace::try_from(name).expect("a name");
+        super::find(&name, &Options::default())
+    };
+    assert!(find("watched").is_none());
+    assert_eq!(find("vast").is_some(), cfg!(feature = "vast"));
 }

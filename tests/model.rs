@@ -91,7 +91,7 @@ fn event(stage: &Stage, dice: &mut Dice, machine_fails: bool, disk_fails: bool) 
     let gpu = stage.gpus[dice.roll(stage.gpus.len())].clone();
     let market = &stage.markets[index];
     let one = Gpus::from([gpu.clone()]);
-    let what = match dice.roll(16) {
+    let what = match dice.roll(20) {
         0..=3 => {
             let class = [Class::OnDemand, Class::Interruptible][dice.roll(2)];
             return stage.rent(index, &gpu, class);
@@ -150,6 +150,26 @@ fn event(stage: &Stage, dice: &mut Dice, machine_fails: bool, disk_fails: bool) 
             stage.set_disk_full(is_full);
             ["sees the disk work:", "sees the disk full:"][usize::from(is_full)]
         }
+        16 | 17 => {
+            let mut busy = market.busy();
+            let is_busy = !busy.remove(&gpu) && dice.once_in(2);
+            if is_busy {
+                busy.insert(gpu.clone());
+            }
+            market.set_busy(&busy);
+            ["no longer uses", "still uses"][usize::from(is_busy)]
+        }
+        18 => {
+            market.unsettle();
+            "is in doubt of a block, not only on"
+        }
+        19 => {
+            // Nobody has a contract there that could start again.
+            let is_empty = market.rentals().is_empty() && market.leaving().is_empty();
+            let is_off = is_empty && dice.once_in(2);
+            market.set_off_market(is_off);
+            ["is on the market with", "is off the market with"][usize::from(is_off)]
+        }
         _ => return,
     };
     stage.write(format!("  watched-{} {what} {}", index + 1, gpu.as_str()));
@@ -188,11 +208,12 @@ fn release(stage: &Stage, coordinator: &Coordinator, id: &str, outcome: Option<O
         let is_back = !stage.was_needed(&hold.gpus)
             && stage.has_all(&hold.gpus)
             && !gpus.any(|gpu| stage.is_shown_wrong(gpu, false));
-        // While others hold something, a marketplace may block too much, and a
-        // GPU that has gone is open for that reason. Then only the host can say
+        // While others hold something, a marketplace may block too much, a GPU
+        // that has gone is open for that reason, and a machine that is not on
+        // the market shows nothing. Then only the host can say
         // whether the GPUs came back.
         let is_said = outcome == Some(Outcome::Passed)
-            && (stage.was_any_held() || !stage.has_all(&hold.gpus));
+            && (stage.was_any_held() || stage.is_any_off() || !stage.has_all(&hold.gpus));
         let is_shown = stage.is_all_read() && (is_back || is_said);
         let may_show = is_rehearsal || before == Proof::NotYetProven;
         if has_failed || !is_shown || !may_show {
@@ -421,6 +442,8 @@ impl Play {
         for market in &stage.markets {
             market.fault(|faults| *faults = Default::default());
             market.clear();
+            market.set_busy(&Gpus::new());
+            market.set_off_market(false);
         }
         (self.machine_fails, self.disk_fails) = (false, self.disk_fails);
         if self.disk_fails || self.dice.once_in(2) {
@@ -428,7 +451,13 @@ impl Play {
             stage.clock.advance(TICK);
             self.coordinator.tick();
         }
-        let free = stage.gpus.iter().find(|gpu| stage.is_free(gpu)).cloned();
+        // One whose renter is paused is theirs again first.
+        let is_owed = |gpu: &GpuId| {
+            let mut markets = stage.markets.iter();
+            markets.any(|market| market.paused().contains(gpu))
+        };
+        let mut free = stage.gpus.iter().filter(|gpu| stage.is_free(gpu));
+        let free = free.find(|gpu| !is_owed(gpu)).cloned();
         if let Some(gpu) = free {
             let gpus = Gpus::from([gpu]);
             if self.coordinator.view(&Caller::Host).status.sharing.state == Proof::Failed {

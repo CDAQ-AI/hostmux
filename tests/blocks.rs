@@ -51,6 +51,32 @@ fn an_unblock_that_did_nothing_is_tried_again() {
     assert!(market.blocked().is_empty());
 }
 
+/// A key that is not taken any more grants nothing. What was made with it is
+/// watched until it is gone.
+#[test]
+fn a_block_is_undone_with_a_key_that_is_not_taken() {
+    let world = World::new(1, &[Scope::Gpu]);
+    let coordinator = world.start();
+    let hold = coordinator
+        .create_hold(&cdaq(), &world.request("a", &[0]))
+        .expect("a hold");
+    let market = &world.markets[0];
+    let denied = AdapterError::Denied("a permission is missing".to_owned());
+    market.fault(|faults| {
+        faults.health = Some(denied);
+        faults.unblock_has_no_effect = true;
+    });
+    coordinator
+        .release_hold(&cdaq(), &hold.id, None)
+        .expect("a release");
+    assert_eq!(market.blocked(), world.gpus(&[0]));
+    market.fault(|faults| faults.unblock_has_no_effect = false);
+    for _ in 0..4 {
+        tick_later(&world, &coordinator);
+    }
+    assert!(market.blocked().is_empty());
+}
+
 #[test]
 fn a_block_that_takes_effect_late_comes_off() {
     let world = World::new(1, &[Scope::Gpu, Scope::Gpu]);
@@ -692,6 +718,14 @@ fn a_grant_that_may_be_on_the_disk_keeps_its_block_until_it_is_not() {
     assert_eq!(market.blocked(), world.gpus(&[0]));
     let again = coordinator.create_hold(&cdaq(), &request);
     assert_eq!(refusal(again), Refusal::StorageFailed);
+    // A block that is lost meanwhile is one that somebody needs.
+    market.lose_blocks();
+    coordinator.tick();
+    let last = market.calls().pop();
+    assert!(
+        matches!(&last, Some(Call::Block(block)) if block.held == world.gpus(&[0])),
+        "{last:?}"
+    );
 
     // The disk works again: the hold is gone from it, and only then unblocked.
     world.disk.set_full(false);
@@ -780,4 +814,67 @@ fn asking_again_is_answered_while_the_first_request_waits() {
         assert_eq!(refusal(answer), Refusal::InProgress);
     }
     assert!(answers.recv().expect("the first request's").is_ok());
+}
+
+// What a marketplace can say of a GPU that is neither rented nor free, and of a
+// machine that it does not offer.
+
+#[test]
+fn a_gpu_whose_container_has_not_ended_is_given_to_nobody() {
+    let world = World::new(2, &[Scope::Gpu]);
+    let coordinator = world.start();
+    world.markets[0].set_busy(&world.gpus(&[0]));
+    let refused = coordinator.create_hold(&cdaq(), &world.request("a", &[0]));
+    assert_eq!(refusal(refused), Refusal::GpuBusy);
+    assert!(!see(&coordinator, &cdaq(), 0).available);
+    coordinator
+        .create_hold(&cdaq(), &world.request("b", &[1]))
+        .expect("the other GPU is free");
+
+    world.markets[0].set_busy(&world.gpus(&[]));
+    coordinator
+        .create_hold(&cdaq(), &world.request("c", &[0]))
+        .expect("it has ended");
+}
+
+#[test]
+fn a_machine_that_is_not_on_offer_counts_as_blocked_until_it_is() {
+    for scope in [Scope::Gpu, Scope::Machine] {
+        let world = World::new(2, &[scope]);
+        let market = &world.markets[0];
+        market.set_off_market(true);
+        let coordinator = world.start();
+        let hold = coordinator
+            .create_hold(&cdaq(), &world.request("a", &[0]))
+            .expect("nobody can rent it there");
+        assert!(market.blocked().is_empty());
+        tick_later(&world, &coordinator);
+        assert_eq!(world.alerts.take(), []);
+
+        market.set_off_market(false);
+        for _ in 0..3 {
+            tick_later(&world, &coordinator);
+        }
+        assert!(market.blocked().contains(&world.gpu(0)), "on offer again");
+        coordinator
+            .release_hold(&cdaq(), &hold.id, None)
+            .expect("released");
+        assert!(market.blocked().is_empty());
+    }
+}
+
+/// Without an offer nothing left and nothing came back, so nothing is proven.
+#[test]
+fn a_rehearsal_without_an_offer_proves_nothing() {
+    let world = World::new(1, &[Scope::Machine]);
+    world.markets[0].set_off_market(true);
+    let coordinator = world.start();
+    let hold = coordinator
+        .create_hold(&Caller::Host, &world.rehearsal("r", 0))
+        .expect("a rehearsal");
+    coordinator
+        .release_hold(&Caller::Host, &hold.id, None)
+        .expect("released");
+    let sharing = coordinator.view(&Caller::Host).status.sharing.state;
+    assert_eq!(sharing, Proof::NotYetProven);
 }

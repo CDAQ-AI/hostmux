@@ -90,7 +90,7 @@ fn inspected(requests: &str, env: &str) -> Result<BTreeSet<GpuId>, MachineError>
         ),
         ..Script::default()
     });
-    let mut containers = machine.containers()?;
+    let mut containers = machine.containers()?.containers;
     assert_eq!(containers.len(), 1);
     assert_eq!(containers[0].name, "one");
     Ok(containers.remove(0).gpus)
@@ -134,18 +134,30 @@ fn a_containers_gpus_are_read_however_they_were_given() {
             &["GPU-aaaa", "GPU-bbbb"],
         ),
         ("null".to_owned(), r#"["NVIDIA_VISIBLE_DEVICES=void"]"#, &[]),
+        // Whoever starts a container can write anything there. It may have any.
+        (
+            "null".to_owned(),
+            r#"["NVIDIA_VISIBLE_DEVICES=7"]"#,
+            &["GPU-aaaa", "GPU-bbbb"],
+        ),
+        (
+            request(r#""Count":0,"DeviceIDs":["0","nonsense"]"#),
+            "[]",
+            &["GPU-aaaa", "GPU-bbbb"],
+        ),
     ] {
         let gpus = inspected(&requests, env).expect("a container");
         assert_eq!(gpus, ids(expected), "{requests} {env}");
     }
-    assert!(inspected("null", r#"["NVIDIA_VISIBLE_DEVICES=7"]"#).is_err());
     assert!(inspected("7", "[]").is_err());
 }
 
 #[test]
 fn a_machine_with_no_container_is_not_inspected() {
     let machine = RealMachine::new(Script::default());
-    assert_eq!(machine.containers(), Ok(Vec::new()));
+    let read = machine.containers().expect("a readable machine");
+    assert_eq!(read.containers, []);
+    assert_eq!(read.gpus.len(), 2);
 }
 
 #[test]

@@ -9,11 +9,11 @@ use std::sync::{Arc, Barrier, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use hostmux::adapter::fake::Call;
+use hostmux::adapter::fake::{Call, Faults};
 use hostmux::adapter::{AdapterError, Scope};
 use hostmux::coordinator::book::{Book, Kind, Phase, Proof};
 use hostmux::coordinator::view::{Occupancy, Repair};
-use hostmux::coordinator::{Alert, Caller, HoldRequest, Outcome, Refusal};
+use hostmux::coordinator::{Alert, Caller, HoldRequest, Outcome, Refusal, TICK};
 use hostmux::names::Class;
 use world::{World, cdaq, name, refusal, second, see, tick_later};
 
@@ -372,6 +372,80 @@ fn a_marketplace_that_cannot_be_asked_refuses_every_hold() {
         let asked = coordinator.create_hold(&cdaq(), &world.request("a", &[0]));
         assert!(asked.is_ok());
     }
+}
+
+/// Something is wrong there, and what it reports is true all the same: nobody is
+/// given a GPU, and its renters are seen. A key that it does not take is such a
+/// thing.
+#[test]
+fn a_marketplace_with_something_wrong_refuses_holds_and_shows_its_renters() {
+    let error = AdapterError::Failed("a block has no container".to_owned());
+    type Spoil = fn(&mut Faults, Option<AdapterError>);
+    let spoils: [(Spoil, AdapterError); 2] = [
+        (|faults, error| faults.wrong = error, error.clone()),
+        (
+            |faults, error| faults.health = error,
+            denied().expect("an error"),
+        ),
+    ];
+    for (spoil, what) in spoils {
+        let world = World::new(2, &[Scope::Gpu, Scope::Gpu]);
+        let coordinator = world.start();
+        let market = &world.markets[1];
+        market.fault(|faults| spoil(faults, Some(what.clone())));
+        assert!(market.rent(&world.gpu(1), Class::OnDemand));
+        coordinator.tick();
+        assert_eq!(world.markets[0].blocked(), world.gpus(&[1]), "{what}");
+        let holder = |gpu: usize| {
+            let gpus = coordinator.view(&Caller::Host).gpus.expect("GPUs");
+            gpus[gpu].holder.clone()
+        };
+        assert_eq!(holder(1), Some(name("watched-2")));
+        assert_eq!(
+            world.alerts.take(),
+            [Alert::Unhealthy {
+                marketplace: name("watched-2"),
+                error: what,
+            }]
+        );
+        let asked = coordinator.create_hold(&cdaq(), &world.request("a", &[0]));
+        assert_eq!(refusal(asked), Refusal::MarketplaceUnavailable);
+        assert!(!coordinator.view(&cdaq()).status.can_take_holds);
+        assert_eq!(blocks_asked(&world, 1), 0);
+
+        // Their end is seen too.
+        market.finish(&world.gpu(1));
+        for _ in 0..2 {
+            world.clock.advance(TICK);
+            coordinator.tick();
+        }
+        assert_eq!((holder(1), world.markets[0].blocked()), (None, [].into()));
+
+        market.fault(|faults| spoil(faults, None));
+        coordinator.tick();
+        assert_eq!(world.alerts.take(), [Alert::Recovered(name("watched-2"))]);
+        // It goes wrong after the block, and before the look that confirms it.
+        let wrong = Some(error.clone());
+        market.after_next_block(move |market| market.fault(|faults| faults.wrong = wrong));
+        let asked = coordinator.create_hold(&cdaq(), &world.request("b", &[0]));
+        assert_eq!(refusal(asked), Refusal::MarketplaceUnavailable);
+    }
+}
+
+#[test]
+fn what_a_marketplace_has_to_say_is_told_once_and_stops_nothing() {
+    let world = World::new(1, &[Scope::Gpu]);
+    let coordinator = world.start();
+    world.markets[0].notice("a file was replaced");
+    coordinator.tick();
+    coordinator.tick();
+    let told = Alert::Notice {
+        marketplace: name("watched-1"),
+        text: "a file was replaced".to_owned(),
+    };
+    assert_eq!(world.alerts.take(), [told]);
+    let asked = coordinator.create_hold(&cdaq(), &world.request("a", &[0]));
+    assert!(asked.is_ok());
 }
 
 #[test]
@@ -1147,6 +1221,36 @@ mod displacing {
             assert!(market.paused().is_empty(), "{breaks}");
             assert!(market.rentals().contains_key(&world.gpu(0)));
             assert_eq!(market.blocked(), blocked, "and no block came off");
+        }
+    }
+
+    /// Each of two marketplaces has a renter on one GPU. So it stays in use by
+    /// someone when the request is over, which is no reason to pause either.
+    #[test]
+    fn both_renters_of_a_gpu_are_left_alone_once_the_request_is_over() {
+        let world = World {
+            priority: Priority::OnDemandFirst,
+            ..World::new(1, &[Scope::Gpu, Scope::Gpu])
+        };
+        let coordinator = world.start();
+        for market in &world.markets {
+            assert!(market.rent(&world.gpu(0), Class::Interruptible));
+            market.fault(|faults| faults.slow_to_clear = true);
+        }
+        // Without a disk to give back, only the renters are a reason to act.
+        let request = HoldRequest {
+            disk_gb: 0,
+            ..patient(&world, "a", &[0])
+        };
+        let asked = coordinator.create_hold(&cdaq(), &request);
+        assert_eq!(refusal(asked), Refusal::DisplacementTimedOut);
+        for market in &world.markets {
+            let is_displacing =
+                |call: &Call| matches!(call, Call::Block(block) if !block.displace.is_empty());
+            assert!(market.calls().iter().any(is_displacing));
+            market.clear();
+            assert!(market.paused().is_empty());
+            assert_eq!(market.rentals().len(), 1);
         }
     }
 

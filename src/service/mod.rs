@@ -13,9 +13,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 
-use serde::Deserialize;
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
+use serde_json::Value;
 
-use crate::adapter::{self, Adapter};
+use crate::adapter::{self, Adapter, Options};
 use crate::clock::SystemClock;
 use crate::coordinator::book::{Directory, StorageError};
 use crate::coordinator::{Alert, Alerts, Caller, Coordinator, Parts, Priority, TICK};
@@ -52,7 +54,10 @@ impl fmt::Display for StartError {
             Self::Settings(path, why) => write!(f, "{}: {why}", path.display()),
             Self::NotInThisBuild(what) => write!(f, "this build has no {what}"),
             Self::Storage(error) => error.fmt(f),
-            Self::Socket(path, error) => write!(f, "{}: {error}", path.display()),
+            // As with the rest of the settings, what they hold is not repeated.
+            Self::Socket(_, error) => {
+                write!(f, "the socket that `socket` names cannot be made: {error}")
+            }
         }
     }
 }
@@ -76,7 +81,7 @@ struct SettingsFile {
     #[serde(default)]
     cooperating: Vec<Cooperating>,
     #[serde(default)]
-    watched: Vec<Marketplace>,
+    watched: Vec<Watched>,
     state_directory: Option<PathBuf>,
     socket: Option<PathBuf>,
 }
@@ -97,6 +102,75 @@ struct Cooperating {
     uid: u32,
 }
 
+/// A watched marketplace: its name, or its name with what its adapter needs.
+struct Watched(Marketplace, Options);
+
+/// What is wrong with the settings, and where. It repeats neither what they hold
+/// nor a field that is not known: either may be a key that was put in the wrong
+/// place.
+fn complaint(error: &serde_json::Error) -> String {
+    let text = error.to_string();
+    // As in "unknown field `...`, expected ..." and "invalid type: ..., expected ...".
+    match text.rsplit_once(", expected ") {
+        Some((found, expected)) => {
+            let what = found.split([':', '`']).next().unwrap_or_default();
+            format!("{}, expected {expected}", what.trim_end())
+        }
+        None => text,
+    }
+}
+
+/// Says which field is wrong, and not what it holds, as [`complaint`] does.
+impl<'de> Deserialize<'de> for Watched {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let fields = match Value::deserialize(deserializer)? {
+            name @ Value::String(_) => {
+                let name = serde_json::from_value(name).map_err(D::Error::custom)?;
+                return Ok(Self(name, Options::default()));
+            }
+            Value::Object(fields) => fields,
+            _ => {
+                return Err(D::Error::custom(
+                    "an entry of `watched` is neither a name nor an object",
+                ));
+            }
+        };
+        let wrong = |field: &str, what: &str| {
+            D::Error::custom(format!("`{field}` in an entry of `watched` is not {what}"))
+        };
+        let (mut marketplace, mut options) = (None, Options::default());
+        for (field, value) in fields {
+            match field.as_str() {
+                "marketplace" => {
+                    let name = serde_json::from_value(value);
+                    marketplace =
+                        Some(name.map_err(|_| wrong("marketplace", "a marketplace's name"))?);
+                }
+                "machine" => {
+                    let number = value.as_u64();
+                    options.machine =
+                        Some(number.ok_or_else(|| wrong("machine", "a whole number"))?);
+                }
+                "key_file" => {
+                    let path = value.as_str().map(PathBuf::from);
+                    let path = path.filter(|path| path.is_absolute());
+                    let what = "the absolute path of a file, which holds the key";
+                    options.key_file = Some(path.ok_or_else(|| wrong("key_file", what))?);
+                }
+                _ => {
+                    return Err(D::Error::custom(
+                        "unknown field in an entry of `watched`, which has `marketplace`, \
+                         `machine` and `key_file`",
+                    ));
+                }
+            }
+        }
+        let marketplace = marketplace
+            .ok_or_else(|| D::Error::custom("an entry of `watched` has no `marketplace`"))?;
+        Ok(Self(marketplace, options))
+    }
+}
+
 struct Settings {
     priority: Priority,
     callers: BTreeMap<u32, Caller>,
@@ -115,7 +189,7 @@ enum Fault {
 
 fn read_settings(text: &str) -> Result<Settings, Fault> {
     let file: SettingsFile =
-        serde_json::from_str(text).map_err(|error| Fault::Wrong(error.to_string()))?;
+        serde_json::from_str(text).map_err(|error| Fault::Wrong(complaint(&error)))?;
     if file.format != FORMAT {
         return Err(Fault::Wrong(format!(
             "it has format {} and this build reads format {FORMAT}",
@@ -138,12 +212,27 @@ fn read_settings(text: &str) -> Result<Settings, Fault> {
         .iter()
         .map(|entry| entry.marketplace.clone())
         .collect();
-    for name in cooperating.iter().chain(&file.watched) {
+    let mut watched: Vec<(Marketplace, Options)> =
+        file.watched.into_iter().map(|it| (it.0, it.1)).collect();
+    for name in cooperating
+        .iter()
+        .chain(watched.iter().map(|(name, _)| name))
+    {
         if name.as_str() == REHEARSAL_HOLDER {
             return Err(Fault::Wrong(format!("no marketplace is called {name}")));
         }
         if !names.insert(name) {
-            return Err(Fault::Wrong(format!("{name} is named twice")));
+            return Err(Fault::Wrong(
+                "`cooperating` and `watched` have a marketplace that is named twice".to_owned(),
+            ));
+        }
+    }
+    for (field, path) in [
+        ("state_directory", &file.state_directory),
+        ("socket", &file.socket),
+    ] {
+        if path.as_ref().is_some_and(|path| !path.is_absolute()) {
+            return Err(Fault::Wrong(format!("`{field}` is not an absolute path")));
         }
     }
     let mut callers = BTreeMap::from([(0, Caller::Host)]);
@@ -156,13 +245,27 @@ fn read_settings(text: &str) -> Result<Settings, Fault> {
             )));
         }
     }
-    let adapters = file
-        .watched
+    let state_directory = file
+        .state_directory
+        .unwrap_or_else(|| STATE_DIRECTORY.into());
+    for (_, options) in &mut watched {
+        options.state_directory = Some(state_directory.clone());
+    }
+    let adapters = watched
         .iter()
-        .map(|name| {
-            adapter::find(name)
+        .zip(1..)
+        .map(|((name, options), number)| {
+            let missing = || {
+                let mut known = adapter::DESTINATIONS.iter();
+                Fault::NotBuilt(match known.find(|(known, _)| *known == name.as_str()) {
+                    Some((known, _)) => format!("adapter for {known}"),
+                    None => format!("adapter for the marketplace in entry {number} of `watched`"),
+                })
+            };
+            adapter::find(name, options)
+                .ok_or_else(missing)?
                 .map(Arc::from)
-                .ok_or_else(|| Fault::NotBuilt(format!("adapter for {name}")))
+                .map_err(|why| Fault::Wrong(format!("{name}: {why}")))
         })
         .collect::<Result<_, _>>()?;
     Ok(Settings {
@@ -170,9 +273,7 @@ fn read_settings(text: &str) -> Result<Settings, Fault> {
         callers,
         cooperating,
         adapters,
-        state_directory: file
-            .state_directory
-            .unwrap_or_else(|| STATE_DIRECTORY.into()),
+        state_directory,
         socket: file.socket.unwrap_or_else(|| SOCKET.into()),
     })
 }

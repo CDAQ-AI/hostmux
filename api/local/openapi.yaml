@@ -32,8 +32,9 @@ info:
 
     **How long to wait.** `getStatus` and `listGpus` answer from memory: give them 10
     seconds. `createHold` and `releaseHold` ask every marketplace, one after another, and
-    wait their turn: give `releaseHold` 300 seconds and `createHold` 300 seconds more than
-    its `wait_s`. A wait that ran out is not a refusal. Ask again with the same `ref`.
+    wait their turn: give `releaseHold` 600 seconds and `createHold` 600 seconds more than
+    its `wait_s`. That is no upper bound: with other requests before it, one can take
+    longer. A wait that ran out is not a refusal. Ask again with the same `ref`.
 
     **After a restart of the agent,** or whenever it lost an answer, compare before
     starting anything:
@@ -235,7 +236,7 @@ components:
     Refused:
       description: |
         Nothing is held for this request. `unknown_gpu`, `gpu_held`, `gpu_busy`: a GPU cannot be
-        had. `block_unconfirmed`: a marketplace did not confirm its block. `sharing_failed`: a
+        had, and one that is busy may be free once the last container on it has ended. `block_unconfirmed`: a marketplace did not confirm its block. `sharing_failed`: a
         rehearsal has to pass first. `idle_gpus_available`: ask for idle GPUs before one that has
         a renter. `displacement_timed_out`: the renter did not clear within `wait_s`.
         `ref_in_use`, `in_progress`, `hold_conflicted`: see `createHold`. `caller_gone`: the

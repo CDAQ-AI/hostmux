@@ -25,6 +25,8 @@ pub struct Faults {
     pub health: Option<AdapterError>,
     /// The answer to an observation.
     pub observe: Option<AdapterError>,
+    /// What an observation says is wrong there.
+    pub wrong: Option<AdapterError>,
     /// The answer to a block, which then does nothing.
     pub block: Option<AdapterError>,
     /// The answer to an unblock, which then does nothing.
@@ -50,6 +52,10 @@ struct Inner {
     leaving: BTreeSet<GpuId>,
     paused: BTreeSet<GpuId>,
     blocked: BTreeSet<GpuId>,
+    busy: BTreeSet<GpuId>,
+    off_market: bool,
+    unsettled: bool,
+    notices: Vec<String>,
     faults: Faults,
     calls: Vec<Call>,
     before_block: VecDeque<Hook>,
@@ -110,6 +116,11 @@ impl FakeAdapter {
         }
     }
 
+    /// The next observation has this to say.
+    pub fn notice(&self, notice: &str) {
+        self.inner().notices.push(notice.to_owned());
+    }
+
     /// Changes what goes wrong.
     pub fn fault(&self, change: impl FnOnce(&mut Faults)) {
         change(&mut self.inner().faults);
@@ -166,6 +177,36 @@ impl FakeAdapter {
         self.inner().blocked.extend(gpus.iter().cloned());
     }
 
+    /// Replaces the GPUs that nobody rents and that are not free yet.
+    pub fn set_busy(&self, gpus: &BTreeSet<GpuId>) {
+        self.inner().busy.clone_from(gpus);
+    }
+
+    /// Takes the machine off the market, or puts it back.
+    pub fn set_off_market(&self, off_market: bool) {
+        self.inner().off_market = off_market;
+    }
+
+    /// Has a block that may be at a renter's cost, until the next unblock.
+    pub fn unsettle(&self) {
+        self.inner().unsettled = true;
+    }
+
+    /// Whether it has such a block now.
+    pub fn is_unsettled(&self) -> bool {
+        self.inner().unsettled
+    }
+
+    /// What [`Self::set_busy`] was given last.
+    pub fn busy(&self) -> BTreeSet<GpuId> {
+        self.inner().busy.clone()
+    }
+
+    /// What [`Self::set_off_market`] was given last.
+    pub fn is_off_market(&self) -> bool {
+        self.inner().off_market
+    }
+
     /// Loses every block, as when they are removed by hand.
     pub fn lose_blocks(&self) {
         self.inner().blocked.clear();
@@ -198,9 +239,15 @@ impl Adapter for FakeAdapter {
         if let Some(hook) = hook {
             hook(self);
         }
+        let mut inner = self.inner();
         Ok(Observation {
-            rentals: self.rentals(),
+            rentals: inner.rentals.clone(),
             blocked,
+            busy: inner.busy.clone(),
+            off_market: inner.off_market && inner.rentals.is_empty(),
+            unsettled: inner.unsettled,
+            wrong: inner.faults.wrong.clone(),
+            notices: std::mem::take(&mut inner.notices),
         })
     }
 
@@ -214,7 +261,8 @@ impl Adapter for FakeAdapter {
             let mut inner = self.inner();
             inner.calls.push(Call::Block(block.clone()));
             answer(inner.faults.block.as_ref())?;
-            if !inner.faults.block_has_no_effect {
+            // Without an offer there is nothing to make a block from.
+            if !inner.faults.block_has_no_effect && !inner.off_market {
                 let never = inner.faults.never_blocks.clone();
                 for gpu in block.gpus.difference(&never) {
                     match inner.rentals.get(gpu) {
@@ -253,10 +301,15 @@ impl Adapter for FakeAdapter {
             |gpu: &GpuId| keep.gpus.contains(gpu) || (!keep.gpus.is_empty() && more.contains(gpu));
         inner.blocked.retain(is_kept);
         inner.leaving.retain(|gpu| keep.displace.contains(gpu));
-        // The marketplace resumes its own renters once a GPU is free again.
-        let resumed: Vec<GpuId> = inner.paused.difference(&keep.gpus).cloned().collect();
+        inner.unsettled = false;
+        // The marketplace resumes its own renters, but for those whose GPU
+        // someone has or waits for.
+        let is_wanted = |gpu: &GpuId| keep.held.contains(gpu) || keep.displace.contains(gpu);
+        let paused = inner.paused.iter();
+        let resumed: Vec<GpuId> = paused.filter(|gpu| !is_wanted(gpu)).cloned().collect();
         for gpu in resumed {
             inner.paused.remove(&gpu);
+            inner.blocked.remove(&gpu);
             inner.rentals.insert(gpu, Class::Interruptible);
         }
         Ok(())

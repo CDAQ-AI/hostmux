@@ -19,14 +19,18 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 | `src/commands/` | The list of commands and whether this build has each | The commands' own code |
 | `src/coordinator/` | Who holds each GPU: the grant, its undo, the release, what is kept on disk and what a caller may see | A marketplace's name or API |
 | `src/adapter/` | What a watched marketplace must be able to do, and a double of one for tests. Every adapter passes `tests/support/contract.rs`. | |
+| `src/adapter/vast/` | The adapter for Vast. `client.rs` has every call it can make, and `docs/marketplaces/vast.md` lists them. | A call that is not in that list |
 | `src/machine/` | Reading the GPUs and containers, and a simulated machine for tests | Anything that changes the machine |
 | `src/local/` | The local interface's server | Decisions about holds |
+| `src/file.rs` | Writing a file that has to survive a loss of power | |
 | `src/service/` | The service's settings and start | |
 | `api/local/` | The local interface's document, under its own Apache-2.0 licence | |
 | `packaging/` | The systemd unit that setup will install | |
 | `vendor/` | The dependencies' source, made by `make vendor` | Any edit by hand |
+| `vendor-stubs/` | An empty stand-in for a large crate that only Windows builds need | Code |
 | `src/<module>/tests.rs` | Unit tests, beside the module they test | Tests that run the binary |
 | `tests/` | Tests of the built binary and guards over the documents | Unit tests |
+| `tools/vastdouble/` | A double of Vast's API, which the tests include | A real machine's or account's numbers |
 | `docs/` | What a host, an agent or a contributor reads | Design drafts, run notes, screenshots |
 | `assets/` | The graphics the README shows | Anything a build needs |
 | `scripts/ci/` | Checks that CI runs on a pull request | |
@@ -38,6 +42,7 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 | Run every check CI runs | `make check` |
 | Format | `make fmt` |
 | Play many random histories against the coordinator, or one again | `make model`, with `HISTORIES=<number>` or `SEED=<number>` |
+| The same for the adapter for Vast against its double | `make vast-model`, for a change to that adapter, with `VAST_HISTORIES=<number>` or `SEED=<number>` |
 | Test on the oldest supported Rust | `make msrv` |
 | Check dependencies | `make deny` |
 | Update `Cargo.lock` and `vendor/` after changing `Cargo.toml` | `make vendor` |
