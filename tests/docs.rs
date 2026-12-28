@@ -265,3 +265,41 @@ fn every_make_target_that_a_document_names_exists() {
     }
     assert!(found >= 8, "{found}");
 }
+
+#[cfg(feature = "vast")]
+#[test]
+fn the_page_on_vast_says_what_the_adapter_does() {
+    use hostmux::adapter::vast::{CALLS, PERMISSIONS};
+    let page = read("docs/marketplaces/vast.md");
+    let table = page
+        .split_once("<!-- calls:start -->")
+        .and_then(|(_, rest)| rest.split_once("<!-- calls:end -->"))
+        .map(|(table, _)| table)
+        .expect("the page has the table of calls between its two markers");
+    let rows: Vec<&str> = table
+        .lines()
+        .filter(|line| line.starts_with("| `"))
+        .collect();
+    let calls = CALLS.iter();
+    let expected: Vec<String> = calls
+        .map(|(method, path, purpose)| format!("| `{method} {path}` | {purpose} |"))
+        .collect();
+    assert_eq!(rows, expected);
+
+    let permissions: Vec<String> = PERMISSIONS
+        .iter()
+        .map(|name| format!("\"{name}\": {{}}"))
+        .collect();
+    let key = format!(r#"{{ "api": {{ {} }} }}"#, permissions.join(", "));
+    assert!(page.contains(&key), "the page does not show the key {key}");
+}
+
+/// No command sets a watched marketplace up, and the README may not promise it.
+#[test]
+fn the_readme_says_that_vast_cannot_be_set_up_yet() {
+    let is_planned = COMMANDS
+        .iter()
+        .any(|command| command.name == "setup" && command.status == Status::Planned);
+    let promises_nothing = read("README.md").contains("nothing sets Vast up");
+    assert_eq!(is_planned, promises_nothing);
+}

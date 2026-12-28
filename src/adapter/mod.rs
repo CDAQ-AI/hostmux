@@ -8,17 +8,22 @@
 pub mod fake;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "vast")]
+pub mod vast;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::path::PathBuf;
 use std::time::Duration;
+
+use serde::Deserialize;
 
 use crate::names::{Class, GpuId, Marketplace};
 
 /// Every address on a network that an adapter may reach, with the marketplace
 /// it belongs to. A test sweeps the coordinator and the adapters and fails on
-/// any other. This build has no adapter, so it reaches nothing.
-pub const DESTINATIONS: &[(&str, &str)] = &[];
+/// any other. A build without an adapter does not reach its address.
+pub const DESTINATIONS: &[(&str, &str)] = &[("vast", "console.vast.ai")];
 
 /// How much of a machine a marketplace can be blocked on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +50,22 @@ pub struct Observation {
     /// must not guess. The coordinator asks for them back a few times and then
     /// about once a minute.
     pub blocked: BTreeSet<GpuId>,
+    /// GPUs that nobody rents there any more and that are not free yet, because
+    /// a container of the marketplace still has them. Nobody is given one.
+    pub busy: BTreeSet<GpuId>,
+    /// The machine is not on offer there, and the marketplace has no renter's
+    /// contract on it, running or stored. So it can rent nothing here, and
+    /// needs no block and can make none.
+    pub off_market: bool,
+    /// The adapter has a block there, or may have one, of which it does not know
+    /// that it harms nobody. The next [`Adapter::unblock`] settles that or says
+    /// why it cannot. Until then nobody is given a GPU.
+    pub unsettled: bool,
+    /// Something is wrong there that does not make the rest of this less true.
+    /// Nobody is given a GPU while it lasts, and the host is told why.
+    pub wrong: Option<AdapterError>,
+    /// What the host is to be told once. It stops nothing.
+    pub notices: Vec<String>,
 }
 
 /// Everything that must be blocked on one marketplace.
@@ -57,6 +78,12 @@ pub struct Block {
     /// The GPUs whose interruptible renter may be displaced, by the
     /// marketplace's own rule. Every other renter must be left running.
     pub displace: BTreeSet<GpuId>,
+    /// The GPUs that someone has now: a hold that was granted, or a renter of
+    /// another marketplace. `gpus` can name more, such as those of a request that
+    /// may yet be refused. What blocks one of these is never taken away for want
+    /// of a proof, and a renter whom a block paused stays paused only for one of
+    /// these or of `displace`.
+    pub held: BTreeSet<GpuId>,
 }
 
 /// Why a marketplace did not do or answer what was asked. The text is for the
@@ -85,8 +112,9 @@ impl std::error::Error for AdapterError {}
 
 /// How long one call to an adapter may take, all its requests and repeats
 /// included. The coordinator makes the calls one after another, and nobody is
-/// granted or released anything meanwhile.
-pub const CALL_LIMIT: Duration = Duration::from_secs(10);
+/// granted or released anything meanwhile. It is long because a marketplace may
+/// want pauses between requests and show late what a block did.
+pub const CALL_LIMIT: Duration = Duration::from_secs(40);
 
 /// One watched marketplace.
 ///
@@ -107,6 +135,10 @@ pub const CALL_LIMIT: Duration = Duration::from_secs(10);
 /// - **No memory.** An adapter knows its own blocks from what the marketplace
 ///   says, by a name or a mark on them, and never from what it remembers. The
 ///   coordinator can stop at any moment, and its next run has to find them.
+/// - **No doubt counts.** A block whose effect is not known, because an answer
+///   was lost or the process stopped, is not reported as blocked. The adapter
+///   may remember what it found out about a block, and a block of which it
+///   remembers nothing is such a one.
 /// - **Any order.** The first call after a start may be an `unblock` with
 ///   nothing to keep, on a marketplace with no block at all. Every call may
 ///   come again.
@@ -147,9 +179,10 @@ pub trait Adapter: Send + Sync {
     fn block(&self, block: &Block) -> Result<(), AdapterError>;
 
     /// Removes this adapter's blocks that `keep` does not need, without
-    /// uncovering a GPU of `keep` on the way. It makes no block: `keep` may name
-    /// GPUs that are not blocked, such as one with a renter of the
-    /// marketplace's own.
+    /// uncovering a GPU of `keep` on the way. A block that is at a renter's cost
+    /// goes too, unless it may have a GPU of `keep.held`. It makes no block:
+    /// `keep` may name GPUs that are not blocked, such as one with a renter of
+    /// the marketplace's own.
     ///
     /// Nothing may take effect after it returns. The GPU can be blocked again
     /// and given to someone at once, and a late unblock would open it under
@@ -158,12 +191,40 @@ pub trait Adapter: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Some blocks may remain. The coordinator asks again.
+    /// Some blocks may remain, or it cannot be told whether one harms someone.
+    /// The coordinator asks again, and grants nothing meanwhile.
     fn unblock(&self, keep: &Block) -> Result<(), AdapterError>;
 }
 
+/// What the settings say about one watched marketplace.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct Options {
+    /// The marketplace's own number for this machine.
+    pub machine: Option<u64>,
+    /// The file that holds the coordinator's key, and nothing else.
+    pub key_file: Option<PathBuf>,
+    /// The coordinator's directory. It is not a setting of the marketplace's.
+    #[serde(skip)]
+    pub state_directory: Option<PathBuf>,
+}
+
 /// The adapter for a marketplace, if this build has one.
-#[must_use]
-pub fn find(_marketplace: &Marketplace) -> Option<Box<dyn Adapter>> {
-    None
+///
+/// # Errors
+///
+/// Says what is wrong with the options or the key's file. No marketplace is
+/// asked anything.
+pub fn find(
+    marketplace: &Marketplace,
+    options: &Options,
+) -> Option<Result<Box<dyn Adapter>, String>> {
+    match marketplace.as_str() {
+        #[cfg(feature = "vast")]
+        vast::NAME => Some(vast::Vast::from_options(options).map(|vast| Box::new(vast) as _)),
+        _ => {
+            // Only an adapter has a use for them.
+            let _ = options;
+            None
+        }
+    }
 }

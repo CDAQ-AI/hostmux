@@ -28,7 +28,7 @@ Each GPU has one holder or none.
 
 **When a cooperating marketplace asks first,** the coordinator:
 
-1. refuses if any requested GPU is held, or already runs a process from elsewhere;
+1. refuses if any requested GPU is held, already runs a process from elsewhere, or still has the container of a renter who has left;
 2. blocks the GPUs on every watched marketplace;
 3. reads again what those marketplaces report and what is running on the GPUs;
 4. grants the hold only if every block is confirmed and nothing appeared. Otherwise it undoes the blocks and refuses.
@@ -46,6 +46,8 @@ A marketplace's agent that leaves before its request is granted gets nothing, be
 **A hold has no timer.** It lasts until its marketplace releases it, because a renter's work outlives a restart of an agent. A forgotten hold costs you exposure on the other marketplaces, not a double booking.
 
 **Some marketplaces can be blocked only as a whole machine.** One of those is blocked while any GPU is held by another marketplace, and free again when none is.
+
+**A machine that a marketplace does not offer needs no block there,** as long as no renter has a contract on it, running or stored. Once it is on offer again, the next look blocks it. A rehearsal proves nothing about such a marketplace.
 
 **You can keep some GPUs for one marketplace.** Until you say otherwise, they are blocked on every other one, and only that marketplace's renters get them.
 
@@ -94,7 +96,10 @@ Each failure has a chosen direction, and the direction is always away from a dou
 | A renter appears on a GPU that another marketplace holds | It should not happen. The holder's agent and the service's log are told at the next look, with the time it was first seen. The block there stays, so that no second renter follows. |
 | The machine's GPUs cannot be read, or the driver does not answer in time | Holds are refused, the service's log says so, and cooperating agents treat every GPU as taken. |
 | The coordinator cannot write to its disk | Nothing is granted or released, and agents are told that no holds can be taken. If the disk may have kept a grant that was refused, its block stays until the disk works again. |
+| What is known of the blocks on Vast is lost or damaged | The coordinator starts. If the file was there and could not be used, the service's log says so. Each block is looked at anew and none that a held GPU may rest on is removed. If one may have paused a renter, no new hold is granted until that is settled, and the service's log names the renter. |
 | The record of holds is damaged | The coordinator does not start, and leaves the file and every block as they are. Starting without it could free a GPU that has a renter. |
+| A block is taken away by someone else while a GPU is held | The GPU is on offer there until it is blocked again. That comes before anything else that is open at that marketplace. |
+| A marketplace shows something that is wrong and can still be read | No new hold is granted and the service's log says why. Its renters are still seen, and keep their GPUs on every other marketplace. |
 | A marketplace fails in several ways, one after the other | The service's log tells you once when it starts and once when all of it is over. |
 | A key is revoked or lacks a permission | That marketplace is marked unhealthy, holds are refused, and `status` says how to fix it. |
 | A setup step no longer holds | `status` names it, new holds that depend on it are refused, and `repair` re-applies it after your yes. |
@@ -115,14 +120,14 @@ Each marketplace, and the machine itself, has a **recipe**: a list of steps. A s
 
 | Key | What it can do | Where it lives |
 | --- | --- | --- |
-| A watched marketplace's coordinator key | Read the machine and its rentals, and block and release. It cannot list, unlist or price. | A file only the coordinator can read. |
+| A watched marketplace's coordinator key | Read the machine and its rentals, and block and release. It cannot list, unlist or price. | A file that only the coordinator's user or root can read. |
 | A watched marketplace's setup key, only if you want hostmux to create a listing | Create the listing. | In memory until the listing step ends. Never written to disk. Setup tells you to revoke it afterwards. |
 
 A key is typed at a prompt that does not echo, or read from a file or environment variable you name. It is never accepted as a command-line argument, because arguments are visible to other users and kept in the shell's history.
 
 ## What is stored, and where
 
-hostmux has no database. It keeps plain files on the machine, under `/var/lib/hostmux`, which only its own user can enter: the current holds with the renters last seen (`holds.json`), the record of setup's changes, and, once usage is built, one small file per month of who held each GPU and when. Nothing is sent anywhere.
+hostmux has no database. It keeps plain files on the machine, under `/var/lib/hostmux`, which only its own user can enter: the current holds with the renters last seen (`holds.json`), what is known of the blocks on Vast (`vast-blocks.json`), the record of setup's changes, and, once usage is built, one small file per month of who held each GPU and when. Nothing is sent anywhere.
 
 ## How it is built
 
@@ -130,3 +135,4 @@ hostmux has no database. It keeps plain files on the machine, under `/var/lib/ho
 - **The coordinator is a service,** `hostmux run`, which the system starts and starts again if it stops. It runs as a user of its own. Its settings are in `/etc/hostmux/coordinator.json`, which setup will write.
 - **The web page is served by the tool itself,** from the machine's loopback address, with the pages rendered on the server and no build step for the front end.
 - **Everything is tested without hardware.** Each adapter has a double that plays its marketplace's API, and a simulated machine plays Docker and the GPUs, so the whole hold-and-release cycle runs in CI. Real machines are used to measure a marketplace before its adapter is written, and to check a release.
+- **A marketplace can be left out.** The adapter for [Vast](marketplaces/vast.md) and the network client it uses are in a build only if they are asked for. Without them, hostmux has no code that opens a network connection.

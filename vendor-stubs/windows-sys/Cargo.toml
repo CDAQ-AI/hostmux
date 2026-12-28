@@ -1,0 +1,15 @@
+# An empty stand-in for a crate that only Windows builds use. `cargo vendor`
+# copies the dependencies of every system, and the real one brings 65 MB of
+# generated bindings and prebuilt libraries that nothing here would compile.
+# A build for Windows fails with this in place: remove it, and the entry
+# under [patch.crates-io] in the main Cargo.toml, when there is to be one.
+[package]
+name = "windows-sys"
+version = "0.52.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[features]
+Win32_Foundation = []
+Win32_System_Threading = []

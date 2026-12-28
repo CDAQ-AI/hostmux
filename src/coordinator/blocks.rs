@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::State;
+use super::book::Phase;
 use crate::adapter::{Adapter, AdapterError, Block, Observation, Scope};
 use crate::names::{Class, GpuId, Marketplace};
 
@@ -37,8 +38,11 @@ pub(super) struct Need {
     ask: Block,
     /// The GPUs that the last look found a renter of this marketplace's own on.
     own: BTreeSet<GpuId>,
-    /// The GPUs that someone has.
+    /// The GPUs that someone has or has asked for.
     held: BTreeSet<GpuId>,
+    /// The GPUs whose renter was asked to make way for a hold that still waits,
+    /// whether or not they are still there.
+    clearing: BTreeSet<GpuId>,
     /// This marketplace is blocked as a whole, so nothing of it is too much
     /// while anything is needed.
     whole: bool,
@@ -54,6 +58,10 @@ impl Need {
         for hold in &state.book.holds {
             if hold.marketplace != *marketplace {
                 keep.gpus.extend(hold.gpus.iter().cloned());
+                // The disk may have the grant of an abandoned one.
+                if hold.phase == Phase::Granted || hold.abandoned {
+                    keep.held.extend(hold.gpus.iter().cloned());
+                }
                 keep.disk_gb = keep.disk_gb.saturating_add(hold.disk_gb);
                 if hold.displaces {
                     keep.displace.extend(hold.displacing.iter().cloned());
@@ -64,8 +72,10 @@ impl Need {
         for rental in &state.book.rentals {
             if rental.marketplace != *marketplace {
                 keep.gpus.insert(rental.gpu.clone());
+                keep.held.insert(rental.gpu.clone());
             }
         }
+        let clearing = keep.displace.clone();
         let held = keep.gpus.clone();
         let present: BTreeSet<GpuId> = state
             .reading
@@ -99,10 +109,16 @@ impl Need {
             ask,
             own,
             held,
+            clearing,
             whole,
             present: state.is_read.then_some(present),
             known: state.machine_error.is_none(),
         }
+    }
+
+    /// What must stay blocked.
+    pub(super) fn gpus(&self) -> &BTreeSet<GpuId> {
+        &self.keep.gpus
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -156,6 +172,12 @@ struct Stand {
     /// the next report, or although the call failed.
     asked: BTreeSet<GpuId>,
     displace: BTreeSet<GpuId>,
+    /// The GPUs from which it was told to keep its own renters away, for someone
+    /// who has them or waits for them. A renter it paused for one of these is
+    /// resumed only by an unblock that no longer names it.
+    kept_out: BTreeSet<GpuId>,
+    /// The last report says that something is to be settled there.
+    unsettled: bool,
     disk_gb: u64,
     /// The part of that which was in a block that it accepted. Only this is
     /// ground for a grant.
@@ -239,6 +261,8 @@ impl Desk {
             unblock_due: true,
             asked: BTreeSet::new(),
             displace: BTreeSet::new(),
+            kept_out: BTreeSet::new(),
+            unsettled: false,
             disk_gb: 0,
             taken: BTreeSet::new(),
             taken_gb: 0,
@@ -254,6 +278,7 @@ impl Desk {
     pub(super) fn hear(&mut self, seen: &[Result<Observation, AdapterError>]) {
         for (stand, seen) in self.stands.iter_mut().zip(seen) {
             stand.reported = seen.as_ref().ok().map(|seen| seen.blocked.clone());
+            stand.unsettled = seen.as_ref().is_ok_and(|seen| seen.unsettled);
             if stand.reported.is_some() {
                 for record in stand.records.values_mut() {
                     record.looks = record.looks.saturating_add(u32::from(record.tries > 0));
@@ -332,6 +357,12 @@ impl Desk {
     ) -> Result<(), AdapterError> {
         let stand = &mut self.stands[index];
         stand.review(need);
+        if stand.has_to_give_back(need) {
+            // A renter comes back to a GPU that may be asked for again. Were it
+            // blocked first, this would take that block off with the old one.
+            let unblocked = stand.unblock(adapter, need);
+            return stand.block(adapter, need).and(unblocked);
+        }
         let blocked = stand.block(adapter, need);
         let unblocked = stand.unblock(adapter, need);
         blocked.and(unblocked)
@@ -376,7 +407,8 @@ impl Stand {
     }
 
     fn block(&mut self, adapter: &dyn Adapter, need: &Need) -> Result<(), AdapterError> {
-        let ask = &need.ask;
+        let mut ask = need.ask.clone();
+        ask.displace.extend(self.made_way(need));
         // A GPU that is reported as blocked, and whose block was not accepted
         // since the last unblock, may be about to open.
         let mut is_due = self.block_due
@@ -394,9 +426,10 @@ impl Stand {
         // Part of it may be made even if it fails.
         self.asked.extend(ask.gpus.iter().cloned());
         self.displace.extend(ask.displace.iter().cloned());
+        self.kept_out.extend(ask.displace.union(&ask.held).cloned());
         self.disk_gb = self.disk_gb.max(ask.disk_gb);
         self.block_due = true;
-        adapter.block(ask)?;
+        adapter.block(&ask)?;
         self.block_due = false;
         self.taken.extend(ask.gpus.iter().cloned());
         self.taken_gb = self.taken_gb.max(ask.disk_gb);
@@ -419,8 +452,35 @@ impl Stand {
         }
     }
 
+    /// The GPUs whose own renters are to stay away.
+    fn keeps_out(&self, need: &Need) -> BTreeSet<GpuId> {
+        let mut gpus = &need.keep.held | &need.keep.displace;
+        gpus.extend(self.made_way(need));
+        gpus
+    }
+
+    /// Whether a renter was kept away for someone who is gone, or was to be
+    /// displaced and is to be left alone after all.
+    fn has_to_give_back(&self, need: &Need) -> bool {
+        // Someone else may have the GPU, which is no reason to displace anyone.
+        let made_way = self.made_way(need);
+        let is_left = |gpu: &GpuId| !need.keep.displace.contains(gpu) && !made_way.contains(gpu);
+        let mut asked_to_go = self.displace.intersection(&need.own);
+        !self.kept_out.is_subset(&self.keeps_out(need)) || asked_to_go.any(is_left)
+    }
+
+    /// The GPUs whose renter was asked to go for a hold that still waits, and may
+    /// have gone. They are not to come back before it is decided.
+    fn made_way(&self, need: &Need) -> Vec<GpuId> {
+        self.displace
+            .intersection(&need.clearing)
+            .cloned()
+            .collect()
+    }
+
     fn unblock(&mut self, adapter: &dyn Adapter, need: &Need) -> Result<(), AdapterError> {
         let mut keep = need.keep.clone();
+        keep.displace.extend(self.made_way(need));
         if need.whole {
             if !need.known && self.reported.is_none() {
                 // Neither what the machine has nor what is blocked is known, so
@@ -430,13 +490,10 @@ impl Stand {
             keep.gpus.extend(self.asked.iter().cloned());
             keep.gpus.extend(self.reported.iter().flatten().cloned());
         }
-        // A renter who was to be displaced and is to be left alone after all.
-        let is_reprieved = self
-            .displace
-            .iter()
-            .any(|gpu| !keep.displace.contains(gpu) && !need.ask.gpus.contains(gpu));
+        let kept_out = self.keeps_out(need);
         let mut is_due = self.unblock_due
-            || is_reprieved
+            || self.unsettled
+            || self.has_to_give_back(need)
             || self.disk_gb > keep.disk_gb
             || !self.asked.is_subset(&keep.gpus);
         for record in self.records.values_mut() {
@@ -451,11 +508,14 @@ impl Stand {
         self.asked.retain(|gpu| keep.gpus.contains(gpu));
         self.displace.retain(|gpu| keep.displace.contains(gpu));
         self.disk_gb = self.disk_gb.min(keep.disk_gb);
-        self.taken.retain(|gpu| keep.gpus.contains(gpu));
+        let gives_back = |gpu: &GpuId| self.kept_out.contains(gpu) && !kept_out.contains(gpu);
+        self.taken
+            .retain(|gpu| keep.gpus.contains(gpu) && !gives_back(gpu));
         self.taken_gb = self.taken_gb.min(keep.disk_gb);
         self.unblock_due = true;
         adapter.unblock(&keep)?;
         self.unblock_due = false;
+        self.kept_out = kept_out;
         self.tried(Record::is_spare, UNBLOCK_TRIES);
         Ok(())
     }

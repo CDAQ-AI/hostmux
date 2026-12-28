@@ -49,6 +49,15 @@ pub struct Container {
     pub gpus: BTreeSet<GpuId>,
 }
 
+/// The running containers at one moment, with the GPUs they can name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Inventory {
+    /// Every GPU, in the driver's order.
+    pub gpus: Vec<Gpu>,
+    /// Every running container.
+    pub containers: Vec<Container>,
+}
+
 /// The machine could not be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MachineError(pub String);
@@ -76,12 +85,12 @@ pub trait Machine: Send + Sync {
     /// Fails rather than leave out a GPU or a process it could not read.
     fn read(&self) -> Result<Reading, MachineError>;
 
-    /// Reads the running containers, within three times [`COMMAND_LIMIT`].
+    /// Reads the GPUs and the running containers, within three times [`COMMAND_LIMIT`].
     ///
     /// # Errors
     ///
     /// Fails rather than leave out a container it could not read.
-    fn containers(&self) -> Result<Vec<Container>, MachineError>;
+    fn containers(&self) -> Result<Inventory, MachineError>;
 }
 
 /// The machine this process runs on.
@@ -114,15 +123,17 @@ impl<E: Exec> Machine for RealMachine<E> {
         Ok(Reading { gpus, busy })
     }
 
-    fn containers(&self) -> Result<Vec<Container>, MachineError> {
+    fn containers(&self) -> Result<Inventory, MachineError> {
         let gpus = self.gpus()?;
         let listed = self.exec.run("docker", &["ps", "--quiet", "--no-trunc"])?;
         let ids: Vec<&str> = listed.split_whitespace().collect();
         if ids.is_empty() {
-            return Ok(Vec::new());
+            let containers = Vec::new();
+            return Ok(Inventory { gpus, containers });
         }
         let args = [&["inspect", "--type", "container"], ids.as_slice()].concat();
-        parse_containers(&self.exec.run("docker", &args)?, &gpus)
+        let containers = parse_containers(&self.exec.run("docker", &args)?, &gpus)?;
+        Ok(Inventory { gpus, containers })
     }
 }
 
@@ -223,7 +234,7 @@ fn parse_containers(json: &str, gpus: &[Gpu]) -> Result<Vec<Container>, MachineE
                     // the container is taken to have them all.
                     None | Some([]) if request.count != 0 => given.extend(all(gpus)),
                     None => {}
-                    Some(ids) => given.extend(named(ids.iter().map(String::as_str), gpus)?),
+                    Some(ids) => given.extend(named(ids.iter().map(String::as_str), gpus)),
                 }
             }
             for variable in container.config.env.iter().flatten() {
@@ -231,7 +242,7 @@ fn parse_containers(json: &str, gpus: &[Gpu]) -> Result<Vec<Container>, MachineE
                     match value {
                         "" | "void" | "none" => {}
                         "all" => given.extend(all(gpus)),
-                        ids => given.extend(named(ids.split(','), gpus)?),
+                        ids => given.extend(named(ids.split(','), gpus)),
                     }
                 }
             }
@@ -248,18 +259,15 @@ fn all(gpus: &[Gpu]) -> impl Iterator<Item = GpuId> {
     gpus.iter().map(|gpu| gpu.id.clone())
 }
 
-/// The GPUs that a container names by index or by identifier.
-fn named<'a>(
-    names: impl Iterator<Item = &'a str>,
-    gpus: &[Gpu],
-) -> Result<Vec<GpuId>, MachineError> {
-    names
-        .map(|name| {
-            let name = name.trim();
-            gpus.iter()
-                .find(|gpu| gpu.id.as_str() == name || gpu.index.to_string() == name)
-                .map(|gpu| gpu.id.clone())
-                .ok_or_else(|| MachineError(format!("a container was given the GPU {name:?}")))
-        })
-        .collect()
+/// The GPUs that a container names by index or by identifier. Whoever starts a
+/// container chooses the names, so one that nobody knows is no reason to fail:
+/// the container is taken to have every GPU.
+fn named<'a>(names: impl Iterator<Item = &'a str>, gpus: &[Gpu]) -> Vec<GpuId> {
+    let find = |name: &str| {
+        let name = name.trim();
+        let mut known = gpus.iter();
+        known.find(|gpu| gpu.id.as_str() == name || gpu.index.to_string() == name)
+    };
+    let found: Option<Vec<GpuId>> = names.map(|name| Some(find(name)?.id.clone())).collect();
+    found.unwrap_or_else(|| all(gpus).collect())
 }

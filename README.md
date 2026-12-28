@@ -18,7 +18,7 @@ You list the same GPUs on every marketplace you choose. When a renter on one of 
 It is open source, it runs on your own machine, and your marketplace keys never leave it.
 
 > [!IMPORTANT]
-> **hostmux is in development and has no release yet.** This repository is being built in the open, one pull request at a time. Today it holds the coordinator, which keeps one holder per GPU, and the local interface through which a marketplace's agent asks it for GPUs. The commands a host runs are not built yet, and neither is support for any watched marketplace. [Status](#status) shows what works now and what comes next.
+> **hostmux is in development and has no release yet.** This repository is being built in the open, one pull request at a time. Today it holds the coordinator, which keeps one holder per GPU, and the local interface through which a marketplace's agent asks it for GPUs. It also holds the adapter for Vast, the first marketplace it watches, which has been tested against a double of Vast and not against Vast itself. The commands a host runs are not built yet, so nothing sets Vast up. [Status](#status) shows what works now and what comes next.
 
 ## Why
 
@@ -52,9 +52,9 @@ More in [How it works](docs/how-it-works.md).
 | Stage | What it brings | State |
 | --- | --- | --- |
 | Foundation | This repository, the command list, tests and checks | Done |
-| Live-machine test | Blocking and releasing a GPU, measured on a real listed machine | Next |
+| Live-machine test | Blocking and releasing a GPU, measured on a real listed machine | Done for Vast, with one GPU |
 | Coordinator | One holder per GPU, and the local interface for cooperating marketplaces | Done |
-| First watched marketplace | Seeing a rental there and blocking the GPU elsewhere | Planned |
+| First watched marketplace | Seeing a rental on [Vast](docs/marketplaces/vast.md) and blocking GPUs there | Adapter built, not yet run against Vast. No command sets it up |
 | Setup | `check`, `setup` and `uninstall`, with the plan and the record of changes | Planned |
 | Listing | Listing on each marketplace you choose, `verify`, and a rehearsal that proves sharing works | Planned |
 | **First release** | `status`, `repair`, the day-two commands, signed releases and an installer | Planned |
@@ -69,10 +69,10 @@ More in [How it works](docs/how-it-works.md).
 | Marketplace | How hostmux works with it | State |
 | --- | --- | --- |
 | [CDAQ](https://www.cdaq.ai) | Cooperates: CDAQ's agent asks hostmux before it starts a renter | In the first release |
-| One widely used marketplace | Watched: hostmux sees its rentals and blocks it from outside | In the first release |
+| [Vast](docs/marketplaces/vast.md) | Watched: hostmux sees its rentals and blocks it from outside | In the first release |
 | Five more | Each must first pass a test on a real machine that shows it can share one | Coming soon |
 
-A marketplace is named here when support for it is released. To ask for one, open a [marketplace request](https://github.com/CDAQ-AI/hostmux/issues/new?template=marketplace.yml).
+A marketplace is named here once support for it is being built. To ask for one, open a [marketplace request](https://github.com/CDAQ-AI/hostmux/issues/new?template=marketplace.yml).
 
 Some marketplaces have rules about what else may run on a listed machine, and sharing may cost you standing there. hostmux does not hide anything from a marketplace or work around its checks. It shows you each risk in the marketplace's own words and asks for a typed yes for each one before it changes anything. The choice is yours.
 
@@ -158,6 +158,7 @@ If you host GPUs, [cdaq.ai/host](https://www.cdaq.ai/host) says what selling on 
 ## Documentation
 
 - [How it works](docs/how-it-works.md): the parts, who holds a GPU, setup, keys and what is stored
+- [Vast](docs/marketplaces/vast.md): what hostmux does on your Vast account, the key it needs and the risks
 - [The local interface](docs/local-interface.md): how a marketplace's own agent asks for GPUs
 - [Guide for AI agents](docs/agent-setup.md): setting hostmux up on a host's behalf
 - [Contributing](CONTRIBUTING.md): building, testing and sending a change

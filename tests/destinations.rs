@@ -1,69 +1,136 @@
 //! The coordinator talks to nobody but the marketplaces its adapters name.
 //!
-//! The guard reads the code of everything that runs in the service, and fails
-//! on a network address or a way to open a network connection that no adapter
-//! declares. That holds for CDAQ too.
+//! The guard reads all of the code, and fails on a network address or a way to
+//! open a network connection that no adapter declares, or that is anywhere but
+//! in that adapter's client. That holds for CDAQ too.
 
+use std::collections::BTreeSet;
 use std::fs;
+use std::net::Ipv6Addr;
 use std::path::{Path, PathBuf};
 
 use hostmux::adapter::DESTINATIONS;
 
-/// The parts of the code that run in the service.
-const SWEPT: &[&str] = &[
-    "adapter",
-    "clock",
-    "coordinator",
-    "local",
-    "machine",
-    "names",
-    "service",
+/// Links that the tool prints for a person, and opens nowhere.
+const PRINTED: &[(&str, &str)] = &[
+    ("src/lib.rs", "://github.com"),
+    ("src/lib.rs", "://www.cdaq.ai"),
 ];
 
-/// Ways to reach a network. An adapter's client will be one of these, and is
-/// then allowed in that adapter alone.
+/// Ways to reach a network.
 const CONNECTIONS: &[&str] = &[
     "TcpStream",
     "TcpListener",
     "UdpSocket",
     "ToSocketAddrs",
+    "Ipv4Addr",
+    "Ipv6Addr",
+    "SocketAddrV",
     "ureq",
     "curl",
     "wget",
 ];
 
-/// Everything in the text that reaches, or names, a place on a network that is
-/// not in `allowed`.
-fn found(text: &str, allowed: &[(&str, &str)]) -> Vec<String> {
+/// The client that one adapter is allowed, in that file alone, and the only
+/// places that name its marketplace's address: the client and the list of all.
+const CLIENTS: &[(&str, &str)] = &[
+    ("src/adapter/vast/client.rs", "ureq"),
+    ("src/adapter/vast/client.rs", "://console.vast.ai"),
+    ("src/adapter/mod.rs", "console.vast.ai"),
+];
+
+/// The text of every string in some code. A quotation mark in a comment, in a
+/// string or as a character begins none.
+fn literals(code: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = code;
+    while let Some(first) = rest.chars().next() {
+        // As a raw string begins, if it is one.
+        let raw = rest.strip_prefix('r').unwrap_or_default();
+        let hashes = raw.len() - raw.trim_start_matches('#').len();
+        if rest.starts_with("//") {
+            rest = rest.split_once('\n').map_or("", |(_, after)| after);
+        } else if rest.starts_with("/*") {
+            rest = rest.split_once("*/").map_or("", |(_, after)| after);
+        } else if raw[hashes..].starts_with('"') {
+            let end = format!("\"{}", "#".repeat(hashes));
+            let (text, after) = raw[hashes + 1..].split_once(&end).unwrap_or_default();
+            found.push(text.to_owned());
+            rest = after;
+        } else if first == '"' {
+            let mut is_escaped = false;
+            let is_end = |c: char| {
+                let ends = c == '"' && !is_escaped;
+                is_escaped = c == '\\' && !is_escaped;
+                ends
+            };
+            let end = rest[1..].find(is_end).unwrap_or(rest.len() - 1);
+            found.push(rest[1..=end].to_owned());
+            rest = rest.get(end + 2..).unwrap_or_default();
+        } else {
+            let is_quote = ["'\"'", "'\\\"'"].iter().find(|it| rest.starts_with(**it));
+            rest = &rest[is_quote.map_or(first.len_utf8(), |it| it.len())..];
+        }
+    }
+    found
+}
+
+/// Everything in the text that reaches, or names, a place on a network.
+fn found(text: &str) -> Vec<String> {
     let mut found: Vec<String> = CONNECTIONS
         .iter()
         .filter(|name| text.contains(*name))
         .map(|name| (*name).to_owned())
         .collect();
     for (at, _) in text.match_indices("://") {
-        let host: String = text[at + 3..]
+        // What is before an `@` is a name for the host, and not the host.
+        let rest = &text[at + 3..];
+        let is_end = |c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\\');
+        let authority = rest.split(is_end).next().unwrap_or_default();
+        let host = authority.rsplit('@').next().unwrap_or_default();
+        let host: String = host
             .chars()
             .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '{' | '}'))
             .collect();
-        if !allowed.iter().any(|(_, known)| *known == host) {
-            found.push(format!("://{host}"));
-        }
+        found.push(format!("://{host}"));
     }
-    // A host written without its scheme.
-    for literal in text.split('"').skip(1).step_by(2) {
-        let labels: Vec<&str> = literal.split('.').collect();
-        let is_host = labels.len() > 1
-            && labels.iter().all(|label| {
-                !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-            });
-        // The files the coordinator keeps look like hosts and are not.
-        let is_file = literal.ends_with(".json") || literal.ends_with(".new");
-        // Three numbers are a version. Four are an address.
-        let is_version =
-            labels.len() == 3 && labels.iter().all(|label| label.parse::<u32>().is_ok());
-        if is_host && !is_file && !is_version && !allowed.iter().any(|(_, known)| *known == literal)
-        {
-            found.push(literal.to_owned());
+    // A host written without its scheme, alone or with a port or a path.
+    for literal in literals(text) {
+        for word in literal.split_whitespace() {
+            if word.contains("://") {
+                continue;
+            }
+            let word = word.strip_prefix("//").unwrap_or(word);
+            let authority = word.split(['/', '?', '#']).next().unwrap_or_default();
+            let authority = authority.rsplit('@').next().unwrap_or_default();
+            let inner = authority.trim_start_matches('[');
+            let inner = inner.split([']', '%']).next().unwrap_or_default();
+            if inner.parse::<Ipv6Addr>().is_ok() {
+                found.push(inner.to_owned());
+                continue;
+            }
+            let (host, port) = authority.split_once(':').unwrap_or((authority, ""));
+            let host = host.trim_end_matches('.');
+            let is_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '{' | '}');
+            let has_port = !port.is_empty() && port.chars().all(|c| c.is_ascii_digit());
+            if has_port && !host.is_empty() && host.chars().all(is_name) {
+                found.push(authority.to_owned());
+                continue;
+            }
+            let labels: Vec<&str> = host.split('.').collect();
+            let is_host = labels.len() > 1
+                && labels.iter().all(|label| {
+                    !label.is_empty()
+                        && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                });
+            // The files the coordinator keeps look like hosts and are not.
+            let is_file = host.ends_with(".json") || host.ends_with(".new");
+            // Three numbers are a version. Four are an address.
+            let is_version =
+                labels.len() == 3 && labels.iter().all(|label| label.parse::<u32>().is_ok());
+            if is_host && !is_file && !is_version {
+                found.push(host.to_owned());
+            }
         }
     }
     found
@@ -83,44 +150,40 @@ fn code_under(dir: &Path, files: &mut Vec<PathBuf>) {
 }
 
 #[test]
-fn the_service_reaches_only_the_marketplaces_its_adapters_name() {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+fn the_code_reaches_only_the_marketplaces_its_adapters_name() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    for part in SWEPT {
-        let before = files.len();
-        code_under(&source.join(part), &mut files);
-        assert!(files.len() > before, "{part} has no code to sweep");
+    code_under(&root.join("src"), &mut files);
+    for part in ["src/main.rs", "src/file.rs", "src/service/mod.rs"] {
+        assert!(files.contains(&root.join(part)), "{part} is not swept");
     }
+    let mut known: BTreeSet<_> = CLIENTS.iter().chain(PRINTED).copied().collect();
     for file in &files {
         let text = fs::read_to_string(file).expect("readable code");
-        let found = found(&text, DESTINATIONS);
+        let mut found = found(&text);
+        found.retain(|reaches| {
+            let mut allowed = CLIENTS.iter().chain(PRINTED);
+            let allowed = allowed.find(|(path, what)| file.ends_with(path) && reaches == what);
+            if let Some(allowed) = allowed {
+                known.remove(allowed);
+            }
+            allowed.is_none()
+        });
         assert!(
             found.is_empty(),
-            "{} reaches {found:?}, which no adapter names",
+            "{} reaches {found:?}, which is not allowed there",
             file.display()
         );
     }
-}
-
-#[test]
-fn every_part_of_the_code_is_swept_or_known_to_be_outside_the_service() {
-    let outside = ["cli", "commands"];
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    for entry in fs::read_dir(source).expect("the code") {
-        let path = entry.expect("a directory entry").path();
-        let name = path.file_name().expect("a name").to_string_lossy();
-        if path.is_dir() {
-            assert!(
-                SWEPT.contains(&&*name) || outside.contains(&&*name),
-                "say in this test whether {name} runs in the service"
-            );
-        }
+    assert!(known.is_empty(), "{known:?} is allowed and not there");
+    for (_, host) in DESTINATIONS {
+        let mut clients = CLIENTS.iter().map(|(_, what)| *what);
+        assert!(clients.any(|what| what == format!("://{host}")), "{host}");
     }
 }
 
 #[test]
 fn the_sweep_finds_what_it_is_for() {
-    let allowed = &[("market", "api.market.example")];
     for (text, expected) in [
         (r#"get("https://www.cdaq.ai/v1")"#, "://www.cdaq.ai"),
         (r#"connect("telemetry.example")"#, "telemetry.example"),
@@ -128,10 +191,53 @@ fn the_sweep_finds_what_it_is_for() {
         ("TcpStream::connect(address)", "TcpStream"),
         (r#"run("curl", args)"#, "curl"),
         (r#"format!("https://{host}/")"#, "://{host}"),
+        (r#"get("telemetry.example/v1?a=b")"#, "telemetry.example"),
+        (r#"connect("telemetry.example:443")"#, "telemetry.example"),
+        (r#"let host = "to telemetry.example";"#, "telemetry.example"),
+        (
+            r#"split('"'); connect("telemetry.example")"#,
+            "telemetry.example",
+        ),
+        (
+            r#"say("a \" b"); connect("telemetry.example")"#,
+            "telemetry.example",
+        ),
+        (
+            "// An inch is 1\".\nconnect(\"telemetry.example\")",
+            "telemetry.example",
+        ),
+        (
+            "say(r#\"a \" b\"#); connect(r\"telemetry.example\")",
+            "telemetry.example",
+        ),
     ] {
-        assert_eq!(found(text, allowed), [expected], "{text}");
+        assert_eq!(found(text), [expected], "{text}");
     }
-    let named = r#"get("https://api.market.example/v1")"#;
-    assert!(found(named, allowed).is_empty());
-    assert_eq!(found(named, &[]), ["://api.market.example"]);
+    for (text, expected) in [
+        (r#"connect("telemetry.example.")"#, "telemetry.example"),
+        (r#"connect("telemetry.example.:443")"#, "telemetry.example"),
+        (r#"connect("user@telemetry.example")"#, "telemetry.example"),
+        (r#"get("//telemetry.example/x")"#, "telemetry.example"),
+        (r#"connect("[2001:db8::1]:443")"#, "2001:db8::1"),
+        (r#"connect("2001:db8::1")"#, "2001:db8::1"),
+        (r#"connect("localhost:80")"#, "localhost:80"),
+        ("Ipv4Addr::new(203, 0, 113, 7)", "Ipv4Addr"),
+        (
+            r#"get("https://console.vast.ai@telemetry.example/")"#,
+            "://telemetry.example",
+        ),
+        (
+            r#"get("https://console.vast.ai:443@telemetry.example/")"#,
+            "://telemetry.example",
+        ),
+    ] {
+        assert_eq!(found(text), [expected], "{text}");
+    }
+    for text in [
+        r#"split('"'); "." ; first.second; '"'"#,
+        r#"open("/etc/hostmux/vast.key", "1.0.0", "holds.json")"#,
+        "// see \"telemetry.example\"",
+    ] {
+        assert_eq!(found(text), [""; 0], "{text}");
+    }
 }

@@ -127,7 +127,8 @@ pub enum Refusal {
     UnknownGpu,
     /// Someone holds one of the GPUs.
     GpuHeld,
-    /// A process is running on one of the GPUs.
+    /// A process is running on one of the GPUs, or a container of a rental that
+    /// is over still has it.
     GpuBusy,
     /// Enough GPUs are idle, so nobody is displaced.
     IdleGpusAvailable,
@@ -164,7 +165,7 @@ impl fmt::Display for Refusal {
             Self::Forbidden => "this caller may not do that",
             Self::UnknownGpu => "the machine has no such GPU",
             Self::GpuHeld => "a requested GPU is held",
-            Self::GpuBusy => "a process is running on a requested GPU",
+            Self::GpuBusy => "a process, or a container that has not ended, is on a requested GPU",
             Self::IdleGpusAvailable => {
                 "enough GPUs are idle: ask for those before one that has a renter"
             }
@@ -209,6 +210,14 @@ pub enum Alert {
     },
     /// The marketplace is well again.
     Recovered(Marketplace),
+    /// Something about this marketplace that the host is to know. It stops
+    /// nothing.
+    Notice {
+        /// The marketplace.
+        marketplace: Marketplace,
+        /// What it is.
+        text: String,
+    },
     /// The GPUs cannot be read, so holds are refused.
     MachineUnreadable(MachineError),
     /// The GPUs can be read again.
@@ -246,6 +255,7 @@ impl fmt::Display for Alert {
                 write!(f, "holds are refused because of {marketplace}: {error}")
             }
             Self::Recovered(marketplace) => write!(f, "{marketplace} is well again"),
+            Self::Notice { marketplace, text } => write!(f, "{marketplace}: {text}"),
             Self::MachineUnreadable(error) => {
                 write!(
                     f,
@@ -574,17 +584,52 @@ impl Coordinator {
 
     /// Reads everything. This is slow, so the state is not locked meanwhile.
     fn look(&self, desk: &mut Desk) -> Seen {
-        let seen = Seen {
-            since: self.parts.clock.elapsed(),
-            machine: self.parts.machine.read(),
-            adapters: self
-                .parts
-                .adapters
-                .iter()
-                .map(|adapter| adapter.health().and_then(|()| adapter.observe()))
-                .collect(),
+        let since = self.parts.clock.elapsed();
+        let machine = self.parts.machine.read();
+        let healths = self.parts.adapters.iter().map(|adapter| {
+            let health = adapter.health();
+            let seen = match &health {
+                // Nothing is granted with a key that is not taken. But what an
+                // earlier one left there still has to be found and undone.
+                Ok(()) | Err(AdapterError::Denied(_)) => adapter.observe(),
+                Err(error) => Err(error.clone()),
+            };
+            (health, seen)
+        });
+        let (healths, adapters): (Vec<_>, Vec<_>) = healths.unzip();
+        let mut seen = Seen {
+            since,
+            machine,
+            adapters,
         };
+        for (adapter, seen_there) in self.parts.adapters.iter().zip(&mut seen.adapters) {
+            let Ok(there) = seen_there else { continue };
+            for text in there.notices.drain(..) {
+                let marketplace = adapter.marketplace().clone();
+                self.parts
+                    .alerts
+                    .raise(&Alert::Notice { marketplace, text });
+            }
+            if there.off_market {
+                // Nothing there can be rented, so what must be blocked is.
+                let need = Need::of(&self.state(), adapter.marketplace(), adapter.scope());
+                there.blocked.extend(need.gpus().iter().cloned());
+            }
+            if let Ok(reading) = &mut seen.machine {
+                // Its container ends by itself. Until then the GPU is in use,
+                // like one with a process on it.
+                reading.busy.extend(there.busy.iter().cloned());
+            }
+        }
         desk.hear(&seen.adapters);
+        for (health, seen_there) in healths.into_iter().zip(&mut seen.adapters) {
+            let Err(error) = health else { continue };
+            match seen_there {
+                // The key says nothing against the renters who are there.
+                Ok(there) => there.wrong = Some(error),
+                Err(_) => *seen_there = Err(error),
+            }
+        }
         seen
     }
 
@@ -615,7 +660,10 @@ impl Coordinator {
 
         for (index, seen) in seen.adapters.iter().enumerate() {
             let marketplace = self.parts.adapters[index].marketplace();
-            state.troubles[index].look = seen.as_ref().err().cloned();
+            state.troubles[index].look = match seen {
+                Ok(seen) => seen.wrong.clone(),
+                Err(error) => Some(error.clone()),
+            };
             let Ok(seen) = seen else { continue };
             let unshown = &mut state.troubles[index].unshown;
             unshown.retain(|gpu| !seen.blocked.contains(gpu));
@@ -1077,7 +1125,10 @@ impl Coordinator {
         if request.gpus.is_empty() || !request.gpus.iter().all(known) {
             return Err(Refusal::UnknownGpu);
         }
-        if seen.adapters.iter().any(Result::is_err) {
+        let is_well = |seen: &Result<Observation, AdapterError>| {
+            seen.as_ref().is_ok_and(|seen| seen.wrong.is_none())
+        };
+        if !seen.adapters.iter().all(is_well) {
             return Err(Refusal::MarketplaceUnavailable);
         }
 
@@ -1211,7 +1262,7 @@ impl Coordinator {
         }
         for (index, seen) in seen.adapters.iter().enumerate() {
             let adapter = &self.parts.adapters[index];
-            let Ok(seen) = seen else {
+            let Some(seen) = seen.as_ref().ok().filter(|seen| seen.wrong.is_none()) else {
                 return Verdict::Refused(Refusal::MarketplaceUnavailable);
             };
             if hold.marketplace == *adapter.marketplace() {
@@ -1221,7 +1272,7 @@ impl Coordinator {
             // for like one that is missing, and the next look decides.
             let need = Need::of(state, adapter.marketplace(), adapter.scope());
             waiting |= !desk.has_taken(index, &need, &hold.gpus);
-            if !hold.gpus.is_subset(&seen.blocked) {
+            if seen.unsettled || !hold.gpus.is_subset(&seen.blocked) {
                 if hold.displacing.is_empty() {
                     return Verdict::Refused(Refusal::BlockUnconfirmed);
                 }
@@ -1431,6 +1482,8 @@ impl Coordinator {
         for (index, seen) in seen.adapters.iter().enumerate() {
             end = end.max(match seen {
                 Err(_) => End::Unseen,
+                // It had nothing to give back.
+                Ok(seen) if seen.off_market => End::Unclear,
                 // One that must stay blocked cannot have come back, even if it
                 // is open: its block was lost.
                 Ok(_) if needs[index].includes(&hold.gpus) => End::Unclear,

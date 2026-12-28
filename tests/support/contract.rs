@@ -4,7 +4,7 @@
 //! [`check`]. The coordinator is safe only with an adapter that passes.
 
 use std::collections::BTreeSet;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use hostmux::adapter::{Adapter, Block, CALL_LIMIT, Observation, Scope};
 use hostmux::names::{Class, GpuId};
@@ -24,14 +24,21 @@ pub trait Playground {
     fn rent_inside_next_observe(&self, gpu: &GpuId);
     /// The marketplace accepts connections and never answers, or is well again.
     fn hang(&self, hangs: bool);
+    /// Reading the machine takes as long as it can and then fails, or it works
+    /// again. An adapter that does not read the machine leaves this out.
+    fn hang_machine(&self, _hangs: bool) {}
+    /// The time by the adapter's clock.
+    fn now(&self) -> Duration;
 }
 
+/// A block for someone who has these GPUs.
 fn block(gpus: &[&GpuId], displace: &[&GpuId]) -> Block {
     let set = |gpus: &[&GpuId]| gpus.iter().map(|gpu| (*gpu).clone()).collect();
     Block {
         gpus: set(gpus),
         disk_gb: 1,
         displace: set(displace),
+        held: set(gpus),
     }
 }
 
@@ -139,11 +146,22 @@ fn fails_in_time(play: &impl Playground) {
         ("block", &|| adapter.block(&block(&[], &[])).is_err()),
         ("unblock", &|| adapter.unblock(&Block::default()).is_err()),
     ];
+    let is_in_time = |name: &str, call: &dyn Fn() -> bool| {
+        let (start, by_its_clock) = (Instant::now(), play.now());
+        let result = call();
+        let took = start.elapsed().max(play.now() - by_its_clock);
+        assert!(took < CALL_LIMIT, "{name} takes too long: {took:?}");
+        result
+    };
     for (name, fails) in calls {
-        let start = Instant::now();
-        assert!(fails(), "{name} answers for a marketplace that does not");
-        assert!(start.elapsed() < CALL_LIMIT, "{name} takes too long");
+        let fails = is_in_time(name, fails);
+        assert!(fails, "{name} answers for a marketplace that does not");
     }
     play.hang(false);
+    play.hang_machine(true);
+    for (name, call) in calls {
+        is_in_time(name, call);
+    }
+    play.hang_machine(false);
     assert_eq!(seen(&*adapter), Observation::default());
 }

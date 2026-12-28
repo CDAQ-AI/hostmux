@@ -10,6 +10,7 @@ pub mod cli;
 pub mod clock;
 pub mod commands;
 pub mod coordinator;
+mod file;
 pub mod local;
 pub mod machine;
 pub mod names;

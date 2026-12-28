@@ -5,6 +5,7 @@
 mod contract;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use contract::Playground;
 use hostmux::adapter::fake::FakeAdapter;
@@ -55,6 +56,10 @@ impl Playground for Double {
         let gpu = gpu.clone();
         self.0
             .inside_next_observe(move |market| market.rent_through_a_block(&gpu, Class::OnDemand));
+    }
+    fn now(&self) -> Duration {
+        // The double takes no time.
+        Duration::ZERO
     }
     fn hang(&self, hangs: bool) {
         let error = hangs.then(|| AdapterError::Unreachable("no answer".to_owned()));

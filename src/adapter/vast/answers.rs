@@ -1,0 +1,139 @@
+//! What Vast answers, as far as hostmux reads it. Whatever else an answer
+//! holds is never looked at: the one to a new rental, for one, holds a key.
+
+use serde::Deserialize;
+
+/// A machine is given alone, in a list or in a list with a name.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(super) enum Machines {
+    List(Vec<Machine>),
+    Named { machines: Vec<Machine> },
+    One(Machine),
+}
+
+impl Machines {
+    pub(super) fn into_vec(self) -> Vec<Machine> {
+        match self {
+            Self::List(machines) | Self::Named { machines } => machines,
+            Self::One(machine) => vec![machine],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Deserialize)]
+pub(super) struct Machine {
+    pub(super) id: u64,
+    pub(super) num_gpus: usize,
+    /// Without a word on it, the machine counts as listed.
+    pub(super) listed: Option<bool>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Contracts {
+    pub(super) contracts: Vec<Contract>,
+    pub(super) truncated: Option<bool>,
+    pub(super) omitted_count: Option<u64>,
+}
+
+/// Someone else's rental of this machine. Vast leaves the host's own out.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+pub(super) struct Contract {
+    #[serde(rename = "contract_id")]
+    pub(super) id: u64,
+    pub(super) rental_type: Option<String>,
+    pub(super) state: Option<String>,
+    pub(super) num_gpus: Option<u64>,
+    /// The GPUs, by their number on the machine.
+    pub(super) gpu_slots: Option<Vec<u32>>,
+}
+
+impl Contract {
+    /// Whether it may have its GPUs now. A state that hostmux does not know
+    /// counts, so that nobody is put on a GPU with a renter.
+    pub(super) fn is_here(&self) -> bool {
+        self.state.as_deref() != Some("stopped")
+    }
+
+    /// Whether it surely has its GPUs now, so that Vast has not got them left.
+    pub(super) fn is_running(&self) -> bool {
+        self.state.as_deref() == Some("running")
+    }
+
+    /// Whether Vast may pause it. A kind that hostmux does not know may not be.
+    pub(super) fn is_interruptible(&self) -> bool {
+        self.rental_type.as_deref() == Some("interruptible")
+    }
+
+    /// Whether it does not run and Vast may have paused it, as far as is known.
+    pub(super) fn may_be_paused(&self) -> bool {
+        !self.is_running() && self.is_pausable()
+    }
+
+    /// Whether it is of a kind that Vast pauses, as far as is known.
+    pub(super) fn is_pausable(&self) -> bool {
+        self.rental_type.is_none() || self.is_interruptible()
+    }
+
+    pub(super) fn slots(&self) -> &[u32] {
+        self.gpu_slots.as_deref().unwrap_or_default()
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct Instances {
+    pub(super) instances: Vec<Instance>,
+    pub(super) next_token: Option<String>,
+}
+
+/// One of the host's own rentals.
+#[derive(Clone, Deserialize)]
+pub(super) struct Instance {
+    pub(super) id: u64,
+    pub(super) machine_id: Option<u64>,
+    pub(super) label: Option<String>,
+    pub(super) intended_status: Option<String>,
+    pub(super) cur_state: Option<String>,
+    pub(super) is_bid: Option<bool>,
+    pub(super) num_gpus: Option<usize>,
+    pub(super) disk_space: Option<f64>,
+}
+
+impl Instance {
+    /// Whether it has its GPUs now.
+    pub(super) fn is_running(&self) -> bool {
+        let is = |state: &Option<String>| state.as_deref() == Some("running");
+        is(&self.intended_status) && is(&self.cur_state)
+    }
+
+    /// Whether it surely has no GPU. No other state is known to say so: one that
+    /// is offline or whose container ended may still have its GPUs.
+    pub(super) fn has_stopped(&self) -> bool {
+        let is = |state: &Option<String>| state.as_deref() == Some("stopped");
+        is(&self.intended_status) && is(&self.cur_state)
+    }
+
+    pub(super) fn gpus(&self) -> usize {
+        self.num_gpus.unwrap_or_default()
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct Offers {
+    pub(super) offers: Vec<Offer>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+pub(super) struct Offer {
+    pub(super) id: u64,
+    pub(super) machine_id: Option<u64>,
+    pub(super) num_gpus: Option<usize>,
+    pub(super) rentable: Option<bool>,
+    pub(super) disk_space: Option<f64>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Created {
+    #[serde(rename = "new_contract")]
+    pub(super) id: u64,
+}

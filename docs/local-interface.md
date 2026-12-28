@@ -47,7 +47,8 @@ An error has a `code`, which does not change, and a `message` for a person. The 
 
 | Code | What to do |
 | --- | --- |
-| `gpu_held`, `gpu_busy` | Someone else has it. The race was lost before your renter started. |
+| `gpu_held` | Someone else has it. The race was lost before your renter started. |
+| `gpu_busy` | A process or a container still uses it. After a release that can last half a minute, until the last container has ended. Try again then. |
 | `block_unconfirmed`, `marketplace_unavailable` | hostmux could not make sure that the GPU is blocked elsewhere. Try later. |
 | `sharing_failed` | The host's last test of sharing failed. Wait until `getStatus` says you can take holds. |
 | `idle_gpus_available` | You named a GPU that has a renter while others are idle. Ask for those. |
@@ -56,16 +57,16 @@ An error has a `code`, which does not change, and a `message` for a person. The 
 
 ## How long to wait
 
-A grant asks every marketplace, one after another, and waits its turn behind other requests. It usually takes seconds. Set these timeouts:
+A grant asks every marketplace, one after another, and waits its turn behind other requests. It takes seconds where a marketplace shows a block at once. Vast shows late whom a new block paused, so the first grant there takes 15 to 40 seconds. Set these timeouts:
 
 | Operation | Timeout |
 | --- | --- |
 | `getStatus`, `listGpus` | 10 seconds |
-| `releaseHold` | 300 seconds |
-| `createHold` | 300 seconds more than your `wait_s` |
+| `releaseHold` | 600 seconds |
+| `createHold` | 600 seconds more than your `wait_s` |
 | `streamEvents` | 45 seconds without a line, which is three heartbeats |
 
-A timeout is not a refusal: the hold may have been granted. Ask again with the same reference.
+These are no upper bounds. With several marketplaces, slow answers and other requests before yours, it can take longer. A timeout is not a refusal: the hold may have been granted. Ask again with the same reference.
 
 **Keep the connection fully open until the answer arrives.** If you close it, or only your sending side, the coordinator takes it that you have left and drops a request that is still waiting. A client that sends a request and then closes its sending side, as `nc -N` does, gets `caller_gone`. So does one that sends anything after its request, even an empty line.
 
