@@ -17,7 +17,9 @@ use super::{
 use crate::adapter::AdapterError;
 #[cfg(feature = "vast-listing")]
 use crate::adapter::vast::Lister;
-use crate::adapter::vast::{Key, KeyReport, NAME, PERMISSIONS, Pace, Parts, Shown, Vast, Verdict};
+use crate::adapter::vast::{
+    Key, KeyReport, NAME, Others, PERMISSIONS, PROOFS, Pace, Parts, Shown, Vast, Verdict,
+};
 use crate::clock::{Clock, SystemClock, Timestamp};
 use crate::engine::change::{Change, NAME as USER};
 use crate::engine::host::{Found, HostError, Kind, Look, user};
@@ -59,6 +61,10 @@ const MINIMUM_BID: (&str, &str) = (
 );
 const END_DATE: (&str, &str) = ("end_date", "when the offer ends");
 
+/// What becomes of a listing whose values are there already.
+const NOTHING_SENT: &str = "If Vast shows your price, minimum bid and end date already, nothing is \
+                            sent, and its other values stay as they are, which hostmux cannot see";
+
 /// How long a listing that was sent is looked for.
 #[cfg(feature = "vast-listing")]
 const LISTING_IS_LATE: Duration = Duration::from_secs(30);
@@ -83,6 +89,8 @@ pub struct VastRecipe {
     clock: Arc<dyn Clock>,
     pace: Pace,
     sessions: Arc<Mutex<Vec<Arc<Session>>>>,
+    /// Every key that this process was given, so that no message holds one.
+    hidden: Others,
     #[cfg(feature = "vast-listing")]
     listers: Arc<Mutex<Vec<KnownLister>>>,
 }
@@ -109,6 +117,7 @@ impl Clone for VastRecipe {
             clock: self.clock.clone(),
             pace: self.pace,
             sessions: self.sessions.clone(),
+            hidden: self.hidden.clone(),
             #[cfg(feature = "vast-listing")]
             listers: self.listers.clone(),
         }
@@ -119,6 +128,8 @@ impl Clone for VastRecipe {
 enum Trouble {
     /// The host has to do something.
     Blocked(String),
+    /// The key is refused, or can do too much or too little: another one is needed.
+    Key(String),
     /// Nobody can tell now.
     Unknown(String),
 }
@@ -126,7 +137,7 @@ enum Trouble {
 impl From<Trouble> for Probe {
     fn from(trouble: Trouble) -> Self {
         match trouble {
-            Trouble::Blocked(why) => Self::Blocked(why),
+            Trouble::Blocked(why) | Trouble::Key(why) => Self::Blocked(why),
             Trouble::Unknown(why) => Self::Unknown(why),
         }
     }
@@ -136,7 +147,7 @@ impl From<AdapterError> for Trouble {
     fn from(error: AdapterError) -> Self {
         let why = format!("{TITLE}: {error}");
         match error {
-            AdapterError::Denied(_) => Self::Blocked(why),
+            AdapterError::Denied(_) => Self::Key(why),
             AdapterError::Unreachable(_) | AdapterError::Failed(_) => Self::Unknown(why),
         }
     }
@@ -151,7 +162,7 @@ impl From<HostError> for Trouble {
 impl Trouble {
     fn why(self) -> String {
         match self {
-            Self::Blocked(why) | Self::Unknown(why) => why,
+            Self::Blocked(why) | Self::Key(why) | Self::Unknown(why) => why,
         }
     }
 }
@@ -240,6 +251,23 @@ fn read_key(look: &dyn Look, path: &str) -> Result<Secret, Trouble> {
         .map_err(|why| Trouble::Blocked(format!("the file with the coordinator's key: {why}")))
 }
 
+/// Whether the coordinator's own file says that it asked for a block on this machine
+/// and did not see yet what became of it.
+fn has_asked(look: &dyn Look, machine: Option<u64>) -> bool {
+    let read = |path: &str| match look.find(path) {
+        Ok(Found::File(file)) => serde_json::from_slice::<Value>(&file.bytes).ok(),
+        _ => None,
+    };
+    let settings = read(service::SETTINGS).unwrap_or_default();
+    let directory = settings.get("state_directory").and_then(Value::as_str);
+    let directory = directory.unwrap_or(service::STATE_DIRECTORY);
+    let kept = read(&format!("{}/{PROOFS}", directory.trim_end_matches('/')));
+    kept.is_some_and(|kept| {
+        kept.get("machine").and_then(Value::as_u64) == machine
+            && kept.get("asked").is_some_and(|asked| !asked.is_null())
+    })
+}
+
 /// What is wrong with the key that the coordinator is to have.
 fn objection(report: KeyReport) -> Option<Trouble> {
     let wanted = PERMISSIONS.join(", ");
@@ -250,32 +278,21 @@ fn objection(report: KeyReport) -> Option<Trouble> {
         )))
     };
     match (report.pricing, report.blocking) {
-        (Verdict::Can, _) => Some(Trouble::Blocked(format!(
+        (Verdict::Can, _) => Some(Trouble::Key(format!(
             "the coordinator's key can list, unlist and price machines, and the coordinator takes \
              no such key. Make one with {wanted} alone, and revoke this one"
         ))),
         (Verdict::Unknown, _) => unknown("list, unlist and price machines"),
         (Verdict::Cannot, Verdict::Unknown) => unknown("make and remove blocks"),
-        (Verdict::Cannot, Verdict::Cannot) => Some(Trouble::Blocked(format!(
+        (Verdict::Cannot, Verdict::Cannot) => Some(Trouble::Key(format!(
             "the coordinator's key lacks instance_write. Make one with {wanted}"
         ))),
         (Verdict::Cannot, Verdict::Can) => None,
     }
 }
 
-/// The three values of a listing that Vast shows.
-fn terms_of(shown: &Shown) -> Result<Vec<Term>, Trouble> {
-    let missing = "Vast lists this machine and does not show all of its price, its minimum bid and \
-                   its end date";
-    let unknown = || Trouble::Unknown(missing.to_owned());
-    let terms = shown_terms(shown);
-    match terms.len() {
-        3 => Ok(terms),
-        _ => Err(unknown()),
-    }
-}
-
-/// As many of them as Vast shows.
+/// The price, the minimum bid and the end date of a listing, or as many of them as
+/// Vast shows.
 fn shown_terms(shown: &Shown) -> Vec<Term> {
     [
         (PRICE, shown.price),
@@ -291,7 +308,8 @@ fn shown_terms(shown: &Shown) -> Vec<Term> {
         };
         Some(Term {
             field: field.to_owned(),
-            value: written(value),
+            // Vast can give 0.9 as 0.8999999999999999.
+            value: written((value * 1e6).round() / 1e6),
             says,
             from: "your listing, as Vast shows it".to_owned(),
         })
@@ -313,42 +331,51 @@ fn moment(unix: f64) -> Timestamp {
     Timestamp::from_unix(unix as u64)
 }
 
-/// Whether Vast shows these values. Each that it shows has to be there.
+/// Whether Vast shows these values, all three of them.
 fn is_as_wanted(shown: &[Term], wanted: &[Term]) -> bool {
-    shown.iter().all(|shown| {
-        let wanted = wanted.iter().find(|wanted| wanted.field == shown.field);
-        let wanted = wanted.and_then(|wanted| wanted.value.as_f64());
-        // A price has four digits after the point at the most, and a date is in
-        // whole seconds.
-        let near = if shown.field == END_DATE.0 {
-            0.5
-        } else {
-            0.000_05
-        };
-        match (shown.value.as_f64(), wanted) {
-            (Some(one), Some(two)) => (one - two).abs() < near,
-            _ => false,
-        }
-    })
+    shown.len() == 3
+        && shown.iter().all(|shown| {
+            let wanted = wanted.iter().find(|wanted| wanted.field == shown.field);
+            let wanted = wanted.and_then(|wanted| wanted.value.as_f64());
+            // A price has four digits after the point at the most, and a date is in
+            // whole seconds.
+            let near = if shown.field == END_DATE.0 {
+                0.5
+            } else {
+                0.000_05
+            };
+            match (shown.value.as_f64(), wanted) {
+                (Some(one), Some(two)) => (one - two).abs() < near,
+                _ => false,
+            }
+        })
 }
 
-/// A listing in a few words.
+/// Dollars with two digits after the point, or more if there are more.
+fn dollars(value: f64) -> String {
+    let short = format!("{value:.2}");
+    match short.parse() == Ok(value) {
+        true => format!("${short}"),
+        false => format!("${value}"),
+    }
+}
+
+/// A listing in a few words. What Vast does not show is said too.
 fn in_words(terms: &[Term]) -> String {
     let value = |name: &str| {
         let term = terms.iter().find(|term| term.field == name);
         term.and_then(|term| term.value.as_f64())
     };
-    let mut parts = Vec::new();
-    if let Some(price) = value(PRICE.0) {
-        parts.push(format!("at ${price} for a GPU-hour"));
-    }
-    if let Some(bid) = value(MINIMUM_BID.0) {
-        parts.push(format!("with a minimum bid of ${bid}"));
-    }
-    if let Some(ends) = value(END_DATE.0) {
-        parts.push(format!("until {}", moment(ends)));
-    }
-    parts.join(", ")
+    let price = value(PRICE.0).map(|it| format!("at {} for a GPU-hour", dollars(it)));
+    let bid = value(MINIMUM_BID.0).map(|it| format!("with a minimum bid of {}", dollars(it)));
+    let ends = value(END_DATE.0).map(|it| format!("until {}", moment(it)));
+    let not_shown = |what: &str| format!("{what} not shown by Vast");
+    [
+        price.unwrap_or_else(|| not_shown("price")),
+        bid.unwrap_or_else(|| not_shown("minimum bid")),
+        ends.unwrap_or_else(|| not_shown("end date")),
+    ]
+    .join(", ")
 }
 
 fn step(
@@ -424,8 +451,23 @@ impl VastRecipe {
             clock,
             pace,
             sessions: Arc::default(),
+            hidden: Others::default(),
             #[cfg(feature = "vast-listing")]
             listers: Arc::default(),
+        }
+    }
+
+    /// A key for Vast that knows of every other one.
+    fn beside(&self, key: &Secret) -> Result<Key, Trouble> {
+        self.hide(key);
+        let key = Key::new(key.text()).map_err(Trouble::Blocked)?;
+        Ok(key.beside(self.hidden.clone()))
+    }
+
+    fn hide(&self, key: &Secret) {
+        let mut hidden = self.hidden.lock().unwrap_or_else(PoisonError::into_inner);
+        if !hidden.iter().any(|it| it == key.text()) {
+            hidden.push(key.text().to_owned());
         }
     }
 
@@ -438,7 +480,7 @@ impl VastRecipe {
         let vast = Vast::new(Parts {
             address: self.address.clone(),
             machine_id: machine,
-            key: Key::new(key.text()).map_err(Trouble::Blocked)?,
+            key: self.beside(key)?,
             machine: Arc::new(NoMachine),
             clock: self.clock.clone(),
             pace: self.pace,
@@ -487,6 +529,7 @@ impl VastRecipe {
     /// The coordinator's key for this run: setup's own, or else the one that the
     /// host gave.
     fn key(&self, at: At<'_>, record: &Record) -> Result<Option<Secret>, Trouble> {
+        at.keys.values().for_each(|key| self.hide(key));
         let given = at.keys.get(&(NAME.to_owned(), COORDINATOR.to_owned()));
         Ok(key_there(at.look, record)?.or_else(|| given.cloned()))
     }
@@ -498,7 +541,7 @@ impl VastRecipe {
         if let Some(key) = self.key(at, record)? {
             self.checked(at.look, machine, &key)
                 .map_err(|trouble| match trouble {
-                    Trouble::Blocked(why) if is_there => Trouble::Blocked(format!(
+                    Trouble::Key(why) if is_there => Trouble::Key(format!(
                         "{why}. Then remove {KEY_FILE} and run setup again with the new key"
                     )),
                     other => other,
@@ -530,8 +573,7 @@ impl VastRecipe {
             ));
         };
         let shown = self.checked(at.look, machine, &key)?.vast.shown()?;
-        let terms = shown.is_listed.then(|| terms_of(&shown)).transpose()?;
-        Ok((machine, terms))
+        Ok((machine, shown.is_listed.then(|| shown_terms(&shown))))
     }
 
     /// Whether the listing is as the host wants it, and otherwise what is sent.
@@ -548,9 +590,6 @@ impl VastRecipe {
             }
             _ => None,
         };
-        if wanted.is_some() && !self.can_list() {
-            return Ok(Probe::Satisfied);
-        }
         let (machine, there) = self.listed(&choice, at, record)?;
         let (wanted, there) = match (choice.listing, wanted, there) {
             (Some(ListingChoice::Keep), _, Some(_)) => return Ok(Probe::Satisfied),
@@ -644,7 +683,7 @@ impl VastRecipe {
         let lister = Lister::new(
             &self.address,
             machine,
-            Key::new(key.text()).map_err(Trouble::Blocked)?,
+            self.beside(key)?,
             self.clock.clone(),
             self.pace,
         );
@@ -701,6 +740,34 @@ impl VastRecipe {
                 .push(wait(format!("List it in {MACHINES}"), "you"));
             return Ok(answer);
         }
+        // Before anything is counted with it.
+        let count = shown.gpus;
+        match look.gpus().map(|gpus| gpus.len()) {
+            Ok(here) if here == count && count > 0 => {}
+            Ok(here) => answer.waits.push(wait(
+                format!(
+                    "Vast counts {count} GPUs on this machine, and the driver here {here}. Look at \
+                     the machine in {MACHINES}, and whether every GPU works"
+                ),
+                "you",
+            )),
+            Err(error) => {
+                let what = format!("The GPUs of this machine cannot be read here: {error}");
+                answer.waits.push(wait(what, "you"));
+            }
+        }
+        for ((_, what), value) in [(PRICE, shown.price), (MINIMUM_BID, shown.minimum_bid)] {
+            if value.is_none() {
+                answer.notes.push(format!("Not shown by Vast: {what}"));
+            }
+        }
+        if shown.ends.is_none() {
+            answer.notes.push(
+                "Vast shows no end date for the listing. One that was made without it stays open \
+                 until you end it (https://docs.vast.ai/host/hosting-overview)"
+                    .to_owned(),
+            );
+        }
         let now = self.clock.now();
         if let Some(ends) = shown.ends.filter(|ends| moment(*ends) <= now) {
             let what = format!(
@@ -713,7 +780,7 @@ impl VastRecipe {
         let until = self.clock.elapsed() + settle;
         let owned = loop {
             let owned = session.vast.owned()?;
-            let is_taken = owned.rented + owned.blocked >= shown.gpus;
+            let is_taken = (owned.rented + owned.blocked).saturating_add(owned.own) >= count;
             if owned.offer.is_some()
                 || is_taken
                 || !answer.waits.is_empty()
@@ -723,7 +790,6 @@ impl VastRecipe {
             }
             self.clock.sleep(poll);
         };
-        let count = shown.gpus;
         answer.says = match owned.offer {
             Some((gpus, _)) => {
                 format!("A renter on Vast can rent {gpus} of its {count} GPUs now")
@@ -737,8 +803,9 @@ impl VastRecipe {
         };
         if let Some((gpus, Some(price))) = owned.offer {
             answer.notes.push(format!(
-                "Vast asks a renter ${price} an hour for its offer of {gpus} of the GPUs. That is Vast's price to them, \
-                 and yours is what you are paid"
+                "Vast asks a renter {} an hour for its offer of {gpus} of the GPUs. That is Vast's \
+                 price to them, and yours is what you are paid",
+                dollars((price * 1e6).round() / 1e6)
             ));
         }
         if !owned.others.is_empty() {
@@ -749,14 +816,22 @@ impl VastRecipe {
                 numbers.join(", ")
             ));
         }
-        let is_taken = owned.rented + owned.blocked >= count;
-        if owned.offer.is_none() && !is_taken && answer.waits.is_empty() {
-            answer.waits.push(wait(
+        let taken = owned.rented + owned.blocked;
+        if owned.offer.is_none() && taken < count && answer.waits.is_empty() {
+            answer.waits.push(match taken.saturating_add(owned.own) >= count {
+                true => wait(
+                    format!(
+                        "Your own instances on this machine have every GPU that no renter and no \
+                         block has. End them in {INSTANCES} to rent the GPUs out"
+                    ),
+                    "you",
+                ),
+                false => wait(
                 "Vast has not put the machine on offer. A new listing can take a while to show. If \
                  this stays, look at the machine's card in its console"
                     .to_owned(),
                 TITLE,
-            ));
+            )});
         }
         if let Some(verification) = &shown.verification {
             answer.notes.push(format!(
@@ -810,7 +885,10 @@ impl Recipe for VastRecipe {
             }
         };
         let says = match listing {
-            Some(ListingChoice::Change) if self.can_list() => format!("{says}. {ON_CHANGE}"),
+            Some(ListingChoice::Change) if self.can_list() => {
+                format!("{says}. {NOTHING_SENT}. {ON_CHANGE}")
+            }
+            Some(ListingChoice::Create) if self.can_list() => format!("{says}. {NOTHING_SENT}"),
             _ => says.to_owned(),
         };
         let (recipe, keys, choices) = (self.clone(), at.keys.clone(), choices.clone());
@@ -841,7 +919,8 @@ impl Recipe for VastRecipe {
         vec![machine_step(None)]
     }
 
-    fn wants(&self, choice: &Choice, record: &Record, at: At<'_>) -> Option<&'static str> {
+    fn wants(&self, choices: &Choices, record: &Record, at: At<'_>) -> Option<&'static str> {
+        let choice = choices.chosen.get(NAME)?;
         let has = |key: &str| at.keys.contains_key(&(NAME.to_owned(), key.to_owned()));
         // What is in the way is the plan's to say.
         number(at.look, Some(choice)).ok()?;
@@ -853,10 +932,11 @@ impl Recipe for VastRecipe {
             ListingChoice::Create => self
                 .listed(choice, at, record)
                 .is_ok_and(|it| it.1.is_none()),
-            // The plan says so if the values are the ones that are there.
-            ListingChoice::Change => self
-                .listed(choice, at, record)
-                .is_ok_and(|it| it.1.is_some()),
+            // Nothing is sent if the values are the ones that are there.
+            ListingChoice::Change => self.terms(choices, at.look).is_ok_and(|wanted| {
+                let there = self.listed(choice, at, record).ok().and_then(|it| it.1);
+                there.is_some_and(|there| !is_as_wanted(&there, &wanted))
+            }),
             ListingChoice::Keep | ListingChoice::Later => false,
         };
         is_to_send.then_some(SETUP)
@@ -902,6 +982,7 @@ impl Recipe for VastRecipe {
         let number = |text: &String| text.parse::<f64>().ok().map(written);
         let price = choices.prices.get(model).and_then(number);
         let price = price.ok_or_else(|| lacks(&format!("the price of a {model}")))?;
+        let is_above = |bid: &Value| bid.as_f64() > price.as_f64();
         let bid = choice.commitments.get("minimum_bid");
         let bid = bid.and_then(number);
         let bid = bid.ok_or_else(|| lacks("the minimum bid"))?;
@@ -913,9 +994,13 @@ impl Recipe for VastRecipe {
             return Err(format!("the end date {day} is not in the future"));
         }
         let yours = "you";
+        let bid_says = match is_above(&bid) {
+            true => format!("{}. It is above your price on demand", MINIMUM_BID.1),
+            false => MINIMUM_BID.1.to_owned(),
+        };
         Ok(vec![
             fixed(PRICE.0, price, PRICE.1, yours),
-            fixed(MINIMUM_BID.0, bid, MINIMUM_BID.1, yours),
+            fixed(MINIMUM_BID.0, bid, &bid_says, yours),
             fixed(
                 END_DATE.0,
                 json!(ends.unix()),
@@ -964,7 +1049,12 @@ impl Recipe for VastRecipe {
     }
 
     #[cfg(feature = "vast-listing")]
-    fn list(&self, offer: &Offer, at: At<'_>) -> Result<Vec<String>, NotMade> {
+    fn list(
+        &self,
+        offer: &Offer,
+        at: At<'_>,
+        may_send: &dyn Fn() -> Result<(), NotMade>,
+    ) -> Result<Vec<String>, NotMade> {
         let refused = |trouble: Trouble| NotMade::Refused(trouble.why());
         let record = Record::read(at.look).map_err(|error| NotMade::Refused(error.to_string()))?;
         let lacks = || NotMade::Refused("a key is not at hand".to_owned());
@@ -981,17 +1071,13 @@ impl Recipe for VastRecipe {
             .vast
             .shown()
             .map_err(|error| refused(error.into()))?;
-        let now = shown
-            .is_listed
-            .then(|| terms_of(&shown))
-            .transpose()
-            .map_err(refused)?;
-        if now != offer.was {
+        if shown.is_listed.then(|| shown_terms(&shown)) != offer.was {
             return Err(NotMade::Refused(
                 "the listing on Vast is another one than the plan shows. Nothing was sent"
                     .to_owned(),
             ));
         }
+        may_send()?;
         let sent = lister.list(&offer.terms);
         if let Err(refused @ NotMade::Refused(_)) = sent {
             return Err(refused);
@@ -1000,8 +1086,7 @@ impl Recipe for VastRecipe {
         loop {
             let shown = session.vast.shown();
             let is_there = shown.as_ref().is_ok_and(|shown| {
-                shown.is_listed
-                    && terms_of(shown).is_ok_and(|terms| is_as_wanted(&terms, &offer.terms))
+                shown.is_listed && is_as_wanted(&shown_terms(shown), &offer.terms)
             });
             if is_there {
                 break;
@@ -1035,7 +1120,7 @@ impl Recipe for VastRecipe {
     fn verify(&self, setting: &Value, look: &dyn Look) -> Option<Answer> {
         Some(self.answer(setting, look).unwrap_or_else(|trouble| {
             let (state, says, waits) = match trouble {
-                Trouble::Blocked(what) => (
+                Trouble::Blocked(what) | Trouble::Key(what) => (
                     Standing::NeedsAttention,
                     "Whether a renter on Vast can rent this machine cannot be read with this key",
                     vec![Wait {
@@ -1071,7 +1156,12 @@ impl Recipe for VastRecipe {
         }))
     }
 
-    fn leftover(&self, setting: &Value, look: &dyn Look, is_after: bool) -> Vec<String> {
+    fn leftover(
+        &self,
+        setting: &Value,
+        look: &dyn Look,
+        is_after: bool,
+    ) -> Result<Vec<String>, String> {
         let machine = setting.get("machine").and_then(Value::as_u64);
         let label = machine.map_or("hostmux-".to_owned(), |machine| {
             format!("hostmux-{machine}")
@@ -1088,20 +1178,27 @@ impl Recipe for VastRecipe {
             Ok(session.vast.blocks()?)
         });
         match blocks {
-            Ok(blocks) if blocks.is_empty() => Vec::new(),
+            Ok(blocks) if blocks.is_empty() && is_after && has_asked(look, machine) => {
+                Ok(vec![format!(
+                    "The coordinator asked Vast for a block, and Vast shows none. It may show \
+                     later, or the key lacks instance_read, without which Vast shows none at all. \
+                     Look for instances of yours whose label begins with {label}. {destroy}"
+                )])
+            }
+            Ok(blocks) if blocks.is_empty() => Ok(Vec::new()),
             Ok(blocks) => {
                 let numbers: Vec<String> = blocks.iter().map(u64::to_string).collect();
-                vec![format!(
+                Ok(vec![format!(
                     "On Vast, blocks that hostmux made are still there: your instances {}, whose \
                      label begins with {label}. {destroy}",
                     numbers.join(", ")
-                )]
+                )])
             }
-            Err(trouble) => vec![format!(
+            Err(trouble) => Err(format!(
                 "Whether blocks that hostmux made are still on Vast cannot be told: {}. Look for \
                  instances of yours whose label begins with {label}. {destroy}",
                 trouble.why()
-            )],
+            )),
         }
     }
 }

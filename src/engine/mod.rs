@@ -19,7 +19,7 @@ use serde::Serialize;
 use self::change::{Before, Change, Keys, NAME, Undone, start_again, stays_up};
 use self::host::{Act, HostError, Look};
 use self::listing::{Market, NotMade};
-use self::record::{Listing, Record, Row, State};
+use self::record::{Elsewhere, Listing, Record, Row, State};
 use crate::clock::Clock;
 use crate::service::SETTINGS;
 
@@ -474,7 +474,7 @@ fn take_back(
 pub type MayStop<'a> = &'a dyn Fn(&dyn Look) -> Result<(), String>;
 
 /// What stays on the marketplaces, for the host.
-pub type Elsewhere<'a> = &'a dyn Fn(&dyn Look) -> Vec<String>;
+pub type LookElsewhere<'a> = &'a dyn Fn(&dyn Look) -> Elsewhere;
 
 /// Why an uninstall stopped.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -495,9 +495,9 @@ pub enum UninstallStop {
 /// and why.
 ///
 /// `may_stop` is asked again once the service has stopped, because someone can
-/// get a GPU until then. `elsewhere` is asked once, after the service has stopped,
-/// which can then make nothing new, and before the keys go that it takes to look. Its
-/// answer is written down before anything else is undone.
+/// get a GPU until then. `elsewhere` is asked once in each run, after the service has
+/// stopped, which can then make nothing new, and before the keys go that it takes to
+/// look. Its answer is written down before anything else is undone.
 ///
 /// # Errors
 ///
@@ -505,11 +505,12 @@ pub enum UninstallStop {
 pub fn undo(
     record: &mut Record,
     may_stop: MayStop<'_>,
-    elsewhere: Elsewhere<'_>,
+    elsewhere: LookElsewhere<'_>,
     hands: &mut Hands<'_>,
 ) -> Result<Vec<String>, UninstallStop> {
     let Hands { act, clock, .. } = *hands;
     let mut left = Vec::new();
+    let mut has_looked = false;
     for at in (0..record.changes.len()).rev() {
         let row = record.changes[at].clone();
         let place = row.change.place();
@@ -517,18 +518,24 @@ pub fn undo(
             place: place.clone(),
             why: error.0,
         };
-        if record.elsewhere.is_none() && !matches!(row.change, Change::Service { .. }) {
+        if !has_looked && !matches!(row.change, Change::Service { .. }) {
             (hands.tell)("Looking whether anything of hostmux stays on a marketplace");
             let found = elsewhere(act.as_look());
             // Now, too: whoever stops the run may never see its end.
-            found.iter().for_each(|text| (hands.tell)(text));
+            found.found.iter().for_each(|text| (hands.tell)(text));
             record.elsewhere = Some(found);
+            has_looked = true;
             record.save(act).map_err(failed)?;
         }
         if let Some(why) = &row.cannot_be_undone {
             // The host is told of the listings that are there by themselves.
-            if !(row.is_listing() && row.state == State::Done) {
-                left.push(format!("{place}, which cannot be undone: {why}"));
+            match (row.is_listing(), row.state) {
+                (true, State::Done) => {}
+                (true, State::Started) => left.push(format!(
+                    "{place}, which may be there: setup sent it and did not see what became of \
+                     it. {why}"
+                )),
+                (false, _) => left.push(format!("{place}, which cannot be undone: {why}")),
             }
             record.changes.remove(at);
             record.save(act).map_err(failed)?;

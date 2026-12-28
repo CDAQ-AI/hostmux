@@ -9,11 +9,17 @@ How setup handles your listing on a marketplace, what it sends, and what `hostmu
 | Answer | What happens |
 | --- | --- |
 | `keep` | The listing that is there stays as it is. Setup stops if there is none |
-| `create` | hostmux makes one with your values. Setup stops if there is one already with other values, and shows it |
+| `create` | hostmux makes one with your values. Setup stops if there is one already with other values, or with one that Vast does not show, and shows it |
 | `change` | The listing that is there gets your values, and the old ones are lost. Setup stops if there is none. This answer is the only one that lets hostmux touch a listing that is there |
 | `later` | You list the machine yourself, whenever you want. hostmux sends nothing |
 
 At a terminal, setup reads first whether there is a listing, shows it, and asks only what fits. For `change` it asks for a typed `yes` that names the listing, besides the one to the plan.
+
+**A listing without an end date is no obstacle.** One that was made in Vast's console may lack an end date or a minimum bid. Setup says that Vast does not show it, and you can keep or change the listing.
+
+**With `create` or `change`, hostmux compares three values:** the price, the minimum bid and the end date. If Vast shows all three as you gave them, nothing is sent and hostmux asks for no `setup` key. The other six values stay as they are then, and hostmux cannot see what they are. Setup says so.
+
+**Set `change` to `keep` in your answers file once it is done.** A file that still says `change` puts its values back at the next run, over whatever you changed in Vast's console since.
 
 ## What you decide
 
@@ -22,7 +28,7 @@ There is no default for any of these, and hostmux suggests none. It does not rea
 | In the answers | What it is |
 | --- | --- |
 | `prices`, by GPU model | What you are paid for one GPU-hour on demand, in dollars. What Vast asks a renter for it is Vast's to set |
-| `end_date` | The offer ends as this day begins, at 00:00 UTC. Vast: ["Make sure to set an offer end date **before** listing your machine, or the offer will remain open indefinitely."](https://docs.vast.ai/host/hosting-overview) hostmux makes no listing without one |
+| `end_date` | The offer ends as this day begins, at 00:00 UTC. Vast: ["Make sure to set an offer end date **before** listing your machine, or the offer will remain open indefinitely."](https://docs.vast.ai/host/hosting-overview) hostmux makes none without one, and gives none new values without one |
 | `minimum_bid` | The least that an interruptible renter bids for one GPU-hour, in dollars |
 
 A listing on Vast has one price for all of the machine's GPUs. So hostmux makes none for a machine with several models. List it yourself and answer `keep`.
@@ -50,26 +56,35 @@ You cannot give the last six another value here. If one does not suit you, list 
 
 ## How it is sent
 
-1. The listing comes last, when the coordinator runs. It is not made while another marketplace's renter has a GPU here.
-2. hostmux looks at the machine on Vast once more. If the listing is not the one in the plan any more, it sends nothing.
-3. It sends the listing once.
-4. It says that the listing is there only when Vast shows its price, minimum bid and end date as you gave them. The other values are not shown by Vast in a way that hostmux knows, so it cannot check them.
+1. The listing comes last, when the coordinator runs.
+2. hostmux looks at the machine on Vast once more. If the price, the minimum bid or the end date is not the one in the plan any more, it sends nothing.
+3. It looks who holds a GPU here. While another marketplace's renter has one, it sends nothing: neither a new listing nor new values, which can open one that had ended.
+4. It sends the listing once.
+5. It says that the listing is there only when Vast shows its price, minimum bid and end date as you gave them. The other values are not shown by Vast in a way that hostmux knows, so it cannot check them.
 
-If no clear answer comes and Vast does not show the listing within 30 seconds, setup says so, exits with `1`, and does not send it again. Look in Vast's console, and run setup again: it looks first what is there, and sends the listing only if it is missing.
+If no clear answer comes and Vast does not show the listing within 30 seconds, setup says so, exits with `1`, and does not send it again. Look in Vast's console, and run setup again: it looks first what is there, and sends the listing only if Vast does not show it as you want it. If the first one shows only after that, the same values were sent twice, which gives the listing nothing new.
+
+**What changes on Vast in the last moment is overwritten.** A moment lies between hostmux's last look and its request, and Vast's call takes no condition, so a change that you make in the console just then is lost.
+
+**A machine number that you give decides which machine is listed.** Setup reads the number from Vast's software. If that is not here and you give `machine_id` yourself, hostmux can compare only the number of GPUs. Look at the number in the plan before you say yes.
 
 ## The two keys
 
-The coordinator's key [cannot list or price](marketplaces/vast.md#the-key), and the coordinator refuses one that can. So a listing needs a second key, `setup`, with `machine_write` and nothing else:
+The coordinator's key [cannot list or price](marketplaces/vast.md#the-key), and the coordinator refuses one that can. So a listing needs a second key, `setup`, with [`machine_write`](https://docs.vast.ai/api-reference/permissions) and nothing else:
 
 ```json
 { "api": { "machine_write": {} } }
 ```
 
-hostmux keeps it in memory for the one run and never writes it down. Revoke it afterwards, [in Vast's console under Keys](https://cloud.vast.ai/manage-keys/), and delete the file that you put it in. Setup reminds you, also when it fails. For `keep` and `later` it does not ask for this key.
+hostmux keeps it in memory for the one run and never writes it down. Revoke it afterwards, [in Vast's console under Keys](https://cloud.vast.ai/manage-keys/), and delete the file that you put it in. Setup reminds you, also when it fails. As long as its record has a listing that it sent, a later run and `uninstall` remind you again, because they cannot know whether you did. For `keep` and `later` it does not ask for this key.
+
+**Others could read the key's file?** Then hostmux does not take the key. Revoke it and make another one: closing the file does not undo that someone may have read it.
+
+**hostmux does not notice what else the `setup` key can do.** It checks only that the key can list. Vast can [narrow a key](https://docs.vast.ai/api-reference/permissions) to one endpoint or to certain values, and such a key is made with [`vastai create api-key`](https://docs.vast.ai/cli/reference/create-api-key) or the API. hostmux was not tested with one: it may take a narrowed key for one that cannot list.
 
 ## A build that lists nowhere
 
-`--features vast` alone makes a build without the call that lists. With `create` or `change` it shows every value and where you enter it, asks for no `setup` key, and connects Vast as usual. `--features vast,vast-listing` makes one that lists. `hostmux check --json` says it: `lists` is `true` or `false` for each marketplace.
+`--features vast` alone makes a build without the call that lists. With `create` or `change` it shows every value and where you enter it, stops at a listing that is in the way, asks for no `setup` key, and connects Vast as usual. `--features vast,vast-listing` makes one that lists. `hostmux check --json` says it: `lists` is `true` or `false` for each marketplace.
 
 ## Whether it can be rented
 
@@ -90,6 +105,10 @@ With several of these at once, the exit status is `3` before `1`, and `1` before
 
 `hostmux verify --json` prints one line: `status`, `problem`, `coordinator_runs`, and `marketplaces[]` with `state` (`ready`, `needs_attention`, `failed` or `not_in_this_build`), `says`, `listed`, `terms`, `waits[]` (`what` and `who`) and `notes`.
 
+It needs your attention too if Vast counts another number of GPUs than the driver here, or none, and if your own instances on the machine have every GPU that is left.
+
+**Do not run `verify` in a loop.** It asks Vast for the same lists and searches as the coordinator, whose blocks need them. Vast refuses requests that come too soon after one another, and then the coordinator may have to wait as well.
+
 A new listing can take a while to be on offer. Then the move is Vast's, and you run `verify` again later. Whether Vast [verifies](https://docs.vast.ai/host/understanding-verification) the machine is Vast's own decision. `verify` repeats what Vast shows and does not wait for it.
 
 ## How it ends
@@ -102,9 +121,12 @@ What Vast documents and what was only seen, on one machine with one GPU, is not 
 
 | What hostmux takes for true | Vast says it | Seen |
 | --- | --- | --- |
-| One call makes a listing and gives it new values, and needs `machine_write` | [Yes](https://docs.vast.ai/api-reference/machines/list-machine) | Making one |
+| One call makes a listing and gives it new values | [Yes](https://docs.vast.ai/api-reference/machines/list-machine) | Making one |
+| That call needs `machine_write` | [Yes](https://docs.vast.ai/api-reference/permissions) | It is enough to make one |
 | It answers with `success`, and with `extended` for the contracts that it extended | [Yes](https://docs.vast.ai/api-reference/machines/list-machine) | `success` |
 | The price, the minimum bid and the end date show in the machine's own data | No | Yes |
-| A listing that ended or was taken down shows no price and no end date | No | Yes, taken down |
+| A listing that was taken down shows no price and no end date | No | Yes |
+| A listing whose end date has passed is still listed, and takes no new renter | [Yes](https://docs.vast.ai/host/hosting-overview) | No |
+| A listing can be without an end date, and stays open then | [Yes](https://docs.vast.ai/host/hosting-overview) | No. hostmux says that Vast shows none |
 | An error that Vast found shows in the machine's own data | [In the console](https://docs.vast.ai/host/hosting-overview) | No |
 | Vast's software keeps the machine's number in `machine_num_id` | No | Yes |

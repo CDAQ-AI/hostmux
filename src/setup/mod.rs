@@ -8,7 +8,7 @@ mod tests;
 mod verify;
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
@@ -22,7 +22,7 @@ use crate::coordinator::book;
 use crate::engine::change::{Change, Keys};
 use crate::engine::host::{Act, Found, HostError, Look};
 use crate::engine::listing::{Market, NotMade, Offer};
-use crate::engine::record::{self, Record, RecordError};
+use crate::engine::record::{self, Elsewhere, Record, RecordError};
 use crate::engine::{self, Hands, Plan, Stop, UninstallStop};
 use crate::machine::Gpu;
 use crate::recipe::list::{Entry, Kind, State};
@@ -415,9 +415,10 @@ pub fn setup(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result<
     }
     let look = session.hosts.look();
     let mut keys = Keys::new();
+    let before = Record::read(&*look).unwrap_or_default();
     let result = plan(&options, kit, &*look, &mut keys, session)?;
     if !options.json {
-        say_what_to_revoke(kit, &keys, false, session)?;
+        say_what_to_revoke(kit, &keys, &before, false, session)?;
     }
     match result {
         Err(exit) => Ok(exit),
@@ -579,7 +580,8 @@ fn ask_one(
     }
     // The key that reads comes first, so that the question is about what is there.
     let record = Record::read(look).unwrap_or_default();
-    while let Some(key) = recipe.wants(&choice, &record, At { look, keys }) {
+    choices.chosen.insert(entry.name.clone(), choice.clone());
+    while let Some(key) = recipe.wants(choices, &record, At { look, keys }) {
         if let Err(why) = read_key(entry, key, &choice, look, keys, session)? {
             return Ok(Err(why));
         }
@@ -753,7 +755,7 @@ fn read_wanted(
         let (Some(choice), Some(recipe)) = (choice, recipe) else {
             continue;
         };
-        while let Some(key) = recipe.wants(choice, &record, At { look, keys }) {
+        while let Some(key) = recipe.wants(choices, &record, At { look, keys }) {
             if !may_ask && !choice.keys.contains_key(key) {
                 return Ok(Err(not_named(&entry.name, key)));
             }
@@ -838,10 +840,13 @@ fn read_key(
     })
 }
 
-/// Says which keys the host can revoke now, each of which hostmux needed only once.
+/// Says which keys the host can revoke now, each of which hostmux needed only once:
+/// those of this run, and those of an earlier one that sent a listing. That one may
+/// have been cut off before it said so, and whether it was cannot be told.
 fn say_what_to_revoke(
     kit: &Kit,
     keys: &Keys,
+    before: &Record,
     is_done: bool,
     session: &mut Session<'_>,
 ) -> io::Result<()> {
@@ -864,6 +869,25 @@ fn say_what_to_revoke(
         );
         show::wrapped(session.out, "", &text)?;
     }
+    let offers = before.changes.iter().filter_map(|row| match &row.change {
+        Change::Listing(offer) => Some((&offer.marketplace, offer)),
+        _ => None,
+    });
+    for offer in offers.collect::<BTreeMap<_, _>>().into_values() {
+        let named = kit.entry(&offer.marketplace).into_iter();
+        for named in named.flat_map(|entry| &entry.keys) {
+            let is_said = keys.contains_key(&(offer.marketplace.clone(), named.name.clone()));
+            let Some(place) = named.revoke_at.as_ref().filter(|_| !is_said) else {
+                continue;
+            };
+            let text = format!(
+                "An earlier run was given the key `{}` for {}. If you have not revoked it since, \
+                 revoke it now, in {place}, and delete the file that it is in. hostmux kept no copy.",
+                named.name, offer.title
+            );
+            show::wrapped(session.out, "", &text)?;
+        }
+    }
     Ok(())
 }
 
@@ -874,8 +898,9 @@ fn change_machine(
     session: &mut Session<'_>,
 ) -> io::Result<Exit> {
     let mut keys = Keys::new();
+    let before = Record::read(act.as_look()).unwrap_or_default();
     let exit = apply(options, kit, act, &mut keys, session)?;
-    say_what_to_revoke(kit, &keys, exit == Exit::Ok, session)?;
+    say_what_to_revoke(kit, &keys, &before, exit == Exit::Ok, session)?;
     Ok(exit)
 }
 
@@ -1017,17 +1042,17 @@ struct Shop<'a>(&'a Kit);
 
 impl Market for Shop<'_> {
     fn list(&self, offer: &Offer, keys: &Keys, look: &dyn Look) -> Result<Vec<String>, NotMade> {
-        // A new listing opens every GPU, and the coordinator sees it only at its next
-        // look. One that is there is blocked already.
-        if offer.was.is_none() {
+        // The coordinator sees new offers only at its next look. That goes for new
+        // values too: they can open a listing that offered nothing, as one that ended.
+        let may_send = || {
             nobody_holds(look).map_err(|why| {
                 NotMade::Refused(format!(
-                    "a new listing would offer a GPU that someone has. {}",
+                    "this could offer a GPU that someone has, so it was not sent. {}",
                     why.trim_end_matches('.')
                 ))
-            })?;
-        }
-        self.0.list(offer, keys, look)
+            })
+        };
+        self.0.list(offer, At { look, keys }, &may_send)
     }
 }
 
@@ -1167,11 +1192,21 @@ pub fn uninstall(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Res
     writeln!(session.out)?;
     let keys = Keys::new();
     // What was found stays known when the record has gone.
-    let elsewhere = RefCell::new(before.elsewhere.clone().unwrap_or_default());
+    let found = before.elsewhere.as_ref().map(told_again);
+    let elsewhere = RefCell::new(found.unwrap_or_default());
     let look_elsewhere = |look: &dyn Look| {
-        let found = leftovers(kit, look, true);
+        let found = match (leftovers(kit, look, &before, true), &before.elsewhere) {
+            // The keys have gone, or Vast does not answer. The coordinator had stopped
+            // by the time of the first look, so that one still counts.
+            (Err(_), Some(earlier)) => {
+                elsewhere.replace(told_again(earlier));
+                return earlier.clone();
+            }
+            (Ok(found) | Err(found), _) => found,
+        };
         elsewhere.borrow_mut().clone_from(&found);
-        found
+        let at = clock.now();
+        Elsewhere { at, found }
     };
     let result = with_hands(act, clock, &keys, kit, session.out, |hands| {
         engine::undo(&mut record, &nobody_holds, &look_elsewhere, hands)
@@ -1185,6 +1220,12 @@ pub fn uninstall(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Res
             if record.changes.is_empty() {
                 writeln!(session.out, "hostmux is uninstalled.")?;
                 if elsewhere.is_empty() {
+                    if watched_by_record(&before) {
+                        let text = "No block of hostmux's was seen on a marketplace. A key that \
+                                    may not list your instances (instance_read on Vast) would \
+                                    have shown none.";
+                        show::wrapped(session.out, "", text)?;
+                    }
                     return Ok(Exit::Ok);
                 }
                 writeln!(
@@ -1288,6 +1329,10 @@ fn plan_uninstall(
         let place = row.change.place();
         match &row.cannot_be_undone {
             None => show::wrapped(session.out, "  - ", &place)?,
+            Some(why) if row.is_listing() => {
+                let text = format!("{place} may be there, and stays if it is. {why}");
+                show::wrapped(session.out, "  - ", &text)?;
+            }
             Some(why) => {
                 let text = format!("{place} stays: it cannot be undone. {why}");
                 show::wrapped(session.out, "  - ", &text)?;
@@ -1297,9 +1342,9 @@ fn plan_uninstall(
     for listing in &record.listings {
         show::listing(session.out, listing)?;
     }
-    let is_there = match &record.elsewhere {
-        Some(found) => found.clone(),
-        None => leftovers(kit, look, false),
+    let is_there = match (leftovers(kit, look, &record, false), &record.elsewhere) {
+        (Err(_), Some(earlier)) => told_again(earlier),
+        (Ok(found) | Err(found), _) => found,
     };
     for text in &is_there {
         show::wrapped(session.out, "  - ", text)?;
@@ -1309,14 +1354,57 @@ fn plan_uninstall(
                     it runs. Wait for that and run this again, or go on and do it yourself.";
         show::wrapped(session.out, "", text)?;
     }
+    // An earlier setup may have been cut off before it said so.
+    say_what_to_revoke(kit, &Keys::new(), &record, false, session)?;
     Ok(Ok(record))
 }
 
+/// What an earlier run found, with when.
+fn told_again(earlier: &Elsewhere) -> Vec<String> {
+    let found = earlier.found.iter();
+    found
+        .map(|text| format!("Found at {} by an earlier run: {text}", earlier.at))
+        .collect()
+}
+
+/// Whether the coordinator had a marketplace to watch, by the settings that setup
+/// wrote.
+fn watched_by_record(record: &Record) -> bool {
+    let text = record.last_text(service::SETTINGS);
+    let entries = text.and_then(|(text, _)| service::entries(text.as_bytes()).ok());
+    entries.is_some_and(|entries| entries.iter().any(|it| it.is_watched))
+}
+
 /// What hostmux leaves on the marketplaces that its settings name. It is read with
-/// the keys that are there, so it has to be asked before they go.
-fn leftovers(kit: &Kit, look: &dyn Look, is_after: bool) -> Vec<String> {
+/// the keys that are there, so it has to be asked before they go. An error is for the
+/// host too, and says that not all of it can be told.
+fn leftovers(
+    kit: &Kit,
+    look: &dyn Look,
+    record: &Record,
+    is_after: bool,
+) -> Result<Vec<String>, Vec<String>> {
+    // Settings that are gone although setup finished them may have said something else
+    // by then than what it wrote. An uninstall that looked with them removed them.
+    let mut lost = None;
     let settings = match look.find(service::SETTINGS) {
-        Ok(Found::Nothing) => return Vec::new(),
+        Ok(Found::Nothing) => match record.last_text(service::SETTINGS) {
+            None if record.elsewhere.is_some() => return Err(Vec::new()),
+            None => return Ok(Vec::new()),
+            Some((text, state)) => {
+                let why = format!(
+                    "Whether hostmux leaves anything on a marketplace cannot be told for sure, \
+                     because {} is gone, although setup wrote it. What setup had written there was \
+                     looked at instead",
+                    service::SETTINGS
+                );
+                let earlier = record.elsewhere.as_ref();
+                let is_ours = earlier.is_some_and(|it| !it.found.contains(&why));
+                let is_done = state == record::State::Done;
+                lost = (is_done && !is_ours && watched_by_record(record)).then_some(why);
+                service::entries(text.as_bytes())
+            }
+        },
         Ok(Found::File(file)) => service::entries(&file.bytes),
         Ok(_) => Err("they are no plain file".to_owned()),
         Err(error) => Err(error.0),
@@ -1324,22 +1412,36 @@ fn leftovers(kit: &Kit, look: &dyn Look, is_after: bool) -> Vec<String> {
     let entries = match settings {
         Ok(entries) => entries,
         Err(why) => {
-            return vec![format!(
+            return Err(vec![format!(
                 "Whether hostmux leaves anything on a marketplace cannot be told, because {} \
                  cannot be used: {why}",
                 service::SETTINGS
-            )];
+            )]);
         }
     };
-    let watched = entries.iter().filter(|it| it.is_watched);
-    let found = watched.flat_map(|it| match kit.recipe(&it.name) {
-        Some(recipe) => recipe.leftover(&it.entry, look, is_after),
-        None => vec![format!(
-            "This build cannot ask {} whether blocks that hostmux made are still there. Look there \
+    let mut is_known = true;
+    let mut found = Vec::new();
+    for it in entries.iter().filter(|it| it.is_watched) {
+        let left = match kit.recipe(&it.name) {
+            Some(recipe) => recipe.leftover(&it.entry, look, is_after),
+            None => Err(format!(
+                "This build cannot ask {} whether blocks that hostmux made are still there. Look there \
              for instances of yours whose label begins with hostmux-",
-            kit.entry(&it.name)
-                .map_or(it.name.as_str(), |entry| &entry.title)
-        )],
-    });
-    found.collect()
+                kit.entry(&it.name)
+                    .map_or(it.name.as_str(), |entry| &entry.title)
+            )),
+        };
+        match left {
+            Ok(left) => found.extend(left),
+            Err(why) => {
+                is_known = false;
+                found.push(why);
+            }
+        }
+    }
+    found.extend(lost);
+    match is_known {
+        true => Ok(found),
+        false => Err(found),
+    }
 }

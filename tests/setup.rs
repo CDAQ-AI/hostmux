@@ -504,9 +504,9 @@ fn a_record_that_cannot_be_used_is_left_as_it_is() {
         ),
         (
             "newer",
-            good.replace("\"format\": 1", "\"format\": 2"),
+            good.replace("\"format\": 2", "\"format\": 3"),
             0o600,
-            "it has format 2 and this build reads format 1",
+            "it has format 3 and this build reads formats 1 to 2",
         ),
         (
             "not root's alone",
@@ -534,6 +534,18 @@ fn a_record_that_cannot_be_used_is_left_as_it_is() {
         assert_same(&host.content(), &before, what);
         assert_eq!(host.calls(), [""; 0]);
     }
+
+    // The format before is read, and written as the new one.
+    let host = host();
+    set_up(&host, &kit);
+    let text = host.text(FILE).expect("a record");
+    let old = text.replace("\"format\": 2", "\"format\": 1");
+    let old: Vec<&str> = old.lines().filter(|it| !it.contains("elsewhere")).collect();
+    host.change(|content| match content.items.get_mut(FILE) {
+        Some(Item::File(file)) => file.bytes = old.join("\n").into_bytes(),
+        other => panic!("{other:?}"),
+    });
+    assert_eq!(run(&host, &kit, UNINSTALL).exit, Exit::Ok);
 
     // One step is blocked and another one cannot be told: the reason for that is
     // said too, in the dry run as well.

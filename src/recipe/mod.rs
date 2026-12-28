@@ -20,10 +20,11 @@ use serde_json::Value;
 use self::list::{Entry, Risk, State};
 use self::machine::Machine;
 use crate::engine::change::Keys;
-use crate::engine::host::Look;
-use crate::engine::listing::{Market, NotMade, Offer, Term};
+use crate::engine::host::{Found, Look};
+use crate::engine::listing::{NotMade, Offer, Term};
 use crate::engine::record::{Listing, Record};
-use crate::engine::{Phase, Step};
+use crate::engine::{Phase, Probe, Step};
+use crate::service;
 
 /// What happens when an on-demand renter wants a GPU that an interruptible
 /// renter of another marketplace has.
@@ -204,7 +205,7 @@ pub trait Recipe: Send + Sync {
 
     /// A key that it needs to make the plan, and that is not at hand. One that only
     /// the plan's own changes need is read later.
-    fn wants(&self, _: &Choice, _: &Record, _: At<'_>) -> Option<&'static str> {
+    fn wants(&self, _: &Choices, _: &Record, _: At<'_>) -> Option<&'static str> {
         None
     }
 
@@ -233,12 +234,18 @@ pub trait Recipe: Send + Sync {
         Ok(Vec::new())
     }
 
-    /// Makes a listing. See [`Market::list`].
+    /// Makes a listing. See [`crate::engine::listing::Market::list`]. `may_send` is
+    /// asked right before it is sent, after everything else was looked at.
     ///
     /// # Errors
     ///
     /// Says whether it can be there all the same.
-    fn list(&self, _: &Offer, _: At<'_>) -> Result<Vec<String>, NotMade> {
+    fn list(
+        &self,
+        _: &Offer,
+        _: At<'_>,
+        _may_send: &dyn Fn() -> Result<(), NotMade>,
+    ) -> Result<Vec<String>, NotMade> {
         Err(NotMade::Refused("this build makes no listing".to_owned()))
     }
 
@@ -251,8 +258,17 @@ pub trait Recipe: Send + Sync {
     /// What hostmux made there that stays when it goes, for the host. `is_after` says
     /// that the coordinator has stopped, so that whatever it did last is waited for.
     /// It changes nothing.
-    fn leftover(&self, _setting: &Value, _: &dyn Look, _is_after: bool) -> Vec<String> {
-        Vec::new()
+    ///
+    /// # Errors
+    ///
+    /// Says that it cannot be told, and what the host can look for.
+    fn leftover(
+        &self,
+        _setting: &Value,
+        _: &dyn Look,
+        _is_after: bool,
+    ) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
     }
 }
 
@@ -360,6 +376,7 @@ impl Kit {
             settings: settings.collect(),
         };
         let mut steps = machine.steps(choices, at);
+        steps.push(self.watched_step());
         for entry in &self.marketplaces {
             if !choices.chosen.contains_key(&entry.name) {
                 let recipe = self.recipe(&entry.name);
@@ -374,6 +391,47 @@ impl Kit {
             }));
         }
         steps
+    }
+
+    /// The step that looks whether the coordinator watches a marketplace that this
+    /// build knows nothing of. New settings would leave it out, and its blocks there
+    /// would stay without anybody being told.
+    fn watched_step(&self) -> Step {
+        let recipes = self.recipes.iter().filter_map(|it| it.marketplace());
+        let known: BTreeSet<String> = recipes.map(str::to_owned).collect();
+        let entries = self.marketplaces.iter();
+        let titles: BTreeMap<String, String> = entries
+            .map(|entry| (entry.name.clone(), entry.title.clone()))
+            .collect();
+        let probe = move |look: &dyn Look, _: &Record| {
+            // Settings that cannot be read or used are for the step that writes them.
+            let Ok(Found::File(file)) = look.find(service::SETTINGS) else {
+                return Probe::Satisfied;
+            };
+            let entries = service::entries(&file.bytes).unwrap_or_default();
+            let mut watched = entries.iter().filter(|it| it.is_watched);
+            match watched.find(|it| !known.contains(&it.name)) {
+                None => Probe::Satisfied,
+                Some(it) => {
+                    let title = titles.get(&it.name).map_or("a marketplace", String::as_str);
+                    Probe::Blocked(format!(
+                        "the coordinator watches {title}, and this build of hostmux was made \
+                         without it. Setup would end that, and blocks that hostmux has there would \
+                         stay. Use a build that has it, or run `hostmux uninstall` first"
+                    ))
+                }
+            }
+        };
+        Step {
+            id: "machine-watched".to_owned(),
+            marketplace: None,
+            phase: Phase::PreFlight,
+            says: "This build knows every marketplace that the coordinator watches".to_owned(),
+            risks: Vec::new(),
+            cannot_be_undone: None,
+            listing: None,
+            probe: Box::new(probe),
+        }
     }
 
     /// The listings that the host makes by hand, because this build makes none
@@ -407,6 +465,23 @@ impl Kit {
             .collect()
     }
 
+    /// Makes a listing. See [`Recipe::list`].
+    ///
+    /// # Errors
+    ///
+    /// Says whether it can be there all the same.
+    pub fn list(
+        &self,
+        offer: &Offer,
+        at: At<'_>,
+        may_send: &dyn Fn() -> Result<(), NotMade>,
+    ) -> Result<Vec<String>, NotMade> {
+        match self.recipe(&offer.marketplace) {
+            Some(recipe) => recipe.list(offer, at, may_send),
+            None => Err(NotMade::Refused("this build does not know it".to_owned())),
+        }
+    }
+
     /// The listings that these choices make or keep.
     #[must_use]
     pub fn listings(&self, choices: &Choices) -> Vec<Listing> {
@@ -414,15 +489,6 @@ impl Kit {
         connected
             .filter_map(|(entry, recipe, choice)| listing(entry, recipe, choice))
             .collect()
-    }
-}
-
-impl Market for Kit {
-    fn list(&self, offer: &Offer, keys: &Keys, look: &dyn Look) -> Result<Vec<String>, NotMade> {
-        match self.recipe(&offer.marketplace) {
-            Some(recipe) => recipe.list(offer, At { look, keys }),
-            None => Err(NotMade::Refused("this build does not know it".to_owned())),
-        }
     }
 }
 

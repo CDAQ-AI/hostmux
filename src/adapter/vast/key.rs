@@ -5,13 +5,21 @@ use std::fs::File;
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// More than any key is long.
 const LONGEST: u64 = 4096;
 
 /// A secret. It goes into the header of a request to Vast and nowhere else.
 #[derive(Clone)]
-pub struct Key(String);
+pub struct Key {
+    text: String,
+    /// The other keys of this process, which may not be repeated either.
+    others: Others,
+}
+
+/// The keys of one run of setup, shared by all that it asks Vast with.
+pub type Others = Arc<Mutex<Vec<String>>>;
 
 impl fmt::Debug for Key {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -31,7 +39,17 @@ impl Key {
         if key.len() < 8 || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
             return Err("it does not hold one key on one line".to_owned());
         }
-        Ok(Self(key.to_owned()))
+        Ok(Self {
+            text: key.to_owned(),
+            others: Others::default(),
+        })
+    }
+
+    /// The same key, whose [`Key::clean`] takes these out too, and any that join
+    /// them later.
+    #[must_use]
+    pub fn beside(self, others: Others) -> Self {
+        Self { others, ..self }
     }
 
     /// Reads the key from a file that only its owner can read, who is this
@@ -70,13 +88,17 @@ impl Key {
 
     /// The header that carries it.
     pub(super) fn header(&self) -> String {
-        format!("Bearer {}", self.0)
+        format!("Bearer {}", self.text)
     }
 
-    /// Makes a text from outside fit for a log: without this key, on one line
-    /// and short.
+    /// Makes a text from outside fit for a log: without this key and the others of
+    /// the run, on one line and short.
     pub(super) fn clean(&self, text: &str) -> String {
-        let text = text.replace(&self.0, "<key>");
+        let mut text = text.replace(&self.text, "<key>");
+        let others = self.others.lock().unwrap_or_else(PoisonError::into_inner);
+        for other in others.iter() {
+            text = text.replace(other, "<key>");
+        }
         // Some characters turn the text after them round, or cannot be seen.
         let is_unseen = |c| matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
         let printable = text.chars().map(|c| match c.is_control() || is_unseen(c) {

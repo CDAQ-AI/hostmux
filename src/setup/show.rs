@@ -180,9 +180,14 @@ fn steps(out: &mut dyn Write, kit: &Kit, plan: &Plan) -> io::Result<()> {
     let mut number = 0;
     let mut under = None;
     let mut satisfied = 0;
+    let mut nothing_sent = Vec::new();
     for step in &plan.steps {
         let Probe::Needed(changes) = &step.probe else {
             satisfied += usize::from(step.phase != Phase::PreFlight);
+            if step.phase == Phase::List && step.cannot_be_undone.is_some() {
+                // It was not compared with everything that the host asked for.
+                nothing_sent.push(&step.says);
+            }
             continue;
         };
         if under != Some(&step.marketplace) {
@@ -216,6 +221,9 @@ fn steps(out: &mut dyn Write, kit: &Kit, plan: &Plan) -> io::Result<()> {
         writeln!(out, "\n  Nothing is missing.")?;
     } else if satisfied > 0 {
         writeln!(out, "\n  {satisfied} other steps are done already.")?;
+    }
+    for says in nothing_sent {
+        wrapped(out, "  ", &format!("Nothing is sent for this one: {says}."))?;
     }
     Ok(())
 }

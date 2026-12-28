@@ -58,7 +58,7 @@ use answers::{
 };
 pub use client::{CALLS, LISTING_CALLS, Pace};
 use client::{Call, Client, LONGEST_PAUSE, Limit, Silence};
-pub use key::Key;
+pub use key::{Key, Others};
 #[cfg(feature = "vast-listing")]
 pub use listing::Lister;
 use memory::Memory;
@@ -421,7 +421,16 @@ impl Vast {
         self.about(Duration::ZERO, until)?;
         self.contracts(until)?;
         self.own(until)?;
-        lock(&self.memory).key.ask(&self.client, until)
+        let report = lock(&self.memory).key.ask(&self.client, until);
+        // Everything was read by now, so this is no word against the key.
+        report.map_err(|error| match error {
+            AdapterError::Denied(_) => AdapterError::Failed(
+                "Vast wants a longer pause before it says what the key can do. Run this again in \
+                 some minutes"
+                    .to_owned(),
+            ),
+            other => other,
+        })
     }
 
     /// What Vast says of the machine itself, at most `age` old.

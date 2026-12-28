@@ -35,6 +35,9 @@ pub struct Owned {
     pub blocked: usize,
     /// The numbers of the host's other instances here.
     pub others: Vec<u64>,
+    /// How many GPUs those have that may run. One of which Vast does not say it
+    /// counts as having all.
+    pub own: usize,
     /// How many GPUs renters have.
     pub rented: usize,
     /// The largest offer that a renter can take now: its GPUs, and what Vast asks
@@ -105,7 +108,10 @@ impl Vast {
         });
         let offer = here.max_by_key(|offer| offer.num_gpus);
         let rented = contracts.iter().filter(|contract| contract.is_here());
+        let others = own.others.values().filter(|it| !it.has_stopped());
+        let others = others.map(|it| it.num_gpus.unwrap_or(usize::MAX));
         Ok(Owned {
+            own: others.fold(0, usize::saturating_add),
             blocked: own.gpus(),
             blocks: own.blocks.into_keys().collect(),
             others: own.others.into_keys().collect(),

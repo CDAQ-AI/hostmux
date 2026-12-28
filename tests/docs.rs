@@ -346,6 +346,8 @@ fn the_pages_say_what_a_listing_is_made_of() {
         .terms(&choices, &SimulatedHost::ready())
         .expect("the values");
     let page = read("docs/listing.md");
+    // The page about the call does not name its permission. This one does.
+    assert!(page.contains("[`machine_write`](https://docs.vast.ai/api-reference/permissions)"));
     for term in terms {
         let is_theirs = term.from == "you";
         let named = match is_theirs {

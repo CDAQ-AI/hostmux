@@ -285,7 +285,10 @@ pub fn key(look: &dyn Look, source: &KeySource) -> Result<Secret, String> {
             let failed = |why: &str| format!("the file that the answers file names: {why}");
             match look.find(path) {
                 Ok(Found::File(file)) if file.mode & 0o077 != 0 => {
-                    return Err(failed("others can read it (`chmod 600` it)"));
+                    return Err(failed(
+                        "others can read it, and may have. Revoke this key, make another, and \
+                         `chmod 600` its file",
+                    ));
                 }
                 Ok(Found::File(file)) => {
                     String::from_utf8(file.bytes).map_err(|_| failed("it is not text"))?

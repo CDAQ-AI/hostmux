@@ -1,7 +1,8 @@
 //! What Vast answers, as far as hostmux reads it. Whatever else an answer
 //! holds is never looked at: the one to a new rental, for one, holds a key.
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
+use serde_json::Value;
 
 /// A machine is given alone, in a list or in a list with a name.
 #[derive(Deserialize)]
@@ -30,17 +31,37 @@ pub(super) struct Machine {
 }
 
 /// The same machine as setup and `verify` read it. Vast documents none of these
-/// fields: they were seen on a listed machine, so each may be missing.
+/// fields: they were seen on a listed machine, so each may be missing, or be of
+/// another type. One value that is not understood must not hide the others.
 #[derive(Clone, Deserialize)]
 pub(super) struct Listed {
     pub(super) id: u64,
     pub(super) num_gpus: usize,
     pub(super) listed: Option<bool>,
+    #[serde(default, deserialize_with = "number")]
     pub(super) listed_gpu_cost: Option<f64>,
+    #[serde(default, deserialize_with = "number")]
     pub(super) min_bid_price: Option<f64>,
+    #[serde(default, deserialize_with = "number")]
     pub(super) end_date: Option<f64>,
+    #[serde(default, deserialize_with = "words")]
     pub(super) error_description: Option<String>,
+    #[serde(default, deserialize_with = "words")]
     pub(super) verification: Option<String>,
+}
+
+/// A number, or none if it is anything else.
+fn number<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
+    Ok(Value::deserialize(deserializer)?.as_f64())
+}
+
+/// A text. Anything else is shown as it is written, so that an error is not lost.
+fn words<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    Ok(match Value::deserialize(deserializer)? {
+        Value::Null => None,
+        Value::String(text) => Some(text),
+        other => Some(other.to_string()),
+    })
 }
 
 #[derive(Deserialize)]

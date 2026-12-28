@@ -19,6 +19,10 @@
 //! - A new rental of the host's shows in the host's list only after a while.
 //! - A listing takes `machine_write` alone, is made and changed by one call, and
 //!   shows its price, minimum bid and end date in the machine's own row.
+//! - A listing can lack any of the three, as one that was made in Vast's console
+//!   without an end date, which stays open. One whose end date has passed is still
+//!   listed, and takes no new renter
+//!   (<https://docs.vast.ai/host/hosting-overview>).
 //!
 //! What Vast documents and nobody saw yet is played both ways: how it refuses a
 //! listing, and whether it extends renters' contracts.
@@ -81,6 +85,14 @@ struct Rental {
 struct Ended {
     rental: Rental,
     at: Duration,
+}
+
+impl Host {
+    /// Whether it takes new renters. Without an end date it does for good.
+    fn is_open(&self, now: u64) -> bool {
+        let ends = self.terms["end_date"].as_u64();
+        self.is_listed && ends.is_none_or(|ends| now < ends)
+    }
 }
 
 struct Host {
@@ -264,6 +276,8 @@ pub struct Faults {
     pub extended: Option<u64>,
     /// Fields of the machine's own row that differ from the truth.
     pub machine: Option<Value>,
+    /// Fields of every offer that differ from the truth.
+    pub offer: Option<Value>,
     /// A search finds nothing.
     pub hides_offers: bool,
     /// How long reading the containers takes.
@@ -320,6 +334,7 @@ impl Default for Faults {
             listing_lag: Duration::ZERO,
             extended: Some(0),
             machine: None,
+            offer: None,
             hides_offers: false,
             slow_docker: Duration::ZERO,
             has_no_docker: false,
@@ -824,7 +839,8 @@ impl Double {
     /// Whether a stranger could rent this GPU now.
     pub fn is_open(&self, slot: u32) -> bool {
         let state = self.state();
-        state.hosts[&MACHINE].is_listed && state.free(MACHINE).contains(&slot)
+        let now = self.clock.now().unix();
+        state.hosts[&MACHINE].is_open(now) && state.free(MACHINE).contains(&slot)
     }
 
     /// The strangers who have this GPU now.
@@ -1279,7 +1295,7 @@ impl Double {
         let state = self.state();
         let Some(host) = state.hosts.get(&machine).filter(|host| {
             let is_shown = self.clock.elapsed() >= host.shows_at;
-            host.is_listed && is_shown && !state.faults.hides_offers
+            host.is_open(self.clock.now().unix()) && is_shown && !state.faults.hides_offers
         }) else {
             return Reply(200, json!({"offers": []}));
         };
@@ -1288,7 +1304,7 @@ impl Double {
             .filter(|rental| rental.owner == Owner::Renter && rental.class == Class::Interruptible);
         let on_offer = state.free(machine).len() + bids.map(|bid| bid.slots.len()).sum::<usize>();
         let offer = |gpus: usize, rentable: bool| {
-            json!({
+            let offer = json!({
                 "id": machine * 100_000 + host.offers * 100 + gpus as u64,
                 "machine_id": machine,
                 "num_gpus": gpus,
@@ -1296,7 +1312,8 @@ impl Double {
                 "disk_space": state.disk_left(machine),
                 // What a renter pays is Vast's to set. This is invented.
                 "dph_base": host.terms["price_gpu"].as_f64().map(|price| price * 2.0 * gpus as f64),
-            })
+            });
+            patched(offer, state.faults.offer.as_ref())
         };
         let faults = &state.faults;
         let sizes = (faults.least_offer..=on_offer)

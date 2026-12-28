@@ -117,6 +117,8 @@ If the plan is another one than the owner saw, hostmux changes nothing, prints t
 
 **A listing is sent once.** If setup says that it is not clear whether a listing was made, do not run it again by yourself. Have the owner look in the marketplace's console first.
 
+**Once a `change` is done, set `listing` to `keep` in the answers file,** and tell the owner. Otherwise the next run puts the file's values over whatever the owner changed in the console since.
+
 If a step fails, hostmux stops and says what was done and what was not. Show the owner the output, and first of all if it says that the coordinator does not stay up. What is left to do is another plan if the steps before it were done, so continue with step 2 of this list and not with the old digest.
 
 Once a run has succeeded, the same command exits with `4` and `Nothing is missing`. That is no failure, and nothing has to be done.
@@ -135,7 +137,7 @@ Report to the owner, in plain words:
 - what is live, and on which marketplaces;
 - what is waiting on someone else, and on whom;
 - what was changed on the machine, as `setup` printed it;
-- any key the owner should now revoke, as setup told them;
+- any key the owner should now revoke, as setup told them, also one of an earlier run;
 - that `hostmux uninstall` reverses every recorded change, and that it never ends a listing: it prints where to end each one.
 
 ## Later

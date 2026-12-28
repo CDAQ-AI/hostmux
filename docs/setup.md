@@ -39,13 +39,14 @@ Each takes `--dry-run`, which shows what it would do and stops. Run that with `s
 | Step | What it does |
 | --- | --- |
 | `machine-system`, `machine-driver`, `machine-docker`, `machine-disk`, `machine-ports`, `machine-program` | Look whether the machine can be set up. They change nothing |
+| `machine-watched` | Looks whether the coordinator watches a marketplace that this build was made without, and stops if so. New settings would drop it, and its blocks would stay. It changes nothing |
 | `machine-runtime` | Adds the runtime `nvidia-stock`, which is NVIDIA's own, to `/etc/docker/daemon.json`, and has Docker read the file again. Containers keep running. Only the entry is added: the rest of the file keeps its content and its layout. **Docker reads the whole file,** so whatever else was changed in it since Docker last read it takes effect too. Planned only for a marketplace that needs it, and none that a build can connect today does: Vast does not. The program and the directories that it is in have to be root's alone, because Docker starts it as root |
 | `machine-user` | Makes the system user `hostmux`, who cannot log in |
 | `machine-service` | Makes `/etc/hostmux`, writes `/etc/systemd/system/hostmux.service`, and has systemd read its files again |
 | `machine-settings` | Writes `/etc/hostmux/coordinator.json`, after the keys that it names. For this file and for the one before, a coordinator that runs already starts again, keeps every hold, and has to stay up. If it does not, the old file is put back, and setup says so if it does not run with that either |
 | `machine-coordinator` | Starts the service `hostmux`, now and whenever the machine starts |
 | `vast-machine` | Looks whether Vast's software is here, and which number Vast gave this machine. It changes nothing. It also stops a run that would leave the coordinator without Vast, or with another number, while its blocks may still be there: `hostmux uninstall` comes first then |
-| `vast-key` | Asks Vast what the coordinator's key can do, and refuses one that can list or price, or that cannot block. Then writes it to `/etc/hostmux/vast.key`, which only `hostmux` can read. A run that finds the key there checks it again. To give the coordinator another key, remove that file and run setup |
+| `vast-key` | Asks Vast what the coordinator's key can do, and refuses one that can list or price, or that cannot block. Then writes it to `/etc/hostmux/vast.key`, which only `hostmux` can read. A run that finds the key there checks it again. To give the coordinator another key, remove that file and run setup. Setup asks you to only if Vast refuses the key or it can do too much or too little |
 | `vast-listing` | Makes, changes or keeps your listing. [Listing](listing.md) has every value. It comes last, when the coordinator runs, and cannot be undone |
 
 At its end, setup says for each marketplace whether the machine can be rented there now, as `hostmux verify` does.
@@ -132,4 +133,4 @@ accept_risks:            # each by its id
 
 **The keys are read before the plan,** also in a dry run and in `check --answers`, because Vast has to say what a key can do and what is listed. That takes some seconds. Nothing is written to Vast by it.
 
-**The file holds no key.** It names the file, by its absolute path, or the variable of the environment that each key is read from. A key's file may be readable by its owner alone (`chmod 600`). Because `sudo` drops most variables, a file is the simpler way. A key is never an option of the command, and no message repeats what the answers file holds.
+**The file holds no key.** It names the file, by its absolute path, or the variable of the environment that each key is read from. A key's file may be readable by its owner alone (`chmod 600`). If others could read it, revoke that key and make another. Because `sudo` drops most variables, a file is the simpler way. A key is never an option of the command, and no message repeats what the answers file holds.

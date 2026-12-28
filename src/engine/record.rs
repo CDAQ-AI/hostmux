@@ -15,8 +15,9 @@ pub const DIRECTORY: &str = "/var/lib/hostmux-setup";
 /// The record.
 pub const FILE: &str = "/var/lib/hostmux-setup/changes.json";
 
-/// The version of the file's format.
-const FORMAT: u32 = 1;
+/// The version of the file's format. Version 1 had no listing among the changes, and
+/// not what an uninstall found. It is read as well.
+const FORMAT: u32 = 2;
 
 /// How far a change has come.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +65,16 @@ pub struct Listing {
     pub ends_at: String,
 }
 
+/// What an uninstall found on the marketplaces that stays there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Elsewhere {
+    /// When it looked, after the coordinator had stopped.
+    pub at: Timestamp,
+    /// What it found, for the host.
+    pub found: Vec<String>,
+}
+
 /// Why the record cannot be used.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecordError {
@@ -103,7 +114,7 @@ pub struct Record {
     /// What an uninstall found on the marketplaces that stays there. `None` until
     /// one has looked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub elsewhere: Option<Vec<String>>,
+    pub elsewhere: Option<Elsewhere>,
 }
 
 impl Default for Record {
@@ -186,6 +197,13 @@ impl Record {
         })
     }
 
+    /// What setup last wrote to a file, and whether that was finished.
+    #[must_use]
+    pub fn last_text<'a>(&'a self, path: &'a str) -> Option<(&'a str, State)> {
+        let mut files = self.files(path);
+        files.next().map(|(row, text, _)| (text, row.state))
+    }
+
     /// The change that last wrote this text to a file, and how far it has come.
     #[must_use]
     pub fn file<'a>(&'a self, path: &'a str, text: &str) -> Option<(&'a Change, State)> {
@@ -241,6 +259,7 @@ impl Record {
             act.make_directory(DIRECTORY, 0o700, 0, 0)?;
         }
         let record = Self {
+            format: FORMAT,
             hostmux: VERSION.to_owned(),
             ..self.clone()
         };
@@ -268,9 +287,9 @@ fn parse(bytes: &[u8]) -> Result<Record, String> {
     // The version is read first, so that a newer file is called newer and not
     // damaged.
     let versioned: Versioned = serde_json::from_slice(bytes).map_err(damaged)?;
-    if versioned.format != FORMAT {
+    if !(1..=FORMAT).contains(&versioned.format) {
         return Err(format!(
-            "it has format {} and this build reads format {FORMAT}. The hostmux that wrote it can \
+            "it has format {} and this build reads formats 1 to {FORMAT}. The hostmux that wrote it can \
              use it",
             versioned.format
         ));
