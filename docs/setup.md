@@ -39,7 +39,7 @@ Each takes `--dry-run`, which shows what it would do and stops. Run that with `s
 | Step | What it does |
 | --- | --- |
 | `machine-system`, `machine-driver`, `machine-docker`, `machine-disk`, `machine-ports`, `machine-program` | Look whether the machine can be set up. They change nothing |
-| `machine-runtime` | Adds the runtime `nvidia-stock`, which is NVIDIA's own, to `/etc/docker/daemon.json`, and has Docker read the file again. Containers keep running. Only the entry is added: the rest of the file keeps its content and its layout. **Docker reads the whole file,** so whatever else was changed in it since Docker last read it takes effect too. Planned only for a marketplace that needs it, and none that this build can connect does |
+| `machine-runtime` | Adds the runtime `nvidia-stock`, which is NVIDIA's own, to `/etc/docker/daemon.json`, and has Docker read the file again. Containers keep running. Only the entry is added: the rest of the file keeps its content and its layout. **Docker reads the whole file,** so whatever else was changed in it since Docker last read it takes effect too. Planned only for a marketplace that needs it, and none that this build can connect does. The program and the directories that it is in have to be root's alone, because Docker starts it as root |
 | `machine-user` | Makes the system user `hostmux`, who cannot log in |
 | `machine-service` | Makes `/etc/hostmux`, writes `/etc/systemd/system/hostmux.service`, and has systemd read its files again |
 | `machine-settings` | Writes `/etc/hostmux/coordinator.json`, after the keys that it names. For this file and for the one before, a coordinator that runs already starts again, keeps every hold, and has to stay up. If it does not, the old file is put back, and setup says so if it does not run with that either |
@@ -71,11 +71,11 @@ sudo hostmux setup --answers <file> --dry-run
 sudo hostmux setup --answers <file> --yes --plan <digest>
 ```
 
-The dry run prints the digest of its plan. It covers the steps and every change in them, the risks with their texts, and the answers except where the keys are. Accepting a risk in the file does not change it. If the plan is another one by the time of the second command, nothing is done: it prints the plan as it is now, with a digest of its own, and exits with `4`. That is also what the same command does once it has succeeded, because nothing is left to do then, and after a step that failed, if the ones before it were done. Run the dry run again to go on.
+The dry run prints the digest of its plan. It covers the steps and every change in them, the risks with their texts, and the answers with where each key is read from. Accepting a risk in the file does not change it. If the plan is another one by the time of the second command, nothing is done: it prints the plan as it is now, with a digest of its own, and exits with `4`. That is also what the same command does once it has succeeded, because nothing is left to do then, and after a step that failed, if the ones before it were done. Run the dry run again to go on.
 
 **The digest does not cover everything.** It stays the same if one of these changes:
 
-- where a key is read from, and what is there;
+- what is in the file or the variable that a key is read from;
 - other changes in Docker's configuration that Docker has not read yet, and which take effect with setup's;
 - the program, if another build has the same version.
 

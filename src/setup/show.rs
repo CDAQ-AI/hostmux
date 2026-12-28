@@ -12,7 +12,7 @@ use crate::engine::host::Look;
 use crate::engine::record::{self, Listing, Record, RecordError};
 use crate::engine::{Phase, Plan, Probe, Stop};
 use crate::recipe::list::{Commitment, Named, Risk, State};
-use crate::recipe::{Choices, Kit};
+use crate::recipe::{Choices, KeySource, Kit};
 
 /// How wide a line of text is.
 const WIDTH: usize = 80;
@@ -291,13 +291,13 @@ pub(super) fn stop(err: &mut dyn Write, stop: &Stop, record: &Record) -> io::Res
             if *is_down {
                 let files = match left.is_empty() {
                     true => {
-                        "The files are as they were before, and it does not run with them either"
+                        " The files are as they were before, and it does not run with them either."
                     }
-                    false => "Not all of the files are as they were before",
+                    false => "",
                 };
                 writeln!(
                     err,
-                    "The coordinator ran before this, and is not seen to stay up now. {files}. \
+                    "The coordinator ran before this, and is not seen to stay up now.{files} \
                      Until it runs again, no marketplace's agent gets a GPU and no new rental is \
                      blocked elsewhere. `journalctl -u hostmux` says why it ends."
                 )?;
@@ -471,7 +471,17 @@ pub(super) fn digest(kit: &Kit, survey: &Survey) -> io::Result<String> {
         self::risk(&mut shown, risk)?;
     }
     serde_json::to_writer(&mut shown, &survey.plan)?;
-    // Where a key is read from is left out: it may be a key in the wrong place.
+    // Where each key is read from, as a digest of its own: it may be a key in the
+    // wrong place.
+    for (name, choice) in &survey.choices.chosen {
+        for (key, source) in &choice.keys {
+            let source = match source {
+                KeySource::File(path) => format!("file {path}"),
+                KeySource::Variable(variable) => format!("variable {variable}"),
+            };
+            writeln!(shown, "{name} {key} {}", sha256(source.as_bytes()))?;
+        }
+    }
     let answers = Choices {
         accepted_risks: BTreeSet::new(),
         ..survey.choices.clone()

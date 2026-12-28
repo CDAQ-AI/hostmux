@@ -368,7 +368,7 @@ fn the_documents_promise_no_more_than_setup_does() {
         let text = read(page);
         for part in [
             "The digest does not cover",
-            "where a key is read from",
+            "that a key is read from",
             "that Docker has not read yet",
             "same version",
         ] {

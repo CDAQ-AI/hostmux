@@ -21,7 +21,7 @@ It undoes each change in `/var/lib/hostmux-setup/changes.json`, in the order tha
 
 - The program, `/usr/local/bin/hostmux`.
 - `/var/lib/hostmux`, the coordinator's own records. Remove it if you do not want to use hostmux again. It belonged to the user `hostmux`, whose number is free once that user is gone. The next system user that is made on this machine can get the number, and could then read and change these files.
-- In Docker's memory, the runtime `nvidia-stock`, if Docker's configuration names no other runtime. Docker keeps what it has when its file no longer speaks of runtimes. Nothing uses it, it goes when Docker starts the next time, and it is in no setup's way.
+- In Docker's memory, the runtime `nvidia-stock`, if Docker's configuration names no other runtime. Docker keeps what it has when its file no longer speaks of runtimes. Nothing uses it, unless Docker had it as its `default-runtime`: then new containers still start with it. It goes when Docker starts the next time, and it is in no setup's way.
 - Whatever was changed since setup made it. It is named, it stays in the record, and the command exits with `4`. Put it right and run the command again. Settings that you edited stay in this way, but a key that they name goes all the same.
 - The runtime `nvidia-stock`, if Docker's configuration names it as `default-runtime`. Docker refuses a file whose default runtime is missing. Name another one there first.
 - A step that cannot be undone. The plan said so before you confirmed it, and `uninstall` says so again.

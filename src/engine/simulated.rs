@@ -70,6 +70,9 @@ pub struct Content {
     pub items: BTreeMap<String, Item>,
     /// The runtimes that Docker has now.
     pub runtimes: BTreeSet<String>,
+    /// The runtime that a file told Docker to use by default. It keeps it when the
+    /// file no longer says so.
+    pub default_runtime: Option<String>,
     /// The services.
     pub services: BTreeMap<String, Service>,
 }
@@ -437,7 +440,8 @@ fn beside(path: &str) -> String {
 
 /// Docker reads its configuration again. It drops the runtimes that it had if the
 /// file names any or none, and keeps them all if the file does not speak of
-/// runtimes, or if it refuses the file. It tells nobody that it did.
+/// runtimes, or if it refuses the file. It tells nobody that it did. It refuses one
+/// that lacks the default runtime, also if only its memory names that.
 fn reload_docker(content: &mut Content) {
     let text = match content.items.get("/etc/docker/daemon.json") {
         Some(Item::File(file)) => String::from_utf8_lossy(&file.bytes).into_owned(),
@@ -452,8 +456,11 @@ fn reload_docker(content: &mut Content) {
         None => content.runtimes.clone(),
     };
     let default = data.get("default-runtime").and_then(|it| it.as_str());
-    if default.is_none_or(|name| has.contains(name)) {
+    let default = default.map(str::to_owned);
+    let default = default.or_else(|| content.default_runtime.clone());
+    if default.as_ref().is_none_or(|name| has.contains(name)) {
         content.runtimes = has;
+        content.default_runtime = default;
     }
 }
 

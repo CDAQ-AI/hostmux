@@ -119,7 +119,7 @@ If a step fails, hostmux stops and says what was done and what was not. Show the
 
 Once a run has succeeded, the same command exits with `4` and `Nothing is missing`. That is no failure, and nothing has to be done.
 
-**The digest does not cover** where a key is read from and what is there, other changes in Docker's configuration that Docker has not read yet, or another build of hostmux with the same version. If you know that one of these changed since the owner's yes, tell them and ask again.
+**The digest does not cover** what is in the file or variable that a key is read from, other changes in Docker's configuration that Docker has not read yet, or another build of hostmux with the same version. If you know that one of these changed since the owner's yes, tell them and ask again.
 
 ## Step 6: check the result and report
 

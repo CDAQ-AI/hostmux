@@ -731,7 +731,7 @@ fn what_is_in_the_way_is_said_and_nothing_is_changed() {
             "no driver",
             |host| host.uninstall_command("nvidia-smi"),
             Exit::Attention,
-            "NVIDIA's driver is not installed",
+            "there is no `nvidia-smi` in /usr/sbin:",
         ),
         (
             "a driver that does not answer",
@@ -743,7 +743,7 @@ fn what_is_in_the_way_is_said_and_nothing_is_changed() {
             "no Docker",
             |host| host.uninstall_command("docker"),
             Exit::Attention,
-            "Docker is not installed",
+            "there is no `docker` in /usr/sbin:",
         ),
         (
             "Docker stopped",
@@ -1628,12 +1628,20 @@ fn a_yes_to_a_plan_is_to_no_other() {
     assert_eq!(refused.exit, Exit::Attention);
     assert_eq!(host.calls(), [""; 0]);
 
-    // Where a key is read from is no part of the plan, and neither is what kind of
-    // place it is.
+    // Where a key is read from, and what kind of place it is.
     let source = "variable: ALPHA_KEY";
-    for other in ["variable: OTHER_KEY", "file: /root/alpha-key"] {
+    for other in [
+        "variable: OTHER_KEY",
+        "file: /ALPHA_KEY",
+        "file: /root/alpha-key",
+    ] {
         host.put("/answers", &ANSWERS.replace(source, other));
-        assert_eq!(digest_of(&run(&host, &kit, DRY_RUN)), digest, "{other}");
+        let shown = run(&host, &kit, DRY_RUN);
+        assert_ne!(digest_of(&shown), digest, "{other}");
+        assert!(!shown.text().contains("alpha-key"), "{}", shown.text());
+        let refused = apply(&host, &kit, &digest);
+        assert_eq!(refused.exit, Exit::Attention, "{other}");
+        assert_eq!(host.calls(), [""; 0], "{other}");
     }
     host.put("/answers", ANSWERS);
 
@@ -1984,6 +1992,139 @@ fn a_runtime_that_docker_starts_containers_with_by_default_stays() {
     left.says("its `default-runtime` names nvidia-stock");
     assert_eq!(host.text(CONFIGURATION), text);
     assert_eq!(record(&host).changes.len(), 1);
+}
+
+/// The field has gone from the file, and Docker has not forgotten it. It refuses
+/// the file then, and tells nobody.
+#[test]
+fn a_default_runtime_that_only_docker_remembers_is_told() {
+    let kit = kit(false);
+    let host = host();
+    set_up(&host, &kit);
+    let text = host.text(CONFIGURATION).expect("a file");
+    let field = "\"default-runtime\": \"nvidia-stock\",\n    \"live-restore\"";
+    edit(&host, CONFIGURATION, "\"live-restore\"", field);
+    host.reload(Reload::Docker).expect("Docker reads it");
+    host.put(CONFIGURATION, &text);
+    let undone = run(&host, &kit, UNINSTALL);
+    assert_eq!(undone.exit, Exit::Ok, "{}", undone.text());
+    undone.says("unless Docker had it as its `default-runtime`");
+    assert!(host.content().runtimes.contains("nvidia-stock"));
+    set_up(&host, &kit);
+}
+
+/// The key's owner is known by the user's number, so the user goes last, also if it
+/// was made when the settings were on record already.
+#[test]
+fn a_key_goes_although_an_earlier_uninstall_left_the_settings() {
+    let kit = kit(false);
+    let host = host();
+    let settings = "/etc/hostmux/coordinator.json";
+    for removes_key in [false, true] {
+        set_up(&host, &kit);
+        edit(&host, settings, "\"format\": 1", "\"format\":  1");
+        let left = run(&host, &kit, UNINSTALL);
+        assert_eq!(left.exit, Exit::Attention, "{}", left.text());
+        host.change(|content| drop(content.items.remove(settings)));
+        if removes_key {
+            host.change(|content| drop(content.items.remove(KEY_FILE)));
+        }
+        set_up(&host, &kit);
+        let done = run(&host, &kit, UNINSTALL);
+        assert_eq!(done.exit, Exit::Ok, "{}", done.text());
+        assert!(!host.content().items.contains_key(KEY_FILE));
+    }
+}
+
+/// Whoever can change it has what Docker starts as root.
+#[test]
+fn a_runtime_that_others_can_change_is_not_given_to_docker() {
+    let program = "/usr/bin/nvidia-container-runtime";
+    let changes: [fn(&mut u32, &mut u32); 3] = [
+        |mode, _| *mode = 0o775,
+        |mode, _| *mode = 0o757,
+        |_, uid| *uid = 1000,
+    ];
+    for path in [program, "/usr/bin", "/usr"] {
+        for change in changes {
+            let host = host();
+            host.change(|content| match content.items.get_mut(path) {
+                Some(Item::Program { mode, uid, .. } | Item::Directory(mode, uid, _)) => {
+                    change(mode, uid);
+                }
+                _ => panic!("{path}"),
+            });
+            let refused = run(&host, &kit(false), SETUP);
+            assert_eq!(refused.exit, Exit::Attention, "{path}");
+            refused.says(&format!("others than root can change {path}, and Docker"));
+            assert_eq!(host.calls(), [""; 0], "{path}");
+        }
+    }
+}
+
+/// A run was stopped while it wrote the key, and someone put their own file there.
+#[test]
+fn a_half_written_key_does_not_stay_beside_someones_file() {
+    let kit = kit(false);
+    let whole = host();
+    set_up(&whole, &kit);
+    let host = host();
+    let call = call_of(&whole, &format!("write {KEY_FILE}"));
+    host.set_fault(call, Fault::EndsWithin);
+    run(&host, &kit, SETUP);
+    host.restart();
+    let beside = format!("{KEY_FILE}.hostmux-new");
+    assert!(host.text(&beside).is_some_and(|text| text.contains(KEY)));
+    host.put(KEY_FILE, "someone's\n");
+    let left = run(&host, &kit, UNINSTALL);
+    assert_eq!(left.exit, Exit::Attention, "{}", left.text());
+    assert_eq!(host.text(KEY_FILE).as_deref(), Some("someone's\n"));
+    assert_eq!(host.text(&beside), None);
+}
+
+/// The new settings end the coordinator, and someone stops it before the old ones
+/// are back. It ran before, so it is started with them.
+#[test]
+fn a_coordinator_that_was_stopped_meanwhile_is_tried_with_its_old_files() {
+    let kit = kit(false);
+    let host = host();
+    set_up(&host, &kit);
+    let risks = ANSWERS.replace("accept_risks: [", "accept_risks: [alpha-paused, ");
+    host.put("/answers", &(risks + "priority: on_demand_first\n"));
+    host.set_crashes_on("on_demand_first");
+    host.restart();
+    let copy = {
+        run(&host, &kit, SETUP);
+        host.calls()
+    };
+    let written = format!("write {SETTINGS}");
+    let back = copy.iter().rposition(|call| *call == written);
+    host.restart();
+    host.before_call(back.expect("it is put back"), |content| {
+        let service = content.services.get_mut("hostmux").expect("the service");
+        service.is_active = false;
+    });
+    let failed = run(&host, &kit, SETUP);
+    assert_eq!(failed.exit, Exit::Failed, "{}", failed.text());
+    assert!(!failed.text().contains("is not seen to stay up now"));
+    assert!(host.content().services["hostmux"].is_active);
+}
+
+/// The coordinator kept ending because of its old settings. The new ones cure it
+/// before its own step comes, and nothing is left to do there.
+#[test]
+fn a_step_that_an_earlier_one_did_is_not_a_changed_machine() {
+    let kit = kit(false);
+    let host = host();
+    set_up(&host, &kit);
+    host.set_crashes_on("\"priority\": \"never_displace\"");
+    host.reload(Reload::Coordinator).expect("it starts");
+    let answers = format!("{ANSWERS}priority: on_demand_first\n");
+    let risks = "[alpha-reliability, alpha-paused]";
+    host.put("/answers", &answers.replace("[alpha-reliability]", risks));
+    let done = run(&host, &kit, SETUP);
+    assert_eq!(done.exit, Exit::Ok, "{}", done.text());
+    done.says("Looking whether the coordinator stays up");
 }
 
 /// A run was stopped before it made something, and someone else made one since.

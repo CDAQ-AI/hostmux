@@ -308,6 +308,15 @@ impl Change {
         Ok(Before { is_there, service })
     }
 
+    /// Whether making it ends with a look whether the coordinator stays up.
+    pub(super) const fn is_looked_at(&self, before: Before) -> bool {
+        match self {
+            Self::Service { .. } => true,
+            Self::File { .. } => before.was_up(),
+            _ => false,
+        }
+    }
+
     /// Takes back what a run did that made this change and failed. What was there
     /// right before the change stays: it is an earlier run's, or someone else's.
     pub(super) fn take_back(
@@ -465,7 +474,11 @@ impl Change {
                 {
                     act.remove_file(path).map(|()| Undone::Yes)
                 }
-                Some(_) => Ok(Undone::Left("it is not as setup wrote it".to_owned())),
+                Some(_) => {
+                    // What a run that was stopped left beside it holds the key.
+                    act.clear_beside(path)?;
+                    Ok(Undone::Left("it is not as setup wrote it".to_owned()))
+                }
             },
             Self::User {
                 name,
@@ -552,6 +565,17 @@ fn go_back(act: &dyn Act, name: &str, was: Service) -> Result<(), HostError> {
         return Err(HostError(format!("the service {name} still runs")));
     }
     Ok(())
+}
+
+/// Starts a service that ran before and that systemd has given up or someone has
+/// stopped meanwhile. It is looked at afterwards, so an error says nothing more.
+pub(super) fn start_again(act: &dyn Act, name: &str) {
+    if act
+        .service(name)
+        .is_ok_and(|is| !is.is_active && !is.is_changing)
+    {
+        let _ = act.run(name, true);
+    }
 }
 
 /// Returns once a service was found running several times in a row.

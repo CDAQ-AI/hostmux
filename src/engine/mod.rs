@@ -15,7 +15,7 @@ mod tests;
 
 use serde::Serialize;
 
-use self::change::{Before, Change, Keys, NAME, Undone, stays_up};
+use self::change::{Before, Change, Keys, NAME, Undone, start_again, stays_up};
 use self::host::{Act, HostError, Look};
 use self::record::{Listing, Record, Row, State};
 use crate::clock::Clock;
@@ -177,6 +177,9 @@ pub enum Stop {
     },
 }
 
+/// Said before a wait of some seconds.
+const LOOKING: &str = "Looking whether the coordinator stays up, which takes some seconds";
+
 /// What a run needs.
 pub struct Hands<'a> {
     /// The machine.
@@ -209,8 +212,12 @@ pub fn apply(
     for planned in &plan.steps {
         let step = steps.iter().find(|step| step.id == planned.id);
         let step = step.ok_or_else(|| Stop::Changed(planned.id.clone()))?;
-        if (step.probe)(act.as_look(), record) != planned.probe {
-            return Err(Stop::Changed(planned.id.clone()));
+        match (step.probe)(act.as_look(), record) {
+            now if now == planned.probe => {}
+            // A step before it did it too: a coordinator that kept ending runs once
+            // its settings are new.
+            Probe::Satisfied if matches!(planned.probe, Probe::Needed(_)) => continue,
+            _ => return Err(Stop::Changed(planned.id.clone())),
         }
         let Probe::Needed(changes) = &planned.probe else {
             continue;
@@ -231,6 +238,9 @@ pub fn apply(
             // Someone can have made it while it was written down.
             let before = change.before(act.as_look()).unwrap_or(before);
             begun.push((change, before));
+            if change.is_looked_at(before) {
+                (hands.tell)(LOOKING);
+            }
             result = change.make(act, clock, hands.keys);
             if result.is_err() {
                 break;
@@ -265,11 +275,16 @@ pub fn apply(
             let left = take_back(act, clock, record, &planned.id, &begun, &earlier);
             // It started again with a new file, and once more with the old one.
             let was_up = begun.iter().any(|(_, before)| before.was_up());
+            let is_down = was_up && {
+                (hands.tell)(LOOKING);
+                start_again(act, NAME);
+                stays_up(act.as_look(), clock, NAME).is_err()
+            };
             return Err(Stop::Failed {
                 step: planned.id.clone(),
                 why: error.0,
                 left,
-                is_down: was_up && stays_up(act.as_look(), clock, NAME).is_err(),
+                is_down,
             });
         }
         if let Some(listing) = &step.listing {
@@ -298,8 +313,9 @@ fn mark(record: &mut Record, step: &str, state: State) {
 
 /// Writes a change down as started. One that is there already stays in its place
 /// among the others, and so does a file of hostmux's own that is replaced. A new
-/// one comes before the service, which an uninstall stops first, and a key before
-/// the settings that name it.
+/// one comes before the service, which an uninstall stops first, a key before the
+/// settings that name it, and the user before both: an uninstall knows a key by its
+/// owner's number, so the user has to go last.
 fn begin(
     act: &dyn Act,
     clock: &dyn Clock,
@@ -320,8 +336,10 @@ fn begin(
         Some(at) => record.changes[at] = row,
         None => {
             let is_key = matches!(change, Change::Key { .. });
+            let is_user = matches!(change, Change::User { .. });
             let is_later = |row: &Row| match &row.change {
-                Change::File { path, .. } => is_key && path == SETTINGS,
+                Change::File { path, .. } => (is_key || is_user) && path == SETTINGS,
+                Change::Key { .. } => is_user,
                 other => matches!(other, Change::Service { .. }),
             };
             let at = match change {

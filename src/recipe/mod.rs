@@ -56,7 +56,6 @@ pub enum KeySource {
 impl std::fmt::Debug for KeySource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // It may be the key itself, put in the wrong place.
-        // The digest of a plan has this text, and does not cover where a key is read.
         f.write_str("KeySource(..)")
     }
 }
