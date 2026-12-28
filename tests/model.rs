@@ -581,12 +581,9 @@ fn wait_beside_a_hold(
     let coordinator = stage.start(priority);
     let mut play = Play {
         stage: stage.clone(),
-        dice: Dice::new(seed),
         priority,
         coordinator,
-        requests: 0,
-        machine_fails: false,
-        disk_fails: false,
+        ..set_up(seed)
     };
     let [wanted, idle, held] = &stage.gpus[..] else {
         panic!("three GPUs");
