@@ -45,7 +45,7 @@ fn a_command_that_only_lists_changes_nothing() {
 
 #[test]
 fn find_knows_listed_commands_only() {
-    assert_eq!(find("setup").map(|c| c.status), Some(Status::Planned));
+    assert_eq!(find("status").map(|c| c.status), Some(Status::Planned));
     assert_eq!(find("commands").map(|c| c.status), Some(Status::Available));
     assert_eq!(find("Setup"), None);
     assert_eq!(find(""), None);
@@ -76,4 +76,13 @@ fn json_lists_every_command_once() {
 #[test]
 fn the_services_word_is_not_offered_to_a_host() {
     assert_eq!(find(SERVICE), None);
+}
+
+#[test]
+fn a_command_that_this_build_has_says_how_it_is_used() {
+    for name in ["check", "setup", "uninstall"] {
+        let command = find(name).unwrap_or_else(|| panic!("{name} is missing"));
+        assert_eq!(command.status, Status::Available);
+        assert!(command.details.contains("Options:"), "{name}");
+    }
 }

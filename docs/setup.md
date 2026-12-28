@@ -1,0 +1,128 @@
+# Setup
+
+How to prepare a machine with hostmux, what each step does, and what to do when one stops. [How to undo it](uninstall.md) and [what sharing risks](risks.md) have pages of their own.
+
+**What this build can do.** It prepares the machine and starts the coordinator. It cannot connect a marketplace yet, neither CDAQ nor Vast. You can choose one, and setup says that nothing was done for it. No GPU is shared, and none is protected from a double booking, until a build can connect one.
+
+## Before you start
+
+- Ubuntu 22.04 or 24.04, with NVIDIA's driver and Docker installed. Docker has to run as the system's service, not from a snap and not without root.
+- 1 GB free for hostmux's records.
+- The program at `/usr/local/bin/hostmux`, owned by root. The coordinator is started from there, so nobody else may be able to change it, or any directory that it is in.
+
+A development build (`cargo build` without `--release`) can check a machine and cannot change one.
+
+## The three steps
+
+```sh
+sudo hostmux check
+sudo hostmux setup
+sudo hostmux uninstall
+```
+
+`check` reads the machine, shows the plan and stops. It never changes anything. Without `sudo` it cannot read everything once the machine is set up, and says so.
+
+`setup` asks which marketplaces, shows the plan, and asks for a typed `yes`: one for each risk, and one for the plan. Anything else is a no, and nothing is changed.
+
+Each takes `--dry-run`, which shows what it would do and stops. Run that with `sudo` too, so that it can read everything. `check --json`, and `setup --answers <file> --dry-run --json`, print the plan for a program. They print JSON for a failure as well: `status` is `failed`, `needs_attention` or `not_in_this_build`, and `problem` says why. Only options that are not understood give no JSON.
+
+| Exit status | Meaning |
+| --- | --- |
+| `0` | Done, or ready to be done |
+| `1` | Something failed or could not be read |
+| `2` | The options were not understood, or nobody is at a terminal to answer |
+| `3` | This build cannot do it: it is a development build, or it was made without a marketplace or a priority that was chosen |
+| `4` | Something has to be put right or decided first. The output says what |
+
+## What it changes
+
+| Step | What it does |
+| --- | --- |
+| `machine-system`, `machine-driver`, `machine-docker`, `machine-disk`, `machine-ports`, `machine-program` | Look whether the machine can be set up. They change nothing |
+| `machine-runtime` | Adds the runtime `nvidia-stock`, which is NVIDIA's own, to `/etc/docker/daemon.json`, and has Docker read the file again. Containers keep running. Only the entry is added: the rest of the file keeps its content and its layout. **Docker reads the whole file,** so whatever else was changed in it since Docker last read it takes effect too. Planned only for a marketplace that needs it, and none that this build can connect does |
+| `machine-user` | Makes the system user `hostmux`, who cannot log in |
+| `machine-service` | Makes `/etc/hostmux`, writes `/etc/systemd/system/hostmux.service`, and has systemd read its files again |
+| `machine-settings` | Writes `/etc/hostmux/coordinator.json`, after the keys that it names. For this file and for the one before, a coordinator that runs already starts again, keeps every hold, and has to stay up. If it does not, the old file is put back, and setup says so if it does not run with that either |
+| `machine-coordinator` | Starts the service `hostmux`, now and whenever the machine starts |
+
+**The service's user can do what root can.** The coordinator runs as `hostmux` in the group `docker`, because it reads from Docker which containers run. Docker lets everyone in that group start a container with the whole machine in it. So whoever gets control of the coordinator has the machine.
+
+**Setup does not notice a new program by itself.** After you put a newer `hostmux` in the place of the old one, the coordinator goes on with the old one until it starts again: `sudo systemctl restart hostmux`. It keeps every hold.
+
+**A setup that writes new settings or a new file for systemd starts the new program too,** because the coordinator starts again. If that fails, setup puts the old files back and not the old program. So keep a copy of the old program until the new one runs, and put it back yourself if setup says that the coordinator is down.
+
+Every change is written to `/var/lib/hostmux-setup/changes.json` before it is made. Only root can read that file, because root undoes what it says. Keep it: without it, `uninstall` does not know what to undo.
+
+Setup never replaces a file that it did not write, or that someone changed since. It stops and names it.
+
+## When a run stops
+
+- **A step failed.** What this run had done of the step is undone, and what could not be undone is named. What an earlier run had set up stays as it was: a repair that fails does not switch the coordinator off. If the coordinator ran before and does not stay up with the old files either, setup says so: put that right first, because no new rental is blocked elsewhere meanwhile. The steps before it stay, and are on record. Put right what the output says, and run `hostmux setup` again to go on, or `hostmux uninstall` to go back.
+- **The machine changed after you saw the plan.** Each step looks again just before its turn. If something else is needed than the plan says, the run stops there and shows the new plan, with its digest if the answers came from a file and nothing is in the way.
+- **The run was interrupted,** by Ctrl-C or a loss of power for example. Run `hostmux setup` again. It goes on where it stopped. If it was stopped in the moment in which it made the user, setup says that the user is not as it should be: run `hostmux uninstall` first, which knows about it.
+- **Another run is at work.** Only one can change the machine at a time.
+
+## Answers from a file
+
+A run with a file of answers asks nothing. Look at the plan first, and then say yes to that plan:
+
+```sh
+sudo hostmux setup --answers <file> --dry-run
+sudo hostmux setup --answers <file> --yes --plan <digest>
+```
+
+The dry run prints the digest of its plan. It covers the steps and every change in them, the risks with their texts, and the answers except where the keys are. Accepting a risk in the file does not change it. If the plan is another one by the time of the second command, nothing is done: it prints the plan as it is now, with a digest of its own, and exits with `4`. That is also what the same command does once it has succeeded, because nothing is left to do then, and after a step that failed, if the ones before it were done. Run the dry run again to go on.
+
+**The digest does not cover everything.** It stays the same if one of these changes:
+
+- where a key is read from, and what is there;
+- other changes in Docker's configuration that Docker has not read yet, and which take effect with setup's;
+- the program, if another build has the same version.
+
+**Without `--plan`, `--yes` accepts the plan as it is at that moment,** which can be another one than you saw.
+
+The file may belong to root or to you, and nobody else may be able to write it. Ubuntu usually makes a new file that its group can write too, and setup refuses it until you run `chmod go-w <file>`. It is YAML:
+
+```yaml
+format: 1
+marketplaces:            # those you choose, and no others
+  cdaq:
+    listing: later       # create, keep or later
+    keys:
+      setup_code:
+        variable: CDAQ_SETUP_CODE
+  vast:
+    listing: create
+    commitments:
+      end_date: 2027-03-01
+      minimum_bid: 0.10
+    keys:
+      coordinator:
+        file: /root/vast-coordinator-key
+      setup:
+        file: /root/vast-setup-key
+prices:                  # dollars for one on-demand GPU-hour, by GPU model
+  NVIDIA GeForce RTX 4090: 0.42
+priority: never_displace # or on_demand_first
+rehearse: false
+installer_may_report: false
+look_for_newer_version: false
+accept_risks:            # each by its id
+  - vast-dedicated-machines
+  - vast-reliability
+```
+
+| Field | Meaning |
+| --- | --- |
+| `format` | Always `1` |
+| `marketplaces` | Each one that you choose, with its listing, what you commit to, and where its keys are |
+| `prices` | What an on-demand renter pays for a GPU-hour, for each model. Needed only if hostmux makes a listing. It suggests none |
+| `priority` | Whether an on-demand renter may take a GPU from another marketplace's interruptible renter. The default is `never_displace`. A build can lack the other one |
+| `rehearse` | Whether setup proves at its end that sharing works |
+| `installer_may_report` | Whether CDAQ's installer may report its steps to CDAQ |
+| `look_for_newer_version` | Whether `status` may look for a newer version |
+| `accept_risks` | The risks that you accept. A run that meets another one changes nothing and shows it |
+
+**This build uses `marketplaces`, `priority` and `accept_risks`.** It reads and checks the rest, and nothing in it acts on them yet. Vast is known only to a build made with `--features vast`.
+
+**The file holds no key.** It names the file, by its absolute path, or the variable of the environment that each key is read from. A key's file may be readable by its owner alone (`chmod 600`). Because `sudo` drops most variables, a file is the simpler way. A key is never an option of the command, and no message repeats what the answers file holds.

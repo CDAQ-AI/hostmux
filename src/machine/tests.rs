@@ -228,3 +228,20 @@ fn a_command_that_cannot_be_ended_is_not_started_again() {
         std::thread::yield_now();
     }
 }
+
+/// Root would run what the caller's list of directories has, and `docker` what it
+/// finds in the caller's home.
+#[test]
+fn a_bare_command_gets_nothing_of_the_callers_environment() {
+    let exec = SystemExec::default().with_bare_environment();
+    assert!(std::env::vars_os().any(|(name, _)| name == "CARGO_MANIFEST_DIR"));
+    let mut found: Vec<String> = exec
+        .run("env", &[])
+        .expect("its environment")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    found.sort_unstable();
+    let path = format!("PATH={}", super::PATH);
+    assert_eq!(found, ["HOME=/nonexistent", "LC_ALL=C", &path]);
+}

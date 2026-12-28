@@ -16,6 +16,9 @@ use crate::clock::Timestamp;
 use crate::file::{flush, replace};
 use crate::names::{Class, GpuId, Marketplace, Reference};
 
+/// The book's name in the coordinator's directory.
+pub const FILE: &str = "holds.json";
+
 /// The version of the file's format.
 const FORMAT: u32 = 1;
 
@@ -313,11 +316,16 @@ impl Directory {
     }
 
     fn file(&self) -> PathBuf {
-        self.path.join("holds.json")
+        self.path.join(FILE)
     }
 }
 
-fn read_book(bytes: &[u8]) -> Result<Book, String> {
+/// Reads a book as it was kept.
+///
+/// # Errors
+///
+/// Says why it cannot be understood.
+pub fn read_book(bytes: &[u8]) -> Result<Book, String> {
     #[derive(Deserialize)]
     struct Versioned {
         format: u32,

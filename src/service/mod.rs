@@ -187,6 +187,15 @@ enum Fault {
     NotBuilt(String),
 }
 
+/// Whether the service would start with these settings, for the tests of what
+/// writes them.
+#[cfg(test)]
+pub(crate) fn check_settings(text: &str) -> Result<(), String> {
+    read_settings(text).map(drop).map_err(|fault| match fault {
+        Fault::Wrong(why) | Fault::NotBuilt(why) => why,
+    })
+}
+
 fn read_settings(text: &str) -> Result<Settings, Fault> {
     let file: SettingsFile =
         serde_json::from_str(text).map_err(|error| Fault::Wrong(complaint(&error)))?;

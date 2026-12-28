@@ -2,7 +2,7 @@
 
 How hostmux works with [Vast](https://vast.ai), what it does on your account, and what it can cost you there.
 
-**What is built:** the adapter, the part of the coordinator that watches Vast and blocks GPUs there. It is tested against a double of Vast's API, and what it assumes about Vast was measured on a real listed machine with one GPU. The adapter itself has not run against Vast yet. **What is not:** no command sets Vast up, so there is nothing for a host to turn on. The adapter is left out of a build unless it is asked for, with `--features vast`.
+**What is built:** the adapter, the part of the coordinator that watches Vast and blocks GPUs there. It is tested against a double of Vast's API, and what it assumes about Vast was measured on a real listed machine with one GPU. The adapter itself has not run against Vast yet. **What is not:** no command sets Vast up. `hostmux setup` lists it and does nothing for it yet, so there is nothing for a host to turn on. The adapter is left out of a build unless it is asked for, with `--features vast`.
 
 hostmux is not affiliated with or endorsed by Vast.
 
@@ -28,7 +28,7 @@ A block is an instance in your Vast account with the label `hostmux-` and your m
 
 - It never lists, unlists or prices a machine, and grants nothing with a key that could.
 - It never touches an instance without its label, or another machine of your account. It destroys only what Vast lists on this machine with that label at that moment. A number in hostmux's own file is not enough.
-- It never displaces an on-demand renter. It displaces an interruptible one only if you turn on [that priority](../how-it-works.md#priority-between-renters), and only through Vast's own rule that an on-demand rental pauses an interruptible one.
+- It never displaces an on-demand renter. It displaces an interruptible one only if you turn on [that priority](../how-it-works.md#priority-between-renters), and only by an on-demand rental of your own, which makes Vast pause the interruptible one.
 - It never makes an interruptible bid, and never rents a machine that is not yours.
 
 These are all the calls it makes. A test compares this table with the code. Another one looks for addresses in all of the source, and fails if one is written anywhere but in the file that makes these requests and in the list of the marketplaces that hostmux can reach. That catches a slip, and not someone who hides an address on purpose.
@@ -73,7 +73,7 @@ hostmux connects to Vast directly. It cannot use a proxy, so a host that reaches
 
 ## What it can cost you
 
-Read these before you share a machine that is listed on Vast. Setup will show them and ask for a yes to each.
+Read these before you share a machine that is listed on Vast. Setup shows them, and asks for a yes to each once it can connect Vast. [Risks](../risks.md) has their ids.
 
 - **Verification.** Vast says: ["Dedicated machines only. Any personal workload, such as mining, gaming, running your own jobs, or using the machine as a desktop, will automatically fail verification."](https://docs.vast.ai/host/verification-stages) Another marketplace's renter may count as that. hostmux does not hide them from Vast.
 - **Reliability.** Vast lowers a machine's score [when "there is a client instance that does not want to start"](https://docs.vast.ai/host/hosting-overview).

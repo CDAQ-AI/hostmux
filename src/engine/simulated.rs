@@ -1,0 +1,875 @@
+//! A machine for setup that exists only in memory, for tests.
+//!
+//! It plays the files, the users, Docker and systemd. Any call that changes it
+//! can be made to fail, before or after it took effect, or to be the last one of
+//! the process.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use super::host::{About, Act, FileAt, Found, HostError, Kind, LONGEST, Look, Reload, Service};
+use crate::coordinator::book::{self, Book};
+use crate::machine::Gpu;
+use crate::names::GpuId;
+use crate::service::{SETTINGS, STATE_DIRECTORY};
+
+/// What goes wrong with a call that changes something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// It fails and does nothing.
+    FailsBefore,
+    /// It does what was asked and fails.
+    FailsAfter,
+    /// The process ends before it.
+    EndsBefore,
+    /// The process ends in the middle of it: a file was written beside its place,
+    /// a user has no group yet, or a user is gone and its group is not. Where a
+    /// call has no middle, this is the same as before it.
+    EndsWithin,
+    /// The process ends after it.
+    EndsAfter,
+}
+
+/// Something at a path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Item {
+    /// A file.
+    File(FileAt),
+    /// A directory: its mode, owner and group.
+    Directory(u32, u32, u32),
+    /// A program, which is larger than any file that setup reads.
+    Program {
+        /// Which build of which program it is.
+        build: String,
+        /// Its mode.
+        mode: u32,
+        /// Its owner.
+        uid: u32,
+    },
+    /// A link.
+    Link,
+}
+
+impl Item {
+    fn about(&self) -> About {
+        let (kind, mode, uid) = match self {
+            Self::File(file) => (Kind::File, file.mode, file.uid),
+            Self::Program { mode, uid, .. } => (Kind::File, *mode, *uid),
+            Self::Directory(mode, uid, _) => (Kind::Directory, *mode, *uid),
+            Self::Link => (Kind::Other, 0o777, 0),
+        };
+        About { kind, mode, uid }
+    }
+}
+
+/// Everything about the machine that a change can reach. Two machines are the
+/// same if theirs are equal.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Content {
+    /// The files and directories.
+    pub items: BTreeMap<String, Item>,
+    /// The runtimes that Docker has now.
+    pub runtimes: BTreeSet<String>,
+    /// The services.
+    pub services: BTreeMap<String, Service>,
+}
+
+type Meanwhile = Box<dyn FnOnce(&mut Content) + Send>;
+
+#[derive(Default)]
+struct Inner {
+    content: Content,
+    variables: BTreeMap<String, String>,
+    commands: BTreeSet<String>,
+    broken: BTreeSet<&'static str>,
+    program: String,
+    gpus: Vec<Gpu>,
+    free: u64,
+    is_user: bool,
+    /// The coordinator ends soon after each start if its settings hold this text.
+    crashes_on: Option<String>,
+    /// The one that was started last does so, and systemd starts it again.
+    is_crashing: bool,
+    /// How often a crashing one was looked at since it was started.
+    glances: usize,
+    deaf_docker: bool,
+    fault: Option<(usize, Fault)>,
+    has_ended: bool,
+    calls: Vec<String>,
+    reads: usize,
+    meanwhile: BTreeMap<usize, Meanwhile>,
+}
+
+/// The machine.
+#[derive(Clone, Default)]
+pub struct SimulatedHost {
+    inner: Arc<Mutex<Inner>>,
+    is_locked: Arc<Mutex<bool>>,
+}
+
+struct Lock(Arc<Mutex<bool>>);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = false;
+    }
+}
+
+/// The directories of the simulated machine, as Ubuntu has them.
+const DIRECTORIES: &[&str] = &[
+    "/",
+    "/etc",
+    "/etc/docker",
+    "/etc/systemd",
+    "/etc/systemd/system",
+    "/proc",
+    "/proc/net",
+    "/usr",
+    "/usr/bin",
+    "/usr/lib",
+    "/usr/local",
+    "/usr/local/bin",
+    "/var",
+    "/var/lib",
+];
+
+/// Docker's configuration on the simulated machine. The layout is deliberate:
+/// setup has to keep it.
+pub const DOCKER: &str = r#"{
+    "exec-opts": ["native.cgroupdriver=cgroupfs"],
+    "live-restore": true,
+    "runtimes": {
+        "nvidia": { "path": "/var/lib/other/shim", "runtimeArgs": [] }
+    }
+}
+"#;
+
+impl SimulatedHost {
+    /// A machine on which every condition is met: a supported system, two GPUs,
+    /// and Docker with a runtime of another marketplace's.
+    ///
+    /// # Panics
+    ///
+    /// Never: every identifier it makes is valid.
+    #[must_use]
+    pub fn ready() -> Self {
+        let host = Self::default();
+        {
+            let mut inner = host.inner();
+            inner.program = "hostmux".to_owned();
+            inner.free = 1 << 40;
+            inner.commands = ["docker", "nvidia-smi", "systemctl"]
+                .map(str::to_owned)
+                .into();
+            inner.gpus = (0..2)
+                .map(|index| Gpu {
+                    id: GpuId::try_from(format!("GPU-{index:08}")).expect("a valid identifier"),
+                    index,
+                    name: "Simulated GPU".to_owned(),
+                })
+                .collect();
+            for path in DIRECTORIES {
+                let directory = Item::Directory(0o755, 0, 0);
+                inner.content.items.insert((*path).to_owned(), directory);
+            }
+            for (path, build) in [
+                ("/usr/bin/nvidia-container-runtime", "NVIDIA's"),
+                ("/usr/local/bin/hostmux", "hostmux"),
+            ] {
+                let program = Item::Program {
+                    build: build.to_owned(),
+                    mode: 0o755,
+                    uid: 0,
+                };
+                inner.content.items.insert(path.to_owned(), program);
+            }
+            let link = ("/etc/os-release".to_owned(), Item::Link);
+            inner.content.items.extend([link]);
+            let own = ["runc", "io.containerd.runc.v2"].map(str::to_owned);
+            inner.content.runtimes = own.into();
+            inner.content.services.insert(
+                "docker".to_owned(),
+                Service {
+                    is_known: true,
+                    is_enabled: true,
+                    is_active: true,
+                    is_changing: false,
+                },
+            );
+        }
+        host.put("/usr/lib/os-release", "ID=ubuntu\nVERSION_ID=\"22.04\"\n");
+        host.put(
+            "/etc/passwd",
+            "root:x:0:0:root:/root:/bin/bash\n\
+             nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n\
+             owner:x:1000:1000::/home/owner:/bin/bash\n",
+        );
+        host.put(
+            "/etc/group",
+            "root:x:0:\nnogroup:x:65534:\ndocker:x:998:owner\nowner:x:1000:\n",
+        );
+        host.put("/etc/docker/daemon.json", DOCKER);
+        // SSH listens, and nothing else.
+        let row = format!("{:08X}:{:04X} {:08X}:{:04X} 0A", 0, 22, 0, 0);
+        host.put(
+            "/proc/net/tcp",
+            &format!("  sl  local_address rem_address   st\n   0: {row}\n"),
+        );
+        host.change(reload_docker);
+        host
+    }
+
+    fn inner(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Everything that a change can reach.
+    #[must_use]
+    pub fn content(&self) -> Content {
+        self.inner().content.clone()
+    }
+
+    /// Changes the machine from outside, as someone else would.
+    pub fn change(&self, change: impl FnOnce(&mut Content)) {
+        change(&mut self.inner().content);
+    }
+
+    /// Puts a file of root's there that everyone can read.
+    pub fn put(&self, path: &str, text: &str) {
+        let file = FileAt {
+            bytes: text.as_bytes().to_vec(),
+            mode: 0o644,
+            uid: 0,
+            gid: 0,
+        };
+        self.change(|content| {
+            content.items.insert(path.to_owned(), Item::File(file));
+        });
+    }
+
+    /// What a file holds, as text.
+    #[must_use]
+    pub fn text(&self, path: &str) -> Option<String> {
+        match self.inner().content.items.get(path) {
+            Some(Item::File(file)) => Some(String::from_utf8_lossy(&file.bytes).into_owned()),
+            _ => None,
+        }
+    }
+
+    /// Sets a variable of the process's environment.
+    pub fn set_variable(&self, name: &str, value: &str) {
+        self.inner()
+            .variables
+            .insert(name.to_owned(), value.to_owned());
+    }
+
+    /// Has a part of the machine not answer: `docker`, `systemctl`, `nvidia-smi`
+    /// or a path.
+    pub fn break_down(&self, what: &'static str) {
+        self.inner().broken.insert(what);
+    }
+
+    /// Has every part answer again.
+    pub fn mend(&self) {
+        self.inner().broken.clear();
+    }
+
+    /// Takes a command away.
+    pub fn uninstall_command(&self, name: &str) {
+        self.inner().commands.remove(name);
+    }
+
+    /// Leaves this much free space, in bytes.
+    pub fn set_free_space(&self, free: u64) {
+        self.inner().free = free;
+    }
+
+    /// The process that looks is not root's.
+    pub fn become_user(&self) {
+        self.inner().is_user = true;
+    }
+
+    /// Has the coordinator end soon after each start. systemd starts it again and
+    /// again after a wait, so that it is seldom found running.
+    pub fn set_crashes(&self, crashes: bool) {
+        self.inner().crashes_on = crashes.then(String::new);
+    }
+
+    /// The same, for settings that hold this text.
+    pub fn set_crashes_on(&self, text: &str) {
+        self.inner().crashes_on = Some(text.to_owned());
+    }
+
+    /// Has Docker keep its old configuration when it is to read it again.
+    pub fn set_deaf_docker(&self, deaf: bool) {
+        self.inner().deaf_docker = deaf;
+    }
+
+    /// Something goes wrong with a call that changes something, the first being
+    /// number 0. Calls are counted anew.
+    pub fn set_fault(&self, call: usize, fault: Fault) {
+        let mut inner = self.inner();
+        inner.fault = Some((call, fault));
+        inner.calls.clear();
+    }
+
+    /// A new process, with nothing going wrong. Calls and reads are counted anew.
+    pub fn restart(&self) {
+        let mut inner = self.inner();
+        inner.fault = None;
+        inner.has_ended = false;
+        inner.calls.clear();
+        inner.reads = 0;
+        inner.meanwhile.clear();
+    }
+
+    /// Whether the process was ended by a fault.
+    #[must_use]
+    pub fn has_ended(&self) -> bool {
+        self.inner().has_ended
+    }
+
+    /// Changes the machine right before a call that changes it, the first being
+    /// number 0.
+    pub fn before_call(&self, call: usize, change: impl FnOnce(&mut Content) + Send + 'static) {
+        self.inner().meanwhile.insert(call, Box::new(change));
+    }
+
+    /// Every call that changed something, or was to.
+    #[must_use]
+    pub fn calls(&self) -> Vec<String> {
+        self.inner().calls.clone()
+    }
+
+    /// How often the machine was read.
+    #[must_use]
+    pub fn reads(&self) -> usize {
+        self.inner().reads
+    }
+
+    /// Another setup is running, or not any more.
+    pub fn set_locked(&self, locked: bool) {
+        *self
+            .is_locked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = locked;
+    }
+
+    fn call<T>(
+        &self,
+        name: String,
+        does: impl FnOnce(&mut Inner) -> Result<T, String>,
+    ) -> Result<T, HostError> {
+        self.call_in_two(name, |_| {}, does)
+    }
+
+    /// A call that can end half-way, with what is there then.
+    fn call_in_two<T>(
+        &self,
+        name: String,
+        half: impl FnOnce(&mut Inner),
+        does: impl FnOnce(&mut Inner) -> Result<T, String>,
+    ) -> Result<T, HostError> {
+        let mut inner = self.inner();
+        let ended = || HostError("the process has ended".to_owned());
+        if inner.has_ended {
+            return Err(ended());
+        }
+        let number = inner.calls.len();
+        if let Some(change) = inner.meanwhile.remove(&number) {
+            change(&mut inner.content);
+        }
+        inner.calls.push(name.clone());
+        let fault = inner.fault.filter(|(at, _)| *at == number).map(|it| it.1);
+        let failed = || HostError(format!("{name}: it failed, as the test wants"));
+        match fault {
+            Some(Fault::FailsBefore) => return Err(failed()),
+            Some(Fault::EndsBefore) => {
+                inner.has_ended = true;
+                return Err(ended());
+            }
+            Some(Fault::EndsWithin) => {
+                half(&mut inner);
+                inner.has_ended = true;
+                return Err(ended());
+            }
+            _ => {}
+        }
+        let done = does(&mut inner).map_err(|why| HostError(format!("{name}: {why}")));
+        match fault {
+            Some(Fault::FailsAfter) => Err(failed()),
+            Some(Fault::EndsAfter) => {
+                inner.has_ended = true;
+                Err(ended())
+            }
+            _ => done,
+        }
+    }
+
+    fn look<T>(
+        &self,
+        part: &str,
+        read: impl FnOnce(&Inner) -> Result<T, String>,
+    ) -> Result<T, HostError> {
+        let mut inner = self.inner();
+        inner.reads += 1;
+        if inner.has_ended {
+            return Err(HostError("the process has ended".to_owned()));
+        }
+        if inner.broken.contains(part) {
+            return Err(HostError(format!("{part} does not answer")));
+        }
+        read(&inner).map_err(HostError)
+    }
+}
+
+fn parent(path: &str) -> &str {
+    match path.rsplit_once('/') {
+        Some(("", _)) | None => "/",
+        Some((parent, _)) => parent,
+    }
+}
+
+/// Where a file is written before it takes its place.
+fn beside(path: &str) -> String {
+    format!("{path}.hostmux-new")
+}
+
+/// Docker reads its configuration again. It drops the runtimes that it had if the
+/// file names any or none, and keeps them all if the file does not speak of
+/// runtimes, or if it refuses the file. It tells nobody that it did.
+fn reload_docker(content: &mut Content) {
+    let text = match content.items.get("/etc/docker/daemon.json") {
+        Some(Item::File(file)) => String::from_utf8_lossy(&file.bytes).into_owned(),
+        _ => return,
+    };
+    let Ok(data) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return;
+    };
+    let own = ["runc", "io.containerd.runc.v2"].map(str::to_owned);
+    let has = match data.get("runtimes").and_then(|it| it.as_object()) {
+        Some(named) => named.keys().cloned().chain(own).collect(),
+        None => content.runtimes.clone(),
+    };
+    let default = data.get("default-runtime").and_then(|it| it.as_str());
+    if default.is_none_or(|name| has.contains(name)) {
+        content.runtimes = has;
+    }
+}
+
+/// systemd reads its files again. One that runs goes on without its file.
+fn reload_systemd(content: &mut Content) {
+    let names = content.items.keys().filter_map(|path| unit(path));
+    let names: Vec<String> = names.chain(["docker".to_owned()]).collect();
+    content.services.retain(|name, service| {
+        service.is_known = names.contains(name);
+        service.is_known || service.is_active
+    });
+    for name in names {
+        content.services.entry(name).or_default().is_known = true;
+    }
+}
+
+/// Whether settings name a key's file that is not there. The coordinator ends then.
+fn lacks_a_key(content: &Content, settings: &str) -> bool {
+    let settings: serde_json::Value = serde_json::from_str(settings).unwrap_or_default();
+    let watched = settings["watched"].as_array().into_iter().flatten();
+    let mut keys = watched.filter_map(|entry| entry["key_file"].as_str());
+    keys.any(|path| !content.items.contains_key(path))
+}
+
+/// systemd starts the coordinator: it makes the directory for its state, and the
+/// coordinator keeps its book there as soon as it answers.
+fn start_coordinator(inner: &mut Inner) -> Result<(), String> {
+    let content = &mut inner.content;
+    let settings = match content.items.get(SETTINGS) {
+        Some(Item::File(file)) => String::from_utf8_lossy(&file.bytes).into_owned(),
+        // The condition of the service is not met, which is no failure.
+        _ => return Ok(()),
+    };
+    if !rows(content, "/etc/passwd")
+        .iter()
+        .any(|row| is_row(row, "hostmux"))
+    {
+        return Err("the service has no user".to_owned());
+    }
+    known(inner, "hostmux")?.is_active = true;
+    let crashes_on = inner.crashes_on.as_ref();
+    inner.is_crashing = crashes_on.is_some_and(|text| settings.contains(text))
+        || lacks_a_key(&inner.content, &settings);
+    inner.glances = 0;
+    let items = &mut inner.content.items;
+    let directory = Item::Directory(0o700, 997, 997);
+    items.entry(STATE_DIRECTORY.to_owned()).or_insert(directory);
+    if !inner.is_crashing {
+        let book = serde_json::to_vec(&Book::default()).map_err(|error| error.to_string())?;
+        let book = Item::File(FileAt {
+            bytes: book,
+            mode: 0o600,
+            uid: 997,
+            gid: 997,
+        });
+        items
+            .entry(format!("{STATE_DIRECTORY}/{}", book::FILE))
+            .or_insert(book);
+    }
+    Ok(())
+}
+
+/// An ordinary user is kept out of what is closed to others, and of all that is
+/// in a directory that is.
+fn may_reach(inner: &Inner, path: &str) -> Result<(), String> {
+    let mut at = path;
+    while inner.is_user && at != "/" {
+        at = parent(at);
+        if matches!(inner.content.items.get(at), Some(Item::Directory(mode, ..)) if mode & 1 == 0) {
+            return Err("it cannot be read: permission denied".to_owned());
+        }
+    }
+    Ok(())
+}
+
+/// Rows of `/etc/passwd` or `/etc/group`.
+fn rows(content: &Content, path: &str) -> Vec<String> {
+    match content.items.get(path) {
+        Some(Item::File(file)) => String::from_utf8_lossy(&file.bytes)
+            .lines()
+            .map(str::to_owned)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn set_rows(content: &mut Content, path: &str, rows: &[String]) {
+    if let Some(Item::File(file)) = content.items.get_mut(path) {
+        file.bytes = rows
+            .iter()
+            .flat_map(|row| [row.as_bytes(), b"\n"].concat())
+            .collect();
+    }
+}
+
+fn is_row(row: &str, name: &str) -> bool {
+    row.split(':').next() == Some(name)
+}
+
+impl Look for SimulatedHost {
+    fn is_root(&self) -> bool {
+        !self.inner().is_user
+    }
+
+    fn find(&self, path: &str) -> Result<Found, HostError> {
+        self.look(path, |inner| {
+            may_reach(inner, path)?;
+            let item = inner.content.items.get(path);
+            if let Some(Item::File(FileAt { mode, .. })) = item {
+                if inner.is_user && mode & 0o004 == 0 {
+                    return Err("it cannot be read: permission denied".to_owned());
+                }
+            }
+            Ok(match item {
+                None => Found::Nothing,
+                Some(Item::Link) => Found::Other,
+                Some(Item::Program { .. }) => return Err("it is too large".to_owned()),
+                Some(Item::File(file)) if file.bytes.len() as u64 > LONGEST => {
+                    return Err("it is too large".to_owned());
+                }
+                Some(Item::File(file)) => Found::File(file.clone()),
+                Some(&Item::Directory(mode, uid, gid)) => Found::Directory { mode, uid, gid },
+            })
+        })
+    }
+
+    fn about(&self, path: &str) -> Result<Option<About>, HostError> {
+        self.look(path, |inner| {
+            may_reach(inner, path)?;
+            Ok(inner.content.items.get(path).map(Item::about))
+        })
+    }
+
+    fn free_space(&self, _: &str) -> Result<u64, HostError> {
+        self.look("free space", |inner| Ok(inner.free))
+    }
+
+    fn is_this_program(&self, path: &str) -> Result<bool, HostError> {
+        self.look(path, |inner| match inner.content.items.get(path) {
+            Some(Item::Program { build, .. }) => Ok(*build == inner.program),
+            _ => Err(format!("{path} cannot be compared")),
+        })
+    }
+
+    fn variable(&self, name: &str) -> Option<String> {
+        self.inner().variables.get(name).cloned()
+    }
+
+    fn has_command(&self, name: &str) -> bool {
+        self.inner().commands.contains(name)
+    }
+
+    fn gpus(&self) -> Result<Vec<Gpu>, HostError> {
+        self.look("nvidia-smi", |inner| Ok(inner.gpus.clone()))
+    }
+
+    fn docker_runtimes(&self) -> Result<BTreeSet<String>, HostError> {
+        self.look("docker", |inner| match inner.content.services["docker"] {
+            // Whoever is not in the group cannot reach it.
+            _ if inner.is_user => Err("docker failed (exit status: 1)".to_owned()),
+            Service {
+                is_active: true, ..
+            } => Ok(inner.content.runtimes.clone()),
+            _ => Err("docker does not run".to_owned()),
+        })
+    }
+
+    fn service(&self, name: &str) -> Result<Service, HostError> {
+        self.look("systemctl", |inner| {
+            let service = inner.content.services.get(name);
+            Ok(service.copied().unwrap_or_default())
+        })
+        .map(|mut service| {
+            let mut inner = self.inner();
+            if name == "hostmux" && service.is_active && inner.is_crashing {
+                inner.glances += 1;
+                // It ends at once and waits two seconds for its next start, so that a
+                // look each second seldom finds it running.
+                service.is_active = inner.glances % 3 == 0;
+                service.is_changing = !service.is_active;
+            }
+            service
+        })
+    }
+}
+
+impl Act for SimulatedHost {
+    fn as_look(&self) -> &dyn Look {
+        self
+    }
+
+    fn write(&self, path: &str, file: &FileAt) -> Result<(), HostError> {
+        let half = |inner: &mut Inner| {
+            let items = &mut inner.content.items;
+            if matches!(items.get(parent(path)), Some(Item::Directory(..))) {
+                let half = FileAt {
+                    bytes: file.bytes.clone(),
+                    mode: 0o600,
+                    uid: 0,
+                    gid: 0,
+                };
+                items.insert(beside(path), Item::File(half));
+            }
+        };
+        self.call_in_two(format!("write {path}"), half, |inner| {
+            let items = &mut inner.content.items;
+            if !matches!(items.get(parent(path)), Some(Item::Directory(..))) {
+                return Err("there is no such directory".to_owned());
+            }
+            items.remove(&beside(path));
+            items.insert(path.to_owned(), Item::File(file.clone()));
+            Ok(())
+        })
+    }
+
+    fn clear_beside(&self, path: &str) -> Result<(), HostError> {
+        self.call(format!("clear beside {path}"), |inner| {
+            inner.content.items.remove(&beside(path));
+            Ok(())
+        })
+    }
+
+    fn remove_file(&self, path: &str) -> Result<(), HostError> {
+        self.call(format!("remove {path}"), |inner| {
+            if let Some(Item::Directory(..)) = inner.content.items.get(path) {
+                return Err("it is a directory".to_owned());
+            }
+            inner.content.items.remove(&beside(path));
+            inner.content.items.remove(path);
+            Ok(())
+        })
+    }
+
+    fn make_directory(&self, path: &str, mode: u32, uid: u32, gid: u32) -> Result<(), HostError> {
+        self.call(format!("make {path}"), |inner| {
+            let items = &mut inner.content.items;
+            if items.contains_key(path) {
+                return Err("it is there already".to_owned());
+            }
+            if !matches!(items.get(parent(path)), Some(Item::Directory(..))) {
+                return Err("there is no such directory".to_owned());
+            }
+            items.insert(path.to_owned(), Item::Directory(mode, uid, gid));
+            Ok(())
+        })
+    }
+
+    fn remove_directory(&self, path: &str) -> Result<bool, HostError> {
+        self.call(format!("remove {path}"), |inner| {
+            let items = &mut inner.content.items;
+            if items.keys().any(|inside| parent(inside) == path) {
+                return Ok(false);
+            }
+            items.remove(path);
+            Ok(true)
+        })
+    }
+
+    fn add_user(&self, name: &str, home: &str, joins_group: bool) -> Result<(), HostError> {
+        // The list of users is written before the list of groups.
+        let half = |inner: &mut Inner| {
+            let mut users = rows(&inner.content, "/etc/passwd");
+            users.push(format!("{name}:x:997:997::{home}:/usr/sbin/nologin"));
+            set_rows(&mut inner.content, "/etc/passwd", &users);
+        };
+        self.call_in_two(format!("add the user {name}"), half, |inner| {
+            let content = &mut inner.content;
+            let mut users = rows(content, "/etc/passwd");
+            let mut groups = rows(content, "/etc/group");
+            if users.iter().any(|row| is_row(row, name)) {
+                return Err("it is there already".to_owned());
+            }
+            let group = groups.iter().find(|row| is_row(row, name));
+            let gid = match (group, joins_group) {
+                (Some(row), true) => row.split(':').nth(2).unwrap_or_default().to_owned(),
+                (None, false) => "997".to_owned(),
+                _ => return Err("the group is not as it was said to be".to_owned()),
+            };
+            if !joins_group {
+                groups.push(format!("{name}:x:{gid}:"));
+            }
+            users.push(format!("{name}:x:997:{gid}::{home}:/usr/sbin/nologin"));
+            set_rows(content, "/etc/passwd", &users);
+            set_rows(content, "/etc/group", &groups);
+            Ok(())
+        })
+    }
+
+    fn leave_group(&self, name: &str) -> Result<(), HostError> {
+        self.call(format!("take {name} out of its group"), |inner| {
+            let content = &mut inner.content;
+            let mut users = rows(content, "/etc/passwd");
+            let user = users.iter_mut().find(|row| is_row(row, name));
+            let user = user.ok_or("there is no such user")?;
+            let mut cells: Vec<&str> = user.split(':').collect();
+            cells[3] = "65534";
+            *user = cells.join(":");
+            set_rows(content, "/etc/passwd", &users);
+            Ok(())
+        })
+    }
+
+    fn remove_user(&self, name: &str) -> Result<(), HostError> {
+        let half = |inner: &mut Inner| {
+            let mut users = rows(&inner.content, "/etc/passwd");
+            users.retain(|row| !is_row(row, name));
+            set_rows(&mut inner.content, "/etc/passwd", &users);
+        };
+        self.call_in_two(format!("remove the user {name}"), half, |inner| {
+            let content = &mut inner.content;
+            if content.services.get(name).is_some_and(|it| it.is_active) {
+                return Err("a process of the user runs".to_owned());
+            }
+            let mut users = rows(content, "/etc/passwd");
+            let user = users.iter().position(|row| is_row(row, name));
+            let user = users.remove(user.ok_or("there is no such user")?);
+            let own = user.split(':').nth(3);
+            // The group of its name goes with it, whoever made it, if it is the
+            // user's own, nobody is in it and it is no other user's own.
+            let is_others = users.iter().any(|row| row.split(':').nth(3) == own);
+            let mut groups = rows(content, "/etc/group");
+            groups.retain(|row| {
+                let is_own = is_row(row, name) && row.split(':').nth(2) == own;
+                !is_own || !row.ends_with(':') || is_others
+            });
+            set_rows(content, "/etc/passwd", &users);
+            set_rows(content, "/etc/group", &groups);
+            Ok(())
+        })
+    }
+
+    fn remove_group(&self, name: &str) -> Result<(), HostError> {
+        self.call(format!("remove the group {name}"), |inner| {
+            let content = &mut inner.content;
+            let mut groups = rows(content, "/etc/group");
+            groups.retain(|row| !is_row(row, name));
+            set_rows(content, "/etc/group", &groups);
+            Ok(())
+        })
+    }
+
+    fn enable(&self, service: &str, on: bool) -> Result<(), HostError> {
+        let word = if on { "enable" } else { "disable" };
+        self.call(format!("{word} {service}"), |inner| {
+            // Both have systemd read its files again.
+            reload_systemd(&mut inner.content);
+            known(inner, service)?.is_enabled = on;
+            Ok(())
+        })
+    }
+
+    fn run(&self, service: &str, on: bool) -> Result<(), HostError> {
+        let word = if on { "start" } else { "stop" };
+        self.call(format!("{word} {service}"), |inner| {
+            if on {
+                let is_up = known(inner, service)?.is_active;
+                return match is_up {
+                    true => Ok(()),
+                    false => start_coordinator(inner),
+                };
+            }
+            // One that runs can be stopped, also if its file is gone.
+            let services = &mut inner.content.services;
+            let stopped = services.get_mut(service);
+            let stopped = stopped.filter(|it| it.is_known || it.is_active);
+            stopped.ok_or("systemd does not know it")?.is_active = false;
+            Ok(())
+        })
+    }
+
+    fn reload(&self, what: Reload) -> Result<(), HostError> {
+        self.call(format!("reload {what:?}"), |inner| {
+            let deaf = inner.deaf_docker;
+            let content = &mut inner.content;
+            match what {
+                Reload::Docker if !content.services["docker"].is_active => {
+                    return Err("docker does not run".to_owned());
+                }
+                Reload::Docker if deaf => {}
+                Reload::Docker => reload_docker(content),
+                Reload::Systemd => reload_systemd(content),
+                Reload::Coordinator => {
+                    let service = known(inner, "hostmux")?;
+                    if std::mem::take(&mut service.is_active) {
+                        start_coordinator(inner)?;
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn lock(&self, directory: &str) -> Result<Option<Box<dyn Send>>, HostError> {
+        if self.find(directory)? == Found::Nothing {
+            return Err(HostError(format!("{directory} is not there")));
+        }
+        let mut is_locked = self
+            .is_locked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *is_locked {
+            return Ok(None);
+        }
+        *is_locked = true;
+        Ok(Some(Box::new(Lock(Arc::clone(&self.is_locked)))))
+    }
+}
+
+/// The service that a file of systemd's describes.
+fn unit(path: &str) -> Option<String> {
+    let name = path.strip_prefix("/etc/systemd/system/")?;
+    name.strip_suffix(".service").map(str::to_owned)
+}
+
+fn known<'a>(inner: &'a mut Inner, name: &str) -> Result<&'a mut Service, String> {
+    let service = inner.content.services.get_mut(name);
+    let unknown = || "systemd does not know it".to_owned();
+    service.filter(|it| it.is_known).ok_or_else(unknown)
+}

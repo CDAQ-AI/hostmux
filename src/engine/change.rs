@@ -1,0 +1,732 @@
+//! What setup can do to a machine, as data, and the one place that does it and
+//! undoes it.
+//!
+//! Both look first. Doing what is done already changes nothing, and neither does
+//! undoing what never happened, so a run that was stopped anywhere can be
+//! continued or undone from its record.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use super::entry::{self, Entry, Standing, Without};
+use super::host::{
+    Act, FileAt, Found, Group, HostError, Kind, Look, Reload, Service, User, group, user,
+};
+use crate::clock::Clock;
+use crate::secret::Secret;
+use crate::service::STATE_DIRECTORY;
+
+/// Docker's configuration.
+pub const DOCKER: &str = "/etc/docker/daemon.json";
+/// The directory it is in.
+pub const DOCKER_DIRECTORY: &str = "/etc/docker";
+/// The name that NVIDIA's own runtime gets, beside the name `nvidia`, which
+/// another marketplace's software may have taken for its own.
+pub const RUNTIME: &str = "nvidia-stock";
+/// NVIDIA's own runtime.
+pub const RUNTIME_PROGRAM: &str = "/usr/bin/nvidia-container-runtime";
+/// The user, group and service of the coordinator.
+pub const NAME: &str = "hostmux";
+/// The directory of the settings and the keys.
+pub const SETTINGS_DIRECTORY: &str = "/etc/hostmux";
+/// systemd's file for the service.
+pub const UNIT: &str = "/etc/systemd/system/hostmux.service";
+/// What starts when the user logs in: nothing.
+pub(super) const SHELL: &str = "/usr/sbin/nologin";
+
+/// The keys of this run, by the marketplace and the key's name. They are in
+/// memory alone.
+pub type Keys = BTreeMap<(String, String), Secret>;
+
+/// How often something that takes effect late is looked at, a second apart.
+const LOOKS: u32 = 10;
+/// How many looks in a row have to find a service running. One that starts and
+/// ends again is found running now and then.
+const STEADY: u32 = 3;
+
+/// One change of the machine. It never holds a key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Change {
+    /// A runtime that Docker is given.
+    Runtime {
+        /// Docker's configuration.
+        path: String,
+        /// What is added to it.
+        entry: Entry,
+    },
+    /// A directory.
+    Directory {
+        /// Where.
+        path: String,
+        /// Who may do what with it.
+        mode: u32,
+        /// Its owner. Its group is root's.
+        owner: String,
+    },
+    /// A file of hostmux's own.
+    File {
+        /// Where.
+        path: String,
+        /// What it holds.
+        text: String,
+        /// Who may do what with it.
+        mode: u32,
+        /// Its group. Its owner is root.
+        group: String,
+        /// What setup had written there before, until this is done.
+        before: Option<String>,
+        /// What has to read it.
+        reload: Reload,
+    },
+    /// The file that holds a key, for its owner alone.
+    Key {
+        /// Where.
+        path: String,
+        /// Whose key.
+        marketplace: String,
+        /// Which of its keys.
+        key: String,
+        /// Who can read it.
+        owner: String,
+    },
+    /// A system user that cannot log in.
+    User {
+        /// Its name.
+        name: String,
+        /// Its home, which is not made.
+        home: String,
+        /// Its group is there already.
+        joins_group: bool,
+    },
+    /// A service that runs, and starts with the machine.
+    Service {
+        /// Its name.
+        name: String,
+        /// It started with the machine before.
+        was_enabled: bool,
+        /// It ran before.
+        was_active: bool,
+    },
+}
+
+/// How a change's place stood before a run made the change.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Before {
+    /// It was there already.
+    is_there: bool,
+    /// The service, for a change that starts it or has it start again.
+    service: Service,
+}
+
+impl Before {
+    /// Whether the change can have taken down a service that ran.
+    pub(super) const fn was_up(&self) -> bool {
+        self.service.is_active
+    }
+}
+
+/// What became of a change that was to be undone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Undone {
+    /// It is not there any more.
+    Yes,
+    /// It stays, for this reason.
+    Left(String),
+}
+
+impl Change {
+    /// What the host reads in the plan.
+    #[must_use]
+    pub fn says(&self) -> String {
+        match self {
+            Self::Runtime { path, entry } => {
+                let makes = if entry.made_file { "makes" } else { "changes" };
+                format!(
+                    "{makes} {path}: adds \"runtimes\" / \"{}\" = {}. Nothing else in it is \
+                     touched. Docker then reads the file again. Containers keep running. Whatever \
+                     else was changed in it since Docker last read it takes effect too",
+                    entry.name, entry.program
+                )
+            }
+            Self::Directory { path, owner, .. } => format!("makes the directory {path} ({owner})"),
+            Self::File {
+                path,
+                before,
+                reload,
+                ..
+            } => {
+                let writes = match before {
+                    None => format!("writes {path}"),
+                    Some(_) => format!("replaces {path}, which setup wrote before"),
+                };
+                let reads = match reload {
+                    Reload::Systemd => "systemd reads its files again, and services keep running. ",
+                    Reload::Docker | Reload::Coordinator => "",
+                };
+                format!(
+                    "{writes}. {reads}If the coordinator runs, it starts again and keeps every hold"
+                )
+            }
+            Self::Key { path, owner, .. } => {
+                format!("writes the key to {path}, which only {owner} can read")
+            }
+            Self::User { name, .. } => format!("makes the system user {name}, who cannot log in"),
+            Self::Service { name, .. } => {
+                format!("starts the service {name}, now and with the machine")
+            }
+        }
+    }
+
+    /// Where it is, for a message.
+    #[must_use]
+    pub fn place(&self) -> String {
+        match self {
+            Self::Runtime { path, entry } => format!("the runtime {} in {path}", entry.name),
+            Self::Directory { path, .. } | Self::File { path, .. } | Self::Key { path, .. } => {
+                path.clone()
+            }
+            Self::User { name, .. } => format!("the user {name}"),
+            Self::Service { name, .. } => format!("the service {name}"),
+        }
+    }
+
+    /// Whether this is something that setup does at all: to hostmux's own files,
+    /// user and service, and to its entry in Docker's configuration. Root undoes
+    /// what the record says, so nothing else in one is acted on.
+    #[must_use]
+    pub fn is_hostmuxs(&self) -> bool {
+        let is_whose = |name: &str| name == "root" || name == NAME;
+        match self {
+            Self::Runtime { path, entry } => {
+                path == DOCKER && entry.name == RUNTIME && entry.program == RUNTIME_PROGRAM
+            }
+            Self::Directory { path, mode, owner } => {
+                (path == DOCKER_DIRECTORY || is_own_path(path))
+                    && mode & !0o755 == 0
+                    && is_whose(owner)
+            }
+            Self::File {
+                path, mode, group, ..
+            } => (path == UNIT || is_own_path(path)) && mode & !0o644 == 0 && is_whose(group),
+            Self::Key { path, owner, .. } => is_own_path(path) && is_whose(owner),
+            Self::User { name, home, .. } => name == NAME && home == STATE_DIRECTORY,
+            Self::Service { name, .. } => name == NAME,
+        }
+    }
+
+    /// Whether its row in the record is for this change too: it is the same one,
+    /// or it is the file that this one replaces.
+    #[must_use]
+    pub fn is_in_place_of(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::File { path: one, .. }, Self::File { path: two, .. }) => one == two,
+            _ => self == other,
+        }
+    }
+
+    /// The way back from a file that replaced one of setup's own.
+    pub(super) fn replaced(&self) -> Option<Self> {
+        match self {
+            Self::File {
+                path,
+                text,
+                mode,
+                group,
+                before: Some(old),
+                reload,
+            } => Some(Self::File {
+                path: path.clone(),
+                text: old.clone(),
+                mode: *mode,
+                group: group.clone(),
+                before: Some(text.clone()),
+                reload: *reload,
+            }),
+            _ => None,
+        }
+    }
+
+    /// The same without what was there before, which is of no use any more.
+    pub(super) fn settled(&self) -> Self {
+        let mut settled = self.clone();
+        if let Self::File { before, .. } = &mut settled {
+            *before = None;
+        }
+        settled
+    }
+
+    /// Writes a file of setup's own, and has what reads it start again. Whether that
+    /// stays up is not looked at.
+    pub(super) fn write_own(&self, act: &dyn Act) -> Result<(), HostError> {
+        let Self::File {
+            path,
+            text,
+            before,
+            reload,
+            ..
+        } = self
+        else {
+            return Err(HostError("this is no file".to_owned()));
+        };
+        let new = self.file(act.as_look(), text)?;
+        let is_own = |file: &FileAt| {
+            let old = before.as_ref().map(String::as_bytes);
+            file.bytes == text.as_bytes() || Some(file.bytes.as_slice()) == old
+        };
+        match act.find(path)? {
+            Found::File(file) if file == new => {}
+            Found::File(file) if is_own(&file) => act.write(path, &new)?,
+            Found::Nothing if before.is_none() => act.write(path, &new)?,
+            _ => return Err(HostError(format!("{path} is not as planned"))),
+        }
+        read_again(act, *reload)
+    }
+
+    /// How its place stands now.
+    pub(super) fn before(&self, look: &dyn Look) -> Result<Before, HostError> {
+        let mut service = Service::default();
+        let is_there = match self {
+            Self::Runtime { path, entry } => {
+                let now = configuration(look, path)?;
+                let text = now.as_ref().map(|now| now.0.as_str());
+                entry::standing(text, &entry.name, &entry.program) == Ok(Standing::There)
+            }
+            Self::File { path, text, .. } => {
+                service = look.service(NAME)?;
+                matches!(look.find(path)?, Found::File(file) if file.bytes == text.as_bytes())
+            }
+            Self::Directory { path, .. } | Self::Key { path, .. } => look.about(path)?.is_some(),
+            Self::User { name, .. } => user(look, name)?.is_some(),
+            Self::Service { name, .. } => {
+                service = look.service(name)?;
+                false
+            }
+        };
+        Ok(Before { is_there, service })
+    }
+
+    /// Takes back what a run did that made this change and failed. What was there
+    /// right before the change stays: it is an earlier run's, or someone else's.
+    pub(super) fn take_back(
+        &self,
+        act: &dyn Act,
+        clock: &dyn Clock,
+        before: &Before,
+    ) -> Result<Undone, HostError> {
+        match self {
+            Self::Service { name, .. } => {
+                go_back(act, name, before.service)?;
+                Ok(Undone::Yes)
+            }
+            _ if before.is_there => Ok(Undone::Yes),
+            _ => self.undo(act, clock),
+        }
+    }
+
+    /// Makes the change, and returns once it is seen to have worked.
+    ///
+    /// # Errors
+    ///
+    /// It may have been made in part.
+    pub fn make(&self, act: &dyn Act, clock: &dyn Clock, keys: &Keys) -> Result<(), HostError> {
+        match self {
+            Self::Runtime { path, entry } => add_runtime(act, clock, path, entry),
+            Self::Directory { path, mode, owner } => {
+                let uid = id_of(act.as_look(), owner)?;
+                match act.find(path)? {
+                    Found::Nothing => act.make_directory(path, *mode, uid, 0),
+                    Found::Directory {
+                        mode: is,
+                        uid: whose,
+                        ..
+                    } if is == *mode && whose == uid => Ok(()),
+                    _ => Err(HostError(format!("{path} is there and is not as planned"))),
+                }
+            }
+            Self::File { .. } => {
+                let was_up = act.service(NAME)?.is_active;
+                self.write_own(act)?;
+                match was_up {
+                    true => stays_up(act.as_look(), clock, NAME),
+                    false => Ok(()),
+                }
+            }
+            Self::Key {
+                path,
+                marketplace,
+                key,
+                owner,
+            } => {
+                let secret = keys.get(&(marketplace.clone(), key.clone()));
+                let secret =
+                    secret.ok_or_else(|| HostError("the key is not at hand".to_owned()))?;
+                let gid = match group(act.as_look(), owner)? {
+                    Some(group) => group.gid,
+                    None => return Err(HostError(format!("there is no group {owner}"))),
+                };
+                let new = FileAt {
+                    bytes: secret.line(),
+                    mode: 0o600,
+                    uid: id_of(act.as_look(), owner)?,
+                    gid,
+                };
+                match act.find(path)? {
+                    Found::Nothing => act.write(path, &new),
+                    Found::File(file) if file == new => Ok(()),
+                    _ => Err(HostError(format!("{path} is there already"))),
+                }
+            }
+            Self::User {
+                name,
+                home,
+                joins_group,
+            } => {
+                if user(act.as_look(), name)?.is_none() {
+                    act.add_user(name, home, *joins_group)?;
+                }
+                match fits(
+                    user(act.as_look(), name)?.as_ref(),
+                    group(act.as_look(), name)?.as_ref(),
+                ) {
+                    true => Ok(()),
+                    false => Err(HostError(format!(
+                        "the user {name} was not made as planned"
+                    ))),
+                }
+            }
+            Self::Service { name, .. } => {
+                act.enable(name, true)?;
+                act.run(name, true)?;
+                stays_up(act.as_look(), clock, name)
+            }
+        }
+    }
+
+    fn file(&self, look: &dyn Look, text: &str) -> Result<FileAt, HostError> {
+        let Self::File { mode, group, .. } = self else {
+            return Err(HostError("this is no file".to_owned()));
+        };
+        Ok(FileAt {
+            bytes: text.as_bytes().to_vec(),
+            mode: *mode,
+            uid: 0,
+            gid: group_id(look, group)?,
+        })
+    }
+
+    /// Undoes the change if it is there.
+    ///
+    /// # Errors
+    ///
+    /// It may still be there, in part or whole.
+    pub fn undo(&self, act: &dyn Act, clock: &dyn Clock) -> Result<Undone, HostError> {
+        match self {
+            Self::Runtime { path, entry } => remove_runtime(act, clock, path, entry),
+            Self::Directory { path, .. } => Ok(match act.find(path)? {
+                Found::Nothing => Undone::Yes,
+                Found::Directory { .. } if act.remove_directory(path)? => Undone::Yes,
+                Found::Directory { .. } => Undone::Left("something is in it".to_owned()),
+                _ => Undone::Left("it is no directory any more".to_owned()),
+            }),
+            Self::File {
+                path,
+                text,
+                before,
+                reload,
+                ..
+            } => {
+                let is_own = |file: &FileAt| {
+                    let old = before.as_ref().map(String::as_bytes);
+                    file.bytes == text.as_bytes() || Some(file.bytes.as_slice()) == old
+                };
+                match act.find(path)? {
+                    // Also what a run that was stopped left beside it.
+                    Found::Nothing => act.remove_file(path)?,
+                    Found::File(file) if is_own(&file) => act.remove_file(path)?,
+                    _ => return Ok(Undone::Left("it was changed since".to_owned())),
+                }
+                if *reload == Reload::Systemd {
+                    act.reload(Reload::Systemd)?;
+                }
+                Ok(Undone::Yes)
+            }
+            Self::Key { path, owner, .. } => match act.about(path)? {
+                None => act.remove_file(path).map(|()| Undone::Yes),
+                // It was put there as a whole, with this owner and these rights. One
+                // that differs is someone else's, from after a run that was stopped
+                // before it wrote its own.
+                Some(there)
+                    if there.kind == Kind::File
+                        && there.mode == 0o600
+                        && Some(there.uid) == user(act.as_look(), owner)?.map(|it| it.uid) =>
+                {
+                    act.remove_file(path).map(|()| Undone::Yes)
+                }
+                Some(_) => Ok(Undone::Left("it is not as setup wrote it".to_owned())),
+            },
+            Self::User {
+                name,
+                home,
+                joins_group,
+            } => {
+                if let Some(there) = user(act.as_look(), name)? {
+                    let own = group(act.as_look(), name)?;
+                    let is_in_own = own.as_ref().is_some_and(|group| group.gid == there.gid);
+                    let has_left = *joins_group
+                        && group(act.as_look(), "nogroup")?.is_some_and(|it| it.gid == there.gid);
+                    // One that was made in part has no group yet, and one that is
+                    // half undone has left it.
+                    let is_setups = is_locked(&there)
+                        && there.home == *home
+                        && (is_in_own || own.is_none() || has_left);
+                    if !is_setups {
+                        return Ok(Undone::Left("it is not as setup makes it".to_owned()));
+                    }
+                    if *joins_group && is_in_own {
+                        act.leave_group(name)?;
+                    }
+                    act.remove_user(name)?;
+                }
+                if *joins_group {
+                    return Ok(Undone::Yes);
+                }
+                match group(act.as_look(), name)? {
+                    Some(group) if group.members.is_empty() => {
+                        act.remove_group(name).map(|()| Undone::Yes)
+                    }
+                    Some(_) => Ok(Undone::Left(format!(
+                        "the user is gone, and its group stays, because other users are in it. \
+                         Take them out with `gpasswd --delete <user> {name}`"
+                    ))),
+                    None => Ok(Undone::Yes),
+                }
+            }
+            Self::Service {
+                name,
+                was_enabled,
+                was_active,
+            } => {
+                let was = Service {
+                    is_enabled: *was_enabled,
+                    is_active: *was_active,
+                    ..Service::default()
+                };
+                go_back(act, name, was).map(|()| Undone::Yes)
+            }
+        }
+    }
+}
+
+/// A path that nothing but hostmux uses: its directory of settings, what is right
+/// in it, or a name beside it that starts with it.
+fn is_own_path(path: &str) -> bool {
+    let is_plain = |byte: u8| byte.is_ascii_alphanumeric() || b"._-".contains(&byte);
+    match path.strip_prefix(SETTINGS_DIRECTORY) {
+        Some("") => true,
+        Some(rest) => {
+            let name = rest.strip_prefix(['/', '-']).unwrap_or_default();
+            !name.is_empty() && !name.starts_with('.') && name.bytes().all(is_plain)
+        }
+        None => false,
+    }
+}
+
+/// Gives a service back as it was: whether it starts with the machine, and that it
+/// does not run if it did not. One that systemd was starting again and again is
+/// left to it.
+fn go_back(act: &dyn Act, name: &str, was: Service) -> Result<(), HostError> {
+    let is = act.service(name)?;
+    let is_to_stop = !was.is_active && !was.is_changing;
+    // One that is starting or failing is not active, and is stopped too. One whose
+    // file is gone is not known, and can run all the same.
+    if is_to_stop && (is.is_known || is.is_active) {
+        act.run(name, false)?;
+    }
+    if is.is_enabled && !was.is_enabled {
+        act.enable(name, false)?;
+    }
+    if is_to_stop && act.service(name)?.is_active {
+        return Err(HostError(format!("the service {name} still runs")));
+    }
+    Ok(())
+}
+
+/// Returns once a service was found running several times in a row.
+pub(super) fn stays_up(look: &dyn Look, clock: &dyn Clock, name: &str) -> Result<(), HostError> {
+    let mut steady = 0;
+    for _ in 0..LOOKS {
+        clock.sleep(Duration::from_secs(1));
+        let is_up = look.service(name)?.is_active;
+        steady = if is_up { steady + 1 } else { 0 };
+        if steady == STEADY {
+            return Ok(());
+        }
+    }
+    Err(HostError(format!(
+        "the service {name} was started and does not stay up. `journalctl -u {name}` says why"
+    )))
+}
+
+/// Has a new file of hostmux's own take effect: systemd reads its files, and a
+/// coordinator that runs starts again.
+fn read_again(act: &dyn Act, what: Reload) -> Result<(), HostError> {
+    let is = act.service(NAME)?;
+    if what == Reload::Systemd {
+        act.reload(Reload::Systemd)?;
+    }
+    if is.is_active || is.is_changing {
+        act.reload(Reload::Coordinator)?;
+    }
+    Ok(())
+}
+
+fn id_of(look: &dyn Look, name: &str) -> Result<u32, HostError> {
+    match name {
+        "root" => Ok(0),
+        _ => match user(look, name)? {
+            Some(user) => Ok(user.uid),
+            None => Err(HostError(format!("there is no user {name}"))),
+        },
+    }
+}
+
+fn group_id(look: &dyn Look, name: &str) -> Result<u32, HostError> {
+    match name {
+        "root" => Ok(0),
+        _ => match group(look, name)? {
+            Some(group) => Ok(group.gid),
+            None => Err(HostError(format!("there is no group {name}"))),
+        },
+    }
+}
+
+/// Whether a user is one of the system's that cannot log in.
+fn is_locked(user: &User) -> bool {
+    let shell = user.shell.rsplit('/').next();
+    (1..1000).contains(&user.uid) && matches!(shell, Some("nologin" | "false"))
+}
+
+/// Whether a user is as setup makes it: the system's, locked, and in the group
+/// of its own name.
+#[must_use]
+pub fn fits(user: Option<&User>, group: Option<&Group>) -> bool {
+    match (user, group) {
+        (Some(user), Some(group)) => is_locked(user) && user.gid == group.gid,
+        _ => false,
+    }
+}
+
+/// Docker's configuration as text, and the file. `None` if there is none.
+///
+/// # Errors
+///
+/// Says why it cannot be used, and not what it holds.
+pub fn configuration(look: &dyn Look, path: &str) -> Result<Option<(String, FileAt)>, HostError> {
+    match look.find(path)? {
+        Found::Nothing => Ok(None),
+        Found::File(file) => match String::from_utf8(file.bytes.clone()) {
+            Ok(text) => Ok(Some((text, file))),
+            Err(_) => Err(HostError("it is not text".to_owned())),
+        },
+        Found::Directory { .. } | Found::Other => Err(HostError(
+            "it is no plain file, but a link or a directory".to_owned(),
+        )),
+    }
+}
+
+fn add_runtime(
+    act: &dyn Act,
+    clock: &dyn Clock,
+    path: &str,
+    entry: &Entry,
+) -> Result<(), HostError> {
+    let failed = |why: String| HostError(format!("{path}: {why}"));
+    let now = configuration(act.as_look(), path).map_err(|error| failed(error.0))?;
+    let text = now.as_ref().map(|now| now.0.as_str());
+    match entry::standing(text, &entry.name, &entry.program).map_err(failed)? {
+        Standing::There => {}
+        Standing::Different => return Err(failed("it is not as planned".to_owned())),
+        Standing::Absent => {
+            let made = entry::put_in(text, &entry.name, &entry.program).map_err(failed)?;
+            if made.1 != *entry {
+                return Err(failed("it is not as planned".to_owned()));
+            }
+            let bytes = made.0.into_bytes();
+            let new = match now {
+                Some((_, file)) => FileAt { bytes, ..file },
+                None => FileAt {
+                    bytes,
+                    mode: 0o644,
+                    uid: 0,
+                    gid: 0,
+                },
+            };
+            act.write(path, &new)?;
+        }
+    }
+    act.reload(Reload::Docker)?;
+    let mut last = None;
+    for _ in 0..LOOKS {
+        match act.docker_runtimes() {
+            Ok(runtimes) if runtimes.contains(&entry.name) => return Ok(()),
+            Ok(_) => last = None,
+            Err(error) => last = Some(error),
+        }
+        clock.sleep(Duration::from_secs(1));
+    }
+    Err(last.unwrap_or_else(|| {
+        HostError(format!(
+            "Docker was told to read its configuration again and does not list {}. If it refused \
+             something in the file, `journalctl -u docker` says what",
+            entry.name
+        ))
+    }))
+}
+
+fn remove_runtime(
+    act: &dyn Act,
+    clock: &dyn Clock,
+    path: &str,
+    entry: &Entry,
+) -> Result<Undone, HostError> {
+    // It would hold a copy of a file that is not hostmux's.
+    act.clear_beside(path)?;
+    let now = match configuration(act.as_look(), path) {
+        Ok(now) => now,
+        Err(error) => return Ok(Undone::Left(error.0)),
+    };
+    match now {
+        None => act.remove_file(path)?,
+        Some((text, file)) => match entry::take_out(&text, entry) {
+            Err(why) => return Ok(Undone::Left(why)),
+            Ok(Without::Same) => {}
+            Ok(Without::Nothing) => act.remove_file(path)?,
+            Ok(Without::Text(text)) => {
+                let bytes = text.into_bytes();
+                act.write(path, &FileAt { bytes, ..file })?;
+            }
+        },
+    }
+    // One that does not run reads the file when it starts.
+    if !act.service("docker")?.is_active {
+        return Ok(Undone::Yes);
+    }
+    act.reload(Reload::Docker)?;
+    let now = configuration(act.as_look(), path).ok().flatten();
+    if !now.is_some_and(|(text, _)| entry::has_table(&text)) {
+        // Docker keeps the runtimes that it has when its file names none.
+        return Ok(Undone::Yes);
+    }
+    // It reads the file a moment later. That it still has the name is no reason to
+    // stop: nothing uses it, and it goes when Docker starts again.
+    for _ in 0..LOOKS {
+        match act.docker_runtimes() {
+            Ok(runtimes) if runtimes.contains(&entry.name) => clock.sleep(Duration::from_secs(1)),
+            _ => break,
+        }
+    }
+    Ok(Undone::Yes)
+}

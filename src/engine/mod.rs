@@ -1,0 +1,495 @@
+//! Setup's engine: steps, the plan they make, and doing and undoing it.
+//!
+//! A step's probe reads the machine and answers with the changes that are
+//! missing. The engine alone makes and undoes them, writes each one down before
+//! it makes it, and stops when the machine is not as the plan has it.
+
+pub mod change;
+pub mod entry;
+pub mod host;
+pub mod record;
+pub mod rooted;
+pub mod simulated;
+#[cfg(test)]
+mod tests;
+
+use serde::Serialize;
+
+use self::change::{Before, Change, Keys, NAME, Undone, stays_up};
+use self::host::{Act, HostError, Look};
+use self::record::{Listing, Record, Row, State};
+use crate::clock::Clock;
+use crate::service::SETTINGS;
+
+/// When a step runs. They run in this order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    /// What has to be there already. These steps change nothing.
+    PreFlight,
+    /// A marketplace's own software. No step does this yet.
+    Install,
+    /// What lets marketplaces share the machine.
+    Coexist,
+    /// Keys, and the marketplaces' agents.
+    Connect,
+    /// The coordinator's settings, which name the keys.
+    Settings,
+    /// Listings.
+    List,
+    /// The coordinator.
+    Start,
+    /// The proof that it works.
+    Verify,
+}
+
+/// What a step's probe found.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", content = "detail", rename_all = "snake_case")]
+pub enum Probe {
+    /// Everything is as the step would make it.
+    Satisfied,
+    /// These changes are missing.
+    Needed(Vec<Change>),
+    /// The step cannot be done, and what the host can do about it.
+    Blocked(String),
+    /// It cannot be told, and why. This is neither a yes nor a no.
+    Unknown(String),
+}
+
+/// How a probe reads the machine. It has nothing to change it with.
+type Read = Box<dyn Fn(&dyn Look, &Record) -> Probe>;
+
+/// One step of a recipe.
+pub struct Step {
+    /// Its name, which stays the same between versions.
+    pub id: String,
+    /// The marketplace it is for. `None` for the machine's own.
+    pub marketplace: Option<String>,
+    /// When it runs.
+    pub phase: Phase,
+    /// The sentence that the host reads.
+    pub says: String,
+    /// The risks it carries, by id.
+    pub risks: Vec<String>,
+    /// Why it cannot be undone, if it cannot.
+    pub cannot_be_undone: Option<String>,
+    /// The listing that is there once it is done.
+    pub listing: Option<Listing>,
+    /// Reads whether it is needed.
+    pub probe: Read,
+}
+
+/// A step as the host sees it before anything is changed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Planned {
+    /// The step's name.
+    pub id: String,
+    /// The marketplace it is for.
+    pub marketplace: Option<String>,
+    /// When it runs.
+    pub phase: Phase,
+    /// What it does.
+    pub says: String,
+    /// The risks it carries, by id.
+    pub risks: Vec<String>,
+    /// Why it cannot be undone, if it cannot.
+    pub cannot_be_undone: Option<String>,
+    /// What its probe found.
+    #[serde(flatten)]
+    pub probe: Probe,
+}
+
+/// Every step in the order it would run, with what its probe found.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Plan {
+    /// The steps.
+    pub steps: Vec<Planned>,
+}
+
+impl Plan {
+    /// Reads the machine and says what is missing. It changes nothing.
+    #[must_use]
+    pub fn build(steps: &[Step], look: &dyn Look, record: &Record) -> Self {
+        let mut order: Vec<&Step> = steps.iter().collect();
+        order.sort_by_key(|step| step.phase);
+        let steps = order.into_iter().map(|step| Planned {
+            id: step.id.clone(),
+            marketplace: step.marketplace.clone(),
+            phase: step.phase,
+            says: step.says.clone(),
+            risks: step.risks.clone(),
+            cannot_be_undone: step.cannot_be_undone.clone(),
+            probe: (step.probe)(look, record),
+        });
+        Self {
+            steps: steps.collect(),
+        }
+    }
+
+    /// Whether a step cannot be done.
+    #[must_use]
+    pub fn is_blocked(&self) -> bool {
+        let mut steps = self.steps.iter();
+        steps.any(|step| matches!(step.probe, Probe::Blocked(_)))
+    }
+
+    /// Whether something about a step cannot be told.
+    #[must_use]
+    pub fn is_unknown(&self) -> bool {
+        let mut steps = self.steps.iter();
+        steps.any(|step| matches!(step.probe, Probe::Unknown(_)))
+    }
+
+    /// The changes that are missing, with their step.
+    pub fn missing(&self) -> impl Iterator<Item = (&Planned, &Change)> {
+        self.steps.iter().flat_map(|step| match &step.probe {
+            Probe::Needed(changes) => changes.iter().map(|change| (step, change)).collect(),
+            _ => Vec::new(),
+        })
+    }
+}
+
+/// Why a run stopped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// The machine is not as the plan has it, at this step. Nothing of the step
+    /// was done.
+    Changed(String),
+    /// A step failed.
+    Failed {
+        /// The step.
+        step: String,
+        /// What went wrong.
+        why: String,
+        /// What of the step is still there, and why.
+        left: Vec<String>,
+        /// The coordinator ran before the step, and is not seen to stay up now.
+        is_down: bool,
+    },
+    /// The record could not be written. What was not written down was not done,
+    /// except perhaps the change that is named.
+    Unrecorded {
+        /// What went wrong.
+        why: String,
+        /// A change that was made and is in the record only as started.
+        made: Option<String>,
+    },
+}
+
+/// What a run needs.
+pub struct Hands<'a> {
+    /// The machine.
+    pub act: &'a dyn Act,
+    /// The time.
+    pub clock: &'a dyn Clock,
+    /// The keys of this run.
+    pub keys: &'a Keys,
+    /// Tells the host how far it is.
+    pub tell: &'a mut dyn FnMut(&str),
+}
+
+/// Does what the plan says and nothing else. `listings` are those that it leaves
+/// alone, for the record.
+///
+/// Each step is probed once more just before its turn, and has to give what the
+/// plan shows. Each change is written down before it is made.
+///
+/// # Errors
+///
+/// Says where it stopped. What was done until then is in the record.
+pub fn apply(
+    steps: &[Step],
+    plan: &Plan,
+    record: &mut Record,
+    listings: &[Listing],
+    hands: &mut Hands<'_>,
+) -> Result<(), Stop> {
+    let Hands { act, clock, .. } = *hands;
+    for planned in &plan.steps {
+        let step = steps.iter().find(|step| step.id == planned.id);
+        let step = step.ok_or_else(|| Stop::Changed(planned.id.clone()))?;
+        if (step.probe)(act.as_look(), record) != planned.probe {
+            return Err(Stop::Changed(planned.id.clone()));
+        }
+        let Probe::Needed(changes) = &planned.probe else {
+            continue;
+        };
+        (hands.tell)(&planned.says);
+        let earlier = record.changes.clone();
+        let mut begun = Vec::new();
+        let mut result = Ok(());
+        for change in changes {
+            let before = match change.before(act.as_look()) {
+                Ok(before) => before,
+                Err(error) => {
+                    result = Err(error);
+                    break;
+                }
+            };
+            begin(act, clock, record, planned, change)?;
+            // Someone can have made it while it was written down.
+            let before = change.before(act.as_look()).unwrap_or(before);
+            begun.push((change, before));
+            result = change.make(act, clock, hands.keys);
+            if result.is_err() {
+                break;
+            }
+        }
+        // That the changes were made does not say that the step is satisfied.
+        // What an earlier run left as started is there too if it is.
+        let result = result.and_then(|()| {
+            mark(record, &planned.id, State::Done);
+            match (step.probe)(act.as_look(), record) {
+                Probe::Satisfied => Ok(()),
+                Probe::Needed(_) => Err(HostError(
+                    "everything was done, and the machine does not show it".to_owned(),
+                )),
+                Probe::Blocked(why) | Probe::Unknown(why) => Err(HostError(why)),
+            }
+        });
+        if let Err(error) = result {
+            // What this run did not come to is as far as it was.
+            for row in record
+                .changes
+                .iter_mut()
+                .filter(|row| row.step == planned.id)
+            {
+                let is_begun = begun.iter().any(|(change, _)| **change == row.change);
+                let before = earlier.iter().find(|it| it.change == row.change);
+                row.state = match before {
+                    Some(before) if !is_begun => before.state,
+                    _ => State::Started,
+                };
+            }
+            let left = take_back(act, clock, record, &planned.id, &begun, &earlier);
+            // It started again with a new file, and once more with the old one.
+            let was_up = begun.iter().any(|(_, before)| before.was_up());
+            return Err(Stop::Failed {
+                step: planned.id.clone(),
+                why: error.0,
+                left,
+                is_down: was_up && stays_up(act.as_look(), clock, NAME).is_err(),
+            });
+        }
+        if let Some(listing) = &step.listing {
+            // With the step, so that a later one that fails does not lose it.
+            record.add_listing(listing);
+        }
+        save(act, record, Some(&planned.says))?;
+    }
+    // Every step of the plan was found satisfied.
+    for step in &plan.steps {
+        mark(record, &step.id, State::Done);
+    }
+    for listing in listings {
+        record.add_listing(listing);
+    }
+    save(act, record, None)
+}
+
+/// Marks every change of a step.
+fn mark(record: &mut Record, step: &str, state: State) {
+    let rows = record.changes.iter_mut();
+    for row in rows.filter(|row| row.step == step) {
+        row.state = state;
+    }
+}
+
+/// Writes a change down as started. One that is there already stays in its place
+/// among the others, and so does a file of hostmux's own that is replaced. A new
+/// one comes before the service, which an uninstall stops first, and a key before
+/// the settings that name it.
+fn begin(
+    act: &dyn Act,
+    clock: &dyn Clock,
+    record: &mut Record,
+    step: &Planned,
+    change: &Change,
+) -> Result<(), Stop> {
+    let before = record.changes.clone();
+    let same = |row: &Row| row.step == step.id && row.change.is_in_place_of(change);
+    let row = Row {
+        step: step.id.clone(),
+        change: change.clone(),
+        state: State::Started,
+        at: clock.now(),
+        cannot_be_undone: step.cannot_be_undone.clone(),
+    };
+    match record.changes.iter().position(same) {
+        Some(at) => record.changes[at] = row,
+        None => {
+            let is_key = matches!(change, Change::Key { .. });
+            let is_later = |row: &Row| match &row.change {
+                Change::File { path, .. } => is_key && path == SETTINGS,
+                other => matches!(other, Change::Service { .. }),
+            };
+            let at = match change {
+                Change::Service { .. } => None,
+                _ => record.changes.iter().position(is_later),
+            };
+            let at = at.unwrap_or(record.changes.len());
+            record.changes.insert(at, row);
+        }
+    }
+    save(act, record, None).inspect_err(|_| record.changes = before)
+}
+
+fn place_of(record: &Record, step: &str, change: &Change) -> Option<usize> {
+    let mut rows = record.changes.iter();
+    rows.position(|row| row.step == step && row.change == *change)
+}
+
+fn save(act: &dyn Act, record: &Record, made: Option<&str>) -> Result<(), Stop> {
+    record.save(act).map_err(|error| Stop::Unrecorded {
+        why: error.0,
+        made: made.map(str::to_owned),
+    })
+}
+
+/// Undoes what this run did for a step that failed, so that the machine and the
+/// record are as they were before it: `earlier` has the changes that were on record
+/// then. Returns what is left, and why. That stays in the record.
+fn take_back(
+    act: &dyn Act,
+    clock: &dyn Clock,
+    record: &mut Record,
+    step: &str,
+    begun: &[(&Change, Before)],
+    earlier: &[Row],
+) -> Vec<String> {
+    let mut left = Vec::new();
+    for (change, before) in begun.iter().rev() {
+        let Some(at) = place_of(record, step, change) else {
+            continue;
+        };
+        let row = record.changes[at].clone();
+        let mut rows = earlier.iter();
+        let earlier = rows.find(|it| it.step == step && it.change.is_in_place_of(change));
+        let place = row.change.place();
+        if let Some(why) = &row.cannot_be_undone {
+            left.push(format!("{place}, perhaps half done: {why}"));
+            continue;
+        }
+        let undone = match row.change.replaced() {
+            // What setup had there before is still wanted.
+            Some(old) => old.write_own(act).map(|()| {
+                Some(Row {
+                    change: old.settled(),
+                    state: State::Done,
+                    ..earlier.unwrap_or(&row).clone()
+                })
+            }),
+            None => {
+                let undone = change.take_back(act, clock, before);
+                undone.map(|undone| match undone {
+                    Undone::Yes => earlier.cloned(),
+                    Undone::Left(why) => {
+                        left.push(format!("{place}: {why}"));
+                        Some(row.clone())
+                    }
+                })
+            }
+        };
+        match undone {
+            Ok(Some(there)) if there == row => {}
+            Ok(there) => {
+                match there {
+                    Some(there) => record.changes[at] = there,
+                    None => drop(record.changes.remove(at)),
+                }
+                if let Err(error) = record.save(act) {
+                    // It is undone. The next run finds nothing to undo.
+                    left.push(format!("the record of {place}: {error}"));
+                    return left;
+                }
+            }
+            Err(error) => {
+                left.push(format!("{place}: {error}"));
+                // What it was built on stays under it.
+                break;
+            }
+        }
+    }
+    left
+}
+
+/// Whether the machine may be taken out of use now.
+pub type MayStop<'a> = &'a dyn Fn(&dyn Look) -> Result<(), String>;
+
+/// Why an uninstall stopped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UninstallStop {
+    /// Someone got a GPU while the service was being stopped. It runs again, or
+    /// the text says that it does not.
+    InUse(String),
+    /// A change could not be undone. Nothing under it was touched.
+    Failed {
+        /// Where.
+        place: String,
+        /// What went wrong.
+        why: String,
+    },
+}
+
+/// Undoes every change in the record, from its end. Returns what is left,
+/// and why.
+///
+/// `may_stop` is asked again once the service has stopped, because someone can
+/// get a GPU until then.
+///
+/// # Errors
+///
+/// Says where it stopped. The record has what is still there.
+pub fn undo(
+    record: &mut Record,
+    may_stop: MayStop<'_>,
+    hands: &mut Hands<'_>,
+) -> Result<Vec<String>, UninstallStop> {
+    let Hands { act, clock, .. } = *hands;
+    let mut left = Vec::new();
+    for at in (0..record.changes.len()).rev() {
+        let row = record.changes[at].clone();
+        let place = row.change.place();
+        let failed = |error: HostError| UninstallStop::Failed {
+            place: place.clone(),
+            why: error.0,
+        };
+        if let Some(why) = &row.cannot_be_undone {
+            left.push(format!("{place}, which cannot be undone: {why}"));
+            record.changes.remove(at);
+            record.save(act).map_err(failed)?;
+            continue;
+        }
+        (hands.tell)(&format!("Undoing {place}"));
+        let undone = row.change.undo(act, clock).map_err(failed)?;
+        if matches!(row.change, Change::Service { .. }) {
+            if let Err(why) = may_stop(act.as_look()) {
+                let again = row.change.make(act, clock, hands.keys);
+                return Err(UninstallStop::InUse(match again {
+                    Ok(()) => format!("{why} The service was started again"),
+                    Err(error) => format!(
+                        "{why} The service was stopped for this and could not be started again: \
+                         {error}"
+                    ),
+                }));
+            }
+        }
+        match undone {
+            Undone::Yes => {
+                record.changes.remove(at);
+                record.save(act).map_err(failed)?;
+            }
+            Undone::Left(why) => left.push(format!("{place}: {why}")),
+        }
+    }
+    if record.changes.is_empty() && !record.is_empty() {
+        // The host was told of the listings. Nothing else is in it.
+        record.listings.clear();
+        record.save(act).map_err(|error| UninstallStop::Failed {
+            place: record::FILE.to_owned(),
+            why: error.0,
+        })?;
+    }
+    Ok(left)
+}

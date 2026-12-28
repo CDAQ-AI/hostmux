@@ -21,11 +21,16 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 | `src/adapter/` | What a watched marketplace must be able to do, and a double of one for tests. Every adapter passes `tests/support/contract.rs`. | |
 | `src/adapter/vast/` | The adapter for Vast. `client.rs` has every call it can make, and `docs/marketplaces/vast.md` lists them. | A call that is not in that list |
 | `src/machine/` | Reading the GPUs and containers, and a simulated machine for tests | Anything that changes the machine |
+| `src/engine/` | Setup's engine: steps, the plan, every change and its undo, the record, and a simulated machine for tests. `change.rs` is the one place that changes a machine. | A marketplace's name. A probe that is given more than `Look` |
+| `src/recipe/` | The machine's own steps, and what a marketplace's recipe is. Reads `marketplaces.yaml`. | Anything that changes the machine |
+| `src/setup/` | What `check`, `setup` and `uninstall` ask, show and do, and the answers file | A key in any message |
+| `src/yaml/`, `src/secret.rs`, `src/digest.rs` | Reading YAML with its lines, a key that cannot be printed, and SHA-256 for the digest of a plan | |
+| `marketplaces.yaml` | The list that setup shows, with each risk. `docs/risks.md` has the same text. | A marketplace that may not be named yet |
 | `src/local/` | The local interface's server | Decisions about holds |
 | `src/file.rs` | Writing a file that has to survive a loss of power | |
 | `src/service/` | The service's settings and start | |
 | `api/local/` | The local interface's document, under its own Apache-2.0 licence | |
-| `packaging/` | The systemd unit that setup will install | |
+| `packaging/` | The systemd unit that setup installs | |
 | `vendor/` | The dependencies' source, made by `make vendor` | Any edit by hand |
 | `vendor-stubs/` | An empty stand-in for a large crate that only Windows builds need | Code |
 | `src/<module>/tests.rs` | Unit tests, beside the module they test | Tests that run the binary |
@@ -54,8 +59,9 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 2. **A secret is never logged, printed, written to a plan or accepted as a command-line argument.**
 3. **No new dependency without the reason in the pull request:** what the standard library cannot do, who maintains the crate, what it pulls in, and its licence. Its licence must be compatible with GPL version 3 and is added to `deny.toml` in the same change.
 4. **Written before done.** The coordinator writes a hold down before it blocks for it, a grant before it answers, and a release before it unblocks. When in doubt, it refuses. A change to `src/coordinator/` keeps both, with a test for each new way to fail, and passes `make model`.
-5. **`unsafe` is forbidden** unless the pull request says why the standard library cannot do the job, in a narrow block with a `// SAFETY:` comment.
-6. **Documents change with the code.** The README's command and status tables, `docs/agent-setup.md` and `hostmux help` say the same thing as the code, and `api/local/openapi.yaml` and `docs/local-interface.md` the same as the server. Tests in `tests/docs.rs` hold them to it.
+5. **No test can change the machine it runs on.** Only `src/main.rs` reaches the real machine, and only a build without debug assertions can change it. `tests/safety.rs` holds this. A new kind of change is a variant of `Change` with its undo, and `tests/setup.rs` breaks it at every call.
+6. **`unsafe` is forbidden** unless the pull request says why the standard library cannot do the job, in a narrow block with a `// SAFETY:` comment.
+7. **Documents change with the code.** The README's command and status tables, `docs/agent-setup.md` and `hostmux help` say the same thing as the code, and `api/local/openapi.yaml` and `docs/local-interface.md` the same as the server. Tests in `tests/docs.rs` hold them to it.
 
 ## Done means
 

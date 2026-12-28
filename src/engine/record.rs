@@ -1,0 +1,270 @@
+//! What setup changed, on disk, with what it takes to undo it.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use super::change::Change;
+use super::host::{Act, FileAt, Found, HostError, Look};
+use crate::VERSION;
+use crate::clock::Timestamp;
+
+/// The directory of the record. It is root's alone, and not the coordinator's:
+/// root undoes what the record says.
+pub const DIRECTORY: &str = "/var/lib/hostmux-setup";
+/// The record.
+pub const FILE: &str = "/var/lib/hostmux-setup/changes.json";
+
+/// The version of the file's format.
+const FORMAT: u32 = 1;
+
+/// How far a change has come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    /// It may have been made, in part or whole.
+    Started,
+    /// It was made and seen to work.
+    Done,
+}
+
+/// One change that was made.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Row {
+    /// The step it belongs to.
+    pub step: String,
+    /// What was done.
+    pub change: Change,
+    /// How far it has come.
+    pub state: State,
+    /// When it was started.
+    pub at: Timestamp,
+    /// Why it cannot be undone, if it cannot.
+    pub cannot_be_undone: Option<String>,
+}
+
+/// A listing on a marketplace. hostmux never ends one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Listing {
+    /// The marketplace, as people know it.
+    pub marketplace: String,
+    /// hostmux made it. Otherwise it was there and was kept.
+    pub created: bool,
+    /// Where the host ends it.
+    pub ends_at: String,
+}
+
+/// Why the record cannot be used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RecordError {
+    /// It could not be looked at.
+    Unknown(HostError),
+    /// It is there, and hostmux may not act on it.
+    Unusable(String),
+}
+
+impl fmt::Display for RecordError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unknown(error) => write!(f, "{FILE}: {error}"),
+            Self::Unusable(why) => write!(
+                f,
+                "{FILE}, the record of what setup changed, cannot be used: {why}. Nothing was \
+                 changed, and the file is left as it is"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for RecordError {}
+
+/// The record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Record {
+    format: u32,
+    /// The version of hostmux that wrote it last.
+    hostmux: String,
+    /// Every change that was made and not undone, in the order in which one needs
+    /// the other. They are undone from the end.
+    pub changes: Vec<Row>,
+    /// The listings that setup made or kept.
+    pub listings: Vec<Listing>,
+}
+
+impl Default for Record {
+    fn default() -> Self {
+        Self {
+            format: FORMAT,
+            hostmux: VERSION.to_owned(),
+            changes: Vec::new(),
+            listings: Vec::new(),
+        }
+    }
+}
+
+impl Record {
+    /// Reads the record. A machine without one gives an empty one.
+    ///
+    /// # Errors
+    ///
+    /// Says why it cannot be used. It is left as it is.
+    pub fn read(look: &dyn Look) -> Result<Self, RecordError> {
+        // Whoever can write it can have root write or remove any file.
+        let is_roots = |uid: u32, mode: u32| uid == 0 && mode & 0o022 == 0;
+        let not_roots = || {
+            let why = "it does not belong to root, or others can write it";
+            Err(RecordError::Unusable(why.to_owned()))
+        };
+        match look.find(DIRECTORY).map_err(RecordError::Unknown)? {
+            Found::Nothing => return Ok(Self::default()),
+            Found::Directory { mode, uid, .. } if is_roots(uid, mode) => {}
+            _ => return not_roots(),
+        }
+        let file = match look.find(FILE).map_err(RecordError::Unknown)? {
+            Found::Nothing => return Ok(Self::default()),
+            Found::File(file) if is_roots(file.uid, file.mode) => file,
+            _ => return not_roots(),
+        };
+        parse(&file.bytes).map_err(RecordError::Unusable)
+    }
+
+    /// Whether nothing is in it.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty() && self.listings.is_empty()
+    }
+
+    /// Notes a listing, one for each marketplace. One that hostmux made stays
+    /// one that it made.
+    pub fn add_listing(&mut self, listing: &Listing) {
+        let mut listings = self.listings.iter_mut();
+        match listings.find(|it| it.marketplace == listing.marketplace) {
+            Some(there) if listing.created => there.clone_from(listing),
+            Some(_) => {}
+            None => self.listings.push(listing.clone()),
+        }
+    }
+
+    /// Whether a listing would change what is noted.
+    #[must_use]
+    pub fn has_listing(&self, listing: &Listing) -> bool {
+        let mut after = self.clone();
+        after.add_listing(listing);
+        after.listings == self.listings
+    }
+
+    /// What setup wrote to a file, the last first.
+    fn files<'a>(
+        &'a self,
+        path: &'a str,
+    ) -> impl Iterator<Item = (&'a Row, &'a str, Option<&'a str>)> {
+        let rows = self.changes.iter().rev();
+        rows.filter_map(move |row| match &row.change {
+            Change::File {
+                path: at,
+                text,
+                before,
+                ..
+            } if at == path => Some((row, text.as_str(), before.as_deref())),
+            _ => None,
+        })
+    }
+
+    /// The change that last wrote this text to a file, and how far it has come.
+    #[must_use]
+    pub fn file<'a>(&'a self, path: &'a str, text: &str) -> Option<(&'a Change, State)> {
+        let mut files = self.files(path);
+        files
+            .find(|(_, wrote, _)| *wrote == text)
+            .map(|(row, ..)| (&row.change, row.state))
+    }
+
+    /// Whether what a file holds is setup's own, from this run or an earlier one.
+    #[must_use]
+    pub fn wrote(&self, path: &str, bytes: &[u8]) -> bool {
+        self.files(path).any(|(_, text, before)| {
+            text.as_bytes() == bytes || before.is_some_and(|old| old.as_bytes() == bytes)
+        })
+    }
+
+    /// The runtime that setup put into this configuration.
+    #[must_use]
+    pub fn runtime(&self, path: &str, name: &str) -> Option<&Change> {
+        let mut rows = self.changes.iter().rev().map(|row| &row.change);
+        rows.find(|change| {
+            matches!(change, Change::Runtime { path: at, entry } if at == path && entry.name == name)
+        })
+    }
+
+    /// The start of this service.
+    #[must_use]
+    pub fn service(&self, name: &str) -> Option<&Change> {
+        let mut rows = self.changes.iter().map(|row| &row.change);
+        rows.find(|change| matches!(change, Change::Service { name: it, .. } if it == name))
+    }
+
+    /// Whether setup wrote a key to this file.
+    #[must_use]
+    pub fn has_key_at(&self, path: &str) -> bool {
+        let mut rows = self.changes.iter();
+        rows.any(|row| matches!(&row.change, Change::Key { path: at, .. } if at == path))
+    }
+
+    /// Writes the record down. One with nothing in it goes, with its directory.
+    ///
+    /// # Errors
+    ///
+    /// The file is then the old one or the new one.
+    pub fn save(&self, act: &dyn Act) -> Result<(), HostError> {
+        if self.is_empty() {
+            act.remove_file(FILE)?;
+            // Something else may be in it, which is not ours to remove.
+            return act.remove_directory(DIRECTORY).map(drop);
+        }
+        if act.find(DIRECTORY)? == Found::Nothing {
+            act.make_directory(DIRECTORY, 0o700, 0, 0)?;
+        }
+        let record = Self {
+            hostmux: VERSION.to_owned(),
+            ..self.clone()
+        };
+        let text = serde_json::to_string_pretty(&record);
+        let text = text.map_err(|error| HostError(error.to_string()))?;
+        let file = FileAt {
+            bytes: format!("{text}\n").into_bytes(),
+            mode: 0o600,
+            uid: 0,
+            gid: 0,
+        };
+        act.write(FILE, &file)
+    }
+}
+
+fn parse(bytes: &[u8]) -> Result<Record, String> {
+    #[derive(Deserialize)]
+    struct Versioned {
+        format: u32,
+    }
+    let damaged = |error: serde_json::Error| {
+        let (line, column) = (error.line(), error.column());
+        format!("it is damaged (line {line}, column {column})")
+    };
+    // The version is read first, so that a newer file is called newer and not
+    // damaged.
+    let versioned: Versioned = serde_json::from_slice(bytes).map_err(damaged)?;
+    if versioned.format != FORMAT {
+        return Err(format!(
+            "it has format {} and this build reads format {FORMAT}. The hostmux that wrote it can \
+             use it",
+            versioned.format
+        ));
+    }
+    let record: Record = serde_json::from_slice(bytes).map_err(damaged)?;
+    match record.changes.iter().all(|row| row.change.is_hostmuxs()) {
+        true => Ok(record),
+        false => Err("it names something that setup never changes".to_owned()),
+    }
+}
