@@ -220,10 +220,15 @@ fn release(stage: &Stage, coordinator: &Coordinator, id: &str, outcome: Option<O
             stage.accuse("sharing is proven by a release that did not show it".to_owned());
         }
     }
-    // Open again on every marketplace is proof, whatever else is blocked there.
+    if is_rehearsal && outcome.is_none() && before != Proof::Proven && after == Proof::Proven {
+        stage.accuse("a rehearsal of which nothing was said is taken for proof".to_owned());
+    }
+    // Open again on every marketplace is proof, whatever else is blocked there. Of a
+    // rehearsal somebody has to say so, because a block can come and go and do nothing.
     let mut gpus = hold.gpus.iter();
     if released.is_ok()
-        && (is_rehearsal || (hold.kind == Kind::Renter && before == Proof::NotYetProven))
+        && ((is_rehearsal && outcome.is_some())
+            || (hold.kind == Kind::Renter && before == Proof::NotYetProven))
         && !has_failed
         && has_lost.is_none()
         && stage.is_all_read()

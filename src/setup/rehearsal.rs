@@ -26,6 +26,10 @@ const REFERENCE: &str = "hostmux-rehearsal";
 /// How long a GPU may take to leave a marketplace's offers after the coordinator
 /// has it blocked, or to return.
 const LATE: Duration = Duration::from_secs(90);
+/// How long the offers have to say the same before it counts. It is longer than a
+/// marketplace's lists may show what was before a change, so that one list that is older
+/// than the other decides nothing.
+const SURE: Duration = Duration::from_secs(15);
 /// Between two looks.
 const POLL: Duration = Duration::from_secs(2);
 /// How often a release that fails is asked for.
@@ -99,8 +103,9 @@ struct Watched<'a> {
 enum Waited {
     /// All of it came.
     Yes,
-    /// It did not come on this marketplace.
-    No(String),
+    /// It did not come on the marketplace that is there in the list of the watched ones,
+    /// and this is what it offered last.
+    No(usize, Offers),
     /// This marketplace could not be read.
     Unread(String),
 }
@@ -136,14 +141,15 @@ fn still_held(why: &str) -> String {
 }
 
 /// Who has each GPU, but for this hold: what the marketplaces offer changes with it.
-/// Someone who came in the place of another one is not the same.
+/// Someone who came in the place of another one is not the same, and neither is a renter
+/// who became one of another kind.
 fn holders(gpus: &[Value], but: Option<&str>) -> Vec<Value> {
     let gpus = gpus.iter().map(|gpu| {
         let holds = gpu["holds"].as_array().into_iter().flatten();
         let holds: Vec<&Value> = holds.map(|hold| &hold["id"]).collect();
         match but {
-            Some(but) if holds == [but] => json!([gpu["id"], [], null, null]),
-            _ => json!([gpu["id"], holds, gpu["holder"], gpu["since"]]),
+            Some(but) if holds == [but] => json!([gpu["id"], [], null, null, null]),
+            _ => json!([gpu["id"], holds, gpu["holder"], gpu["class"], gpu["since"]]),
         }
     });
     gpus.collect()
@@ -286,27 +292,71 @@ impl Stage<'_> {
         }
     }
 
-    /// Waits until every marketplace is as wanted, and notes when each was.
-    fn wait(
+    /// Looks at each marketplace until its offers show for a while whether the block does
+    /// something there, and notes since when. `None`: they do not show it.
+    fn see_leave(
         &mut self,
         watched: &[Watched<'_>],
-        is_as_wanted: fn(&Offers, &Offers) -> bool,
         mut note: impl FnMut(usize, u64),
-    ) -> Waited {
+    ) -> Vec<Result<Option<Block>, String>> {
         let begun = self.clock.elapsed();
-        let mut open: Vec<&Watched<'_>> = watched.iter().collect();
+        // What each shows, and since when.
+        let mut shown = vec![(Ok(None), begun); watched.len()];
+        loop {
+            let now = self.clock.elapsed();
+            let is_sure = |since: Duration| now >= since + SURE;
+            let is_done = |it: &(Result<Option<Block>, String>, Duration)| {
+                it.0 == Ok(Some(Block::Works)) && is_sure(it.1)
+            };
+            // One that is offered may still leave. After that time, what began to show
+            // late gets as long as anything else.
+            let is_late = now + POLL >= begun + LATE;
+            let is_over = now + POLL >= begun + LATE + SURE + SURE;
+            let is_settled = |it: &(Result<Option<Block>, String>, Duration)| {
+                is_done(it) || is_late && (is_sure(it.1) || is_over)
+            };
+            if shown.iter().all(is_settled) {
+                for (it, (what, since)) in watched.iter().zip(&mut shown) {
+                    match what {
+                        Ok(Some(_)) if !is_sure(*since) => *what = Ok(None),
+                        Ok(Some(Block::Works)) => note(it.at, seconds(*since - begun)),
+                        _ => {}
+                    }
+                }
+                return shown.into_iter().map(|it| it.0).collect();
+            }
+            self.clock.sleep(POLL);
+            for (it, known) in watched.iter().zip(&mut shown) {
+                let looked = self.clock.elapsed();
+                let now = match it.recipe.offers(it.setting, self.act.as_look()) {
+                    Some(Ok(now)) => Ok(block(&it.before, &now)),
+                    Some(Err(why)) => Err(why),
+                    None => Err("it does not say what it offers any more".to_owned()),
+                };
+                if known.0 != now {
+                    *known = (now, looked);
+                }
+            }
+        }
+    }
+
+    /// Waits until the GPU is back on every marketplace, and notes when it was.
+    fn see_return(&mut self, watched: &[Watched<'_>], mut note: impl FnMut(usize, u64)) -> Waited {
+        let begun = self.clock.elapsed();
+        let mut open: Vec<(usize, &Watched<'_>)> = watched.iter().enumerate().collect();
         loop {
             let mut last = None;
-            open.retain(|it| {
+            open.retain(|(index, it)| {
                 let now = it.recipe.offers(it.setting, self.act.as_look());
                 match now {
-                    Some(Ok(now)) if is_as_wanted(&it.before, &now) => {
+                    Some(Ok(now)) if is_back(&it.before, &now) => {
                         note(it.at, seconds(self.clock.elapsed().saturating_sub(begun)));
                         return false;
                     }
                     Some(Err(why)) => last = Some(Waited::Unread(format!("{}: {why}", it.title))),
                     // That something did not come counts for more.
-                    _ => last = Some(Waited::No(it.title.clone())),
+                    Some(Ok(now)) => last = Some(Waited::No(*index, now)),
+                    None => last = Some(Waited::Unread(it.title.clone())),
                 }
                 true
             });
@@ -319,17 +369,65 @@ impl Stage<'_> {
     }
 }
 
-/// Whether a GPU can be seen to leave the offers: there is one that is not blocked
-/// already. What is offered of a machine with blocks can be the GPUs of renters who
-/// would make way, and those stay on offer.
-const fn can_leave(now: &Offers) -> bool {
-    now.offered > 0 && (now.blocked == 0 || now.offered > now.displaceable)
+/// What the offers show of a block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Block {
+    /// What is blocked cannot be rented.
+    Works,
+    /// It can.
+    DoesNothing,
 }
 
-/// The GPU has gone: hostmux blocks one more, and no offer is so large that it could
-/// have the GPU in it.
-fn has_gone(before: &Offers, now: &Offers) -> bool {
-    now.blocked > before.blocked && now.offered + now.rented + now.blocked <= now.gpus
+/// Whether the largest offer has a free GPU in it, which can then be seen to leave. One
+/// that is no larger than what the renters have who would make way can be theirs alone,
+/// and stays as it is whether a block works or not.
+const fn can_leave(now: &Offers) -> bool {
+    now.offered > now.displaceable
+}
+
+/// Whether more GPUs are offered, rented for good and blocked than the machine has. Then
+/// one that is blocked is offered or rented, or one list is older than another.
+const fn is_too_much(now: &Offers) -> bool {
+    now.offered + now.rented + now.blocked > now.gpus
+}
+
+/// Whether more can be told apart from this look than from none: what it says of the
+/// host's own instances, too, fits beside the rest. An offer that is older than them is
+/// larger than what a renter could get, and would become smaller by itself.
+const fn is_sound(before: &Offers) -> bool {
+    let sum = before.offered + before.rented + before.blocked;
+    sum.saturating_add(before.own) <= before.gpus
+}
+
+/// What the offers show of the block that was made after `before`.
+///
+/// The largest offer depends on one number alone: how many GPUs an on-demand renter could
+/// get. How it is cut is the marketplace's to say. If the block does nothing, that number
+/// is less than before only if somebody has more GPUs whom that renter cannot displace.
+/// So an offer that is smaller, without anybody who has more, is the block's work. An
+/// offer that has not become smaller shows nothing by itself: it can be the GPUs of
+/// renters who would make way. All else is left open, because a pass that is wrong lets
+/// two renters have one GPU.
+const fn block(before: &Offers, now: &Offers) -> Option<Block> {
+    if is_too_much(now) {
+        return Some(Block::DoesNothing);
+    }
+    let is_blocked = now.is_listed && now.blocked > before.blocked;
+    let is_smaller = now.offered < before.offered && is_sound(before);
+    let has_nobody_more = now.rented <= before.rented && now.own <= before.own;
+    if is_blocked && is_smaller && has_nobody_more {
+        return Some(Block::Works);
+    }
+    None
+}
+
+/// Whether what a marketplace offers has another reason to be less than before.
+const fn has_changed(before: &Offers, now: &Offers) -> bool {
+    !now.is_listed
+        || !is_sound(before)
+        || now.rented != before.rented
+        || now.displaceable != before.displaceable
+        || now.own != before.own
 }
 
 /// It is back: hostmux blocks no more than before, and what is offered is as much as
@@ -468,9 +566,11 @@ fn run(
     while let Some(it) = watched.iter().find(|it| !can_leave(&it.before)) {
         if clock.elapsed() + POLL >= begun + LATE {
             let why = format!(
-                "{} lists this machine and offers none of its free GPUs now, so nothing can be seen \
-                 to leave its offers. Run `sudo hostmux verify --rehearse` when it does",
-                it.title
+                "{0} lists this machine, and what it offers now does not show a free GPU: it offers \
+                 {1}, and {2} of the machine's GPUs have interruptible renters, who would make way. So \
+                 nothing could be seen to leave its offers. Run `sudo hostmux verify --rehearse` when \
+                 that is different",
+                it.title, it.before.offered, it.before.displaceable
             );
             return stop(End::Deferred, why);
         }
@@ -527,7 +627,7 @@ fn run(
     let took = seconds(clock.elapsed().saturating_sub(begun));
     (stage.tell)(&format!("The coordinator holds the GPU, after {took} s"));
 
-    let gone = stage.wait(&watched, has_gone, |at, after| {
+    let gone = stage.see_leave(&watched, |at, after| {
         seen[at].gone_after_s = Some(took + after);
     });
     for it in &watched {
@@ -539,30 +639,44 @@ fn run(
         }
     }
     // Somebody who came or went since the first look changes what is offered.
-    let has_changed = |stage: &Stage<'_>, but| match stage.gpus() {
+    let who_changed = |stage: &Stage<'_>, but| match stage.gpus() {
         Ok(gpus) if holders(&gpus, but) == had => None,
-        Ok(_) => Some("a renter came or went meanwhile".to_owned()),
+        Ok(_) => Some("a renter came, went or changed meanwhile".to_owned()),
         Err(why) => Some(format!("who has a GPU now cannot be told: {why}")),
     };
-    let (outcome, trouble) = match gone {
-        Waited::Yes => (Some("passed"), None),
-        Waited::No(title) => match has_changed(&stage, Some(&hold)) {
-            None => {
-                let why = format!("the GPU was held, and {title} still offered it");
-                (Some("failed"), Some((End::Failed, why)))
-            }
-            Some(changed) => {
-                let why = format!(
-                    "{changed}, so whether the GPU left {title}'s offers cannot be told. Run it \
-                         again later"
-                );
-                (None, Some((End::Unclear, why)))
-            }
-        },
-        Waited::Unread(why) => {
-            let why = format!("whether the GPU left the offers cannot be told: {why}");
+    // One block that does nothing counts for more than one of which nothing is known.
+    let titled = |what: fn(&Result<Option<Block>, String>) -> bool| {
+        let mut all = watched.iter().zip(&gone);
+        all.find(|(_, shown)| what(shown))
+    };
+    let offered = titled(|shown| *shown == Ok(Some(Block::DoesNothing)));
+    let unread = titled(Result::is_err);
+    let open = titled(|shown| *shown == Ok(None));
+    let (outcome, trouble) = match (offered, unread, open) {
+        (Some((it, _)), _, _) => {
+            let why = format!("the GPU was held, and {} still offered it", it.title);
+            (Some("failed"), Some((End::Failed, why)))
+        }
+        (_, Some((it, shown)), _) => {
+            let said = shown.as_ref().err().cloned().unwrap_or_default();
+            let why = format!(
+                "whether the GPU left the offers cannot be told: {}: {said}",
+                it.title
+            );
             (None, Some((End::Unclear, why)))
         }
+        (_, _, Some((it, _))) => {
+            let changed = who_changed(&stage, Some(&hold));
+            let why = format!(
+                "{}, so whether the GPU left {}'s offers cannot be told. Run it again later",
+                changed.unwrap_or_else(|| "what is offered fits a block that works and one that \
+                                           does not"
+                    .to_owned()),
+                it.title
+            );
+            (None, Some((End::Unclear, why)))
+        }
+        (None, None, None) => (Some("passed"), None),
     };
     let begun = clock.elapsed();
     if let Err(why) = stage.release(&hold, outcome) {
@@ -573,7 +687,15 @@ fn run(
     if let Some(stopped) = trouble {
         (stage.tell)("The GPU was given back");
         let (End::Failed, why) = stopped else {
-            return Err(stopped);
+            // The coordinator can have seen by itself what the offers did not show.
+            return match stage.sharing() {
+                Ok((Proof::Failed, since)) if since != noted => stop(
+                    End::Failed,
+                    "the coordinator saw a block that did not work. `journalctl -u hostmux` says \
+                     which",
+                ),
+                _ => Err(stopped),
+            };
         };
         // If someone else ended the hold first, the coordinator learned nothing of this.
         return match stage.sharing() {
@@ -591,7 +713,7 @@ fn run(
         };
     }
 
-    let back = stage.wait(&watched, is_back, |at, after| {
+    let back = stage.see_return(&watched, |at, after| {
         seen[at].back_after_s = Some(took + after);
     });
     for it in &watched {
@@ -609,8 +731,12 @@ fn run(
                 format!("the GPU was given back. Whether it is offered again is not known: {why}");
             return stop(End::Unclear, why);
         }
-        Waited::No(title) => {
-            if let Some(changed) = has_changed(&stage, None) {
+        Waited::No(index, now) => {
+            let it = &watched[index];
+            let title = &it.title;
+            let changed = has_changed(&it.before, &now)
+                .then(|| "a renter came, went or changed meanwhile".to_owned());
+            if let Some(changed) = changed.or_else(|| who_changed(&stage, None)) {
                 let why = format!(
                     "{changed}, so whether the GPU came back to {title}'s offers cannot be told. Run \
                      it again later"

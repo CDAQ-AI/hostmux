@@ -710,7 +710,7 @@ fn what_the_end_of_a_hold_shows() {
     use Machine::{IsNotRead, IsNotReadSinceTheStart, IsRead, LostTheGpu};
     use Proof::{Failed, NotYetProven, Proven};
     // The scope, the GPU that a standing hold keeps blocked, the machine, whether
-    // the released GPU 0 is still shown as blocked, and what a rehearsal shows.
+    // the released GPU 0 is still shown as blocked, and what the end shows.
     // None: the marketplace does not answer.
     let rows = [
         // Nobody can see it.
@@ -759,7 +759,8 @@ fn what_the_end_of_a_hold_shows() {
     let mut wrong = Vec::new();
     for row in rows {
         let (scope, kept, machine, is_blocked, expected) = row;
-        // A renter's first hold proves the same and never that sharing fails.
+        // A renter's first hold never shows that sharing fails. A rehearsal of which
+        // nobody says that it passed never shows that it works.
         for is_rehearsal in [true, false] {
             let world = World::new(2, &[scope]);
             let mut coordinator = world.start();
@@ -799,7 +800,7 @@ fn what_the_end_of_a_hold_shows() {
             });
             assert!(coordinator.release_hold(&caller, &hold.id, None).is_ok());
             let expected = match (is_rehearsal, expected) {
-                (false, Failed) => NotYetProven,
+                (false, Failed) | (true, Proven) => NotYetProven,
                 (_, expected) => expected,
             };
             let shown = world.disk.book().sharing.state;

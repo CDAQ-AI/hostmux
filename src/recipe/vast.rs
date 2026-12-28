@@ -1188,6 +1188,7 @@ impl Recipe for VastRecipe {
                 rented: owned.firm,
                 displaceable: owned.rented - owned.firm,
                 blocked: owned.blocked,
+                own: owned.own,
             })
         };
         Some(read().map_err(Trouble::why))

@@ -474,7 +474,9 @@ components:
             whether it came back, and `passed` settles it. The same goes for a GPU that must
             stay blocked there, one that has gone from the machine, and any GPU while the
             machine's GPUs cannot be read. If a marketplace cannot be read, `passed` shows
-            nothing.
+            nothing. Without an outcome a rehearsal never shows that sharing works: that a
+            block came and went is not that it did something. It can still show that sharing
+            does not work, if the coordinator saw that by itself.
           type: [string, "null"]
           enum: [passed, failed, null]
     Event:

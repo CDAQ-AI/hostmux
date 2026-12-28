@@ -46,7 +46,7 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 | --- | --- |
 | Run every check CI runs | `make check` |
 | Format | `make fmt` |
-| Play many random histories against the coordinator, or one again | `make model`, with `HISTORIES=<number>` or `SEED=<number>` |
+| Play many random histories against the coordinator, or one again, and every case of a rehearsal | `make model`, with `HISTORIES=<number>` or `SEED=<number>` |
 | The same for the adapter for Vast against its double | `make vast-model`, for a change to that adapter, with `VAST_HISTORIES=<number>` or `SEED=<number>` |
 | Test on the oldest supported Rust | `make msrv` |
 | Check dependencies | `make deny` |

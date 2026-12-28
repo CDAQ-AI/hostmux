@@ -189,6 +189,8 @@ pub struct Offers {
     pub displaceable: usize,
     /// How many of them hostmux blocks.
     pub blocked: usize,
+    /// How many of them the host's own instances have, but for those blocks.
+    pub own: usize,
 }
 
 /// The values that a host enters by hand, for a build that lists nowhere.

@@ -108,7 +108,8 @@ pub struct HoldRequest {
 }
 
 /// What a rehearsal showed its caller, where that says more than the
-/// coordinator can see.
+/// coordinator can see. A rehearsal that is released without one was cut off or could
+/// not tell: it never shows that sharing works, and can still show that it does not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
@@ -1443,6 +1444,9 @@ impl Coordinator {
         let end = self.end_of(hold, &seen, &needs);
         let proof = match (rehearsal, end, outcome) {
             (true, End::Wrong, _) | (true, _, Some(Outcome::Failed)) => Some(Proof::Failed),
+            // That a block came and went is not that it did something. Only the caller
+            // looked at what is offered meanwhile.
+            (true, _, None) => None,
             (_, End::Returned, _) | (true, End::Unclear, Some(Outcome::Passed)) => {
                 Some(Proof::Proven)
             }

@@ -284,6 +284,8 @@ pub struct Faults {
     pub offer: Option<Value>,
     /// A search finds nothing.
     pub hides_offers: bool,
+    /// What the host's own rentals have is offered all the same.
+    pub ignores_blocks: bool,
     /// How long reading the containers takes.
     pub slow_docker: Duration,
     /// Docker does not answer.
@@ -341,6 +343,7 @@ impl Default for Faults {
             machine: None,
             offer: None,
             hides_offers: false,
+            ignores_blocks: false,
             slow_docker: Duration::ZERO,
             has_no_docker: false,
             containers: BTreeMap::new(),
@@ -785,6 +788,17 @@ impl Double {
             is_paused: false,
             was_paused: false,
         })
+    }
+
+    /// The renter becomes one of the other kind, in place.
+    pub fn turn(&self, id: u64) {
+        let mut state = self.state();
+        let mut rentals = state.rentals.iter_mut();
+        let rental = rentals.find(|rental| rental.id == id).expect("a rental");
+        rental.class = match rental.class {
+            Class::OnDemand => Class::Interruptible,
+            Class::Interruptible => Class::OnDemand,
+        };
     }
 
     /// The renter stops their rental and keeps it, with its disk.
@@ -1315,7 +1329,20 @@ impl Double {
         let bids = state
             .running(machine)
             .filter(|rental| rental.owner == Owner::Renter && rental.class == Class::Interruptible);
-        let on_offer = state.free(machine).len() + bids.map(|bid| bid.slots.len()).sum::<usize>();
+        let bids = bids.map(|bid| bid.slots.len()).sum::<usize>();
+        // One that a renter got in on beside the block is nobody's to rent.
+        let renters: BTreeSet<u32> = state
+            .running(machine)
+            .filter(|rental| rental.owner == Owner::Renter)
+            .flat_map(|rental| rental.slots.clone())
+            .collect();
+        let kept = state.running(machine).filter(|it| it.owner == Owner::Host);
+        let kept = kept.flat_map(|it| &it.slots);
+        let open = match state.faults.ignores_blocks {
+            true => kept.filter(|slot| !renters.contains(slot)).count(),
+            false => 0,
+        };
+        let on_offer = state.free(machine).len() + bids + open;
         let offer = |gpus: usize, rentable: bool| {
             let offer = json!({
                 "id": machine * 100_000 + host.offers * 100 + gpus as u64,

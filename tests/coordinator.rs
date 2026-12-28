@@ -907,6 +907,13 @@ fn a_failed_rehearsal_refuses_holds_until_one_passes() {
     coordinator
         .release_hold(&Caller::Host, &rehearsal.id, None)
         .expect("a release");
+    assert_eq!(proof(&world), Proof::Failed, "nobody says that it passed");
+    let rehearsal = coordinator
+        .create_hold(&Caller::Host, &world.rehearsal("r3", 0))
+        .expect("another one");
+    coordinator
+        .release_hold(&Caller::Host, &rehearsal.id, Some(Outcome::Passed))
+        .expect("a release");
     assert_eq!(proof(&world), Proof::Proven);
     let asked = coordinator.create_hold(&cdaq(), &world.request("a", &[0]));
     assert!(asked.is_ok());
@@ -915,7 +922,9 @@ fn a_failed_rehearsal_refuses_holds_until_one_passes() {
 #[test]
 fn a_rehearsal_fails_if_the_block_stays_or_its_caller_says_so() {
     for (fault, outcome, expected) in [
-        ("none", None, Proof::Proven),
+        // A block that came and went need not have done anything.
+        ("none", None, Proof::NotYetProven),
+        ("stays", None, Proof::Failed),
         ("none", Some(Outcome::Passed), Proof::Proven),
         ("none", Some(Outcome::Failed), Proof::Failed),
         ("stays", Some(Outcome::Passed), Proof::Failed),

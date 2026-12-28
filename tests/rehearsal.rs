@@ -507,7 +507,7 @@ fn an_interruptible_renter_on_another_gpu_is_no_failure() {
     let run = scene.run(REHEARSE);
     assert_eq!(run.exit, Exit::Attention, "{}", run.text());
     run.says("The rehearsal is deferred");
-    run.says("offers none of its free GPUs now");
+    run.says("does not show a free GPU: it offers 1, and 1 of the machine's GPUs have");
     assert_eq!(scene.proof(), Proof::NotYetProven);
 }
 
@@ -521,12 +521,12 @@ fn a_hold_that_comes_or_goes_meanwhile_is_no_failure() {
     scene.before("GET /v1/gpus", 3, |ask| drop(takes(ask, 0)));
     let run = scene.run(REHEARSE);
     assert_eq!(run.exit, Exit::Failed, "{}", run.text());
-    run.says("a renter came or went meanwhile, so whether the GPU came back");
+    run.says("meanwhile, so whether the GPU came back");
     assert_ne!(scene.proof(), Proof::Failed);
     let kinds: Vec<Kind> = scene.book().holds.iter().map(|hold| hold.kind).collect();
     assert_eq!(kinds, [Kind::Standing], "the rehearsal's own was released");
 
-    // It comes, and what is offered is not as it should be. It can be why.
+    // It comes, and Vast offers what is blocked. That is no hold's doing.
     let scene = Scene::ready();
     let vast = scene.vast.machine();
     scene.before("POST /v1/holds", 1, move |ask| {
@@ -534,9 +534,9 @@ fn a_hold_that_comes_or_goes_meanwhile_is_no_failure() {
         offers_all_the_same(&vast);
     });
     let run = scene.run(REHEARSE);
-    assert_eq!(run.exit, Exit::Failed, "{}", run.text());
-    run.says("a renter came or went meanwhile, so whether the GPU left");
-    assert_ne!(scene.proof(), Proof::Failed);
+    assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+    run.says("the GPU was held, and Vast still offered it");
+    assert_eq!(scene.proof(), Proof::Failed);
     let kinds: Vec<Kind> = scene.book().holds.iter().map(|hold| hold.kind).collect();
     assert_eq!(kinds, [Kind::Standing], "the rehearsal's own was released");
 }
@@ -628,4 +628,171 @@ fn without_a_free_gpu_it_says_so_at_once() {
     run.says("The rehearsal is deferred: no GPU is free now");
     let took = scene.clock.elapsed() - begun;
     assert!(took < std::time::Duration::from_secs(60), "{took:?}");
+}
+
+/// Vast cuts its offers into one, two, four or eight GPUs. Where the largest one can be
+/// interruptible renters' alone, it stays as it is whether the block works or not.
+#[test]
+fn an_offer_that_shows_no_free_gpu_proves_nothing() {
+    for (gpus, firm, soft) in [(3, 0, 2), (4, 1, 2)] {
+        for ignores in [true, false] {
+            let when = format!("{gpus} GPUs, {firm} and {soft} rented, {ignores}");
+            let scene = Scene::ready_with(gpus);
+            // It failed before, and stays so.
+            scene.vast.fault(|faults| {
+                faults.offers_are_cut = true;
+                faults.ignores_blocks = true;
+            });
+            let run = scene.run(REHEARSE);
+            assert_eq!(run.exit, Exit::Attention, "{when}: {}", run.text());
+            run.says("the GPU was held, and Vast still offered it");
+            assert_eq!(scene.proof(), Proof::Failed, "{when}");
+
+            for slot in 0..firm + soft {
+                let class = match slot < firm {
+                    true => Class::OnDemand,
+                    false => Class::Interruptible,
+                };
+                scene.vast.rent(slot, class).expect("a renter");
+            }
+            scene.vast.fault(|faults| faults.ignores_blocks = ignores);
+            let creates = scene.creates();
+            let run = scene.run(REHEARSE);
+            assert_eq!(run.exit, Exit::Attention, "{when}: {}", run.text());
+            run.says("The rehearsal is deferred");
+            run.says("does not show a free GPU: it offers 2, and 2 of the machine's GPUs have");
+            assert_eq!(scene.proof(), Proof::Failed, "{when}");
+            assert_eq!(scene.creates(), creates, "{when}: nothing was taken");
+        }
+    }
+}
+
+/// A block that lets a renter in is one that does nothing, and that a renter came is no
+/// excuse for it.
+#[test]
+fn a_renter_who_gets_in_through_the_block_is_a_failure() {
+    for class in [Class::OnDemand, Class::Interruptible] {
+        // On the GPU that is held, and on the other one, which is blocked too.
+        for slot in [0, 1] {
+            let scene = Scene::ready();
+            scene.vast.fault(|faults| faults.ignores_blocks = true);
+            let vast = scene.vast.machine();
+            scene.before("/release", 1, move |_| {
+                vast.rent_through(slot, class);
+            });
+            let run = scene.run(REHEARSE);
+            assert_eq!(run.exit, Exit::Attention, "{class:?}: {}", run.text());
+            assert_eq!(scene.proof(), Proof::Failed, "{class:?} {slot}");
+        }
+        // While it is looked whether the GPU leaves the offers.
+        let scene = Scene::ready();
+        scene.vast.fault(|faults| faults.ignores_blocks = true);
+        let vast = scene.vast.machine();
+        scene.vast.after_offers(move |_| {
+            let next = vast.clone();
+            vast.before_create(move |_| {
+                let last = next.clone();
+                next.after_offers(move |_| {
+                    last.rent_through(1, class);
+                });
+            });
+        });
+        let run = scene.run(REHEARSE);
+        assert_eq!(run.exit, Exit::Attention, "{class:?}: {}", run.text());
+        assert_eq!(scene.proof(), Proof::Failed, "{class:?}");
+    }
+}
+
+/// A renter who becomes one of the other kind makes the offers smaller or larger without
+/// anybody who comes or goes. That is said of no block.
+#[test]
+fn a_renter_whose_kind_changes_leaves_it_open() {
+    for (class, ignores) in [
+        (Class::OnDemand, false),
+        (Class::Interruptible, false),
+        (Class::Interruptible, true),
+    ] {
+        let scene = Scene::ready_with(3);
+        scene.vast.fault(|faults| faults.ignores_blocks = ignores);
+        let renter = scene.vast.rent(0, class).expect("a renter");
+        scene.vast.before_create(move |vast| vast.turn(renter));
+        let run = scene.run(REHEARSE);
+        match (class, ignores) {
+            // Vast offers what is blocked, whoever has the rest.
+            (_, true) => assert_eq!(scene.proof(), Proof::Failed, "{}", run.text()),
+            // The offer became smaller although one more GPU could be had.
+            (Class::OnDemand, _) => assert_eq!(scene.proof(), Proof::Proven, "{}", run.text()),
+            // One GPU less can be had, so the block need not be why.
+            (Class::Interruptible, _) => {
+                assert_eq!(run.exit, Exit::Failed, "{}", run.text());
+                run.says("changed meanwhile, so whether the GPU left Vast's offers");
+                assert_eq!(scene.proof(), Proof::NotYetProven);
+            }
+        }
+        assert!(scene.vast.is_running(renter));
+        scene.is_clear("a kind that changed");
+    }
+}
+
+/// The hold of a rehearsal that was cut off is ended without a word on what was offered,
+/// so its end shows nothing, and the next one is made.
+#[test]
+fn the_end_of_one_that_was_cut_off_proves_nothing() {
+    let scene = Scene::ready();
+    scene.vast.fault(|faults| faults.ignores_blocks = true);
+    scene.host.restart();
+    scene.host.set_fault(0, Fault::EndsAfter);
+    scene.run(REHEARSE);
+    scene.host.restart();
+    assert_eq!(scene.book().holds.len(), 1);
+    // This one ends it, and finds that no GPU is free.
+    let vast = scene.vast.machine();
+    scene.before("GET /v1/status", 1, move |_| {
+        for slot in [0, 1] {
+            vast.rent(slot, Class::OnDemand).expect("a renter");
+        }
+    });
+    let run = scene.run(REHEARSE);
+    assert!(run.text().contains("was ended"), "{}", run.text());
+    assert_eq!(scene.proof(), Proof::NotYetProven, "{}", run.text());
+    scene.is_clear("it was ended");
+}
+
+/// Whoever came while an offer was waited for was there before the GPU was taken, and is
+/// no reason for one that does not come back.
+#[test]
+fn who_came_before_the_gpu_was_taken_is_no_excuse() {
+    let scene = Scene::ready_with(3);
+    scene.vast.fault(|faults| faults.hides_offers = true);
+    let vast = scene.vast.machine();
+    scene.before("GET /v1/gpus", 3, move |_| {
+        vast.rent_through(0, Class::OnDemand);
+        vast.fault(|faults| {
+            faults.hides_offers = false;
+            faults.keeps_instances = true;
+        });
+    });
+    let run = scene.run(REHEARSE);
+    assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+    run.says("does not offer it again");
+    assert_eq!(scene.proof(), Proof::Failed);
+}
+
+/// What Vast offers cannot be read, and the coordinator sees by itself that somebody got
+/// in through the block.
+#[test]
+fn what_the_coordinator_saw_by_itself_is_told() {
+    let scene = Scene::ready();
+    scene
+        .vast
+        .before_create(|vast| vast.fault(|faults| faults.has_no_searches = true));
+    let vast = scene.vast.machine();
+    scene.before("/release", 1, move |_| {
+        for slot in [0, 1] {
+            vast.rent_through(slot, Class::OnDemand);
+        }
+    });
+    let run = scene.run(REHEARSE);
+    assert_eq!(scene.proof(), Proof::Failed, "{}", run.text());
+    run.says("THE REHEARSAL FAILED: the coordinator saw a block that did not work");
 }
