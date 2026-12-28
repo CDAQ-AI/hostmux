@@ -12,7 +12,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::{
-    Answer, At, Choice, Choices, Existing, ListingChoice, Recipe, Setting, Standing, Wait,
+    Answer, At, Choice, Choices, Existing, ListingChoice, Offers, Recipe, Setting, Standing, Wait,
 };
 use crate::adapter::AdapterError;
 #[cfg(feature = "vast-listing")]
@@ -1174,6 +1174,22 @@ impl Recipe for VastRecipe {
                 notes: Vec::new(),
             }
         }))
+    }
+
+    fn offers(&self, setting: &Value, look: &dyn Look) -> Option<Result<Offers, String>> {
+        let read = || -> Result<Offers, Trouble> {
+            let session = self.session_of(setting, look)?;
+            let shown = session.vast.shown()?;
+            let owned = session.vast.owned()?;
+            Ok(Offers {
+                is_listed: shown.is_listed,
+                gpus: shown.gpus,
+                offered: owned.offer.map_or(0, |offer| offer.0),
+                rented: owned.rented,
+                blocked: owned.blocked,
+            })
+        };
+        Some(read().map_err(Trouble::why))
     }
 
     fn leftover(

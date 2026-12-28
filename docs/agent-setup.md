@@ -95,7 +95,7 @@ Ask the owner, one question at a time, and write down exactly what they say:
 3. **The price,** if hostmux is to create or change a listing: one on-demand price per GPU-hour. hostmux suggests none, and neither do you.
 4. **Any commitment a marketplace asks for,** such as an end date or a minimum bid. hostmux explains each one. Read the owner that explanation.
 5. **The priority setting.** The default is that a running renter always keeps the GPU. The other choice lets an on-demand renter take a GPU from an interruptible renter on another marketplace. Read the owner what `check` says it risks before they choose.
-6. **Whether to rehearse** at the end of setup: hostmux takes one free GPU, confirms it left each marketplace's offers, releases it and confirms it came back.
+6. **Whether to rehearse** at the end of setup: hostmux takes one free GPU, confirms it left each marketplace's offers, releases it and confirms it came back. Nobody can rent that GPU meanwhile. Later, `sudo hostmux verify --rehearse` does the same, and needs the owner's yes each time.
 
 Then, only for a chosen marketplace whose `connects` is `true`, tell the owner which keys it needs, with the exact permissions in `marketplaces[].keys` of `hostmux check --json`, and where hostmux will read each one (rule 1). Ask for no key for the others: hostmux would not use it.
 
@@ -130,6 +130,7 @@ Once a run has succeeded, the same command exits with `4` and `Nothing is missin
 Needs `verify` to be `available`. `status` may not be yet: then leave it out and say so.
 
 - `sudo hostmux verify` asks each marketplace whether the machine can be rented there now and, if not, what it is waiting on and whose move it is. With `--json`, each of `marketplaces[]` has its `state` and `waits[]`, with `what` and `who`. `4` means that something is waited for, `1` that it cannot be told, and `3` that this build cannot ask one of them.
+- If the owner wanted a rehearsal, setup's output ends with how it went. `The rehearsal is deferred` is no failure: tell the owner to run it when a GPU is free. If it failed, no marketplace's agent gets a GPU until one passes. If it was cut off, the GPU stays held: run `sudo hostmux verify --rehearse` again, which ends that hold first.
 - `hostmux status` shows each marketplace's state, who holds each GPU, and anything that needs repair.
 
 Report to the owner, in plain words:

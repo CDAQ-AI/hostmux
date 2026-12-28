@@ -173,6 +173,21 @@ pub struct Answer {
     pub notes: Vec<String>,
 }
 
+/// How many of the machine's GPUs a marketplace offers, and who has the others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Offers {
+    /// The machine is listed there. Without a listing there is nothing to block.
+    pub is_listed: bool,
+    /// How many GPUs it counts.
+    pub gpus: usize,
+    /// How many of them a renter there could take in one go now.
+    pub offered: usize,
+    /// How many of them renters there have.
+    pub rented: usize,
+    /// How many of them hostmux blocks.
+    pub blocked: usize,
+}
+
 /// The values that a host enters by hand, for a build that lists nowhere.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ByHand {
@@ -252,6 +267,12 @@ pub trait Recipe: Send + Sync {
     /// Whether a renter can rent this machine there now. `setting` is its entry in
     /// the coordinator's settings. It changes nothing.
     fn verify(&self, _setting: &Value, _: &dyn Look) -> Option<Answer> {
+        None
+    }
+
+    /// What it offers of this machine now, for a rehearsal. `None` if this is no
+    /// marketplace that hostmux blocks GPUs on. It changes nothing.
+    fn offers(&self, _setting: &Value, _: &dyn Look) -> Option<Result<Offers, String>> {
         None
     }
 
@@ -354,6 +375,13 @@ impl Kit {
             let choice = choices.chosen.get(&entry.name)?;
             Some((entry, self.recipe(&entry.name)?, choice))
         })
+    }
+
+    /// Whether hostmux would block GPUs on a marketplace that is chosen.
+    #[must_use]
+    pub fn watches(&self, choices: &Choices, at: At<'_>) -> bool {
+        self.connected(choices)
+            .any(|(_, recipe, _)| matches!(recipe.setting(choices, at), Some(Setting::Watched(_))))
     }
 
     /// Every step for these choices: the machine's own, and then each

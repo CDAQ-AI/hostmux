@@ -116,8 +116,8 @@ The answers file is YAML. Only `format` and `marketplaces` are always needed:
   accept_risks: []                  # each risk by its id
 
 `machine`, beside `listing`, is for a marketplace's number for this machine that setup
-cannot find. `rehearse`, `installer_may_report` and `look_for_newer_version` are read
-and do nothing in this build. `hostmux check --json` says of each marketplace whether
+cannot find. `installer_may_report` and `look_for_newer_version` are read and do
+nothing in this build. `hostmux check --json` says of each marketplace whether
 this build `connects` it and `lists` there. Where it does not list, setup shows every
 value and where you enter it.";
 
@@ -139,16 +139,22 @@ Exit status:
 
 const VERIFY: &str = "\
 Options:
-  --json  Print the answers for a program
+  --json      Print the answers for a program
+  --rehearse  First show that sharing works: take one free GPU, look that it leaves the
+              offers of each marketplace that hostmux watches, give it back, and look
+              that it returns. Nobody can rent that GPU meanwhile. If it is cut off, the
+              GPU stays taken: run it again, and it ends that first
 
 It asks each marketplace that is connected whether a renter can rent this machine
 now, and otherwise says what that waits for and whose move it is. It needs root to
-read the keys, and changes nothing.
+read the keys. Without --rehearse it changes nothing.
 
 Exit status:
   0  Ready: a renter can rent it on each of them, or renters have all of it
-  4  Needs attention: something is waited for, or no marketplace is connected
-  1  Failed: a marketplace cannot be asked, or its answer does not say
+  4  Needs attention: something is waited for, no marketplace is connected, a
+     rehearsal failed, or none could be made
+  1  Failed: a marketplace cannot be asked, its answer does not say, or how the
+     rehearsal went cannot be told
   3  This build cannot ask one of them";
 
 /// Every command, in the order a host meets them.

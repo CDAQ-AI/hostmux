@@ -549,7 +549,7 @@ fn a_stopped_uninstall_does_not_lose_a_block() {
 fn a_person_is_asked_for_the_key_first_and_then_about_what_is_there() {
     let scene = Scene::new();
     scene.vast.list_with(listed());
-    let lines = ["vast", "", "yes", "yes", "yes", "yes", "yes"];
+    let lines = ["vast", "", "", "yes", "yes", "yes", "yes"];
     let run = scene.typing(&["setup"], &lines, &[KEY]);
     assert_eq!(run.exit, Exit::Ok, "{}", run.text());
     run.says("Vast lists this machine now, at $0.50 for a GPU-hour, with a minimum bid of $0.20");
@@ -607,7 +607,7 @@ fn a_listing_that_lacks_a_value_or_has_ended_can_be_kept() {
         assert_eq!(scene.vast.listing(), Some(terms.clone()));
         let scene = Scene::new();
         scene.vast.list_with(terms.clone());
-        let lines = ["vast", "", "yes", "yes", "yes"];
+        let lines = ["vast", "", "", "yes", "yes", "yes"];
         let run = scene.typing(&["setup"], &lines, &[KEY]);
         assert_eq!(run.exit, Exit::Ok, "{terms}: {}", run.text());
         run.says(says);
@@ -1378,6 +1378,7 @@ mod listing {
             "2027-03-01",
             "0.10",
             "0.42",
+            "",
             "yes",
             "yes",
             "yes",

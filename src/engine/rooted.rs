@@ -17,6 +17,7 @@ use serde_json::Value;
 use super::change::SHELL;
 use super::host::{About, Act, FileAt, Found, HostError, Kind, LONGEST, Look, Reload, Service};
 use crate::file::flush;
+use crate::local::client::{self, Silence};
 use crate::machine::{Exec, Gpu, Machine, PATH, RealMachine, SystemExec};
 
 /// How long a command that changes the machine may take. systemd itself gives a
@@ -457,6 +458,19 @@ impl<E: Exec> Act for Rooted<E> {
             Reload::Coordinator => &["try-restart", "hostmux"],
         };
         self.change("systemctl", args)
+    }
+
+    fn ask_coordinator(
+        &self,
+        socket: &str,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<(u16, Value), Silence> {
+        let at = self
+            .at(socket)
+            .map_err(|error| Silence::NotAsked(error.0))?;
+        client::ask(&at, method, path, body)
     }
 
     fn lock(&self, directory: &str) -> Result<Option<Box<dyn Send>>, HostError> {

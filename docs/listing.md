@@ -92,18 +92,18 @@ hostmux keeps it in memory for the one run and never writes it down. Revoke it a
 sudo hostmux verify
 ```
 
-It asks each marketplace that setup connected, and changes nothing. Setup prints the same at its end.
+It asks each marketplace that setup connected, and changes nothing. With `--rehearse` it first takes one free GPU and gives it back, to show [that sharing works](how-it-works.md#whether-sharing-works-here). Setup prints the same at its end.
 
 | Exit status | Meaning |
 | --- | --- |
 | `0` | A renter can rent the machine on each of them, or all of its GPUs are taken: by renters there, or by a block for one elsewhere |
-| `4` | Something is waited for. The output says what, and whose move it is: yours or the marketplace's. Also if no marketplace is connected, or the coordinator does not run |
-| `1` | A marketplace could not be asked, or its answer does not say |
+| `4` | Something is waited for. The output says what, and whose move it is: yours or the marketplace's. Also if no marketplace is connected, the coordinator does not run, the last rehearsal failed, or none could be made |
+| `1` | A marketplace could not be asked, its answer does not say, or how the rehearsal went cannot be told |
 | `3` | This build cannot ask one of them |
 
 With several of these at once, the exit status is `3` before `1`, and `1` before `4`.
 
-`hostmux verify --json` prints one line: `status`, `problem`, `coordinator_runs`, and `marketplaces[]` with `state` (`ready`, `needs_attention`, `failed` or `not_in_this_build`), `says`, `listed`, `terms`, `waits[]` (`what` and `who`) and `notes`.
+`hostmux verify --json` prints one line: `status`, `problem`, `coordinator_runs`, and `marketplaces[]` with `state` (`ready`, `needs_attention`, `failed` or `not_in_this_build`), `says`, `listed`, `terms`, `waits[]` (`what` and `who`) and `notes`. `sharing` has the `state` (`not_yet_proven`, `proven` or `failed`) and `since`, and `rehearsal_left_a_hold` says whether one that was cut off still holds a GPU. After `--rehearse`, `rehearsal` has its `state` (`passed`, `deferred`, `failed` or `unclear`), `says`, and `marketplaces[]` with `listed`, `gone_after_s` and `back_after_s`. What it does meanwhile goes to the error stream.
 
 It needs your attention too if Vast counts another number of GPUs than the driver here, or none, and if your own instances on the machine have every GPU that is left.
 

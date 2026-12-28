@@ -2,6 +2,7 @@
 //! marketplace's own agent asks for GPUs. `api/local/openapi.yaml` describes
 //! it, and a test holds this code to that document.
 
+pub mod client;
 mod http;
 mod peer;
 #[cfg(test)]

@@ -1035,7 +1035,17 @@ fn a_risk_that_the_answers_leave_out_stops_the_run_before_any_change() {
 }
 
 /// The lines someone types for the same answers as the file's.
-const TYPED: &[&str] = &["", "create", "2027-03-01", "0.10", "0.42", "", "yes", "yes"];
+const TYPED: &[&str] = &[
+    "",
+    "create",
+    "2027-03-01",
+    "0.10",
+    "0.42",
+    "",
+    "",
+    "yes",
+    "yes",
+];
 
 /// F2.
 #[test]
@@ -1063,7 +1073,7 @@ fn only_a_typed_yes_changes_anything() {
         run.says("Nothing was changed");
         assert_same(&host.content(), &before, "the input ended");
     }
-    for at in [6, 7] {
+    for at in [7, 8] {
         for word in ["", "y", "Yes please", "no", "YES"] {
             let host = host();
             let mut lines = TYPED.to_vec();

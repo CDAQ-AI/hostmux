@@ -2,6 +2,7 @@
 
 pub mod answers;
 pub mod person;
+mod rehearsal;
 mod show;
 #[cfg(test)]
 mod tests;
@@ -18,7 +19,7 @@ use self::answers::{cannot_choose, date, missing, price};
 pub use self::verify::verify;
 use crate::cli::{Exit, Session};
 use crate::clock::{Clock, SystemClock};
-use crate::coordinator::book;
+use crate::coordinator::book::{self, Book};
 use crate::engine::change::{Change, Keys};
 use crate::engine::host::{Act, Found, HostError, Look};
 use crate::engine::listing::{Market, NotMade, Offer};
@@ -50,6 +51,7 @@ struct Options {
     yes: bool,
     dry_run: bool,
     json: bool,
+    rehearse: bool,
 }
 
 /// Reads the options. `None` if one is not known. It is not repeated: it may be a
@@ -83,6 +85,7 @@ fn options(args: &[&str], known: &[&str]) -> Option<Options> {
             "--yes" => &mut options.yes,
             "--dry-run" => &mut options.dry_run,
             "--json" => &mut options.json,
+            "--rehearse" => &mut options.rehearse,
             _ => return None,
         };
         if std::mem::replace(set, true) {
@@ -507,6 +510,12 @@ fn plan(
     })
 }
 
+/// What a rehearsal is, before the host says whether there is one.
+const REHEARSAL: &str = "At the end, show that sharing works? hostmux takes one free GPU, looks \
+                         that it leaves the offers of each marketplace that it watches, gives it \
+                         back, and looks that it returns. Nobody can rent that GPU meanwhile, which \
+                         is some seconds and can be a few minutes.";
+
 /// Said when the person gave up.
 const LEFT: &str = "setup was left";
 
@@ -553,6 +562,18 @@ fn ask(
             return Ok(Err(LEFT.to_owned()));
         };
         choices.priority = priority;
+    }
+    if kit.watches(&choices, At { look, keys }) {
+        let question = format!("{REHEARSAL} `yes`, or `no` (press Enter)?");
+        let rehearse = ask_until(session, &question, "yes or no", |text| match text {
+            "yes" => Some(true),
+            "" | "no" => Some(false),
+            _ => None,
+        })?;
+        if rehearse.is_none() {
+            return Ok(Err(LEFT.to_owned()));
+        }
+        choices.rehearse = rehearse;
     }
     Ok(Ok(choices))
 }
@@ -899,9 +920,29 @@ fn change_machine(
 ) -> io::Result<Exit> {
     let mut keys = Keys::new();
     let before = Record::read(act.as_look()).unwrap_or_default();
-    let exit = apply(options, kit, act, &mut keys, session)?;
+    let mut has_to_rehearse = false;
+    let exit = apply(options, kit, act, &mut keys, session, &mut has_to_rehearse)?;
     say_what_to_revoke(kit, &keys, &before, exit == Exit::Ok, session)?;
-    Ok(exit)
+    if exit != Exit::Ok || !has_to_rehearse {
+        return Ok(exit);
+    }
+    // Everything is set up by now, and the keys that only setup needs are named: a
+    // rehearsal that is cut off takes nothing of that with it.
+    let clock = SystemClock::default();
+    let clock = session.clock.unwrap_or(&clock);
+    writeln!(session.out, "\nThe rehearsal:")?;
+    let out = &mut *session.out;
+    let mut tell = |text: &str| {
+        let _ = show::wrapped(out, "- ", &format!("{text}."));
+        let _ = out.flush();
+    };
+    let rehearsal = rehearsal::rehearse(kit, act, clock, true, &mut tell);
+    verify::told(session.out, &rehearsal)?;
+    Ok(match rehearsal.state {
+        // The machine is set up either way.
+        rehearsal::End::Deferred => Exit::Ok,
+        end => exit_of(end.standing()),
+    })
 }
 
 fn apply(
@@ -910,6 +951,7 @@ fn apply(
     act: &dyn Act,
     keys: &mut Keys,
     session: &mut Session<'_>,
+    has_to_rehearse: &mut bool,
 ) -> io::Result<Exit> {
     let survey = match plan(options, kit, act.as_look(), keys, session)? {
         Ok(survey) => survey,
@@ -923,6 +965,7 @@ fn apply(
                    some or all of it. The plan as it is now is above, with its own digest";
         return attention(session, why);
     }
+    *has_to_rehearse = survey.choices.rehearse == Some(true);
     if !survey.has_work(kit) {
         verify::summary(kit, &survey.choices, act.as_look(), session.out)?;
         show::unconnected(session.out, kit, &survey.choices)?;
@@ -1078,12 +1121,11 @@ fn with_hands<T>(
     })
 }
 
-/// Whether nobody has a GPU through the coordinator. The error says who has one,
-/// or why that cannot be told. It ends with a full stop.
-fn nobody_holds(look: &dyn Look) -> Result<(), String> {
+/// The coordinator's holds, as it keeps them. One that was never started has none.
+/// The error says what cannot be told, and why.
+fn book_of(look: &dyn Look) -> Result<Book, String> {
     let settings = service::SETTINGS;
-    let unknown =
-        |what: &str, why: &str| format!("Whether someone has a GPU cannot be told: {what}: {why}.");
+    let unknown = |what: &str, why: &str| format!("{what}: {why}");
     let directory = match look.find(settings) {
         Ok(Found::Nothing) => service::STATE_DIRECTORY.to_owned(),
         Ok(Found::File(file)) => match serde_json::from_slice::<Value>(&file.bytes) {
@@ -1098,33 +1140,49 @@ fn nobody_holds(look: &dyn Look) -> Result<(), String> {
         Err(error) => return Err(unknown(settings, &error.0)),
     };
     let what = "holds.json in the coordinator's directory";
-    let book = match look.find(&format!("{directory}/{}", book::FILE)) {
+    match look.find(&format!("{directory}/{}", book::FILE)) {
         // The coordinator writes its file when it starts, before it answers anyone.
-        Ok(Found::Nothing) => {
-            return match look.service(NAME) {
-                Ok(service) if service.is_active || service.is_changing => Err(unknown(
-                    what,
-                    "the coordinator runs or is being started, and the file is not there. If nobody \
-                     can have a GPU through it, stop it with `systemctl stop hostmux` and run this \
-                     again",
-                )),
-                Ok(_) => Ok(()),
-                Err(error) => Err(unknown(what, &error.0)),
-            };
-        }
-        Ok(Found::File(file)) => book::read_book(&file.bytes).map_err(|why| unknown(what, &why))?,
-        Ok(_) => return Err(unknown(what, "it is no plain file")),
-        Err(error) => return Err(unknown(what, &error.0)),
-    };
+        Ok(Found::Nothing) => match look.service(NAME) {
+            Ok(service) if service.is_active || service.is_changing => Err(unknown(
+                what,
+                "the coordinator runs or is being started, and the file is not there. If nobody can \
+                 have a GPU through it, stop it with `systemctl stop hostmux` and run this again",
+            )),
+            Ok(_) => Ok(Book::default()),
+            Err(error) => Err(unknown(what, &error.0)),
+        },
+        Ok(Found::File(file)) => book::read_book(&file.bytes).map_err(|why| unknown(what, &why)),
+        Ok(_) => Err(unknown(what, "it is no plain file")),
+        Err(error) => Err(unknown(what, &error.0)),
+    }
+}
+
+/// Whether nobody has a GPU through the coordinator. The error says who has one,
+/// or why that cannot be told. It ends with a full stop.
+fn nobody_holds(look: &dyn Look) -> Result<(), String> {
+    let book = book_of(look);
+    let book = book.map_err(|why| format!("Whether someone has a GPU cannot be told: {why}."))?;
     let holds = book.holds.iter().map(|hold| {
         let gpus: Vec<&str> = hold.gpus.iter().map(|gpu| gpu.as_str()).collect();
-        let (holder, since) = (&hold.marketplace, hold.since);
+        let since = hold.since;
+        let holder = match hold.kind {
+            book::Kind::Rehearsal => "a rehearsal of hostmux's",
+            _ => hold.marketplace.as_str(),
+        };
         format!("{holder} has {} since {since}", gpus.join(" and "))
     });
     let holds: Vec<String> = holds.collect();
+    let mut kinds = book.holds.iter().map(|hold| hold.kind);
+    let way_out = match kinds.any(|kind| kind == book::Kind::Rehearsal) {
+        true => format!(
+            " If no rehearsal runs, one was cut off. {}.",
+            rehearsal::WAY_OUT
+        ),
+        false => String::new(),
+    };
     match holds.is_empty() {
         true => Ok(()),
-        false => Err(format!("A hold is live: {}.", holds.join("; "))),
+        false => Err(format!("A hold is live: {}.{way_out}", holds.join("; "))),
     }
 }
 

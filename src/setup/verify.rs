@@ -5,9 +5,12 @@ use std::io::{self, Write};
 
 use serde::Serialize;
 
-use super::{Options, exit_of, options, show, usage};
+use super::rehearsal::{End, Rehearsal, WAY_OUT, rehearse};
+use super::{Options, book_of, exit_of, options, show, to_change, usage};
 use crate::VERSION;
 use crate::cli::{Exit, Session};
+use crate::clock::SystemClock;
+use crate::coordinator::book::{Kind, Proof, Sharing};
 use crate::engine::host::{Found, Look};
 use crate::recipe::machine::NAME;
 use crate::recipe::{Answer, Choices, Kit, Standing, Wait};
@@ -25,10 +28,16 @@ struct Document<'a> {
     /// Whether the coordinator runs. `null` if it cannot be told.
     coordinator_runs: Option<bool>,
     marketplaces: &'a [Answer],
+    /// Whether sharing was shown to work. `null` if it cannot be told.
+    sharing: Option<Sharing>,
+    /// A rehearsal that was cut off left its hold. `null` if it cannot be told.
+    rehearsal_left_a_hold: Option<bool>,
+    /// The rehearsal, if one was asked for.
+    rehearsal: Option<&'a Rehearsal>,
 }
 
 /// `hostmux verify`: asks each marketplace that the coordinator knows. It changes
-/// nothing.
+/// nothing, but for `--rehearse`, which takes a GPU and gives it back.
 ///
 /// # Errors
 ///
@@ -36,8 +45,35 @@ struct Document<'a> {
 pub fn verify(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result<Exit> {
     // It reads the coordinator's keys.
     keep_out_of_dumps()?;
-    let Some(Options { json, .. }) = options(args, &["--json"]) else {
+    let known = ["--json", "--rehearse"];
+    let Some(Options {
+        json,
+        rehearse: is_asked,
+        ..
+    }) = options(args, &known)
+    else {
         return usage(session, "verify");
+    };
+    let rehearsal = match is_asked {
+        false => None,
+        true => {
+            let act = match to_change(session)? {
+                Ok(act) => act,
+                Err(exit) => return Ok(exit),
+            };
+            let clock = SystemClock::default();
+            let clock = session.clock.unwrap_or(&clock);
+            // A program reads the output, and a person has to see how far it is.
+            let out: &mut dyn Write = match json {
+                true => session.err,
+                false => session.out,
+            };
+            let mut tell = |text: &str| {
+                let _ = show::wrapped(out, "- ", &format!("{text}."));
+                let _ = out.flush();
+            };
+            Some(rehearse(kit, &*act, clock, false, &mut tell))
+        }
     };
     let look = session.hosts.look();
     let entries = match look.find(service::SETTINGS) {
@@ -80,7 +116,16 @@ pub fn verify(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result
     // What cannot be told counts for more than what has to be done.
     let all = answers.iter().map(|answer| answer.state);
     let all = all.chain(problem.as_ref().map(|it| it.0));
-    let status = all.chain([own]).max().unwrap_or(own);
+    let book = book_of(&*look).ok();
+    let sharing = book.as_ref().map(|book| book.sharing);
+    let is_left = book.as_ref().map(|book| {
+        let mut holds = book.holds.iter();
+        holds.any(|hold| hold.kind == Kind::Rehearsal)
+    });
+    let has_failed = sharing.is_some_and(|sharing| sharing.state == Proof::Failed);
+    let to_do = (has_failed || is_left == Some(true)).then_some(Standing::NeedsAttention);
+    let all = all.chain(rehearsal.as_ref().map(|it| it.state.standing()));
+    let status = all.chain(to_do).chain([own]).max().unwrap_or(own);
     if json {
         let document = Document {
             format: 1,
@@ -89,12 +134,29 @@ pub fn verify(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result
             problem: problem.as_ref().map(|it| it.1.as_str()),
             coordinator_runs: runs,
             marketplaces: &answers,
+            sharing,
+            rehearsal_left_a_hold: is_left,
+            rehearsal: rehearsal.as_ref(),
         };
         writeln!(session.out, "{}", serde_json::to_string(&document)?)?;
         return Ok(exit_of(status));
     }
+    if let Some(rehearsal) = &rehearsal {
+        told(session.out, rehearsal)?;
+    }
     writeln!(session.out, "hostmux {VERSION}")?;
     write(session.out, &answers)?;
+    if let Some(sharing) = sharing {
+        writeln!(session.out)?;
+        show::wrapped(session.out, "", &in_words(sharing))?;
+    }
+    if is_left == Some(true) {
+        let text = format!(
+            "hostmux: a rehearsal that was cut off, or that runs now, holds a GPU, which nobody can \
+             rent meanwhile. If none runs: {WAY_OUT}."
+        );
+        show::wrapped(session.err, "", &text)?;
+    }
     if let Some((_, why)) = &problem {
         writeln!(session.err, "hostmux: {why}.")?;
     }
@@ -111,6 +173,39 @@ pub fn verify(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result
         )?,
     }
     Ok(exit_of(status))
+}
+
+/// How a rehearsal went, for the host.
+pub(super) fn told(out: &mut dyn Write, rehearsal: &Rehearsal) -> io::Result<()> {
+    let how = match rehearsal.state {
+        End::Passed => "The rehearsal passed",
+        End::Deferred => "The rehearsal is deferred",
+        End::Failed => "THE REHEARSAL FAILED",
+        End::Unclear => "How the rehearsal went cannot be told",
+    };
+    show::wrapped(out, "", &format!("{how}: {}.", rehearsal.says))?;
+    if rehearsal.state == End::Failed {
+        let text = "From now on the coordinator refuses every marketplace's agent a GPU, until a \
+                    rehearsal passes: `sudo hostmux verify --rehearse`. It goes on blocking GPUs \
+                    for renters of the marketplaces that it watches.";
+        show::wrapped(out, "", text)?;
+    }
+    writeln!(out)
+}
+
+fn in_words(sharing: Sharing) -> String {
+    let since = sharing.since.map(|at| format!(", at {at}"));
+    let since = since.unwrap_or_default();
+    match sharing.state {
+        Proof::Proven => format!("Sharing: shown to work{since}."),
+        Proof::NotYetProven => "Sharing: not shown to work yet. Holds are granted, and each \
+                                confirms its own blocks. `sudo hostmux verify --rehearse` shows it."
+            .to_owned(),
+        Proof::Failed => format!(
+            "Sharing: a rehearsal failed{since}. No marketplace's agent gets a GPU until one \
+             passes: `sudo hostmux verify --rehearse`."
+        ),
+    }
 }
 
 fn cannot_ask(kit: &Kit, name: &str) -> Answer {

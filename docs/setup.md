@@ -49,7 +49,7 @@ Each takes `--dry-run`, which shows what it would do and stops. Run that with `s
 | `vast-key` | Asks Vast what the coordinator's key can do, and refuses one that can list or price, or that cannot block. Then writes it to `/etc/hostmux/vast.key`, which only `hostmux` can read. A run that finds the key there checks it again. To give the coordinator another key, remove that file and run setup. Setup asks you to if Vast refuses the key, if it can do too much or too little, or if the file belongs to another user or others may read it |
 | `vast-listing` | Makes, changes or keeps your listing. [Listing](listing.md) has every value. It comes last, when the coordinator runs, and cannot be undone |
 
-At its end, setup says for each marketplace whether the machine can be rented there now, as `hostmux verify` does.
+At its end, setup says for each marketplace whether the machine can be rented there now, as `hostmux verify` does. Then comes the rehearsal, if you asked for one. A rehearsal that fails or cannot tell gives setup's exit status, `4` or `1`. What was set up stays.
 
 **The service's user can do what root can.** The coordinator runs as `hostmux` in the group `docker`, because it reads from Docker which containers run. Docker lets everyone in that group start a container with the whole machine in it. So whoever gets control of the coordinator has the machine.
 
@@ -124,12 +124,12 @@ accept_risks:            # each by its id
 | `marketplaces` | Each one that you choose, with its [listing](listing.md), what you commit to, and where its keys are. `machine` is the marketplace's number for this machine, only for when setup says that it cannot find it |
 | `prices` | Your price for one on-demand GPU-hour, for each model. Needed only if hostmux makes or changes a listing. It suggests none |
 | `priority` | Whether an on-demand renter may take a GPU from another marketplace's interruptible renter. The default is `never_displace`. A build can lack the other one |
-| `rehearse` | Whether setup proves at its end that sharing works |
+| `rehearse` | Whether setup shows at its end that sharing works, by a [rehearsal](how-it-works.md#whether-sharing-works-here). Not again on a machine on which it was shown |
 | `installer_may_report` | Whether CDAQ's installer may report its steps to CDAQ |
 | `look_for_newer_version` | Whether `status` may look for a newer version |
 | `accept_risks` | The risks that you accept. A run that meets another one changes nothing and shows it |
 
-**No build uses `rehearse`, `installer_may_report` or `look_for_newer_version` yet.** They are read and checked, and nothing acts on them. Vast is known only to a build made with `--features vast`.
+**No build uses `installer_may_report` or `look_for_newer_version` yet.** They are read and checked, and nothing acts on them. Vast is known only to a build made with `--features vast`.
 
 **The keys are read before the plan,** also in a dry run and in `check --answers`, because Vast has to say what a key can do and what is listed. That takes some seconds. Nothing is written to Vast by it.
 

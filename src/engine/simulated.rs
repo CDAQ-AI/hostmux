@@ -7,8 +7,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use serde_json::Value;
+
 use super::host::{About, Act, FileAt, Found, HostError, Kind, LONGEST, Look, Reload, Service};
 use crate::coordinator::book::{self, Book};
+use crate::local::client::Silence;
 use crate::machine::Gpu;
 use crate::names::GpuId;
 use crate::service::{SETTINGS, STATE_DIRECTORY};
@@ -80,6 +83,10 @@ pub struct Content {
     pub containers: BTreeMap<String, String>,
 }
 
+/// Answers what the coordinator is asked: the method, the path and the body.
+pub type Answers =
+    Arc<dyn Fn(&str, &str, Option<&Value>) -> Result<(u16, Value), Silence> + Send + Sync>;
+
 type Meanwhile = Box<dyn FnOnce(&mut Content) + Send>;
 
 #[derive(Default)]
@@ -104,6 +111,8 @@ struct Inner {
     calls: Vec<String>,
     reads: usize,
     meanwhile: BTreeMap<usize, Meanwhile>,
+    /// Who answers at the coordinator's socket.
+    coordinator: Option<Answers>,
 }
 
 /// The machine.
@@ -314,6 +323,11 @@ impl SimulatedHost {
     /// Has Docker keep its old configuration when it is to read it again.
     pub fn set_deaf_docker(&self, deaf: bool) {
         self.inner().deaf_docker = deaf;
+    }
+
+    /// Has someone answer at the coordinator's socket. Nobody does otherwise.
+    pub fn set_coordinator(&self, answers: Option<Answers>) {
+        self.inner().coordinator = answers;
     }
 
     /// Something goes wrong with a call that changes something, the first being
@@ -867,6 +881,57 @@ impl Act for SimulatedHost {
             }
             Ok(())
         })
+    }
+
+    fn ask_coordinator(
+        &self,
+        _: &str,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<(u16, Value), Silence> {
+        let Some(answers) = self.inner().coordinator.clone() else {
+            return Err(Silence::NotAsked("nobody is at its socket".to_owned()));
+        };
+        if method == "GET" {
+            let look = self.look("the coordinator", |_| Ok(()));
+            look.map_err(|error| Silence::NotAsked(error.0))?;
+            return answers(method, path, body);
+        }
+        // The hold's own number is not in the name of the call.
+        let what = path.rsplit('/').next().unwrap_or_default();
+        let fault = {
+            let mut inner = self.inner();
+            if inner.has_ended {
+                return Err(Silence::NotAsked("the process has ended".to_owned()));
+            }
+            let number = inner.calls.len();
+            if let Some(change) = inner.meanwhile.remove(&number) {
+                change(&mut inner.content);
+            }
+            inner.calls.push(format!("ask for {what}"));
+            let fault = inner.fault.filter(|(at, _)| *at == number).map(|it| it.1);
+            inner.has_ended = matches!(fault, Some(Fault::EndsBefore | Fault::EndsWithin));
+            fault
+        };
+        // Whoever asks cannot tell one that did nothing from one that did.
+        let failed = || Err(Silence::Unclear("it failed, as the test wants".to_owned()));
+        if matches!(
+            fault,
+            Some(Fault::FailsBefore | Fault::EndsBefore | Fault::EndsWithin)
+        ) {
+            return failed();
+        }
+        // The coordinator keeps its holds on this machine, so nothing is locked here.
+        let answer = answers(method, path, body);
+        match fault {
+            Some(Fault::FailsAfter) => failed(),
+            Some(Fault::EndsAfter) => {
+                self.inner().has_ended = true;
+                failed()
+            }
+            _ => answer,
+        }
     }
 
     fn lock(&self, directory: &str) -> Result<Option<Box<dyn Send>>, HostError> {

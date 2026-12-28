@@ -56,7 +56,7 @@ More in [How it works](docs/how-it-works.md).
 | Coordinator | One holder per GPU, and the local interface for cooperating marketplaces | Done |
 | First watched marketplace | Seeing a rental on [Vast](docs/marketplaces/vast.md) and blocking GPUs there | Built, not yet run against Vast. In a build only if you ask for it |
 | Setup | [`check`, `setup`](docs/setup.md) and [`uninstall`](docs/uninstall.md), with the plan and the record of changes | Done for the machine and for Vast, tested on a simulated machine. CDAQ is next |
-| Listing | [Listing](docs/listing.md) on each marketplace you choose, `verify`, and a rehearsal that proves sharing works | Listing on Vast and `verify` are built, not yet run against Vast. The rehearsal is planned |
+| Listing | [Listing](docs/listing.md) on each marketplace you choose, `verify`, and a rehearsal that proves sharing works | Listing on Vast, `verify` and the rehearsal are built, not yet run against Vast |
 | **First release** | `status`, `repair`, the day-two commands, signed releases and an installer | Planned |
 | Web page | Setup and status in a browser, served from your machine (`ui`) | Planned |
 | Usage | Which marketplace rented your GPUs and when, with earnings where a marketplace reports them (`usage`) | Planned |
@@ -143,6 +143,8 @@ The guide is [docs/agent-setup.md](docs/agent-setup.md). It tells the agent what
 | `commands` | List every command and whether this build has it | No | Yes |
 | `help` | Show help for hostmux or for one command | No | Yes |
 <!-- commands:end -->
+
+`verify --rehearse` is the exception: it takes one free GPU, shows that sharing works, and gives the GPU back.
 
 A test keeps this table equal to what the tool itself reports, so it cannot drift.
 

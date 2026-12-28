@@ -6,6 +6,9 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+use serde_json::Value;
+
+use crate::local::client::Silence;
 use crate::machine::Gpu;
 
 /// The longest file that setup reads.
@@ -285,6 +288,20 @@ pub trait Act: Look {
     ///
     /// It may have been done.
     fn reload(&self, what: Reload) -> Result<(), HostError>;
+
+    /// Asks the coordinator through its local interface, as the host. Gives the
+    /// status and the body of its answer.
+    ///
+    /// # Errors
+    ///
+    /// Says whether it can have done what it was asked all the same.
+    fn ask_coordinator(
+        &self,
+        socket: &str,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<(u16, Value), Silence>;
 
     /// Keeps every other setup and uninstall out for as long as the value
     /// lives. `None` if one is running.
