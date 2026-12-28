@@ -426,10 +426,11 @@ enum End {
     /// to, so that need not be a failure. Or a GPU is open, and it has gone from
     /// the machine or the machine could not be read.
     Unclear,
-    /// One could not be read.
+    /// One could not be read. Or something went wrong that no block explains: a
+    /// marketplace that never showed one has nothing that could have failed.
     Unseen,
-    /// A GPU was not blocked during the hold, or still is after it, or someone
-    /// else's renter was on it.
+    /// A GPU whose block was shown was not blocked later, or still is after the
+    /// hold, or someone else's renter was on it.
     Wrong,
 }
 
@@ -673,6 +674,25 @@ impl Coordinator {
             let Ok(seen) = seen else { continue };
             let unshown = &mut state.troubles[index].unshown;
             unshown.retain(|gpu| !seen.blocked.contains(gpu));
+            let need = Need::of(state, marketplace, self.parts.adapters[index].scope());
+            let rehearsals = state.book.holds.iter_mut();
+            for hold in rehearsals.filter(|hold| hold.kind == Kind::Rehearsal) {
+                let is_blocked = hold.gpus.is_subset(&seen.blocked);
+                if hold.shown_by.contains(marketplace) {
+                    if !is_blocked && !hold.block_failed {
+                        hold.block_failed = true;
+                        state.unsaved = true;
+                    }
+                } else if is_blocked
+                    // Off the market, nothing is blocked and all of it counts as if it were.
+                    && !seen.off_market
+                    && !hold.gpus.iter().any(|gpu| seen.rentals.contains_key(gpu))
+                    && desk.has_taken(index, &need, &hold.gpus)
+                {
+                    hold.shown_by.insert(marketplace.clone());
+                    state.unsaved = true;
+                }
+            }
             for hold in &mut state.book.holds {
                 if hold.phase == Phase::Granted
                     && hold.kind != Kind::Standing
@@ -763,6 +783,13 @@ impl Coordinator {
                 {
                     if !rental.missed && hold.conflict_since.is_none() {
                         hold.conflict_since = Some(now);
+                        *unsaved = true;
+                    }
+                    if !rental.missed
+                        && !hold.block_failed
+                        && hold.shown_by.contains(&rental.marketplace)
+                    {
+                        hold.block_failed = true;
                         *unsaved = true;
                     }
                     let (first, second) = (&hold.marketplace, &rental.marketplace);
@@ -1214,6 +1241,8 @@ impl Coordinator {
             since: now,
             conflict_since: None,
             lost_a_block: false,
+            shown_by: BTreeSet::new(),
+            block_failed: false,
             abandoned: false,
             displaces: false,
             waits_until: (!displacing.is_empty()).then(|| now.plus(request.wait)),
@@ -1491,9 +1520,12 @@ impl Coordinator {
     /// `needs` is what was still to be blocked on each marketplace then. The worst
     /// marketplace decides, and what is in doubt shows nothing.
     fn end_of(&self, hold: &Hold, seen: &Seen, needs: &[Need]) -> End {
-        let mut end = match hold.conflict_since.is_some() || hold.lost_a_block {
-            true => End::Wrong,
-            false => End::Returned,
+        let mut end = if hold.block_failed {
+            End::Wrong
+        } else if hold.conflict_since.is_some() || hold.lost_a_block {
+            End::Unseen
+        } else {
+            End::Returned
         };
         let has_all = seen.machine.as_ref().is_ok_and(|reading| {
             let mut gpus = hold.gpus.iter();
@@ -1515,8 +1547,12 @@ impl Coordinator {
                 Ok(_) if !needs[index].is_empty() => End::Unclear,
                 Ok(_) => {
                     let marketplace = self.parts.adapters[index].marketplace().clone();
+                    let was_shown = hold.shown_by.contains(&marketplace);
                     self.parts.alerts.raise(&Alert::StillBlocked(marketplace));
-                    End::Wrong
+                    match was_shown {
+                        true => End::Wrong,
+                        false => End::Unseen,
+                    }
                 }
             });
         }

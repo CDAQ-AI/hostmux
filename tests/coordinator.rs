@@ -1071,6 +1071,117 @@ fn a_rehearsal_that_could_not_run_or_lost_a_race_says_nothing() {
     assert_eq!(proof(&world), Proof::NotYetProven);
 }
 
+/// A renter who came before the hold can be shown only after it. Where no block was made,
+/// because the machine is not on offer, they say nothing of a block, nor does it that the
+/// GPU is not blocked once they are seen. The host is told of them all the same.
+#[test]
+fn a_rehearsal_does_not_fail_where_no_block_was_shown() {
+    for outcome in [None, Some(Outcome::Passed)] {
+        for scope in [Scope::Gpu, Scope::Machine] {
+            for is_listed_again in [false, true] {
+                let world = World::new(2, &[scope]);
+                let market = &world.markets[0];
+                market.set_off_market(true);
+                let coordinator = world.start();
+                let hold = coordinator.create_hold(&Caller::Host, &world.rehearsal("r", 0));
+                let id = hold.expect("nobody can rent it there").id;
+                market.rent_through_a_block(&world.gpu(0), Class::OnDemand);
+                market.set_off_market(!is_listed_again);
+                tick_later(&world, &coordinator);
+                let gpu = world.gpu(0);
+                let marketplaces = [name("hostmux"), name("watched-1")];
+                let double = Alert::DoubleBooking { gpu, marketplaces };
+                assert!(world.alerts.take().contains(&double));
+                let released = coordinator.release_hold(&Caller::Host, &id, outcome);
+                assert!(released.expect("a release").conflict_since.is_some());
+                assert_eq!(proof(&world), Proof::NotYetProven, "{scope:?} {outcome:?}");
+            }
+        }
+    }
+}
+
+/// Each marketplace answers for its own block alone, from the look that shows it on. A
+/// restart forgets none of that.
+#[test]
+fn a_rehearsal_fails_by_a_block_that_was_shown() {
+    // Which marketplace is not on offer at the hold, whether it is again after that, and on
+    // which one a renter gets in or the block is lost.
+    for (off, is_back, at, expected) in [
+        (0, false, 0, Proof::NotYetProven),
+        (0, false, 1, Proof::Failed),
+        (0, true, 0, Proof::Failed),
+        (1, false, 0, Proof::Failed),
+    ] {
+        for is_rented in [true, false] {
+            for restarts in [false, true] {
+                let when = format!("{off} {is_back} {at} {is_rented} {restarts}");
+                let world = World::new(1, &[Scope::Gpu, Scope::Machine]);
+                world.markets[off].set_off_market(true);
+                let mut coordinator = world.start();
+                let hold = coordinator.create_hold(&Caller::Host, &world.rehearsal("r", 0));
+                let id = hold.expect("a rehearsal").id;
+                if is_back {
+                    world.markets[off].set_off_market(false);
+                    // It is blocked after the first look, and the second one shows that.
+                    tick_later(&world, &coordinator);
+                    tick_later(&world, &coordinator);
+                }
+                if restarts {
+                    drop(coordinator);
+                    coordinator = world.start();
+                }
+                match is_rented {
+                    true => world.markets[at].rent_through_a_block(&world.gpu(0), Class::OnDemand),
+                    false => world.markets[at].lose_blocks(),
+                }
+                tick_later(&world, &coordinator);
+                if restarts {
+                    drop(coordinator);
+                    coordinator = world.start();
+                }
+                let released = coordinator.release_hold(&Caller::Host, &id, None);
+                released.expect("a release");
+                assert_eq!(proof(&world), expected, "{when}");
+            }
+        }
+    }
+}
+
+/// A block that somebody else left there, and one that is first seen together with a renter,
+/// tell nothing of what hostmux asked for.
+#[test]
+fn a_rehearsal_does_not_fail_by_a_block_that_is_not_its_own() {
+    for what in ["it goes", "it stays", "a renter is there"] {
+        let world = World::new(1, &[Scope::Gpu]);
+        let market = &world.markets[0];
+        market.set_off_market(true);
+        let mut coordinator = world.start();
+        let hold = coordinator.create_hold(&Caller::Host, &world.rehearsal("r", 0));
+        let id = hold.expect("nobody can rent it there").id;
+        market.make_blocks(&world.gpus(&[0]));
+        if what == "a renter is there" {
+            market.rent_through_a_block(&world.gpu(0), Class::OnDemand);
+        } else {
+            // After a restart nothing was asked for yet, and then no block is taken.
+            drop(coordinator);
+            market.fault(|faults| faults.block = unreachable());
+            market.set_off_market(false);
+            coordinator = world.start();
+        }
+        market.set_off_market(false);
+        tick_later(&world, &coordinator);
+        match what {
+            "it goes" => market.lose_blocks(),
+            "it stays" => market.fault(|faults| faults.unblock_has_no_effect = true),
+            _ => {}
+        }
+        tick_later(&world, &coordinator);
+        let released = coordinator.release_hold(&Caller::Host, &id, None);
+        released.expect("a release");
+        assert_eq!(proof(&world), Proof::NotYetProven, "{what}");
+    }
+}
+
 // What a caller learns.
 
 #[test]

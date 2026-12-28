@@ -204,7 +204,8 @@ impl Watched<'_> {
             (why, false)
         } else if let Some(short) = &before.short_of {
             let why = format!(
-                "a block could take from {title}'s offers what a search asks for, and they would                  go for that reason: {short}"
+                "a block could take from {title}'s offers what a search asks for, and they would \
+                 go for that reason: {short}"
             );
             (why, false)
         } else {
@@ -581,7 +582,8 @@ fn run(
         (stage.tell)("An earlier rehearsal was cut off. The hold that it had left was ended");
         if stage.has_failed() {
             (stage.tell)(
-                "At its end the coordinator saw that a block had not worked or did not come off. So                  sharing counts as failed, and holds are refused until a rehearsal passes",
+                "At its end the coordinator saw that a block had not worked or did not come off. So \
+                 sharing counts as failed, and holds are refused until a rehearsal passes",
             );
         }
     }
@@ -680,7 +682,8 @@ fn run(
             (it.is_quiet, it.is_whole) = (true, true);
             if !it.before.is_listed {
                 let why = format!(
-                    "{} does not list this machine any more. Run `sudo hostmux verify --rehearse`                      when it is listed again",
+                    "{} does not list this machine any more. Run `sudo hostmux verify --rehearse` \
+                     when it is listed again",
                     it.title
                 );
                 return stop(End::Deferred, why);

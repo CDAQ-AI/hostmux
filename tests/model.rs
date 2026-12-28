@@ -206,7 +206,10 @@ fn release(stage: &Stage, coordinator: &Coordinator, id: &str, outcome: Option<O
     let is_rehearsal = hold.kind == Kind::Rehearsal;
     let has_lost = stage.has_lost_a_block(id);
     let has_failed = is_met || has_lost == Some(true) || outcome == Some(Outcome::Failed);
-    if released.is_ok() && is_rehearsal && has_failed && after != Proof::Failed {
+    // Only a block that was shown can be seen not to work.
+    let has_broken = stage.has_broken_a_block(id);
+    let must_fail = has_broken == Some(true) || outcome == Some(Outcome::Failed);
+    if released.is_ok() && is_rehearsal && must_fail && after != Proof::Failed {
         stage.accuse("a rehearsal that went wrong is not taken for one".to_owned());
     }
     if before != Proof::Proven && after == Proof::Proven {
@@ -248,8 +251,7 @@ fn release(stage: &Stage, coordinator: &Coordinator, id: &str, outcome: Option<O
     if before != Proof::Failed && after == Proof::Failed {
         stage.set_failed_at_release(true);
         let mut gpus = hold.gpus.iter();
-        let is_own = is_met
-            || has_lost.is_some()
+        let is_own = has_broken.is_some()
             || outcome == Some(Outcome::Failed)
             || gpus.any(|gpu| stage.is_still_shown(gpu));
         if !is_own {

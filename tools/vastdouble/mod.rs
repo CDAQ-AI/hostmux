@@ -287,6 +287,8 @@ pub struct Faults {
     /// A search leaves out offers with less disk than it asks for. Whether Vast does is not
     /// known.
     pub searches_by_disk: bool,
+    /// The disk that each offer says it has, the smallest offer first, where they differ.
+    pub offer_disks: Vec<f64>,
     /// How long a renter who comes takes to show in the list of contracts.
     pub rent_lag: Duration,
     /// What the host's own rentals have is offered all the same.
@@ -351,6 +353,7 @@ impl Default for Faults {
             offer: None,
             hides_offers: false,
             searches_by_disk: false,
+            offer_disks: Vec::new(),
             rent_lag: Duration::ZERO,
             ignores_blocks: false,
             ignores_slots: Vec::new(),
@@ -1370,6 +1373,9 @@ impl Double {
         let sizes = (faults.least_offer..=on_offer)
             .filter(|gpus| !faults.offers_are_cut || gpus.is_power_of_two());
         let mut offers: Vec<Value> = sizes.map(|gpus| offer(gpus, true)).collect();
+        for (offer, disk) in offers.iter_mut().zip(&faults.offer_disks) {
+            offer["disk_space"] = json!(disk);
+        }
         let wanted = body["allocated_storage"].as_f64().unwrap_or(0.0);
         if faults.searches_by_disk {
             offers.retain(|offer| offer["disk_space"].as_f64().is_none_or(|has| has >= wanted));

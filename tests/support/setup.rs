@@ -15,7 +15,7 @@ use hostmux::recipe::{At, Choices, Kit, ListingChoice, Recipe, Setting, list};
 use hostmux::setup::person::Person;
 use hostmux::setup::{self, Hosts};
 use hostmux::{Exit, Session};
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// A list with every state. No name in it is a real marketplace's.
 pub const LIST: &str = "\
@@ -300,10 +300,29 @@ pub fn run_at(
         "verify" => setup::verify(&args[1..], kit, &mut session),
         other => panic!("{other}"),
     };
-    Run {
+    let run = Run {
         exit: exit.expect("what is printed here is never lost"),
         out: out.text(),
         err: err.text(),
+    };
+    if args.contains(&"--json") {
+        if let Ok(answer) = serde_json::from_str(&run.out) {
+            is_well_spaced(&answer);
+        }
+    }
+    run
+}
+
+/// A program shows a text as it is, so none has the spaces of a line that was broken in
+/// the source. What a file holds has lines of its own.
+#[track_caller]
+fn is_well_spaced(answer: &Value) {
+    match answer {
+        Value::String(text) if text.contains('\n') => {}
+        Value::String(text) => assert!(!text.contains("  "), "two spaces: {text:?}"),
+        Value::Array(all) => all.iter().for_each(is_well_spaced),
+        Value::Object(all) => all.values().for_each(is_well_spaced),
+        _ => {}
     }
 }
 

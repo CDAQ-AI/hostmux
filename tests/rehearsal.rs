@@ -958,6 +958,33 @@ fn a_renter_who_is_shown_late_is_no_failure() {
     }
 }
 
+/// A renter comes and the machine is unlisted right before the hold, and Vast shows the
+/// renter only later. No block was made, so none let them in.
+#[test]
+fn a_renter_who_is_shown_late_where_no_block_was_made_is_no_failure() {
+    for class in [Class::OnDemand, Class::Interruptible] {
+        for gpus in [1, 2] {
+            for lag in [0, 4, 8, 9, 10, 11, 12, 14] {
+                let when = format!("{class:?}, {gpus} GPUs, {lag} s late");
+                let scene = Scene::ready_with(gpus);
+                scene
+                    .vast
+                    .fault(|faults| faults.rent_lag = Duration::from_secs(lag));
+                let vast = scene.vast.machine();
+                scene.before("POST /v1/holds", 1, move |_| {
+                    vast.rent_all(&[0], class).expect("a renter");
+                    vast.list(false);
+                });
+                let run = scene.run(REHEARSE);
+                assert_eq!(scene.creates(), 0, "{when}");
+                assert_eq!(scene.proof(), Proof::NotYetProven, "{when}: {}", run.text());
+                assert!(!run.text().contains("FAILED"), "{when}: {}", run.text());
+                scene.is_clear(&when);
+            }
+        }
+    }
+}
+
 /// A block that cannot be made is told, with what to do, and nothing is written: each hold
 /// needs its blocks, so none is granted on such a marketplace.
 #[test]
@@ -1005,6 +1032,36 @@ fn an_offer_that_could_go_for_want_of_disk_proves_nothing() {
                 }
             }
         }
+    }
+
+    // Renters have their disk already, and no block takes any for their GPUs. The double
+    // gives each of them 20 GB.
+    for (gpus, renters, needed) in [(2, 1, 20), (4, 2, 40), (8, 7, 20)] {
+        for less in [0, 1] {
+            let scene = Scene::ready_with(gpus);
+            for slot in 0..renters {
+                scene.vast.rent(slot, Class::OnDemand).expect("a renter");
+            }
+            scene.vast.set_disk(f64::from(needed + 20 * renters - less));
+            scene.vast.fault(|faults| faults.searches_by_disk = true);
+            let run = scene.run(REHEARSE);
+            let expected = [Proof::Proven, Proof::NotYetProven][less as usize];
+            let when = format!("{renters} of {gpus}, {less} GB less: {}", run.text());
+            assert_eq!(scene.proof(), expected, "{when}");
+        }
+    }
+
+    // The offer with the least disk decides, whichever it is.
+    for (disks, expected) in [
+        ([39.0, 500.0], Proof::NotYetProven),
+        ([500.0, 39.0], Proof::NotYetProven),
+        ([40.0, 500.0], Proof::Proven),
+        ([500.0, 40.0], Proof::Proven),
+    ] {
+        let scene = Scene::ready();
+        scene.vast.fault(|faults| faults.offer_disks = disks.into());
+        let run = scene.run(REHEARSE);
+        assert_eq!(scene.proof(), expected, "{disks:?}: {}", run.text());
     }
 
     // Vast does not say how much there is.
@@ -1080,6 +1137,42 @@ fn another_number_of_gpus_leaves_it_open() {
         run.says("somebody came, went or changed meanwhile");
         assert_eq!(scene.proof(), Proof::NotYetProven, "{gpus}");
     }
+
+    // Only while it is looked whether the GPU comes back, and for one look.
+    let scene = Scene::ready();
+    let vast = scene.vast.machine();
+    scene.before("/release", 1, move |_| {
+        // The coordinator reads the offers for no release, and the rehearsal does after it.
+        let next = vast.clone();
+        vast.after_instances(move |_| {
+            next.fault(|faults| faults.machine = Some(json!({ "num_gpus": 3 })));
+            let last = next.clone();
+            next.after_offers(move |_| last.fault(|faults| faults.machine = None));
+        });
+    });
+    let run = scene.run(REHEARSE);
+    assert_eq!(run.exit, Exit::Failed, "{}", run.text());
+    run.says("somebody came, went or changed meanwhile");
+    assert_eq!(scene.proof(), Proof::NotYetProven);
+}
+
+/// A program shows what it reads as it is. `run_at` looks at each text of every answer in
+/// JSON, and these two have messages that no other test asks for in that way.
+#[test]
+fn what_stands_in_the_way_is_written_well_for_a_program() {
+    let rehearse = &["verify", "--json", "--rehearse"];
+    let scene = Scene::ready();
+    scene.vast.set_disk(15.0);
+    scene
+        .run(rehearse)
+        .says("they would go for that reason: it has 15 GB");
+    let scene = Scene::ready();
+    scene.vast.fault(|faults| faults.hides_offers = true);
+    let vast = scene.vast.machine();
+    scene.before("GET /v1/gpus", 3, move |_| vast.list(false));
+    scene
+        .run(rehearse)
+        .says("Run `sudo hostmux verify --rehearse` when it is listed again");
 }
 
 /// The end of a hold that was left over can show the coordinator a failure. The host reads

@@ -413,6 +413,7 @@ impl Adapter for Shared {
             }
             // It blocks every GPU that nobody has, as the whole machine is wanted.
             let now = self.0.clock.elapsed();
+            let had = state.now.blocked.len();
             self.0.change(&mut state, |taken| {
                 for slot in 0..self.0.gpus.len() {
                     if !taken.rented.contains_key(&slot) && !taken.own.contains_key(&slot) {
@@ -421,6 +422,12 @@ impl Adapter for Shared {
                 }
             });
             state.has_leaked |= self.0.leaks(&state);
+            if state.now.blocked.len() > had {
+                // The adapter for Vast proves a new block before it says that it is there, by
+                // lists that are read so long after it. So whoever came and left before the
+                // block, and is listed late, is never listed after it.
+                self.0.clock.advance(Duration::from_secs(LAG));
+            }
         }
         self.0.step();
         Ok(())
@@ -1030,6 +1037,48 @@ fn however_much_happens_it_is_not_taken_for_the_block() {
         println!("{start}, {events} events: {proven} of {played} proven");
     }
     judge("up to three events", count, faults);
+}
+
+/// A renter is listed late, and only after the hold. Either they were there before a listing
+/// that has ended, where no block was made, or they came and left right before the block.
+/// Neither got in through it. The random cases show this in few of a million.
+#[test]
+fn who_came_before_the_hold_did_not_get_in_through_the_block() {
+    let (bids, firm) = (Class::Interruptible, Class::OnDemand);
+    let comes = |class, at| (Event::Comes(class, true), at);
+    let (ends, begins) = (Event::Unlists, Event::Lists);
+    let cases = [
+        // How long the offers are awaited, the time of an answer, and what happens.
+        (30, 0, 7, vec![comes(bids, 45), (ends, 51), (begins, 106)]),
+        (30, 1, 7, vec![comes(bids, 30), (ends, 30), (begins, 63)]),
+        (
+            80,
+            2,
+            LAG,
+            vec![comes(firm, 57), (Event::Goes(firm), 87), (ends, 57)],
+        ),
+        (0, 0, 7, vec![comes(bids, 7), (Event::Goes(bids), 17)]),
+        (0, 0, LAG, vec![comes(bids, 3), (Event::Goes(bids), 6)]),
+        (10, 0, LAG, vec![comes(firm, 2), (Event::Goes(firm), 9)]),
+    ];
+    for (hides, answer, late, events) in cases {
+        let case = Case {
+            gpus: vec![Has::Nobody],
+            dead: BTreeSet::new(),
+            cut: Cut::Any,
+            least: 1,
+            lags: [3, 3, late, 0],
+            answer,
+            takes: 0,
+            flaps: false,
+            refuses: None,
+            hides,
+            proof: Proof::NotYetProven,
+            events,
+        };
+        let shown = play(&case);
+        assert_eq!(fault(&case, &shown), None);
+    }
 }
 
 /// Marketplaces answer slowly, and time in which nobody looks shows nothing. So it counts

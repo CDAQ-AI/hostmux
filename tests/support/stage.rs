@@ -219,6 +219,11 @@ struct Notes {
     /// The holds that a look did not find blocked everywhere else, and whether
     /// the coordinator must still know of it.
     lost: BTreeMap<String, bool>,
+    /// The marketplaces that showed the block of a hold, and whether the coordinator must
+    /// know of it.
+    shown: BTreeMap<(String, usize), bool>,
+    /// The holds of which such a block was gone later, or had a renter on it, and the same.
+    broken: BTreeMap<String, bool>,
     save_failed: Option<String>,
     storage_told: Option<String>,
     machine_told: bool,
@@ -314,6 +319,14 @@ impl Stage {
             if notes.save_failed.is_some() {
                 // What was noted last may not be on the disk.
                 notes.lost.values_mut().for_each(|is_sure| *is_sure = false);
+                notes
+                    .shown
+                    .values_mut()
+                    .for_each(|is_sure| *is_sure = false);
+                notes
+                    .broken
+                    .values_mut()
+                    .for_each(|is_sure| *is_sure = false);
             }
             notes.doubtful.clear();
             notes.may_be_granted.clear();
@@ -699,6 +712,10 @@ impl Stage {
                     "a grant without its disk: {covered} of {needed} GB on {name}"
                 ));
             }
+            let look = notes.markets[index].pass.look.as_ref();
+            if look.is_some_and(|look| !look.is_off) {
+                notes.shown.insert((hold.id.clone(), index), true);
+            }
             notes.markets[index].unshown.clear();
             notes.markets[index].is_claimed = false;
         }
@@ -807,6 +824,12 @@ impl Stage {
     /// whether the coordinator must know of it.
     pub fn has_lost_a_block(&self, id: &str) -> Option<bool> {
         self.notes().lost.get(id).copied()
+    }
+
+    /// Whether a block of the hold was gone, or had a renter on it, after its marketplace
+    /// had shown it, and whether the coordinator must know of it.
+    pub fn has_broken_a_block(&self, id: &str) -> Option<bool> {
+        self.notes().broken.get(id).copied()
     }
 
     /// Whether one of these GPUs was still to be blocked somewhere when the hold
@@ -1044,10 +1067,27 @@ impl Adapter for Door {
         market.unshown.retain(|gpu| !look.blocked.contains(gpu));
         let leaves = notes.leaves.iter().map(|(hold, _)| hold);
         let holds = notes.holds.iter().chain(leaves);
-        let lost =
-            holds.filter(|hold| hold.kind != Kind::Standing && !hold.gpus.is_subset(&look.blocked));
+        let holds = holds.filter(|hold| hold.kind != Kind::Standing);
+        let lost = holds
+            .clone()
+            .filter(|hold| !hold.gpus.is_subset(&look.blocked));
         let lost: Vec<String> = lost.map(|hold| hold.id.clone()).collect();
+        let holds = holds.map(|hold| (hold.id.clone(), hold.gpus.clone()));
+        let holds: Vec<(String, Gpus)> = holds.collect();
         notes.lost.extend(lost.into_iter().map(|id| (id, true)));
+        for (id, gpus) in holds {
+            let is_rented = !gpus.is_disjoint(&look.rentals);
+            let is_good = gpus.is_subset(&look.blocked) && !is_rented;
+            let key = (id, self.1);
+            match notes.shown.get(&key).copied() {
+                Some(is_sure) if !is_good => *notes.broken.entry(key.0).or_default() |= is_sure,
+                // Whether it was asked for as the coordinator wants it is not looked at here.
+                None if is_good && !is_off => {
+                    notes.shown.insert(key, false);
+                }
+                _ => {}
+            }
+        }
         notes.markets[self.1].pass.look = Some(look);
         Ok(Observation {
             rentals,
