@@ -509,6 +509,90 @@ fn play(seed: u64) -> (Vec<String>, Vec<String>) {
     play.stage.verdict()
 }
 
+/// A hold on the last GPU, and a request for the others that has to wait for a
+/// renter. `meanwhile` happens while it waits, and the disk is full from then on.
+#[cfg(feature = "priority")]
+fn wait_beside_a_hold(
+    seed: u64,
+    meanwhile: impl FnOnce(&Stage, &Coordinator, &str, &GpuId) + Send + 'static,
+) -> Play {
+    let priority = Priority::OnDemandFirst;
+    let stage = Arc::new(Stage::new(seed, 3, &[Scope::Gpu], vec![Rates::default()]));
+    let coordinator = stage.start(priority);
+    let mut play = Play {
+        stage: stage.clone(),
+        priority,
+        coordinator,
+        ..set_up(seed)
+    };
+    let [wanted, idle, held] = &stage.gpus[..] else {
+        panic!("three GPUs");
+    };
+    stage.markets[0].fault(|faults| faults.slow_to_clear = true);
+    let request = play.request(Gpus::from([held.clone()]), Kind::Renter);
+    assert_eq!(play.ask(&request), None);
+    stage.end();
+    let id = stage.holds()[0].id.clone();
+
+    stage.rent(0, wanted, Class::Interruptible);
+    let (there, coordinator) = (Arc::downgrade(&stage), Arc::downgrade(&play.coordinator));
+    let held = held.clone();
+    stage.clock.during_sleep(move || {
+        let there = there.upgrade().expect("it is played");
+        let coordinator = coordinator.upgrade().expect("it runs");
+        there.set_disk_full(true);
+        meanwhile(&there, &coordinator, &id, &held);
+    });
+    let mut request = play.request(Gpus::from([wanted.clone(), idle.clone()]), Kind::Renter);
+    request.class = Class::OnDemand;
+    request.wait = Duration::from_secs(8);
+    assert!(play.ask(&request).is_some(), "seed {seed}: it was granted");
+    stage.end();
+    play
+}
+
+/// If the grant could not be written down, the disk may have it all the same.
+/// Until that is known, the marketplace has to be told that someone has the GPUs,
+/// also by a request that is made for another GPU before the caller is refused.
+#[cfg(feature = "priority")]
+#[test]
+fn a_gpu_whose_grant_may_be_on_the_disk_is_rightly_told_as_held() {
+    for seed in 1..=20 {
+        let play = wait_beside_a_hold(seed, |stage, _, _, held| {
+            stage.markets[0].clear();
+            stage.lose_block(0, &Gpus::from([held.clone()]));
+        });
+        let (faults, history) = play.stage.verdict();
+        assert!(faults.is_empty(), "seed {seed}: {}", history.join("\n"));
+    }
+}
+
+/// A hold whose release fails was held all along, so what was asked for its GPU
+/// right before the release counts.
+#[cfg(feature = "priority")]
+#[test]
+fn what_was_asked_for_a_gpu_before_a_release_that_failed_counts() {
+    for seed in 1..=20 {
+        let mut play = wait_beside_a_hold(seed, |stage, coordinator, id, held| {
+            let one = Gpus::from([held.clone()]);
+            stage.lose_block(0, &one);
+            stage.markets[0].fault(|faults| faults.never_blocks.extend(one));
+            coordinator.tick();
+            release(stage, coordinator, id, None);
+        });
+        let gpus = Gpus::from([play.stage.gpus[1].clone()]);
+        let request = play.request(gpus, Kind::Renter);
+        assert_eq!(play.ask(&request), Some(Refusal::StorageFailed));
+        for _ in 0..4 {
+            play.stage.clock.advance(TICK);
+            play.coordinator.tick();
+        }
+        play.stage.end();
+        let (faults, history) = play.stage.verdict();
+        assert!(faults.is_empty(), "seed {seed}: {}", history.join("\n"));
+    }
+}
+
 fn number(name: &str) -> Option<u64> {
     let text = std::env::var(name).ok().filter(|text| !text.is_empty())?;
     Some(text.parse().expect("a number"))
