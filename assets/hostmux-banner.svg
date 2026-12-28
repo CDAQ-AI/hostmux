@@ -1,12 +1,28 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 420" role="img" aria-labelledby="t d">
   <title id="t">hostmux</title>
-  <desc id="d">Two GPUs on one host connect through hostmux to four marketplaces. GPU 0 is rented through one marketplace and blocked on the others. GPU 1 is idle and offered on all four.</desc>
+  <desc id="d">Two GPUs on one host connect through hostmux to four marketplaces. Each GPU goes from one marketplace to the next: while it is rented through one, it is blocked on the others, and while it is idle, it is offered on all four. Often both are rented at once, through different marketplaces.</desc>
   <style>
     .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
     .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif; }
     .flow { stroke-dasharray: 10 14; animation: flow 1.6s linear infinite; }
     @keyframes flow { to { stroke-dashoffset: -48; } }
-    @media (prefers-reduced-motion: reduce) { .flow { animation: none; } }
+    /* One loop of 16 s. a and b are GPU 0's rentals, c and d are GPU 1's. Between
+       them a GPU is idle. Without motion the picture stays as the loop begins. */
+    .a, .b, .c, .d, .idle0, .idle1 { animation: 16s linear infinite; }
+    .b, .c, .d, .idle0 { opacity: 0; }
+    .a { animation-name: a; }
+    .b { animation-name: b; }
+    .c { animation-name: c; }
+    .d { animation-name: d; }
+    .idle0 { animation-name: idle0; }
+    .idle1 { animation-name: idle1; }
+    @keyframes a { 0%, 28% { opacity: 1; } 29.5%, 87.5% { opacity: 0; } 89%, 100% { opacity: 1; } }
+    @keyframes idle0 { 0%, 28% { opacity: 0; } 29.5%, 40.5% { opacity: 1; } 42%, 75% { opacity: 0; } 76.5%, 87.5% { opacity: 1; } 89%, 100% { opacity: 0; } }
+    @keyframes b { 0%, 40.5% { opacity: 0; } 42%, 75% { opacity: 1; } 76.5%, 100% { opacity: 0; } }
+    @keyframes idle1 { 0%, 12.5% { opacity: 1; } 14%, 50% { opacity: 0; } 51.5%, 62.5% { opacity: 1; } 64%, 94% { opacity: 0; } 95.5%, 100% { opacity: 1; } }
+    @keyframes c { 0%, 12.5% { opacity: 0; } 14%, 50% { opacity: 1; } 51.5%, 100% { opacity: 0; } }
+    @keyframes d { 0%, 62.5% { opacity: 0; } 64%, 94% { opacity: 1; } 95.5%, 100% { opacity: 0; } }
+    @media (prefers-reduced-motion: reduce) { .flow, .a, .b, .c, .d, .idle0, .idle1 { animation: none; } }
   </style>
   <defs>
     <pattern id="die" width="28" height="28" patternUnits="userSpaceOnUse">
@@ -35,64 +51,150 @@
 
   <!-- The picture: GPUs, hostmux, marketplaces -->
   <g fill="none" stroke-linecap="round">
-    <!-- GPU 0: blocked on three marketplaces -->
-    <path d="M934 148 C 990 148, 990 92, 1046 92" stroke="#343844" stroke-width="2"/>
-    <path d="M934 148 C 990 148, 990 248, 1046 248" stroke="#343844" stroke-width="2"/>
-    <path d="M934 148 C 990 148, 990 326, 1046 326" stroke="#343844" stroke-width="2"/>
-    <!-- GPU 1: idle, offered on all four -->
-    <path d="M934 270 C 990 270, 990 92, 1046 92" stroke="#FFB81C" stroke-width="2" stroke-dasharray="2 9"/>
-    <path d="M934 270 C 990 270, 990 170, 1046 170" stroke="#FFB81C" stroke-width="2" stroke-dasharray="2 9"/>
-    <path d="M934 270 C 990 270, 990 248, 1046 248" stroke="#FFB81C" stroke-width="2" stroke-dasharray="2 9"/>
-    <path d="M934 270 C 990 270, 990 326, 1046 326" stroke="#FFB81C" stroke-width="2" stroke-dasharray="2 9"/>
-    <!-- GPU 0: rented through one marketplace -->
-    <path d="M934 148 C 990 148, 990 170, 1046 170" stroke="#2FE38A" stroke-width="3.5" opacity="0.35"/>
-    <path class="flow" d="M934 148 C 990 148, 990 170, 1046 170" stroke="#2FE38A" stroke-width="3.5"/>
-    <!-- From each GPU to hostmux -->
-    <path d="M846 148 H 912" stroke="#2FE38A" stroke-width="3.5"/>
-    <path d="M846 270 H 912" stroke="#FFB81C" stroke-width="2" stroke-dasharray="2 9"/>
+    <!-- A rented GPU is blocked on the other three -->
+    <g class="a" stroke="#343844" stroke-width="2">
+      <path d="M934 148 C 990 148, 990 92, 1046 92"/>
+      <path d="M934 148 C 990 148, 990 248, 1046 248"/>
+      <path d="M934 148 C 990 148, 990 326, 1046 326"/>
+    </g>
+    <g class="b" stroke="#343844" stroke-width="2">
+      <path d="M934 148 C 990 148, 990 92, 1046 92"/>
+      <path d="M934 148 C 990 148, 990 170, 1046 170"/>
+      <path d="M934 148 C 990 148, 990 248, 1046 248"/>
+    </g>
+    <g class="c" stroke="#343844" stroke-width="2">
+      <path d="M934 270 C 990 270, 990 92, 1046 92"/>
+      <path d="M934 270 C 990 270, 990 170, 1046 170"/>
+      <path d="M934 270 C 990 270, 990 326, 1046 326"/>
+    </g>
+    <g class="d" stroke="#343844" stroke-width="2">
+      <path d="M934 270 C 990 270, 990 170, 1046 170"/>
+      <path d="M934 270 C 990 270, 990 248, 1046 248"/>
+      <path d="M934 270 C 990 270, 990 326, 1046 326"/>
+    </g>
+    <!-- An idle GPU is offered on all four -->
+    <g class="idle0" stroke="#FFB81C" stroke-width="2" stroke-dasharray="2 9">
+      <path d="M846 148 H 912"/>
+      <path d="M934 148 C 990 148, 990 92, 1046 92"/>
+      <path d="M934 148 C 990 148, 990 170, 1046 170"/>
+      <path d="M934 148 C 990 148, 990 248, 1046 248"/>
+      <path d="M934 148 C 990 148, 990 326, 1046 326"/>
+    </g>
+    <g class="idle1" stroke="#FFB81C" stroke-width="2" stroke-dasharray="2 9">
+      <path d="M846 270 H 912"/>
+      <path d="M934 270 C 990 270, 990 92, 1046 92"/>
+      <path d="M934 270 C 990 270, 990 170, 1046 170"/>
+      <path d="M934 270 C 990 270, 990 248, 1046 248"/>
+      <path d="M934 270 C 990 270, 990 326, 1046 326"/>
+    </g>
+    <!-- A rental: one GPU, one marketplace -->
+    <g class="a" stroke="#2FE38A" stroke-width="3.5">
+      <path d="M846 148 H 912"/>
+      <path d="M934 148 C 990 148, 990 170, 1046 170" opacity="0.35"/>
+      <path class="flow" d="M934 148 C 990 148, 990 170, 1046 170"/>
+    </g>
+    <g class="b" stroke="#2FE38A" stroke-width="3.5">
+      <path d="M846 148 H 912"/>
+      <path d="M934 148 C 990 148, 990 326, 1046 326" opacity="0.35"/>
+      <path class="flow" d="M934 148 C 990 148, 990 326, 1046 326"/>
+    </g>
+    <g class="c" stroke="#4DA3FF" stroke-width="3.5">
+      <path d="M846 270 H 912"/>
+      <path d="M934 270 C 990 270, 990 248, 1046 248" opacity="0.35"/>
+      <path class="flow" d="M934 270 C 990 270, 990 248, 1046 248"/>
+    </g>
+    <g class="d" stroke="#4DA3FF" stroke-width="3.5">
+      <path d="M846 270 H 912"/>
+      <path d="M934 270 C 990 270, 990 92, 1046 92" opacity="0.35"/>
+      <path class="flow" d="M934 270 C 990 270, 990 92, 1046 92"/>
+    </g>
   </g>
 
-  <!-- The GPUs -->
-  <g class="mono" font-size="15" font-weight="600">
+  <!-- The GPUs, and in the colour of each while it is rented -->
+  <rect x="742" y="106" width="104" height="84" rx="10" fill="#14161C" stroke="#4A4E5A" stroke-width="2"/>
+  <g fill="#4A4E5A">
+    <rect x="760" y="122" width="12" height="12"/><rect x="778" y="122" width="12" height="12"/><rect x="796" y="122" width="12" height="12"/><rect x="814" y="122" width="12" height="12"/>
+    <rect x="760" y="140" width="12" height="12"/><rect x="778" y="140" width="12" height="12"/><rect x="796" y="140" width="12" height="12"/><rect x="814" y="140" width="12" height="12"/>
+  </g>
+  <rect x="742" y="228" width="104" height="84" rx="10" fill="#14161C" stroke="#4A4E5A" stroke-width="2"/>
+  <g fill="#4A4E5A">
+    <rect x="760" y="244" width="12" height="12"/><rect x="778" y="244" width="12" height="12"/><rect x="796" y="244" width="12" height="12"/><rect x="814" y="244" width="12" height="12"/>
+    <rect x="760" y="262" width="12" height="12"/><rect x="778" y="262" width="12" height="12"/><rect x="796" y="262" width="12" height="12"/><rect x="814" y="262" width="12" height="12"/>
+  </g>
+  <g class="a">
     <rect x="742" y="106" width="104" height="84" rx="10" fill="#14161C" stroke="#2FE38A" stroke-width="2"/>
     <g fill="#2FE38A">
       <rect x="760" y="122" width="12" height="12"/><rect x="778" y="122" width="12" height="12"/><rect x="796" y="122" width="12" height="12"/><rect x="814" y="122" width="12" height="12"/>
       <rect x="760" y="140" width="12" height="12"/><rect x="778" y="140" width="12" height="12"/><rect x="796" y="140" width="12" height="12"/><rect x="814" y="140" width="12" height="12"/>
     </g>
-    <text x="760" y="177" fill="#FAFAF7">GPU 0</text>
-
-    <rect x="742" y="228" width="104" height="84" rx="10" fill="#14161C" stroke="#4A4E5A" stroke-width="2"/>
-    <g fill="#4A4E5A">
+  </g>
+  <g class="b">
+    <rect x="742" y="106" width="104" height="84" rx="10" fill="#14161C" stroke="#2FE38A" stroke-width="2"/>
+    <g fill="#2FE38A">
+      <rect x="760" y="122" width="12" height="12"/><rect x="778" y="122" width="12" height="12"/><rect x="796" y="122" width="12" height="12"/><rect x="814" y="122" width="12" height="12"/>
+      <rect x="760" y="140" width="12" height="12"/><rect x="778" y="140" width="12" height="12"/><rect x="796" y="140" width="12" height="12"/><rect x="814" y="140" width="12" height="12"/>
+    </g>
+  </g>
+  <g class="c">
+    <rect x="742" y="228" width="104" height="84" rx="10" fill="#14161C" stroke="#4DA3FF" stroke-width="2"/>
+    <g fill="#4DA3FF">
       <rect x="760" y="244" width="12" height="12"/><rect x="778" y="244" width="12" height="12"/><rect x="796" y="244" width="12" height="12"/><rect x="814" y="244" width="12" height="12"/>
       <rect x="760" y="262" width="12" height="12"/><rect x="778" y="262" width="12" height="12"/><rect x="796" y="262" width="12" height="12"/><rect x="814" y="262" width="12" height="12"/>
     </g>
-    <text x="760" y="299" fill="#FAFAF7">GPU 1</text>
+  </g>
+  <g class="d">
+    <rect x="742" y="228" width="104" height="84" rx="10" fill="#14161C" stroke="#4DA3FF" stroke-width="2"/>
+    <g fill="#4DA3FF">
+      <rect x="760" y="244" width="12" height="12"/><rect x="778" y="244" width="12" height="12"/><rect x="796" y="244" width="12" height="12"/><rect x="814" y="244" width="12" height="12"/>
+      <rect x="760" y="262" width="12" height="12"/><rect x="778" y="262" width="12" height="12"/><rect x="796" y="262" width="12" height="12"/><rect x="814" y="262" width="12" height="12"/>
+    </g>
+  </g>
+  <g class="mono" font-size="15" font-weight="600" fill="#FAFAF7">
+    <text x="760" y="177">GPU 0</text>
+    <text x="760" y="299">GPU 1</text>
   </g>
 
   <!-- hostmux, between the GPUs and the marketplaces -->
   <rect x="912" y="78" width="22" height="262" rx="11" fill="#FFB81C"/>
 
-  <!-- The marketplaces -->
-  <g>
-    <rect x="1046" y="70" width="172" height="44" rx="22" fill="#14161C" stroke="#4A4E5A" stroke-width="2"/>
-    <rect x="1068" y="87" width="74" height="10" rx="5" fill="#4A4E5A"/>
-
-    <rect x="1046" y="148" width="172" height="44" rx="22" fill="#14161C" stroke="#2FE38A" stroke-width="2"/>
-    <circle cx="1070" cy="170" r="6" fill="#2FE38A"/>
-    <text x="1086" y="176" class="sans" font-size="17" font-weight="600" fill="#FAFAF7">renting GPU 0</text>
-
-    <rect x="1046" y="226" width="172" height="44" rx="22" fill="#14161C" stroke="#4A4E5A" stroke-width="2"/>
-    <rect x="1068" y="243" width="96" height="10" rx="5" fill="#4A4E5A"/>
-
-    <rect x="1046" y="304" width="172" height="44" rx="22" fill="#14161C" stroke="#4A4E5A" stroke-width="2"/>
-    <rect x="1068" y="321" width="58" height="10" rx="5" fill="#4A4E5A"/>
+  <!-- The marketplaces, and the one that rents a GPU -->
+  <rect x="1046" y="70" width="172" height="44" rx="22" fill="#14161C" stroke="#4A4E5A" stroke-width="2"/>
+  <rect x="1068" y="87" width="74" height="10" rx="5" fill="#4A4E5A"/>
+  <rect x="1046" y="148" width="172" height="44" rx="22" fill="#14161C" stroke="#4A4E5A" stroke-width="2"/>
+  <rect x="1068" y="165" width="88" height="10" rx="5" fill="#4A4E5A"/>
+  <rect x="1046" y="226" width="172" height="44" rx="22" fill="#14161C" stroke="#4A4E5A" stroke-width="2"/>
+  <rect x="1068" y="243" width="96" height="10" rx="5" fill="#4A4E5A"/>
+  <rect x="1046" y="304" width="172" height="44" rx="22" fill="#14161C" stroke="#4A4E5A" stroke-width="2"/>
+  <rect x="1068" y="321" width="58" height="10" rx="5" fill="#4A4E5A"/>
+  <g class="sans" font-size="17" font-weight="600">
+    <g class="a">
+      <rect x="1046" y="148" width="172" height="44" rx="22" fill="#14161C" stroke="#2FE38A" stroke-width="2"/>
+      <circle cx="1070" cy="170" r="6" fill="#2FE38A"/>
+      <text x="1086" y="176" fill="#FAFAF7">renting GPU 0</text>
+    </g>
+    <g class="b">
+      <rect x="1046" y="304" width="172" height="44" rx="22" fill="#14161C" stroke="#2FE38A" stroke-width="2"/>
+      <circle cx="1070" cy="326" r="6" fill="#2FE38A"/>
+      <text x="1086" y="332" fill="#FAFAF7">renting GPU 0</text>
+    </g>
+    <g class="c">
+      <rect x="1046" y="226" width="172" height="44" rx="22" fill="#14161C" stroke="#4DA3FF" stroke-width="2"/>
+      <circle cx="1070" cy="248" r="6" fill="#4DA3FF"/>
+      <text x="1086" y="254" fill="#FAFAF7">renting GPU 1</text>
+    </g>
+    <g class="d">
+      <rect x="1046" y="70" width="172" height="44" rx="22" fill="#14161C" stroke="#4DA3FF" stroke-width="2"/>
+      <circle cx="1070" cy="92" r="6" fill="#4DA3FF"/>
+      <text x="1086" y="98" fill="#FAFAF7">renting GPU 1</text>
+    </g>
   </g>
 
   <!-- What the lines mean -->
   <g class="sans" font-size="15" fill="#A8ABB4">
-    <path d="M742 380 H 772" stroke="#2FE38A" stroke-width="3.5" stroke-linecap="round"/>
-    <text x="782" y="385">rented once</text>
-    <path d="M900 380 H 930" stroke="#FFB81C" stroke-width="2" stroke-dasharray="2 9" stroke-linecap="round"/>
-    <text x="940" y="385">idle, offered everywhere</text>
+    <path d="M742 380 H 762" stroke="#2FE38A" stroke-width="3.5" stroke-linecap="round"/>
+    <path d="M772 380 H 792" stroke="#4DA3FF" stroke-width="3.5" stroke-linecap="round"/>
+    <text x="804" y="385">rented once</text>
+    <path d="M922 380 H 952" stroke="#FFB81C" stroke-width="2" stroke-dasharray="2 9" stroke-linecap="round"/>
+    <text x="962" y="385">idle, offered everywhere</text>
   </g>
 </svg>
