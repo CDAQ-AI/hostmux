@@ -198,6 +198,9 @@ struct Notes {
     /// GPUs of a hold that is being released, or whose refusal may not be on
     /// the disk. Nobody can say whether they are needed.
     doubtful: Gpus,
+    /// The GPUs that were granted in a book whose writing failed. The disk may have
+    /// that book, so that a restart would find them granted, until one is written.
+    may_be_granted: Gpus,
     /// The GPUs of the last good reading.
     present: Gpus,
     /// The last look could read them.
@@ -313,6 +316,7 @@ impl Stage {
                 notes.lost.values_mut().for_each(|is_sure| *is_sure = false);
             }
             notes.doubtful.clear();
+            notes.may_be_granted.clear();
             notes.requested.clear();
             notes.present = self.gpus.iter().cloned().collect();
             notes.storage_told = None;
@@ -912,7 +916,10 @@ impl Door {
         for gpu in &stage.gpus {
             let is_told = block.held.contains(gpu);
             let is_held = stage.is_held(notes, self.1, gpu);
-            let may_be_held = is_held || granted(gpu) || notes.doubtful.contains(gpu);
+            let may_be_held = is_held
+                || granted(gpu)
+                || notes.doubtful.contains(gpu)
+                || notes.may_be_granted.contains(gpu);
             if (is_held && !is_told) || (is_told && !may_be_held) {
                 wrong.push(format!("told {is_told} that {} is held", gpu.as_str()));
             }
@@ -1128,7 +1135,18 @@ impl Machine for On {
     /// Every look begins here.
     fn read(&self) -> Result<Reading, MachineError> {
         let mut notes = self.0.notes();
+        // What is judged now happened before the release that this look is for,
+        // and its hold stood then.
+        let stood = match &notes.leaves {
+            Some((hold, false)) => Some(hold.clone()),
+            _ => None,
+        };
+        let is_back = stood.is_some();
+        notes.holds.extend(stood);
         self.0.end_pass(&mut notes);
+        if is_back {
+            notes.holds.pop();
+        }
         // A release looks once before it is done, and perhaps once after.
         let mut markets = notes.markets.iter();
         notes.was_any_held =
@@ -1186,9 +1204,14 @@ impl Storage for On {
         }
         if notes.disk_is_full {
             notes.save_failed = Some("no space".to_owned());
+            let holds = book.holds.iter();
+            let granted = holds.filter(|hold| hold.phase == Phase::Granted);
+            let gpus = granted.flat_map(|hold| hold.gpus.iter().cloned());
+            notes.may_be_granted.extend(gpus);
             return Err(io::ErrorKind::StorageFull.into());
         }
         notes.save_failed = None;
+        notes.may_be_granted.clear();
         notes.storage_told = None;
         let is_kept = |gpu: &GpuId| {
             let mut holds = book
