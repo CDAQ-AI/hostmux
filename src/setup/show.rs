@@ -157,10 +157,11 @@ pub(super) fn plan(out: &mut dyn Write, kit: &Kit, survey: &Survey) -> io::Resul
     by_hand(out, &survey.by_hand)?;
     if survey.choices.rehearse == Some(true) {
         let text = format!(
-            "At the end, a rehearsal: hostmux takes one free GPU, looks that it leaves the offers of \
-             each marketplace that it watches, gives it back, and looks that it returns. {}. If it is \
-             cut off, all of that stays so until `sudo hostmux verify --rehearse` ends it. If sharing \
-             was shown to work already, or no GPU is free, none is taken.",
+            "At the end, a rehearsal: hostmux takes one free GPU, looks that each marketplace that it \
+             watches offers nothing of the machine meanwhile, gives it back, and looks that all is \
+             offered again. {}. If it is cut off, all of that stays so until `sudo hostmux verify \
+             --rehearse` ends it. If sharing was shown to work already, no GPU is free, or it could \
+             not be told now, none is taken.",
             super::rehearsal::MEANWHILE
         );
         writeln!(out)?;

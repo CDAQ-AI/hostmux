@@ -13,7 +13,7 @@ use hostmux::adapter::fake::{Call, Faults};
 use hostmux::adapter::{AdapterError, Scope};
 use hostmux::coordinator::book::{Book, Kind, Phase, Proof};
 use hostmux::coordinator::view::{Occupancy, Repair};
-use hostmux::coordinator::{Alert, Caller, HoldRequest, Outcome, Refusal, TICK};
+use hostmux::coordinator::{Alert, Caller, Coordinator, HoldRequest, Outcome, Refusal, TICK};
 use hostmux::names::Class;
 use world::{World, cdaq, name, refusal, second, see, tick_later};
 
@@ -945,6 +945,71 @@ fn a_rehearsal_fails_if_the_block_stays_or_its_caller_says_so() {
             .expect("a release");
         assert_eq!(proof(&world), expected, "{fault} {outcome:?}");
     }
+}
+
+/// Whether what left the offers comes back shows only after the release, so what a
+/// rehearsal showed can be said then: once, of the last one, by the host.
+#[test]
+fn what_a_rehearsal_showed_can_be_said_after_its_release() {
+    use Outcome::{Failed, Passed};
+    let ended = |world: &World, coordinator: &Coordinator, reference: &str| {
+        let hold = coordinator.create_hold(&Caller::Host, &world.rehearsal(reference, 0));
+        let id = hold.expect("a rehearsal").id;
+        let released = coordinator.release_hold(&Caller::Host, &id, None);
+        released.expect("a release");
+        id
+    };
+    for (outcome, expected) in [(Passed, Proof::Proven), (Failed, Proof::Failed)] {
+        let world = World::new(1, &[Scope::Gpu]);
+        let coordinator = world.start();
+        let id = ended(&world, &coordinator, "a");
+        assert_eq!(proof(&world), Proof::NotYetProven);
+        for (caller, outcome) in [(Caller::Host, None), (cdaq(), Some(outcome))] {
+            let odd = coordinator.release_hold(&caller, &id, outcome);
+            assert_eq!(refusal(odd), Refusal::UnknownHold);
+        }
+        let said = coordinator.release_hold(&Caller::Host, &id, Some(outcome));
+        assert_eq!(said.expect("the hold as it was").id, id);
+        assert_eq!(proof(&world), expected);
+        let again = coordinator.release_hold(&Caller::Host, &id, Some(Passed));
+        assert_eq!(refusal(again), Refusal::UnknownHold);
+        assert_eq!(proof(&world), expected);
+    }
+
+    // It is not taken of one that is not the last, of one that the coordinator saw fail,
+    // after a restart, or of a hold that was no rehearsal.
+    let world = World::new(2, &[Scope::Gpu]);
+    let mut coordinator = world.start();
+    let first = ended(&world, &coordinator, "a");
+    let hold = coordinator.create_hold(&Caller::Host, &world.rehearsal("b", 0));
+    let refused = coordinator.release_hold(&Caller::Host, &first, Some(Passed));
+    assert_eq!(refusal(refused), Refusal::UnknownHold);
+    let second = hold.expect("a rehearsal").id;
+    assert!(
+        coordinator
+            .release_hold(&Caller::Host, &second, None)
+            .is_ok()
+    );
+    coordinator = world.start();
+    let refused = coordinator.release_hold(&Caller::Host, &second, Some(Passed));
+    assert_eq!(refusal(refused), Refusal::UnknownHold);
+    let standing = HoldRequest {
+        kind: Kind::Standing,
+        marketplace: Some(name("cdaq")),
+        ..world.request("kept", &[1])
+    };
+    let kept = coordinator.create_hold(&Caller::Host, &standing);
+    let kept = kept.expect("a hold").id;
+    assert!(coordinator.release_hold(&Caller::Host, &kept, None).is_ok());
+    let refused = coordinator.release_hold(&Caller::Host, &kept, Some(Passed));
+    assert_eq!(refusal(refused), Refusal::UnknownHold);
+    assert_eq!(proof(&world), Proof::NotYetProven);
+    world.markets[0].fault(|faults| faults.unblock_has_no_effect = true);
+    let stays = ended(&world, &coordinator, "c");
+    world.markets[0].fault(|faults| *faults = Default::default());
+    let refused = coordinator.release_hold(&Caller::Host, &stays, Some(Passed));
+    assert_eq!(refusal(refused), Refusal::UnknownHold);
+    assert_eq!(proof(&world), Proof::Failed);
 }
 
 #[test]

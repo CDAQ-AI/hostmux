@@ -173,24 +173,26 @@ pub struct Answer {
     pub notes: Vec<String>,
 }
 
-/// How many of the machine's GPUs a marketplace offers, and who has the others.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a marketplace offers of the machine, and who has its GPUs there.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Offers {
     /// The machine is listed there. Without a listing there is nothing to block.
     pub is_listed: bool,
     /// How many GPUs it counts.
     pub gpus: usize,
-    /// How many of them a renter there could take in one go now.
-    pub offered: usize,
-    /// How many of them have a renter there whom the one who takes the offer cannot
-    /// displace. The others' are part of what is offered.
+    /// How many GPUs each offer has that a renter could take now.
+    pub offered: BTreeSet<usize>,
+    /// How many GPUs have a renter there whom an on-demand renter cannot displace.
     pub rented: usize,
-    /// How many of them have a renter there who would make way for that one.
+    /// How many have one who would make way. They are part of what is offered.
     pub displaceable: usize,
-    /// How many of them hostmux blocks.
+    /// How many hostmux blocks.
     pub blocked: usize,
-    /// How many of them the host's own instances have, but for those blocks.
+    /// How many the host's own instances have, but for those blocks.
     pub own: usize,
+    /// Everybody who is there, and the listing's terms. It is only compared: if it is the
+    /// same in two looks, nobody came, went or changed.
+    pub who: Vec<String>,
 }
 
 /// The values that a host enters by hand, for a build that lists nowhere.

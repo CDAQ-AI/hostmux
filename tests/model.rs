@@ -44,6 +44,10 @@ struct Play {
     priority: Priority,
     coordinator: Arc<Coordinator>,
     requests: usize,
+    /// The last rehearsal that was released without a word, and its GPUs.
+    untold: Option<(String, Gpus)>,
+    /// Decides what is said of it. The other dice fall as they did without that.
+    words: Dice,
     /// Whether the machine, or the disk, goes wrong in this history.
     machine_fails: bool,
     disk_fails: bool,
@@ -82,6 +86,8 @@ fn set_up(seed: u64) -> Play {
         priority,
         coordinator,
         requests: 0,
+        untold: None,
+        words: Dice::new(!seed),
     }
 }
 
@@ -254,6 +260,37 @@ fn release(stage: &Stage, coordinator: &Coordinator, id: &str, outcome: Option<O
     stage.released(hold, released.is_ok());
 }
 
+/// Says after its release what a rehearsal showed. `is_last` says that nothing happened
+/// since then.
+fn say(
+    stage: &Stage,
+    coordinator: &Coordinator,
+    (id, gpus): &(String, Gpus),
+    outcome: Outcome,
+    is_last: bool,
+) {
+    let sharing = || coordinator.view(&Caller::Host).status.sharing.state;
+    let before = sharing();
+    let said = coordinator.release_hold(&Caller::Host, id, Some(outcome));
+    let after = sharing();
+    stage.write(format!("  said of {id}: {outcome:?}, {}", said.is_ok()));
+    let mut gpus = gpus.iter();
+    let is_wrong = match (said.is_ok(), outcome) {
+        (false, _) => is_last || before != after,
+        (true, Outcome::Failed) => after != Proof::Failed,
+        (true, Outcome::Passed) if before == after => false,
+        (true, Outcome::Passed) => match after {
+            Proof::Proven => !stage.is_all_read(),
+            _ => !gpus.any(|gpu| stage.is_shown_wrong(gpu, false)),
+        },
+    };
+    if is_wrong {
+        stage.accuse(format!(
+            "what is said of a rehearsal is taken wrongly: {before:?} to {after:?}"
+        ));
+    }
+}
+
 impl Play {
     fn event(&mut self) {
         event(
@@ -262,6 +299,17 @@ impl Play {
             self.machine_fails,
             self.disk_fails,
         );
+    }
+
+    /// Now and then, what the last rehearsal showed is said. The coordinator does not wait
+    /// for it if it saw a failure by itself.
+    fn say(&mut self, is_last: bool) {
+        let has_failed = self.coordinator.view(&Caller::Host).status.sharing.state == Proof::Failed;
+        if let Some(untold) = self.untold.clone().filter(|_| self.words.once_in(4)) {
+            let outcome = [Outcome::Passed, Outcome::Passed, Outcome::Failed][self.words.roll(3)];
+            let is_last = is_last && !has_failed;
+            say(&self.stage, &self.coordinator, &untold, outcome, is_last);
+        }
     }
 
     fn some_gpus(&mut self) -> Gpus {
@@ -423,12 +471,19 @@ impl Play {
                     let outcome = (is_rehearsal && self.dice.once_in(2)).then_some(Outcome::Passed);
                     self.stage.begin(format!("release {}", hold.id));
                     release(&self.stage, &self.coordinator, &hold.id, outcome);
+                    let holds = self.stage.holds();
+                    let is_gone = !holds.iter().any(|it| it.id == hold.id);
+                    if is_rehearsal && outcome.is_none() && is_gone {
+                        self.untold = Some((hold.id.clone(), hold.gpus.clone()));
+                        self.say(true);
+                    }
                 }
             }
             _ => {
                 self.stage.begin("tick".to_owned());
                 self.stage.clock.advance(TICK);
                 self.coordinator.tick();
+                self.say(false);
             }
         }
         self.stage.end();

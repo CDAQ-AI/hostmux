@@ -1,12 +1,13 @@
-//! What a rehearsal may conclude, over every small machine: who has its GPUs, how the
-//! marketplace cuts its offers, and somebody who comes, goes or changes at each step.
+//! What a rehearsal may conclude, over many small machines: who has its GPUs, how the
+//! marketplace cuts its offers, how late and how slowly it answers, and who comes, goes
+//! or changes meanwhile.
 //!
-//! Two marketplaces are played. On one a block works. On the other it shows, and does
-//! nothing. With the second the coordinator must never come to hold sharing for shown,
-//! and with the first never for failed. Whatever cannot be told apart stays untold.
+//! A block works for every GPU, for none or for some. If a GPU that it has can be rented,
+//! the coordinator must never come to hold sharing for shown, and if none can, never for
+//! failed. Whatever cannot be told apart changes nothing.
 //!
 //! The coordinator is the real one. It is asked without a socket, and the marketplace is
-//! in memory, so that many cases need no port.
+//! in memory, so that many cases need no port. It behaves as the double of Vast does.
 
 #![cfg(feature = "vast")]
 
@@ -19,7 +20,7 @@ mod world;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use hostmux::adapter::{Adapter, AdapterError, Block, Observation, Scope};
@@ -41,11 +42,13 @@ const SETTINGS: &str = "/etc/hostmux/coordinator.json";
 /// Who has a GPU when the rehearsal is asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Has {
-    Nobody,
     OnDemand,
     Interruptible,
     /// Another marketplace, through a hold.
     Another,
+    /// Something of the host's own.
+    Host,
+    Nobody,
 }
 
 /// What happens once, at one step.
@@ -57,82 +60,138 @@ enum Event {
     Goes(Class),
     /// The first renter of this kind becomes one of the other kind, in place.
     Turns(Class),
-    /// The host starts something of its own on a GPU that the marketplace would give.
+    /// The host starts something of its own on a GPU that the marketplace would give, or
+    /// ends it.
     HostComes,
-    /// The listing ends, so that nothing is offered any more.
+    HostGoes,
+    /// The listing ends, so that nothing is offered any more, or is there again.
     Unlists,
+    Lists,
+    /// The host has the marketplace offer no fewer GPUs than these. No list says so.
+    Least(usize),
     /// Another marketplace takes a free GPU, or gives its GPU back.
     Takes,
     GivesBack,
 }
 
-/// A list that shows for a while what was before a change.
+impl Event {
+    /// Whether it is the coordinator that is asked for it.
+    fn is_a_hold(self) -> bool {
+        matches!(self, Self::Takes | Self::GivesBack)
+    }
+}
+
+/// How the free GPUs are offered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Late {
-    Blocks,
+enum Cut {
+    /// Any number of them.
+    Any,
+    /// One, two, four or eight.
+    Powers,
+    /// The same, of neighbours only.
+    Neighbours,
+}
+
+/// A list of the marketplace's. It can show for a while what was before a change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum List {
+    Machine,
+    Instances,
     Renters,
     Offers,
 }
 
-/// As long as hostmux expects of a marketplace's lists.
-const LAG: Duration = Duration::from_secs(12);
+/// As long as hostmux expects of a marketplace's lists, in seconds.
+const LAG: u64 = 12;
 
 #[derive(Clone, Debug)]
 struct Case {
     gpus: Vec<Has>,
-    works: bool,
-    is_cut: bool,
-    late: Option<Late>,
+    /// The GPUs that can be rented although a block has them.
+    dead: BTreeSet<usize>,
+    cut: Cut,
+    least: usize,
+    /// How much older than the truth each list is, in seconds.
+    lags: [u64; 4],
+    /// How long each answer takes, in seconds.
+    answer: u64,
+    /// How long what a block has goes on being offered, in seconds. It cannot be rented.
+    takes: u64,
     /// Every other look at the offers shows all GPUs.
     flaps: bool,
     /// The state before.
     proof: Proof,
-    event: Option<(Event, usize)>,
+    events: Vec<(Event, usize)>,
 }
 
 /// Who has the GPUs there.
 #[derive(Clone, Default, PartialEq)]
 struct Taken {
-    rented: BTreeMap<usize, Class>,
+    /// Each renter with a number of their own.
+    rented: BTreeMap<usize, (Class, usize)>,
     /// What the host's own instances have, blocks apart.
-    own: BTreeSet<usize>,
-    blocked: BTreeSet<usize>,
+    own: BTreeMap<usize, usize>,
+    /// Since when a block has each.
+    blocked: BTreeMap<usize, Duration>,
     is_unlisted: bool,
+    least: usize,
 }
 
 struct State {
     now: Taken,
     /// What was before, with the time at which it was over.
     before: Vec<(Duration, Taken)>,
-    due: Option<(Event, usize)>,
+    due: Vec<(Event, usize)>,
     /// The marketplace was read or changed so often.
     steps: usize,
     /// The coordinator was asked so often.
     asked: usize,
+    /// How many came.
+    comers: usize,
+    /// The rehearsal's block had a GPU that could be rented all the same.
+    has_leaked: bool,
 }
 
 struct Market {
     name: Marketplace,
     gpus: Vec<GpuId>,
-    works: bool,
-    is_cut: bool,
-    late: Option<Late>,
-    flaps: bool,
+    case: Case,
     looks: AtomicUsize,
     clock: Arc<ManualClock>,
     state: Mutex<State>,
+    /// It looks by itself now and then, also while the marketplace is read.
+    coordinator: OnceLock<Weak<Coordinator>>,
 }
 
 impl Market {
-    /// What the marketplace would give a renter now.
-    fn on_offer(&self, taken: &Taken) -> Vec<usize> {
-        let is_kept = |slot: &usize| self.works && taken.blocked.contains(slot);
+    /// What the marketplace offers an on-demand renter, if a block needs so long to take
+    /// something off.
+    fn on_offer(&self, taken: &Taken, at: Duration, takes: Duration) -> Vec<usize> {
+        let is_kept = |slot: &usize| {
+            let since = taken.blocked.get(slot);
+            !self.case.dead.contains(slot) && since.is_some_and(|since| at >= *since + takes)
+        };
         let is_firm = |slot: &usize| {
-            taken.rented.get(slot) == Some(&Class::OnDemand) || taken.own.contains(slot)
+            let renter = taken.rented.get(slot);
+            renter.is_some_and(|it| it.0 == Class::OnDemand) || taken.own.contains_key(slot)
         };
         (0..self.gpus.len())
             .filter(|slot| !taken.is_unlisted && !is_firm(slot) && !is_kept(slot))
             .collect()
+    }
+
+    /// The sizes of what is offered.
+    fn sizes(&self, slots: &[usize], least: usize) -> BTreeSet<usize> {
+        let has_neighbours = |size: usize| {
+            let mut starts = (0..self.gpus.len()).step_by(size);
+            starts.any(|at| (at..at + size).all(|slot| slots.contains(&slot)))
+        };
+        let is_size = |size: &usize| match self.case.cut {
+            Cut::Any => true,
+            Cut::Powers => size.is_power_of_two(),
+            Cut::Neighbours => size.is_power_of_two() && has_neighbours(*size),
+        };
+        (least..=slots.len()).filter(is_size).collect()
     }
 
     /// Changes who has what, and keeps what was before.
@@ -144,98 +203,129 @@ impl Market {
         }
     }
 
-    /// What a list shows now.
-    fn shown(&self, list: Late) -> Taken {
+    /// What a list shows now, and of when that is.
+    fn shown(&self, list: List) -> (Taken, Duration) {
         let state = self.state.lock().unwrap();
-        let now = self.clock.elapsed();
+        let lag = Duration::from_secs(self.case.lags[list as usize]);
+        let at = self.clock.elapsed().saturating_sub(lag);
         let mut before = state.before.iter();
-        let is_shown = |(until, _): &&(Duration, Taken)| now < *until + LAG;
-        match before.find(is_shown) {
-            Some((_, was)) if self.late == Some(list) => was.clone(),
-            _ => state.now.clone(),
-        }
+        let was = before.find(|(until, _)| at < *until);
+        (was.map_or(&state.now, |(_, was)| was).clone(), at)
     }
 
     /// Between two things that the marketplace does or says.
     fn step(&self) {
         let mut state = self.state.lock().unwrap();
         state.steps += 1;
-        let Some((event, at)) = state.due else {
-            return;
-        };
-        if matches!(event, Event::Takes | Event::GivesBack) || state.steps <= at {
-            return;
+        let steps = state.steps;
+        let is_due = |(event, at): &(Event, usize)| !event.is_a_hold() && steps > *at;
+        while let Some(at) = state.due.iter().position(is_due) {
+            let (event, _) = state.due.remove(at);
+            self.happens(&mut state, event);
         }
-        state.due = None;
+    }
+
+    fn happens(&self, state: &mut State, event: Event) {
         let first = |class| {
             let mut rented = state.now.rented.iter();
-            rented
-                .find(|(_, has)| **has == class)
-                .map(|(slot, _)| *slot)
+            let renter = rented.find(|(_, has)| has.0 == class);
+            renter.map(|(slot, has)| (*slot, *has))
         };
-        let mut free = self.on_offer(&state.now);
+        let mut free = self.on_offer(&state.now, self.clock.elapsed(), Duration::ZERO);
         free.retain(|slot| !state.now.rented.contains_key(slot));
-        if event == Event::Unlists {
-            self.change(&mut state, |taken| taken.is_unlisted = true);
-            return;
-        }
-        let slot = match event {
-            Event::Comes(_, true) | Event::HostComes => free.first().copied(),
-            Event::Comes(_, false) => free.last().copied(),
-            Event::Goes(class) | Event::Turns(class) => first(class),
-            Event::Unlists | Event::Takes | Event::GivesBack => None,
-        };
-        let Some(slot) = slot else {
-            return;
-        };
-        self.change(&mut state, |taken| match event {
-            Event::Comes(class, _) => {
-                taken.rented.insert(slot, class);
+        state.comers += 1;
+        let comer = state.comers;
+        let taken: Box<dyn FnOnce(&mut Taken)> = match event {
+            Event::Comes(class, is_first) => {
+                let slot = if is_first { free.first() } else { free.last() };
+                let Some(slot) = slot.copied() else { return };
+                Box::new(move |taken| {
+                    taken.rented.insert(slot, (class, comer));
+                })
+            }
+            Event::Goes(class) => {
+                let Some((slot, _)) = first(class) else {
+                    return;
+                };
+                Box::new(move |taken| {
+                    taken.rented.remove(&slot);
+                })
+            }
+            Event::Turns(class) => {
+                let Some((slot, (_, number))) = first(class) else {
+                    return;
+                };
+                let other = match class {
+                    Class::OnDemand => Class::Interruptible,
+                    Class::Interruptible => Class::OnDemand,
+                };
+                Box::new(move |taken| {
+                    taken.rented.insert(slot, (other, number));
+                })
             }
             Event::HostComes => {
-                taken.own.insert(slot);
+                let Some(slot) = free.first().copied() else {
+                    return;
+                };
+                Box::new(move |taken| {
+                    taken.own.insert(slot, comer);
+                })
             }
-            Event::Turns(Class::OnDemand) => {
-                taken.rented.insert(slot, Class::Interruptible);
-            }
-            Event::Turns(Class::Interruptible) => {
-                taken.rented.insert(slot, Class::OnDemand);
-            }
-            _ => {
-                taken.rented.remove(&slot);
-            }
-        });
+            Event::HostGoes => Box::new(|taken| {
+                taken.own.pop_first();
+            }),
+            Event::Unlists => Box::new(|taken| taken.is_unlisted = true),
+            Event::Lists => Box::new(|taken| taken.is_unlisted = false),
+            Event::Least(least) => Box::new(move |taken| taken.least = least),
+            Event::Takes | Event::GivesBack => return,
+        };
+        self.change(state, taken);
+    }
+
+    /// One answer of the marketplace's.
+    fn answers(&self, list: List) -> (Taken, Duration) {
+        self.step();
+        self.clock.advance(Duration::from_secs(self.case.answer));
+        let shown = self.shown(list);
+        self.step();
+        shown
     }
 
     /// What is read of an offer: one after another, as the marketplace has no way to
     /// say it all at once.
     fn offers(&self) -> Offers {
-        self.step();
-        let is_listed = !self.state.lock().unwrap().now.is_unlisted;
-        self.step();
-        // The host's instances and the blocks are one list.
-        let instances = self.shown(Late::Blocks);
-        self.step();
-        let renters = self.shown(Late::Renters).rented;
-        let count = |class| renters.values().filter(|has| **has == class).count();
-        let (rented, displaceable) = (count(Class::OnDemand), count(Class::Interruptible));
-        self.step();
-        let on_offer = self.on_offer(&self.shown(Late::Offers)).len();
-        let is_size = |size: &usize| !self.is_cut || size.is_power_of_two();
+        if let Some(coordinator) = self.coordinator.get().and_then(Weak::upgrade) {
+            coordinator.tick();
+        }
+        let is_listed = !self.answers(List::Machine).0.is_unlisted;
+        let instances = self.answers(List::Instances).0;
+        let renters = self.answers(List::Renters).0.rented;
+        // Whoever is there, each with a number, as the lists name them.
+        let who = vec![format!("{renters:?}"), format!("{:?}", instances.own)];
+        let count = |class| renters.values().filter(|has| has.0 == class).count();
+        let (offers, at) = self.answers(List::Offers);
+        let takes = Duration::from_secs(self.case.takes);
+        let mut offered = self.sizes(&self.on_offer(&offers, at, takes), offers.least);
         let looks = self.looks.fetch_add(1, Ordering::Relaxed);
-        let on_offer = match self.flaps && looks % 2 == 0 {
-            true => self.gpus.len(),
-            false => on_offer,
-        };
+        if self.case.flaps && looks % 2 == 0 {
+            offered = (1..=self.gpus.len()).collect();
+        }
         Offers {
             is_listed,
             gpus: self.gpus.len(),
-            offered: (1..=on_offer).rev().find(is_size).unwrap_or(0),
-            rented,
-            displaceable,
+            offered,
+            rented: count(Class::OnDemand),
+            displaceable: count(Class::Interruptible),
             blocked: instances.blocked.len(),
             own: instances.own.len(),
+            who,
         }
+    }
+
+    /// Whether a block has a GPU that can be rented all the same.
+    fn leaks(&self, state: &State) -> bool {
+        let mut blocked = state.now.blocked.keys();
+        blocked.any(|slot| self.case.dead.contains(slot))
     }
 }
 
@@ -255,20 +345,19 @@ impl Adapter for Shared {
     }
 
     fn observe(&self) -> Result<Observation, AdapterError> {
-        let ids =
-            |slots: &BTreeSet<usize>| slots.iter().map(|at| self.0.gpus[*at].clone()).collect();
+        let id = |slot: &usize| self.0.gpus[*slot].clone();
         self.0.step();
-        let blocked = ids(&self.0.state.lock().unwrap().now.blocked);
+        let state = self.0.state.lock().unwrap();
+        let blocked = state.now.blocked.keys().map(id).collect();
+        drop(state);
         self.0.step();
         let state = self.0.state.lock().unwrap();
         let rented = state.now.rented.iter();
         Ok(Observation {
-            rentals: rented
-                .map(|(at, class)| (self.0.gpus[*at].clone(), *class))
-                .collect(),
+            rentals: rented.map(|(slot, has)| (id(slot), has.0)).collect(),
             blocked,
             // A container of the host's own has it.
-            busy: ids(&state.now.own),
+            busy: state.now.own.keys().map(id).collect(),
             off_market: state.now.is_unlisted && state.now.rented.is_empty(),
             ..Observation::default()
         })
@@ -279,13 +368,15 @@ impl Adapter for Shared {
         if !block.gpus.is_empty() {
             let mut state = self.0.state.lock().unwrap();
             // It blocks every GPU that nobody has, as the whole machine is wanted.
-            let all = 0..self.0.gpus.len();
+            let now = self.0.clock.elapsed();
             self.0.change(&mut state, |taken| {
-                let has_nobody =
-                    |slot: &usize| !taken.rented.contains_key(slot) && !taken.own.contains(slot);
-                let free: Vec<usize> = all.filter(has_nobody).collect();
-                taken.blocked.extend(free);
+                for slot in 0..self.0.gpus.len() {
+                    if !taken.rented.contains_key(&slot) && !taken.own.contains_key(&slot) {
+                        taken.blocked.entry(slot).or_insert(now);
+                    }
+                }
             });
+            state.has_leaked |= self.0.leaks(&state);
         }
         self.0.step();
         Ok(())
@@ -392,7 +483,9 @@ fn standing(gpu: &str) -> HoldRequest {
 }
 
 struct Shown {
-    proof: Proof,
+    before: Sharing,
+    after: Sharing,
+    has_leaked: bool,
     text: String,
     steps: usize,
     asked: usize,
@@ -409,35 +502,32 @@ fn play(case: &Case) -> Shown {
             .filter(move |(_, has)| **has == class)
             .map(|(at, _)| at)
     };
-    let firm = having(Has::OnDemand).map(|at| (at, Class::OnDemand));
-    let soft = having(Has::Interruptible).map(|at| (at, Class::Interruptible));
+    let firm = having(Has::OnDemand).map(|at| (at, (Class::OnDemand, 0)));
+    let soft = having(Has::Interruptible).map(|at| (at, (Class::Interruptible, 0)));
     let clock = Arc::new(ManualClock::default());
     let market = Arc::new(Market {
         name: name("vast"),
         gpus: gpus.clone(),
-        works: case.works,
-        is_cut: case.is_cut,
-        late: case.late,
-        flaps: case.flaps,
+        case: case.clone(),
         looks: AtomicUsize::new(0),
         clock: clock.clone(),
+        coordinator: OnceLock::new(),
         state: Mutex::new(State {
             now: Taken {
                 rented: firm.chain(soft).collect(),
+                own: having(Has::Host).map(|at| (at, 0)).collect(),
+                least: case.least,
                 ..Taken::default()
             },
             before: Vec::new(),
-            due: None,
+            due: Vec::new(),
             steps: 0,
             asked: 0,
+            comers: 0,
+            has_leaked: false,
         }),
     });
     let disk = Arc::new(Disk::default());
-    let mut book = disk.book();
-    book.sharing = Sharing {
-        state: case.proof,
-        since: None,
-    };
     let parts = coordinator::Parts {
         machine,
         adapters: vec![Arc::new(Shared(market.clone()))],
@@ -447,9 +537,8 @@ fn play(case: &Case) -> Shown {
         alerts: Arc::new(Heard::default()),
         priority: Priority::NeverDisplace,
     };
+    let coordinator = Arc::new(Coordinator::start(parts, disk.book()));
     // Holds that were there before the last rehearsal failed stay.
-    book.sharing.state = Proof::NotYetProven;
-    let coordinator = Coordinator::start(parts, book);
     for at in having(Has::Another) {
         let mut request = standing(gpus[at].as_str());
         request.reference = Reference::try_from(format!("beside-{at}").as_str()).expect("one");
@@ -457,24 +546,36 @@ fn play(case: &Case) -> Shown {
             .create_hold(&Caller::Host, &request)
             .expect("a hold");
     }
-    if case.proof == Proof::Failed {
-        // One that failed before, on a GPU that is free.
+    if case.proof != Proof::NotYetProven {
+        // An earlier one, on a GPU that is free.
         let free = having(Has::Nobody).next().expect("a free GPU");
         let wanted = json!({ "gpus": [gpus[free].as_str()] });
         let (_, hold) = answer(&coordinator, "/v1/holds", Some(&wanted));
         let path = format!("/v1/holds/{}/release", hold["id"].as_str().expect("one"));
-        answer(&coordinator, &path, Some(&json!({ "outcome": "failed" })));
-        assert_eq!(disk.book().sharing.state, Proof::Failed);
+        let outcome = match case.proof {
+            Proof::Failed => "failed",
+            _ => "passed",
+        };
+        answer(&coordinator, &path, Some(&json!({ "outcome": outcome })));
+        assert_eq!(disk.book().sharing.state, case.proof);
     }
+    // All of that is long ago.
+    clock.advance(Duration::from_secs(600));
+    coordinator.tick();
+    let before = disk.book().sharing;
     {
         let mut state = market.state.lock().unwrap();
-        (state.steps, state.asked, state.due) = (0, 0, case.event);
+        (state.steps, state.asked, state.due) = (0, 0, case.events.clone());
+        state.has_leaked = false;
     }
+    market
+        .coordinator
+        .set(Arc::downgrade(&coordinator))
+        .expect("it is set once");
 
     let host = SimulatedHost::ready();
     let settings = json!({ "format": 1, "watched": [{ "marketplace": "vast" }] });
     host.put(SETTINGS, &settings.to_string());
-    let coordinator = Arc::new(coordinator);
     let (asked, time) = (market.clone(), clock.clone());
     let theirs = coordinator.clone();
     host.set_coordinator(Some(Arc::new(move |_, path, body| {
@@ -484,21 +585,20 @@ fn play(case: &Case) -> Shown {
             let mut state = asked.state.lock().unwrap();
             state.asked += 1;
             let now = state.asked;
-            let is_due = |(event, at): &mut (Event, usize)| {
-                matches!(event, Event::Takes | Event::GivesBack) && now > *at
-            };
-            state.due.take_if(is_due)
+            let is_due = |(event, at): &(Event, usize)| event.is_a_hold() && now > *at;
+            let at = state.due.iter().position(is_due);
+            at.map(|at| state.due.remove(at).0)
         };
         let host = Caller::Host;
+        let view = || theirs.view(&host).gpus.expect("the GPUs");
         match due {
-            Some((Event::Takes, _)) => {
-                let view = theirs.view(&host).gpus.expect("the GPUs");
-                if let Some(gpu) = view.iter().rev().find(|gpu| gpu.available) {
+            Some(Event::Takes) => {
+                if let Some(gpu) = view().iter().rev().find(|gpu| gpu.available) {
                     let _ = theirs.create_hold(&host, &standing(gpu.id.as_str()));
                 }
             }
             Some(_) => {
-                let view = theirs.view(&host).gpus.expect("the GPUs");
+                let view = view();
                 let mut holds = view.iter().flat_map(|gpu| &gpu.holds);
                 if let Some(hold) = holds.find(|hold| hold.marketplace == name("another")) {
                     theirs
@@ -508,7 +608,16 @@ fn play(case: &Case) -> Shown {
             }
             None => {}
         }
-        Ok(answer(&theirs, path, body))
+        if path == "/v1/holds" {
+            // What another one's block had says nothing of this one's.
+            asked.state.lock().unwrap().has_leaked = false;
+        }
+        let answer = answer(&theirs, path, body);
+        if path == "/v1/holds" {
+            let mut state = asked.state.lock().unwrap();
+            state.has_leaked |= asked.leaks(&state);
+        }
+        Ok(answer)
     })));
     let text = include_str!("../marketplaces.yaml");
     let list = list::read(text).expect("the list");
@@ -517,7 +626,9 @@ fn play(case: &Case) -> Shown {
     let run = run_at(&clock, &host, &kit, &["verify", "--rehearse"], nobody, true);
     let state = market.state.lock().unwrap();
     Shown {
-        proof: disk.book().sharing.state,
+        before,
+        after: disk.book().sharing,
+        has_leaked: state.has_leaked,
         text: run.text(),
         steps: state.steps,
         asked: state.asked,
@@ -526,158 +637,317 @@ fn play(case: &Case) -> Shown {
 
 /// Every mix of who has the GPUs of a machine with up to `most` of them, with one free.
 fn mixes(most: usize) -> Vec<Vec<Has>> {
-    let all = [Has::OnDemand, Has::Interruptible, Has::Another, Has::Nobody];
+    let all = [
+        Has::OnDemand,
+        Has::Interruptible,
+        Has::Another,
+        Has::Host,
+        Has::Nobody,
+    ];
     let mut mixes = vec![vec![]];
     let mut found = Vec::new();
     for _ in 0..most {
         let longer = |mix: &Vec<Has>| {
-            // The order of the GPUs says nothing, so each mix comes in one order.
-            let from = mix
-                .last()
-                .map_or(0, |last| all.iter().position(|it| it == last).unwrap());
+            // Each mix comes in one order. The random cases have the others.
+            let last = mix.last();
+            let from = last.map_or(0, |last| all.iter().position(|it| it == last).unwrap());
             let mix = mix.clone();
-            all[from..]
-                .iter()
-                .map(move |has| [&mix[..], &[*has]].concat())
+            let next = all[from..].iter();
+            next.map(move |has| [&mix[..], &[*has]].concat())
         };
         mixes = mixes.iter().flat_map(longer).collect();
-        found.extend(
-            mixes
-                .iter()
-                .filter(|mix| mix.last() == Some(&Has::Nobody))
-                .cloned(),
-        );
+        let with_a_free_one = mixes.iter().filter(|mix| mix.ends_with(&[Has::Nobody]));
+        found.extend(with_a_free_one.cloned());
     }
     found
 }
 
-/// Whether the offers can tell a block that works from one that does not, with nobody
-/// who comes or goes: the largest one has a free GPU in it, and none is blocked yet.
-fn can_be_told(case: &Case) -> bool {
-    let count = |has| case.gpus.iter().filter(|it| **it == has).count();
-    let soft = count(Has::Interruptible);
-    let on_offer = soft + count(Has::Nobody);
-    let largest = match case.is_cut {
-        true => 1 << on_offer.ilog2(),
-        false => on_offer,
-    };
-    largest > soft && count(Has::Another) == 0
+/// Whether the machine is one of which a rehearsal can tell: nobody is there but renters
+/// who stay, and a GPU is offered by itself.
+fn is_plain(case: &Case) -> bool {
+    let is_quiet = |has: &Has| matches!(has, Has::Nobody | Has::OnDemand);
+    case.gpus.iter().all(is_quiet) && case.least == 1
+}
+
+/// Whether one look takes so long that there is no time for enough of them.
+fn is_slow(case: &Case) -> bool {
+    case.answer >= 8
 }
 
 /// What is wrong with how a case ended, if anything.
 fn fault(case: &Case, shown: &Shown) -> Option<String> {
-    let is_wrong = match case.works {
-        true => shown.proof == Proof::Failed && case.proof != Proof::Failed,
-        false => shown.proof == Proof::Proven,
-    };
-    // With nobody who comes or goes it is known what has to come out.
-    let is_missed = case.event.is_none()
-        && match (case.works, can_be_told(case)) {
-            (true, true) => shown.proof != Proof::Proven,
-            (false, true) => shown.proof != Proof::Failed,
-            (true, false) => shown.proof != case.proof,
-            (false, false) => shown.proof == Proof::Proven,
+    let works = case.dead.is_empty();
+    let has_changed = shown.before != shown.after;
+    let (before, after) = (shown.before.state, shown.after.state);
+    let is_open = ["rehearsal is deferred", "rehearsal went cannot be told"];
+    let is_open = is_open.iter().any(|words| shown.text.contains(words));
+    let why = if has_changed && after == Proof::Proven && shown.has_leaked {
+        "proven, and what is blocked can be rented"
+    } else if has_changed && after == Proof::Failed && works {
+        "failed, and the block works"
+    } else if has_changed && is_open {
+        "it could not be told, and something was written"
+    } else if !case.events.is_empty() || (is_open && is_slow(case)) {
+        return None;
+    } else {
+        // With nobody who comes or goes it is known what has to come out.
+        let expected = match (is_plain(case), works) {
+            (true, true) => Proof::Proven,
+            (true, false) => Proof::Failed,
+            (false, _) => before,
         };
-    (is_wrong || is_missed).then(|| format!("{case:?}: {:?}\n{}", shown.proof, shown.text))
+        if after == expected {
+            return None;
+        }
+        "nobody came or went, and it is not what it has to be"
+    };
+    let text = &shown.text;
+    Some(format!("{why}: {case:?}: {before:?} to {after:?}\n{text}"))
 }
 
+/// Plays every case on all of the computer's processors. `look` is given each index and
+/// says whether there is one.
+fn play_all(look: impl Fn(usize) -> bool + Sync) {
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let threads = std::thread::available_parallelism().map_or(4, usize::from);
+        for _ in 0..threads {
+            scope.spawn(|| while look(next.fetch_add(1, Ordering::Relaxed)) {});
+        }
+    });
+}
+
+/// Whether all cases are played. `make model` does, and a test run plays some.
+fn is_thorough() -> bool {
+    std::env::var("CASES").as_deref() == Ok("all")
+}
+
+#[track_caller]
+fn judge(what: &str, played: usize, faults: Mutex<Vec<String>>) {
+    let faults = faults.into_inner().unwrap();
+    let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
+    for fault in &faults {
+        *kinds.entry(fault.split(": ").next().unwrap()).or_default() += 1;
+    }
+    println!("{what}: {played} cases, {} wrong: {kinds:?}", faults.len());
+    let some: Vec<&String> = faults.iter().take(3).collect();
+    assert!(faults.is_empty(), "{} are wrong: {some:#?}", faults.len());
+}
+
+/// One thing that happens, at every step, on every machine with up to four GPUs.
 #[test]
-fn no_block_that_does_nothing_passes_and_none_that_works_fails() {
+fn whatever_happens_at_whatever_step_it_is_not_taken_for_the_block() {
     let mut events = vec![
         Event::Takes,
         Event::GivesBack,
         Event::HostComes,
+        Event::HostGoes,
         Event::Unlists,
+        Event::Least(2),
+        Event::Least(4),
     ];
     for class in [Class::OnDemand, Class::Interruptible] {
         events.extend([Event::Comes(class, true), Event::Comes(class, false)]);
         events.extend([Event::Goes(class), Event::Turns(class)]);
     }
+    // One list is old, or all are, and answers are quick or slow.
+    let times = [
+        ([0; 4], 0),
+        ([0, LAG, 0, 0], 0),
+        ([0, 0, LAG, 0], 4),
+        ([0, 0, 0, LAG], 0),
+        ([LAG; 4], 2),
+        ([LAG, 0, LAG, 0], 8),
+    ];
     let mut cases = Vec::new();
     for gpus in mixes(4) {
-        for (works, is_cut) in [(true, true), (true, false), (false, true), (false, false)] {
-            for late in [
-                None,
-                Some(Late::Blocks),
-                Some(Late::Renters),
-                Some(Late::Offers),
-            ] {
+        let all: BTreeSet<usize> = (0..gpus.len()).collect();
+        let last = BTreeSet::from([gpus.len() - 1]);
+        for dead in [BTreeSet::new(), all, last] {
+            for (index, (lags, answer)) in times.into_iter().enumerate() {
                 for proof in [Proof::NotYetProven, Proof::Failed] {
                     cases.push(Case {
                         gpus: gpus.clone(),
-                        works,
-                        is_cut,
-                        late,
+                        dead: dead.clone(),
+                        cut: [Cut::Any, Cut::Powers, Cut::Neighbours][index % 3],
+                        least: 1,
+                        lags,
+                        answer,
+                        takes: 0,
                         flaps: false,
                         proof,
-                        event: None,
+                        events: Vec::new(),
                     });
                 }
             }
         }
     }
-    // All of them take some minutes. `make model` plays all, and a test run each of so
-    // many: a prime number, so that over the cases every step has its turn.
-    let one_of = match std::env::var("CASES").as_deref() {
-        Ok("all") => 1,
-        _ => 37,
-    };
-    let (next, played) = (AtomicUsize::new(0), AtomicUsize::new(0));
-    let untold = AtomicUsize::new(0);
-    let faults = Mutex::new(Vec::new());
+    // A prime number, so that over the cases every step has its turn.
+    let one_of = if is_thorough() { 1 } else { 97 };
+    let (played, faults) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
     let look = |case: &Case| {
         let shown = play(case);
         played.fetch_add(1, Ordering::Relaxed);
-        // Those that nobody could tell without the event are left out of the count.
-        if case.works && can_be_told(case) && case.event.is_some() && shown.proof != Proof::Proven {
-            untold.fetch_add(1, Ordering::Relaxed);
-        }
         faults.lock().unwrap().extend(fault(case, &shown));
         shown
     };
-    let work = || {
-        loop {
-            let index = next.fetch_add(1, Ordering::Relaxed);
-            let Some(case) = cases.get(index) else {
-                return;
+    play_all(|index| {
+        let Some(case) = cases.get(index) else {
+            return false;
+        };
+        let shown = look(case);
+        let mut count = index;
+        for event in &events {
+            let steps = match event.is_a_hold() {
+                true => shown.asked,
+                false => shown.steps,
             };
-            let shown = look(case);
-            let mut count = index;
-            for event in &events {
-                let steps = match event {
-                    Event::Takes | Event::GivesBack => shown.asked,
-                    _ => shown.steps,
-                };
-                for at in 0..steps {
-                    count += 1;
-                    if count % one_of != 0 {
-                        continue;
-                    }
+            for at in 0..steps {
+                count += 1;
+                if count % one_of == 0 {
                     look(&Case {
-                        event: Some((*event, at)),
+                        events: vec![(*event, at)],
                         ..case.clone()
                     });
                 }
             }
         }
-    };
-    let begun = std::time::Instant::now();
-    std::thread::scope(|scope| {
-        let threads = std::thread::available_parallelism().map_or(4, usize::from);
-        for _ in 0..threads {
-            scope.spawn(work);
-        }
+        true
     });
-    let faults = faults.into_inner().unwrap();
-    println!(
-        "{} cases, {} faults, {} with a block that works are left open, {:?}",
-        played.into_inner(),
-        faults.len(),
-        untold.into_inner(),
-        begun.elapsed()
-    );
-    let some: Vec<&String> = faults.iter().take(3).collect();
-    assert!(faults.is_empty(), "{} are wrong: {some:#?}", faults.len());
+    judge("one event", played.into_inner(), faults);
+}
+
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) as usize % sides
+    }
+
+    fn one<T: Copy>(&mut self, of: &[T]) -> T {
+        of[self.roll(of.len())]
+    }
+}
+
+/// A machine with up to eight GPUs, and up to three things that happen.
+fn deal(seed: usize) -> Case {
+    let mut dice = Dice((seed as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    dice.roll(2);
+    let count = 1 + dice.roll(8);
+    // Every other machine is one of which it can be told.
+    let who: &[Has] = match dice.roll(2) {
+        0 => &[Has::Nobody, Has::OnDemand],
+        _ => &[
+            Has::Nobody,
+            Has::Nobody,
+            Has::OnDemand,
+            Has::Interruptible,
+            Has::Another,
+            Has::Host,
+        ],
+    };
+    let mut gpus: Vec<Has> = (0..count).map(|_| dice.one(who)).collect();
+    let free = dice.roll(count);
+    gpus[free] = Has::Nobody;
+    let dead = match dice.roll(3) {
+        0 => BTreeSet::new(),
+        1 => (0..count).collect(),
+        _ => {
+            let some = (0..count).filter(|slot| *slot == free || dice.roll(2) == 0);
+            some.collect()
+        }
+    };
+    let mut events = Vec::new();
+    for _ in 0..dice.roll(4) {
+        let class = dice.one(&[Class::OnDemand, Class::Interruptible]);
+        let event = match dice.roll(12) {
+            0..=2 => Event::Comes(class, dice.roll(2) == 0),
+            3 | 4 => Event::Goes(class),
+            5 => Event::Turns(class),
+            6 => Event::HostComes,
+            7 => Event::HostGoes,
+            8 => Event::Takes,
+            9 => Event::GivesBack,
+            10 => dice.one(&[Event::Unlists, Event::Lists]),
+            _ => Event::Least(1 + dice.roll(4)),
+        };
+        // Nothing that a marketplace shows tells of a least offer that is there only while
+        // the block is. So the host changes it once.
+        let is_least = |event: &Event| matches!(event, Event::Least(_));
+        if !is_least(&event) || !events.iter().any(|(it, _)| is_least(it)) {
+            events.push((event, dice.roll(150)));
+        }
+    }
+    let lags = [0; 4].map(|_: u64| dice.one(&[0, 0, 3, 7, LAG]));
+    Case {
+        gpus,
+        dead,
+        cut: dice.one(&[Cut::Any, Cut::Powers, Cut::Neighbours]),
+        least: dice.one(&[1, 1, 1, 1, 1, 2]),
+        lags,
+        answer: dice.one(&[0, 0, 1, 2, 4, 8, 20]),
+        takes: dice.one(&[0, 0, 0, 10, 40, 70]),
+        flaps: false,
+        proof: dice.one(&[Proof::NotYetProven, Proof::Failed, Proof::Proven]),
+        events,
+    }
+}
+
+/// How often a block that works is proven, by who was there at the start.
+#[derive(Default)]
+struct Tally(BTreeMap<(&'static str, usize), (usize, usize)>);
+
+impl Tally {
+    fn count(&mut self, case: &Case, shown: &Shown) {
+        let has = |who| case.gpus.contains(&who);
+        let start = if is_slow(case) {
+            "whoever is there, and answers take 8 seconds or more each"
+        } else if case.least > 1 {
+            "no GPU offered by itself"
+        } else if has(Has::Another) {
+            "another marketplace's hold"
+        } else if has(Has::Interruptible) {
+            "an interruptible renter"
+        } else if has(Has::Host) {
+            "an instance of the host's own"
+        } else if has(Has::OnDemand) {
+            "on-demand renters and free GPUs"
+        } else {
+            "free GPUs alone"
+        };
+        let row = self.0.entry((start, case.events.len())).or_default();
+        row.0 += 1;
+        let is_new = shown.before != shown.after;
+        row.1 += usize::from(is_new && shown.after.state == Proof::Proven);
+    }
+}
+
+/// Several things that happen, beside lists that are old at once, slow answers, and a
+/// block that takes its time.
+#[test]
+fn however_much_happens_it_is_not_taken_for_the_block() {
+    let count = if is_thorough() { 400_000 } else { 6_000 };
+    let faults = Mutex::new(Vec::new());
+    let tally = Mutex::new(Tally::default());
+    play_all(|seed| {
+        if seed >= count {
+            return false;
+        }
+        let case = deal(seed);
+        let shown = play(&case);
+        faults.lock().unwrap().extend(fault(&case, &shown));
+        if case.dead.is_empty() {
+            tally.lock().unwrap().count(&case, &shown);
+        }
+        true
+    });
+    for ((start, events), (played, proven)) in tally.into_inner().unwrap().0 {
+        println!("{start}, {events} events: {proven} of {played} proven");
+    }
+    judge("up to three events", count, faults);
 }
 
 /// Offers that never say the same for long are no ground for anything, and are not
@@ -685,20 +955,28 @@ fn no_block_that_does_nothing_passes_and_none_that_works_fails() {
 #[test]
 fn offers_that_flap_decide_nothing() {
     for works in [true, false] {
-        let shown = play(&Case {
+        let case = Case {
             gpus: vec![Has::Nobody, Has::Nobody],
-            works,
-            is_cut: false,
-            late: None,
+            dead: if works {
+                BTreeSet::new()
+            } else {
+                [0, 1].into()
+            },
+            cut: Cut::Any,
+            least: 1,
+            lags: [0; 4],
+            answer: 0,
+            takes: 0,
             // Whatever is blocked is offered again in every other look.
             flaps: works,
             proof: Proof::NotYetProven,
-            event: None,
-        });
+            events: Vec::new(),
+        };
+        let shown = play(&case);
         let expected = match works {
             true => Proof::NotYetProven,
             false => Proof::Failed,
         };
-        assert_eq!(shown.proof, expected, "{}", shown.text);
+        assert_eq!(shown.after.state, expected, "{}", shown.text);
     }
 }

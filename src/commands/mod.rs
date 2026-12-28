@@ -140,11 +140,14 @@ Exit status:
 const VERIFY: &str = "\
 Options:
   --json      Print the answers for a program
-  --rehearse  First show that sharing works: take one free GPU, look that it leaves the
-              offers of each marketplace that hostmux watches, give it back, and look
-              that it returns. Nobody can rent that GPU meanwhile, nor any free GPU on a
-              marketplace that can only be blocked on all of them at once, as Vast. If
-              it is cut off, that stays so: run it again, and it ends that first
+  --rehearse  First show that sharing works: take one free GPU, look that each
+              marketplace that hostmux watches offers nothing of the machine meanwhile,
+              give it back, and look that all is offered again. It needs a moment in
+              which nobody comes or goes and no interruptible renter is there, and
+              changes nothing in what is known if it cannot tell. Nobody can rent that
+              GPU meanwhile, nor any free GPU on a marketplace that can only be blocked
+              on all of them at once, as Vast. If it is cut off, that stays so: run it
+              again, and it ends that first
 
 It asks each marketplace that is connected whether a renter can rent this machine
 now, and otherwise says what that waits for and whose move it is. It needs root to

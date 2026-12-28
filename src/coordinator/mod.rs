@@ -108,7 +108,8 @@ pub struct HoldRequest {
 }
 
 /// What a rehearsal showed its caller, where that says more than the
-/// coordinator can see. A rehearsal that is released without one was cut off or could
+/// coordinator can see. It is said with the release, or after it once the caller has
+/// seen what comes back. A rehearsal of which nobody says anything was cut off or could
 /// not tell: it never shows that sharing works, and can still show that it does not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -352,6 +353,9 @@ struct State {
     gone: BTreeMap<(GpuId, String), bool>,
     /// Why the last save failed, if it did.
     storage_error: Option<String>,
+    /// The last rehearsal, if it was released and nobody has said yet what it showed. A
+    /// restart forgets it, and then it has shown nothing.
+    untold: Option<Hold>,
     version: u64,
 }
 
@@ -538,6 +542,7 @@ impl Coordinator {
                 conflicts: Vec::new(),
                 gone: BTreeMap::new(),
                 storage_error: None,
+                untold: None,
                 version: 0,
             }),
             changed: Condvar::new(),
@@ -1218,6 +1223,10 @@ impl Coordinator {
             state.book.holds.pop();
             return Err(refusal);
         }
+        if request.kind == Kind::Rehearsal {
+            // Nothing that is said of an earlier one counts from here on.
+            state.untold = None;
+        }
         Ok(id)
     }
 
@@ -1380,6 +1389,9 @@ impl Coordinator {
     /// needs them blocked, and a marketplace that cannot be reached is asked
     /// again until it does.
     ///
+    /// The last rehearsal can be released without an outcome and once more with one.
+    /// Whether what left the offers comes back shows only after the release.
+    ///
     /// # Errors
     ///
     /// Fails if the caller has no such hold, may not release it, or if the
@@ -1391,6 +1403,13 @@ impl Coordinator {
         outcome: Option<Outcome>,
     ) -> Result<HoldView, Refusal> {
         let mut desk = self.desk();
+        if outcome.is_some() && caller.is_host() {
+            let told = self.state().untold.take_if(|hold| hold.id == id);
+            if let Some(hold) = told {
+                self.learn(&mut desk, &hold, outcome);
+                return Ok(HoldView::new(&hold, None));
+            }
+        }
         releasable(&self.state(), caller, id, outcome)?;
         // A renter who came since the last tick counts, and so does what the
         // marketplaces report now. One that does not answer stops no release.
@@ -1460,6 +1479,10 @@ impl Coordinator {
             self.absorb(desk, &mut state, &seen);
             if let Some(proof) = proof {
                 self.prove(&mut state, proof);
+            }
+            if rehearsal {
+                let is_open = outcome.is_none() && proof.is_none();
+                state.untold = is_open.then(|| hold.clone());
             }
             if state.unsaved {
                 // Tried again at the next tick if it fails.

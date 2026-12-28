@@ -1181,14 +1181,19 @@ impl Recipe for VastRecipe {
             let session = self.session_of(setting, look)?;
             let shown = session.vast.shown()?;
             let owned = session.vast.owned()?;
+            // Vast's words on the machine's state are no term of the listing.
+            let terms = (shown.price, shown.minimum_bid, shown.ends);
+            let mut who = owned.who;
+            who.push(format!("{terms:?}"));
             Ok(Offers {
                 is_listed: shown.is_listed,
                 gpus: shown.gpus,
-                offered: owned.offer.map_or(0, |offer| offer.0),
+                offered: owned.sizes,
                 rented: owned.firm,
                 displaceable: owned.rented - owned.firm,
                 blocked: owned.blocked,
                 own: owned.own,
+                who,
             })
         };
         Some(read().map_err(Trouble::why))

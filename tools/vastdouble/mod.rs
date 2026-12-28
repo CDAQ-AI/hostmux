@@ -286,6 +286,8 @@ pub struct Faults {
     pub hides_offers: bool,
     /// What the host's own rentals have is offered all the same.
     pub ignores_blocks: bool,
+    /// The same, for these GPUs alone.
+    pub ignores_slots: Vec<u32>,
     /// How long reading the containers takes.
     pub slow_docker: Duration,
     /// Docker does not answer.
@@ -344,6 +346,7 @@ impl Default for Faults {
             offer: None,
             hides_offers: false,
             ignores_blocks: false,
+            ignores_slots: Vec::new(),
             slow_docker: Duration::ZERO,
             has_no_docker: false,
             containers: BTreeMap::new(),
@@ -1338,10 +1341,10 @@ impl Double {
             .collect();
         let kept = state.running(machine).filter(|it| it.owner == Owner::Host);
         let kept = kept.flat_map(|it| &it.slots);
-        let open = match state.faults.ignores_blocks {
-            true => kept.filter(|slot| !renters.contains(slot)).count(),
-            false => 0,
-        };
+        let is_open =
+            |slot: &&u32| state.faults.ignores_blocks || state.faults.ignores_slots.contains(slot);
+        let open = kept.filter(is_open).filter(|slot| !renters.contains(slot));
+        let open = open.count();
         let on_offer = state.free(machine).len() + bids + open;
         let offer = |gpus: usize, rentable: bool| {
             let offer = json!({

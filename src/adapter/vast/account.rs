@@ -1,6 +1,7 @@
 //! What setup, `verify` and `uninstall` read of a machine on Vast. Every call here
 //! reads.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use super::answers::{Listed, Machines, PricedOffers};
@@ -47,11 +48,17 @@ pub struct Owned {
     pub own: usize,
     /// How many GPUs renters have.
     pub rented: usize,
-    /// How many of them are those of renters whom an on-demand renter cannot displace.
+    /// How many of them are those of renters whom an on-demand renter surely cannot
+    /// displace.
     pub firm: usize,
     /// The largest offer that a renter can take now: its GPUs, and what Vast asks
     /// for it in an hour.
     pub offer: Option<(usize, Option<f64>)>,
+    /// How many GPUs each offer has that a renter can take now.
+    pub sizes: BTreeSet<usize>,
+    /// Every contract of a renter's and every instance of the host's that is no block,
+    /// with its state, to see that nobody came, went or changed between two looks.
+    pub who: Vec<String>,
 }
 
 impl Vast {
@@ -115,9 +122,20 @@ impl Vast {
                 && offer.rentable == Some(true)
                 && offer.num_gpus.unwrap_or_default() > 0
         });
+        let sizes = here.clone().filter_map(|offer| offer.num_gpus).collect();
         let offer = here.max_by_key(|offer| offer.num_gpus);
         let rented = contracts.iter().filter(|contract| contract.is_here());
-        let firm = rented.clone().filter(|it| !it.is_interruptible());
+        let firm = rented.clone().filter(|it| !it.is_pausable());
+        let renters = contracts.iter().map(|it| {
+            let (kind, state) = (&it.rental_type, &it.state);
+            format!("{} {kind:?} {state:?} {:?}", it.id, it.gpu_slots)
+        });
+        let instances = own.others.values().map(|it| {
+            let (wanted, state) = (&it.intended_status, &it.cur_state);
+            format!("{} {wanted:?} {state:?} {:?}", it.id, it.num_gpus)
+        });
+        let mut who: Vec<String> = renters.chain(instances).collect();
+        who.sort();
         let others = own.others.values().filter(|it| !it.has_stopped());
         let others = others.map(|it| it.num_gpus.unwrap_or(usize::MAX));
         Ok(Owned {
@@ -128,6 +146,8 @@ impl Vast {
             rented: rented.map(|contract| contract.slots().len()).sum(),
             firm: firm.map(|contract| contract.slots().len()).sum(),
             offer: offer.map(|offer| (offer.num_gpus.unwrap_or_default(), offer.dph_base)),
+            sizes,
+            who,
         })
     }
 

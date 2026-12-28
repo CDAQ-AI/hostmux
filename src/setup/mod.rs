@@ -512,8 +512,8 @@ fn plan(
 
 /// What a rehearsal is, before the host says whether there is one.
 const REHEARSAL: &str = "At the end, show that sharing works? hostmux takes one free GPU, looks \
-                         that it leaves the offers of each marketplace that it watches, gives it \
-                         back, and looks that it returns.";
+                         that each marketplace that it watches offers nothing of the machine \
+                         meanwhile, gives it back, and looks that all is offered again.";
 
 /// Said when the person gave up.
 const LEFT: &str = "setup was left";
