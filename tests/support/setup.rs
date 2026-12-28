@@ -11,11 +11,11 @@ use hostmux::engine::host::{Act, Found, Look};
 use hostmux::engine::record::{DIRECTORY, FILE, Record};
 use hostmux::engine::simulated::{Content, Item, SimulatedHost};
 use hostmux::engine::{Phase, Probe, Step};
-use hostmux::recipe::{Choices, Kit, ListingChoice, Recipe, Setting, list};
+use hostmux::recipe::{At, Choices, Kit, ListingChoice, Recipe, Setting, list};
 use hostmux::setup::person::Person;
 use hostmux::setup::{self, Hosts};
 use hostmux::{Exit, Session};
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// A list with every state. No name in it is a real marketplace's.
 pub const LIST: &str = "\
@@ -100,7 +100,7 @@ impl Recipe for Alpha {
         Some("alpha")
     }
 
-    fn steps(&self, choices: &Choices) -> Vec<Step> {
+    fn steps(&self, choices: &Choices, _: At<'_>) -> Vec<Step> {
         let mut steps = vec![step(
             "alpha-key",
             Phase::Connect,
@@ -140,7 +140,7 @@ impl Recipe for Alpha {
         steps
     }
 
-    fn setting(&self, _: &Choices) -> Option<Setting> {
+    fn setting(&self, _: &Choices, _: At<'_>) -> Option<Setting> {
         Some(Setting::Watched(json!({
             "marketplace": "vast",
             "machine": 1,
@@ -149,12 +149,30 @@ impl Recipe for Alpha {
     }
 }
 
+/// What the coordinator's settings name for Alpha, because its service has to know
+/// it. Nothing is ever left there.
+struct Quiet;
+
+impl Recipe for Quiet {
+    fn marketplace(&self) -> Option<&str> {
+        Some("vast")
+    }
+
+    fn steps(&self, _: &Choices, _: At<'_>) -> Vec<Step> {
+        Vec::new()
+    }
+
+    fn setting(&self, _: &Choices, _: At<'_>) -> Option<Setting> {
+        None
+    }
+}
+
 /// The kit of a build without Epsilon, and with a recipe for Alpha alone.
 pub fn kit(is_final: bool) -> Kit {
     let mut kit = Kit::new(
         list::read(LIST).expect("the list"),
         |name| name != "epsilon",
-        vec![Box::new(Alpha { is_final })],
+        vec![Box::new(Alpha { is_final }), Box::new(Quiet)],
     );
     kit.can_displace = true;
     kit
@@ -251,29 +269,60 @@ pub fn run_as(
     host: &SimulatedHost,
     kit: &Kit,
     args: &[&str],
+    person: Typist,
+    can_change: bool,
+) -> Run {
+    run_at(&ManualClock::default(), host, kit, args, person, can_change)
+}
+
+/// The same with a clock that others look at too.
+pub fn run_at(
+    clock: &ManualClock,
+    host: &SimulatedHost,
+    kit: &Kit,
+    args: &[&str],
     mut person: Typist,
     can_change: bool,
 ) -> Run {
     let (out, err) = (Paper::default(), Paper::default());
-    let clock = ManualClock::default();
     let machines = Machines(host.clone(), can_change);
     let mut session = Session {
         out: &mut out.clone(),
         err: &mut err.clone(),
         person: &mut person,
         hosts: &machines,
-        clock: Some(&clock),
+        clock: Some(clock),
     };
     let exit = match args[0] {
         "check" => setup::check(&args[1..], kit, &mut session),
         "setup" => setup::setup(&args[1..], kit, &mut session),
-        "uninstall" => setup::uninstall(&args[1..], &mut session),
+        "uninstall" => setup::uninstall(&args[1..], kit, &mut session),
+        "verify" => setup::verify(&args[1..], kit, &mut session),
         other => panic!("{other}"),
     };
-    Run {
+    let run = Run {
         exit: exit.expect("what is printed here is never lost"),
         out: out.text(),
         err: err.text(),
+    };
+    if args.contains(&"--json") {
+        if let Ok(answer) = serde_json::from_str(&run.out) {
+            is_well_spaced(&answer);
+        }
+    }
+    run
+}
+
+/// A program shows a text as it is, so none has the spaces of a line that was broken in
+/// the source. What a file holds has lines of its own.
+#[track_caller]
+fn is_well_spaced(answer: &Value) {
+    match answer {
+        Value::String(text) if text.contains('\n') => {}
+        Value::String(text) => assert!(!text.contains("  "), "two spaces: {text:?}"),
+        Value::Array(all) => all.iter().for_each(is_well_spaced),
+        Value::Object(all) => all.values().for_each(is_well_spaced),
+        _ => {}
     }
 }
 
@@ -347,4 +396,32 @@ pub fn difference(one: &Content, other: &Content) -> String {
 #[track_caller]
 pub fn assert_same(one: &Content, other: &Content, when: &str) {
     assert!(one == other, "{when}: {}", difference(one, other));
+}
+
+/// Someone has a GPU through the coordinator.
+pub fn hold(host: &SimulatedHost) {
+    let book = json!({
+        "format": 1,
+        "sharing": { "state": "not_yet_proven", "since": null },
+        "counts": {},
+        "holds": [{
+            "id": "0123456789abcdef",
+            "marketplace": "alpha",
+            "reference": "r",
+            "gpus": ["GPU-00000000"],
+            "disk_gb": 0,
+            "class": "on_demand",
+            "kind": "renter",
+            "phase": "granted",
+            "since": "2027-01-01T00:00:00Z",
+        }],
+        "rentals": [],
+    });
+    host.change(|content| {
+        let directory = Item::Directory(0o750, 997, 997);
+        content
+            .items
+            .insert("/var/lib/hostmux".to_owned(), directory);
+    });
+    host.put("/var/lib/hostmux/holds.json", &book.to_string());
 }

@@ -7,8 +7,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use serde_json::Value;
+
 use super::host::{About, Act, FileAt, Found, HostError, Kind, LONGEST, Look, Reload, Service};
 use crate::coordinator::book::{self, Book};
+use crate::local::client::Silence;
 use crate::machine::Gpu;
 use crate::names::GpuId;
 use crate::service::{SETTINGS, STATE_DIRECTORY};
@@ -70,9 +73,19 @@ pub struct Content {
     pub items: BTreeMap<String, Item>,
     /// The runtimes that Docker has now.
     pub runtimes: BTreeSet<String>,
+    /// The runtime that a file told Docker to use by default. It keeps it when the
+    /// file no longer says so.
+    pub default_runtime: Option<String>,
     /// The services.
     pub services: BTreeMap<String, Service>,
+    /// Docker's containers, running or not, each with the runtime that it was made
+    /// with. No reload touches one.
+    pub containers: BTreeMap<String, String>,
 }
+
+/// Answers what the coordinator is asked: the method, the path and the body.
+pub type Answers =
+    Arc<dyn Fn(&str, &str, Option<&Value>) -> Result<(u16, Value), Silence> + Send + Sync>;
 
 type Meanwhile = Box<dyn FnOnce(&mut Content) + Send>;
 
@@ -98,6 +111,8 @@ struct Inner {
     calls: Vec<String>,
     reads: usize,
     meanwhile: BTreeMap<usize, Meanwhile>,
+    /// Who answers at the coordinator's socket.
+    coordinator: Option<Answers>,
 }
 
 /// The machine.
@@ -279,6 +294,11 @@ impl SimulatedHost {
         self.inner().commands.remove(name);
     }
 
+    /// The driver shows these GPUs.
+    pub fn set_gpus(&self, gpus: Vec<Gpu>) {
+        self.inner().gpus = gpus;
+    }
+
     /// Leaves this much free space, in bytes.
     pub fn set_free_space(&self, free: u64) {
         self.inner().free = free;
@@ -303,6 +323,11 @@ impl SimulatedHost {
     /// Has Docker keep its old configuration when it is to read it again.
     pub fn set_deaf_docker(&self, deaf: bool) {
         self.inner().deaf_docker = deaf;
+    }
+
+    /// Has someone answer at the coordinator's socket. Nobody does otherwise.
+    pub fn set_coordinator(&self, answers: Option<Answers>) {
+        self.inner().coordinator = answers;
     }
 
     /// Something goes wrong with a call that changes something, the first being
@@ -437,7 +462,8 @@ fn beside(path: &str) -> String {
 
 /// Docker reads its configuration again. It drops the runtimes that it had if the
 /// file names any or none, and keeps them all if the file does not speak of
-/// runtimes, or if it refuses the file. It tells nobody that it did.
+/// runtimes, or if it refuses the file. It tells nobody that it did. It refuses one
+/// that lacks the default runtime, also if only its memory names that.
 fn reload_docker(content: &mut Content) {
     let text = match content.items.get("/etc/docker/daemon.json") {
         Some(Item::File(file)) => String::from_utf8_lossy(&file.bytes).into_owned(),
@@ -452,8 +478,11 @@ fn reload_docker(content: &mut Content) {
         None => content.runtimes.clone(),
     };
     let default = data.get("default-runtime").and_then(|it| it.as_str());
-    if default.is_none_or(|name| has.contains(name)) {
+    let default = default.map(str::to_owned);
+    let default = default.or_else(|| content.default_runtime.clone());
+    if default.as_ref().is_none_or(|name| has.contains(name)) {
         content.runtimes = has;
+        content.default_runtime = default;
     }
 }
 
@@ -619,6 +648,14 @@ impl Look for SimulatedHost {
             } => Ok(inner.content.runtimes.clone()),
             _ => Err("docker does not run".to_owned()),
         })
+    }
+
+    fn containers_of(&self, runtime: &str) -> Result<BTreeSet<String>, HostError> {
+        self.docker_runtimes()?;
+        let inner = self.inner();
+        let containers = inner.content.containers.iter();
+        let of = containers.filter(|(_, with)| *with == runtime);
+        Ok(of.map(|(name, _)| name.clone()).collect())
     }
 
     fn service(&self, name: &str) -> Result<Service, HostError> {
@@ -844,6 +881,57 @@ impl Act for SimulatedHost {
             }
             Ok(())
         })
+    }
+
+    fn ask_coordinator(
+        &self,
+        _: &str,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<(u16, Value), Silence> {
+        let Some(answers) = self.inner().coordinator.clone() else {
+            return Err(Silence::NotAsked("nobody is at its socket".to_owned()));
+        };
+        if method == "GET" {
+            let look = self.look("the coordinator", |_| Ok(()));
+            look.map_err(|error| Silence::NotAsked(error.0))?;
+            return answers(method, path, body);
+        }
+        // The hold's own number is not in the name of the call.
+        let what = path.rsplit('/').next().unwrap_or_default();
+        let fault = {
+            let mut inner = self.inner();
+            if inner.has_ended {
+                return Err(Silence::NotAsked("the process has ended".to_owned()));
+            }
+            let number = inner.calls.len();
+            if let Some(change) = inner.meanwhile.remove(&number) {
+                change(&mut inner.content);
+            }
+            inner.calls.push(format!("ask for {what}"));
+            let fault = inner.fault.filter(|(at, _)| *at == number).map(|it| it.1);
+            inner.has_ended = matches!(fault, Some(Fault::EndsBefore | Fault::EndsWithin));
+            fault
+        };
+        // Whoever asks cannot tell one that did nothing from one that did.
+        let failed = || Err(Silence::Unclear("it failed, as the test wants".to_owned()));
+        if matches!(
+            fault,
+            Some(Fault::FailsBefore | Fault::EndsBefore | Fault::EndsWithin)
+        ) {
+            return failed();
+        }
+        // The coordinator keeps its holds on this machine, so nothing is locked here.
+        let answer = answers(method, path, body);
+        match fault {
+            Some(Fault::FailsAfter) => failed(),
+            Some(Fault::EndsAfter) => {
+                self.inner().has_ended = true;
+                failed()
+            }
+            _ => answer,
+        }
     }
 
     fn lock(&self, directory: &str) -> Result<Option<Box<dyn Send>>, HostError> {

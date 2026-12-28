@@ -159,6 +159,12 @@ paths:
 
         `unknown_hold` means that this caller has no such hold, which after a lost answer
         is what a finished release looks like. Only the host releases a standing hold.
+
+        The host can release a rehearsal without an `outcome`, look whether what left the
+        offers comes back, and call this once more for the same hold with the outcome. That
+        works once, for the last rehearsal, until the coordinator starts again. After that,
+        and if the coordinator saw a failure at the release, the answer is `unknown_hold`
+        and nothing is written.
       parameters:
         - name: id
           in: path
@@ -455,7 +461,8 @@ components:
           default: false
           description: |
             The host only. Test that the GPUs can be blocked and freed. It is allowed while
-            sharing has failed, and its result sets the state of sharing.
+            sharing has failed, and its result sets the state of sharing. If it is refused,
+            it has no result, and the state stays what it was.
         marketplace:
           description: The host only, with `standing`.
           oneOf:
@@ -474,7 +481,11 @@ components:
             whether it came back, and `passed` settles it. The same goes for a GPU that must
             stay blocked there, one that has gone from the machine, and any GPU while the
             machine's GPUs cannot be read. If a marketplace cannot be read, `passed` shows
-            nothing.
+            nothing. Say it only once the GPUs were seen to come back, with a second call
+            after the release. Without an outcome a rehearsal never shows that sharing
+            works: that a block came and went is not that it did something. It can still
+            show that sharing does not work, if the coordinator saw that by itself: a block that
+            a marketplace had shown was lost, let a renter in or did not come off.
           type: [string, "null"]
           enum: [passed, failed, null]
     Event:

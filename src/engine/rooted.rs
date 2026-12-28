@@ -17,6 +17,7 @@ use serde_json::Value;
 use super::change::SHELL;
 use super::host::{About, Act, FileAt, Found, HostError, Kind, LONGEST, Look, Reload, Service};
 use crate::file::flush;
+use crate::local::client::{self, Silence};
 use crate::machine::{Exec, Gpu, Machine, PATH, RealMachine, SystemExec};
 
 /// How long a command that changes the machine may take. systemd itself gives a
@@ -274,6 +275,40 @@ impl<E: Exec> Look for Rooted<E> {
         }
     }
 
+    fn containers_of(&self, runtime: &str) -> Result<BTreeSet<String>, HostError> {
+        let docker = |args: &[&str]| {
+            let args = [&["--context", "default"], args].concat();
+            self.look.run("docker", &args)
+        };
+        let mut last = None;
+        // One that goes between the two calls makes the second one fail.
+        for _ in 0..3 {
+            let numbers = docker(&["ps", "--all", "--quiet", "--no-trunc"]);
+            let numbers = numbers.map_err(|error| HostError(error.0))?;
+            let numbers: Vec<&str> = numbers.split_whitespace().collect();
+            if numbers.is_empty() {
+                return Ok(BTreeSet::new());
+            }
+            let format = "{{.HostConfig.Runtime}} {{.Name}}";
+            let inspect = [
+                &["inspect", "--type", "container", "--format", format],
+                &numbers[..],
+            ];
+            match docker(&inspect.concat()) {
+                Ok(answer) => {
+                    let rows = answer.lines().filter_map(|line| line.split_once(' '));
+                    let of = rows.filter(|(name, _)| *name == runtime);
+                    return Ok(of
+                        .map(|(_, name)| name.trim_start_matches('/').to_owned())
+                        .collect());
+                }
+                Err(error) => last = Some(error),
+            }
+        }
+        let why = last.map(|error| error.0).unwrap_or_default();
+        Err(HostError(format!("the containers cannot be read: {why}")))
+    }
+
     fn service(&self, name: &str) -> Result<Service, HostError> {
         let what = "--property=LoadState,UnitFileState,ActiveState";
         let answer = self.look.run("systemctl", &["show", name, what]);
@@ -423,6 +458,19 @@ impl<E: Exec> Act for Rooted<E> {
             Reload::Coordinator => &["try-restart", "hostmux"],
         };
         self.change("systemctl", args)
+    }
+
+    fn ask_coordinator(
+        &self,
+        socket: &str,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<(u16, Value), Silence> {
+        let at = self
+            .at(socket)
+            .map_err(|error| Silence::NotAsked(error.0))?;
+        client::ask(&at, method, path, body)
     }
 
     fn lock(&self, directory: &str) -> Result<Option<Box<dyn Send>>, HostError> {

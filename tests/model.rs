@@ -44,6 +44,10 @@ struct Play {
     priority: Priority,
     coordinator: Arc<Coordinator>,
     requests: usize,
+    /// The last rehearsal that was released without a word, and its GPUs.
+    untold: Option<(String, Gpus)>,
+    /// Decides what is said of it. The other dice fall as they did without that.
+    words: Dice,
     /// Whether the machine, or the disk, goes wrong in this history.
     machine_fails: bool,
     disk_fails: bool,
@@ -82,6 +86,8 @@ fn set_up(seed: u64) -> Play {
         priority,
         coordinator,
         requests: 0,
+        untold: None,
+        words: Dice::new(!seed),
     }
 }
 
@@ -200,14 +206,17 @@ fn release(stage: &Stage, coordinator: &Coordinator, id: &str, outcome: Option<O
     let is_rehearsal = hold.kind == Kind::Rehearsal;
     let has_lost = stage.has_lost_a_block(id);
     let has_failed = is_met || has_lost == Some(true) || outcome == Some(Outcome::Failed);
-    if released.is_ok() && is_rehearsal && has_failed && after != Proof::Failed {
+    // Only a block that was shown can be seen not to work.
+    let has_broken = stage.has_broken_a_block(id);
+    let must_fail = has_broken == Some(true) || outcome == Some(Outcome::Failed);
+    if released.is_ok() && is_rehearsal && must_fail && after != Proof::Failed {
         stage.accuse("a rehearsal that went wrong is not taken for one".to_owned());
     }
     if before != Proof::Proven && after == Proof::Proven {
         let mut gpus = hold.gpus.iter();
         let is_back = !stage.was_needed(&hold.gpus)
             && stage.has_all(&hold.gpus)
-            && !gpus.any(|gpu| stage.is_shown_wrong(gpu, false));
+            && !gpus.any(|gpu| stage.is_still_shown(gpu));
         // While others hold something, a marketplace may block too much, a GPU
         // that has gone is open for that reason, and a machine that is not on
         // the market shows nothing. Then only the host can say
@@ -220,16 +229,21 @@ fn release(stage: &Stage, coordinator: &Coordinator, id: &str, outcome: Option<O
             stage.accuse("sharing is proven by a release that did not show it".to_owned());
         }
     }
-    // Open again on every marketplace is proof, whatever else is blocked there.
+    if is_rehearsal && outcome.is_none() && before != Proof::Proven && after == Proof::Proven {
+        stage.accuse("a rehearsal of which nothing was said is taken for proof".to_owned());
+    }
+    // Open again on every marketplace is proof, whatever else is blocked there. Of a
+    // rehearsal somebody has to say so, because a block can come and go and do nothing.
     let mut gpus = hold.gpus.iter();
     if released.is_ok()
-        && (is_rehearsal || (hold.kind == Kind::Renter && before == Proof::NotYetProven))
+        && ((is_rehearsal && outcome.is_some())
+            || (hold.kind == Kind::Renter && before == Proof::NotYetProven))
         && !has_failed
         && has_lost.is_none()
         && stage.is_all_read()
         && !stage.was_needed(&hold.gpus)
         && stage.has_all(&hold.gpus)
-        && !gpus.any(|gpu| stage.is_shown_wrong(gpu, false))
+        && !gpus.any(|gpu| stage.is_still_shown(gpu))
         && after != Proof::Proven
     {
         stage.accuse("a release that shows that sharing works is not taken for proof".to_owned());
@@ -237,16 +251,46 @@ fn release(stage: &Stage, coordinator: &Coordinator, id: &str, outcome: Option<O
     if before != Proof::Failed && after == Proof::Failed {
         stage.set_failed_at_release(true);
         let mut gpus = hold.gpus.iter();
-        let is_own = is_met
-            || has_lost.is_some()
+        let is_own = has_broken.is_some()
             || outcome == Some(Outcome::Failed)
-            || gpus.any(|gpu| stage.is_shown_wrong(gpu, false));
+            || gpus.any(|gpu| stage.is_still_shown(gpu));
         if !is_own {
             stage.accuse("sharing failed at a release that showed nothing wrong".to_owned());
         }
     }
     stage.write(format!("  released {id}: {}", released.is_ok()));
     stage.released(hold, released.is_ok());
+}
+
+/// Says after its release what a rehearsal showed. `is_last` says that nothing happened
+/// since then.
+fn say(
+    stage: &Stage,
+    coordinator: &Coordinator,
+    (id, gpus): &(String, Gpus),
+    outcome: Outcome,
+    is_last: bool,
+) {
+    let sharing = || coordinator.view(&Caller::Host).status.sharing.state;
+    let before = sharing();
+    let said = coordinator.release_hold(&Caller::Host, id, Some(outcome));
+    let after = sharing();
+    stage.write(format!("  said of {id}: {outcome:?}, {}", said.is_ok()));
+    let mut gpus = gpus.iter();
+    let is_wrong = match (said.is_ok(), outcome) {
+        (false, _) => is_last || before != after,
+        (true, Outcome::Failed) => after != Proof::Failed,
+        (true, Outcome::Passed) if before == after => false,
+        (true, Outcome::Passed) => match after {
+            Proof::Proven => !stage.is_all_read(),
+            _ => !gpus.any(|gpu| stage.is_still_shown(gpu)),
+        },
+    };
+    if is_wrong {
+        stage.accuse(format!(
+            "what is said of a rehearsal is taken wrongly: {before:?} to {after:?}"
+        ));
+    }
 }
 
 impl Play {
@@ -257,6 +301,17 @@ impl Play {
             self.machine_fails,
             self.disk_fails,
         );
+    }
+
+    /// Now and then, what the last rehearsal showed is said. The coordinator does not wait
+    /// for it if it saw a failure by itself.
+    fn say(&mut self, is_last: bool) {
+        let has_failed = self.coordinator.view(&Caller::Host).status.sharing.state == Proof::Failed;
+        if let Some(untold) = self.untold.clone().filter(|_| self.words.once_in(4)) {
+            let outcome = [Outcome::Passed, Outcome::Passed, Outcome::Failed][self.words.roll(3)];
+            let is_last = is_last && !has_failed;
+            say(&self.stage, &self.coordinator, &untold, outcome, is_last);
+        }
     }
 
     fn some_gpus(&mut self) -> Gpus {
@@ -321,14 +376,11 @@ impl Play {
         let before = self.coordinator.view(&Caller::Host).status.sharing.state;
         let answer = self.coordinator.create_hold(&caller, request);
         let after = self.coordinator.view(&Caller::Host).status.sharing.state;
-        let mut gpus = request.gpus.iter();
-        // A release while this request waited is judged there.
-        if before != Proof::Failed
-            && after == Proof::Failed
-            && !stage.set_failed_at_release(false)
-            && !gpus.any(|gpu| stage.is_shown_wrong(gpu, true))
+        // A refusal shows nothing: who took the GPU may be shown later. A release while this
+        // request waited is judged there.
+        if before != Proof::Failed && after == Proof::Failed && !stage.set_failed_at_release(false)
         {
-            stage.accuse("sharing failed at a rehearsal that showed nothing wrong".to_owned());
+            stage.accuse("sharing failed at a request".to_owned());
         }
         match answer {
             Ok(hold) => {
@@ -418,12 +470,19 @@ impl Play {
                     let outcome = (is_rehearsal && self.dice.once_in(2)).then_some(Outcome::Passed);
                     self.stage.begin(format!("release {}", hold.id));
                     release(&self.stage, &self.coordinator, &hold.id, outcome);
+                    let holds = self.stage.holds();
+                    let is_gone = !holds.iter().any(|it| it.id == hold.id);
+                    if is_rehearsal && outcome.is_none() && is_gone {
+                        self.untold = Some((hold.id.clone(), hold.gpus.clone()));
+                        self.say(true);
+                    }
                 }
             }
             _ => {
                 self.stage.begin("tick".to_owned());
                 self.stage.clock.advance(TICK);
                 self.coordinator.tick();
+                self.say(false);
             }
         }
         self.stage.end();

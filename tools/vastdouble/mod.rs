@@ -17,6 +17,17 @@
 //! - A request that comes too soon after one of its kind gets a 429, in either of
 //!   two shapes.
 //! - A new rental of the host's shows in the host's list only after a while.
+//! - A listing takes `machine_write` alone, is made and changed by one call, and
+//!   shows its price, minimum bid and end date in the machine's own row.
+//! - A listing can lack any of the three, as one that was made in Vast's console
+//!   without an end date, which stays open. One whose end date has passed takes no
+//!   new renter, and is still listed here
+//!   (<https://docs.vast.ai/host/hosting-overview>). Another page of Vast's says that
+//!   it is taken down then (<https://docs.vast.ai/host/cli/list-machine>). A machine
+//!   without a listing is played too, so a test has both.
+//!
+//! What Vast documents and nobody saw yet is played both ways: how it refuses a
+//! listing, and whether it extends renters' contracts.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -37,6 +48,8 @@ pub const MACHINE: u64 = 4100;
 pub const OTHER_MACHINE: u64 = 4200;
 /// A key with just the permissions that the coordinator needs.
 pub const KEY: &str = "invented-key-of-the-coordinator";
+/// A key that can only list and price.
+pub const SETUP_KEY: &str = "invented-key-that-lists";
 /// What the answer to a new rental holds and nobody may repeat.
 pub const INSTANCE_KEY: &str = "invented-key-of-an-instance";
 
@@ -76,12 +89,44 @@ struct Ended {
     at: Duration,
 }
 
+impl Host {
+    /// Whether it takes new renters. Without an end date it does for good.
+    fn is_open(&self, now: u64) -> bool {
+        let ends = self.terms["end_date"].as_u64();
+        self.is_listed && ends.is_none_or(|ends| now < ends)
+    }
+}
+
 struct Host {
     gpus: u32,
     is_listed: bool,
     disk: f64,
     /// Changes with every rental, and with it the numbers of the offers.
     offers: u64,
+    /// The listing's values, as they were last sent.
+    terms: Value,
+    /// When they show.
+    shows_at: Duration,
+}
+
+/// What becomes of the next request to list. Later ones are as they should be.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Listing {
+    /// It is made, and Vast says so.
+    #[default]
+    Made,
+    /// The connection breaks before Vast does anything.
+    Lost,
+    /// It is made, and the connection breaks before the answer.
+    MadeAndLost,
+    /// It is made, and the answer has this status and says nothing.
+    MadeAndVague(u16),
+    /// The answer has this status, and nothing is made.
+    Refused(u16),
+    /// The answer has the status 200 and says no, and nothing is made.
+    SaysNo,
+    /// Vast says that it is made, and it is not.
+    NotMade,
 }
 
 type Step = Box<dyn FnOnce(&Double) + Send>;
@@ -98,7 +143,11 @@ struct State {
     /// When the last request of each kind came.
     last: BTreeMap<String, Duration>,
     faults: Faults,
+    /// The values of every request to list.
+    listings: Vec<Value>,
     before_create: Option<Step>,
+    before_list: Option<Step>,
+    after_machine: Option<Step>,
     after_instances: Option<Step>,
     after_offers: Option<Step>,
     /// What is odd in the list of instances that is being read, page by page.
@@ -154,6 +203,8 @@ pub struct Faults {
     pub dies_after: Option<usize>,
     /// Every request is answered with this status.
     pub status: Option<u16>,
+    /// After so many more requests, so many are answered with a 503.
+    pub fails: Option<(u32, u32)>,
     /// How long an answer takes.
     pub latency: Duration,
     /// The least time between two requests of one kind. One that comes sooner
@@ -221,6 +272,29 @@ pub struct Faults {
     pub price_answer: Option<(u16, &'static str)>,
     /// The answer to the end of no instance.
     pub nothing_answer: Option<(u16, &'static str)>,
+    /// What becomes of the next request to list.
+    pub listing: Listing,
+    /// How long a listing that was made takes to show.
+    pub listing_lag: Duration,
+    /// How many contracts Vast says that a listing extended.
+    pub extended: Option<u64>,
+    /// Fields of the machine's own row that differ from the truth.
+    pub machine: Option<Value>,
+    /// Fields of every offer that differ from the truth.
+    pub offer: Option<Value>,
+    /// A search finds nothing.
+    pub hides_offers: bool,
+    /// A search leaves out offers with less disk than it asks for. Whether Vast does is not
+    /// known.
+    pub searches_by_disk: bool,
+    /// The disk that each offer says it has, the smallest offer first, where they differ.
+    pub offer_disks: Vec<f64>,
+    /// How long a renter who comes takes to show in the list of contracts.
+    pub rent_lag: Duration,
+    /// What the host's own rentals have is offered all the same.
+    pub ignores_blocks: bool,
+    /// The same, for these GPUs alone.
+    pub ignores_slots: Vec<u32>,
     /// How long reading the containers takes.
     pub slow_docker: Duration,
     /// Docker does not answer.
@@ -239,6 +313,7 @@ impl Default for Faults {
             hangs: false,
             dies_after: None,
             status: None,
+            fails: None,
             latency: Duration::ZERO,
             interval: Duration::ZERO,
             names_interval: false,
@@ -271,6 +346,17 @@ impl Default for Faults {
             fields: BTreeMap::new(),
             price_answer: None,
             nothing_answer: None,
+            listing: Listing::Made,
+            listing_lag: Duration::ZERO,
+            extended: Some(0),
+            machine: None,
+            offer: None,
+            hides_offers: false,
+            searches_by_disk: false,
+            offer_disks: Vec::new(),
+            rent_lag: Duration::ZERO,
+            ignores_blocks: false,
+            ignores_slots: Vec::new(),
             slow_docker: Duration::ZERO,
             has_no_docker: false,
             containers: BTreeMap::new(),
@@ -346,6 +432,8 @@ impl Server {
             is_listed: true,
             disk: 500.0,
             offers: 1,
+            terms: json!({}),
+            shows_at: Duration::ZERO,
         };
         let double = Arc::new(Double {
             clock,
@@ -360,7 +448,10 @@ impl Server {
                 unknown: Vec::new(),
                 last: BTreeMap::new(),
                 faults: Faults::default(),
+                listings: Vec::new(),
                 before_create: None,
+                before_list: None,
+                after_machine: None,
                 after_instances: None,
                 after_offers: None,
                 odd_pages: Vec::new(),
@@ -373,6 +464,7 @@ impl Server {
             }),
         });
         double.set_key(KEY, hostmux::adapter::vast::PERMISSIONS);
+        double.set_key(SETUP_KEY, &["machine_write"]);
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("a free port");
         let address = listener.local_addr().expect("an address");
         let is_over = Arc::new(AtomicBool::new(false));
@@ -600,6 +692,35 @@ impl Double {
         state.hosts.get_mut(&MACHINE).expect("a machine").is_listed = is_listed;
     }
 
+    /// Lists the machine with these values, as the host does in Vast's console.
+    pub fn list_with(&self, terms: Value) {
+        self.list(true);
+        let mut state = self.state();
+        state.hosts.get_mut(&MACHINE).expect("a machine").terms = terms;
+    }
+
+    /// The values that the machine is listed with, if it is.
+    pub fn listing(&self) -> Option<Value> {
+        let state = self.state();
+        let host = &state.hosts[&MACHINE];
+        host.is_listed.then(|| host.terms.clone())
+    }
+
+    /// The body of every request to list, whatever became of it.
+    pub fn listings(&self) -> Vec<Value> {
+        self.state().listings.clone()
+    }
+
+    /// What happens just before Vast looks at the next listing.
+    pub fn before_list(&self, step: impl FnOnce(&Self) + Send + 'static) {
+        self.state().before_list = Some(Box::new(step));
+    }
+
+    /// What happens once Vast has shown the machine next.
+    pub fn after_machine(&self, step: impl FnOnce(&Self) + Send + 'static) {
+        self.state().after_machine = Some(Box::new(step));
+    }
+
     pub fn set_disk(&self, gb: f64) {
         self.state()
             .hosts
@@ -682,6 +803,17 @@ impl Double {
         })
     }
 
+    /// The renter becomes one of the other kind, in place.
+    pub fn turn(&self, id: u64) {
+        let mut state = self.state();
+        let mut rentals = state.rentals.iter_mut();
+        let rental = rentals.find(|rental| rental.id == id).expect("a rental");
+        rental.class = match rental.class {
+            Class::OnDemand => Class::Interruptible,
+            Class::Interruptible => Class::OnDemand,
+        };
+    }
+
     /// The renter stops their rental and keeps it, with its disk.
     pub fn stop(&self, id: u64) {
         self.halt(id, false);
@@ -739,7 +871,8 @@ impl Double {
     /// Whether a stranger could rent this GPU now.
     pub fn is_open(&self, slot: u32) -> bool {
         let state = self.state();
-        state.hosts[&MACHINE].is_listed && state.free(MACHINE).contains(&slot)
+        let now = self.clock.now().unix();
+        state.hosts[&MACHINE].is_open(now) && state.free(MACHINE).contains(&slot)
     }
 
     /// The strangers who have this GPU now.
@@ -873,6 +1006,7 @@ impl Double {
             ("PUT", ["api", "v0", "asks", _]) => ("create", "instance_write"),
             ("DELETE", ["api", "v0", "instances", _]) => ("destroy", "instance_write"),
             ("PUT", ["api", "v0", "machines", _, "minbid"]) => ("price", "machine_write"),
+            ("PUT", ["api", "v0", "machines", "create_asks"]) => ("list", "machine_write"),
             _ => ("", ""),
         };
         let now = self.clock.elapsed();
@@ -893,6 +1027,14 @@ impl Double {
             }
             if let Some(status) = state.faults.status {
                 return Some(refusal(status, "out of order"));
+            }
+            match &mut state.faults.fails {
+                Some((first @ 1.., _)) => *first -= 1,
+                Some((_, left @ 1..)) => {
+                    *left -= 1;
+                    return Some(refusal(503, "out of order"));
+                }
+                _ => {}
             }
             let faults = state.faults.clone();
             // The checks of the key are requests of the same endpoints.
@@ -947,7 +1089,21 @@ impl Double {
                 .unwrap_or(0)
         };
         match kind {
-            "machine" => Some(self.show_machine(number(3))),
+            "machine" => {
+                let reply = self.show_machine(number(3), now);
+                let step = self.state().after_machine.take();
+                if let Some(step) = step {
+                    step(self);
+                }
+                Some(reply)
+            }
+            "list" => {
+                let step = self.state().before_list.take();
+                if let Some(step) = step {
+                    step(self);
+                }
+                self.make_listing(body, now)
+            }
             "contracts" => Some(self.show_contracts(number(3), now)),
             "instances" => {
                 let reply = self.show_instances(key, query, now);
@@ -1013,20 +1169,65 @@ impl Double {
         }
     }
 
-    fn show_machine(&self, machine: u64) -> Reply {
+    fn show_machine(&self, machine: u64, now: Duration) -> Reply {
         let state = self.state();
         let Some(host) = state.hosts.get(&machine) else {
             return Reply(200, json!([]));
         };
-        Reply(
-            200,
-            json!([{
-                "id": machine,
-                "num_gpus": host.gpus,
-                "listed": host.is_listed,
-                "disk_space": host.disk,
-            }]),
-        )
+        let is_listed = host.is_listed && now >= host.shows_at;
+        // Without a listing Vast shows no price and no end date.
+        let term = |name: &str| match is_listed {
+            true => host.terms[name].clone(),
+            false => Value::Null,
+        };
+        let row = json!({
+            "id": machine,
+            "num_gpus": host.gpus,
+            "listed": is_listed,
+            "disk_space": host.disk,
+            "listed_gpu_cost": term("price_gpu"),
+            "min_bid_price": host.terms["price_min_bid"],
+            "end_date": term("end_date"),
+            "error_description": null,
+            "verification": "unverified",
+        });
+        Reply(200, json!([patched(row, state.faults.machine.as_ref())]))
+    }
+
+    fn make_listing(&self, body: &Value, now: Duration) -> Option<Reply> {
+        let mut state = self.state();
+        state.listings.push(body.clone());
+        let what = std::mem::take(&mut state.faults.listing);
+        let (lag, extended) = (state.faults.listing_lag, state.faults.extended);
+        let is_made = matches!(
+            what,
+            Listing::Made | Listing::MadeAndLost | Listing::MadeAndVague(_)
+        );
+        if is_made {
+            let machine = body["machine"].as_u64().unwrap_or(0);
+            let Some(host) = state.hosts.get_mut(&machine) else {
+                return Some(refusal(400, "No such machine id"));
+            };
+            let mut terms = body.clone();
+            if let Some(terms) = terms.as_object_mut() {
+                terms.remove("machine");
+            }
+            (host.is_listed, host.terms, host.shows_at) = (true, terms, now + lag);
+            host.offers += 1;
+        }
+        match what {
+            Listing::Lost | Listing::MadeAndLost => None,
+            Listing::MadeAndVague(status) => Some(Reply(status, json!({}))),
+            Listing::Refused(status) => Some(refusal(status, "not with these values")),
+            Listing::SaysNo => Some(refusal(200, "not with these values")),
+            Listing::Made | Listing::NotMade => {
+                let mut said = json!({"success": true});
+                if let Some(extended) = extended {
+                    said["extended"] = extended.into();
+                }
+                Some(Reply(200, said))
+            }
+        }
     }
 
     fn show_contracts(&self, machine: u64, now: Duration) -> Reply {
@@ -1046,7 +1247,8 @@ impl Double {
         let ended = ended.filter(|ended| now < ended.at + faults.end_lag);
         let shown = state.rentals.iter().chain(ended.map(|ended| &ended.rental));
         for rental in shown {
-            if rental.machine != machine || rental.owner == Owner::Host {
+            let is_late = now < rental.since + faults.rent_lag;
+            if rental.machine != machine || rental.owner == Owner::Host || is_late {
                 continue;
             }
             let shows_pause = !rental.is_paused || now >= rental.since + faults.pause_lag;
@@ -1132,26 +1334,52 @@ impl Double {
     fn show_offers(&self, body: &Value) -> Reply {
         let machine = body["machine_id"]["eq"].as_u64().unwrap_or(0);
         let state = self.state();
-        let Some(host) = state.hosts.get(&machine).filter(|host| host.is_listed) else {
+        let Some(host) = state.hosts.get(&machine).filter(|host| {
+            let is_shown = self.clock.elapsed() >= host.shows_at;
+            host.is_open(self.clock.now().unix()) && is_shown && !state.faults.hides_offers
+        }) else {
             return Reply(200, json!({"offers": []}));
         };
         let bids = state
             .running(machine)
             .filter(|rental| rental.owner == Owner::Renter && rental.class == Class::Interruptible);
-        let on_offer = state.free(machine).len() + bids.map(|bid| bid.slots.len()).sum::<usize>();
+        let bids = bids.map(|bid| bid.slots.len()).sum::<usize>();
+        // One that a renter got in on beside the block is nobody's to rent.
+        let renters: BTreeSet<u32> = state
+            .running(machine)
+            .filter(|rental| rental.owner == Owner::Renter)
+            .flat_map(|rental| rental.slots.clone())
+            .collect();
+        let kept = state.running(machine).filter(|it| it.owner == Owner::Host);
+        let kept = kept.flat_map(|it| &it.slots);
+        let is_open =
+            |slot: &&u32| state.faults.ignores_blocks || state.faults.ignores_slots.contains(slot);
+        let open = kept.filter(is_open).filter(|slot| !renters.contains(slot));
+        let open = open.count();
+        let on_offer = state.free(machine).len() + bids + open;
         let offer = |gpus: usize, rentable: bool| {
-            json!({
+            let offer = json!({
                 "id": machine * 100_000 + host.offers * 100 + gpus as u64,
                 "machine_id": machine,
                 "num_gpus": gpus,
                 "rentable": rentable,
                 "disk_space": state.disk_left(machine),
-            })
+                // What a renter pays is Vast's to set. This is invented.
+                "dph_base": host.terms["price_gpu"].as_f64().map(|price| price * 2.0 * gpus as f64),
+            });
+            patched(offer, state.faults.offer.as_ref())
         };
         let faults = &state.faults;
         let sizes = (faults.least_offer..=on_offer)
             .filter(|gpus| !faults.offers_are_cut || gpus.is_power_of_two());
         let mut offers: Vec<Value> = sizes.map(|gpus| offer(gpus, true)).collect();
+        for (offer, disk) in offers.iter_mut().zip(&faults.offer_disks) {
+            offer["disk_space"] = json!(disk);
+        }
+        let wanted = body["allocated_storage"].as_f64().unwrap_or(0.0);
+        if faults.searches_by_disk {
+            offers.retain(|offer| offer["disk_space"].as_f64().is_none_or(|has| has >= wanted));
+        }
         if offers.is_empty() {
             offers.push(offer(host.gpus as usize, false));
         }

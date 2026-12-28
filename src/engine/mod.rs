@@ -7,6 +7,7 @@
 pub mod change;
 pub mod entry;
 pub mod host;
+pub mod listing;
 pub mod record;
 pub mod rooted;
 pub mod simulated;
@@ -15,9 +16,10 @@ mod tests;
 
 use serde::Serialize;
 
-use self::change::{Before, Change, Keys, NAME, Undone, stays_up};
+use self::change::{Before, Change, Keys, NAME, Undone, start_again, stays_up};
 use self::host::{Act, HostError, Look};
-use self::record::{Listing, Record, Row, State};
+use self::listing::{Market, NotMade};
+use self::record::{Elsewhere, Listing, Record, Row, State};
 use crate::clock::Clock;
 use crate::service::SETTINGS;
 
@@ -35,10 +37,11 @@ pub enum Phase {
     Connect,
     /// The coordinator's settings, which name the keys.
     Settings,
-    /// Listings.
-    List,
     /// The coordinator.
     Start,
+    /// Listings. They come last, so that nobody rents a machine that is not
+    /// protected yet, and one that is refused leaves the machine set up.
+    List,
     /// The proof that it works.
     Verify,
 }
@@ -177,6 +180,9 @@ pub enum Stop {
     },
 }
 
+/// Said before a wait of some seconds.
+const LOOKING: &str = "Looking whether the coordinator stays up, which takes some seconds";
+
 /// What a run needs.
 pub struct Hands<'a> {
     /// The machine.
@@ -185,6 +191,8 @@ pub struct Hands<'a> {
     pub clock: &'a dyn Clock,
     /// The keys of this run.
     pub keys: &'a Keys,
+    /// Who makes the listings.
+    pub market: &'a dyn Market,
     /// Tells the host how far it is.
     pub tell: &'a mut dyn FnMut(&str),
 }
@@ -205,12 +213,20 @@ pub fn apply(
     listings: &[Listing],
     hands: &mut Hands<'_>,
 ) -> Result<(), Stop> {
-    let Hands { act, clock, .. } = *hands;
+    let Hands {
+        act, clock, market, ..
+    } = *hands;
+    // An uninstall that was stopped may have looked at them. It looks anew.
+    record.elsewhere = None;
     for planned in &plan.steps {
         let step = steps.iter().find(|step| step.id == planned.id);
         let step = step.ok_or_else(|| Stop::Changed(planned.id.clone()))?;
-        if (step.probe)(act.as_look(), record) != planned.probe {
-            return Err(Stop::Changed(planned.id.clone()));
+        match (step.probe)(act.as_look(), record) {
+            now if now == planned.probe => {}
+            // A step before it did it too: a coordinator that kept ending runs once
+            // its settings are new.
+            Probe::Satisfied if matches!(planned.probe, Probe::Needed(_)) => continue,
+            _ => return Err(Stop::Changed(planned.id.clone())),
         }
         let Probe::Needed(changes) = &planned.probe else {
             continue;
@@ -231,7 +247,27 @@ pub fn apply(
             // Someone can have made it while it was written down.
             let before = change.before(act.as_look()).unwrap_or(before);
             begun.push((change, before));
-            result = change.make(act, clock, hands.keys);
+            if change.is_looked_at(before) {
+                (hands.tell)(LOOKING);
+            }
+            result = match change {
+                Change::Listing(offer) => match market.list(offer, hands.keys, act.as_look()) {
+                    Ok(notes) => {
+                        notes.iter().for_each(|note| (hands.tell)(note));
+                        Ok(())
+                    }
+                    Err(NotMade::Refused(why)) => {
+                        // It is not there, so there is nothing to take back. What an
+                        // earlier run may have left there stays on record.
+                        begun.pop();
+                        record.changes.clone_from(&earlier);
+                        save(act, record, None)?;
+                        Err(HostError(why))
+                    }
+                    Err(NotMade::Unclear(why)) => Err(HostError(why)),
+                },
+                _ => change.make(act, clock, hands.keys),
+            };
             if result.is_err() {
                 break;
             }
@@ -265,11 +301,16 @@ pub fn apply(
             let left = take_back(act, clock, record, &planned.id, &begun, &earlier);
             // It started again with a new file, and once more with the old one.
             let was_up = begun.iter().any(|(_, before)| before.was_up());
+            let is_down = was_up && {
+                (hands.tell)(LOOKING);
+                start_again(act, NAME);
+                stays_up(act.as_look(), clock, NAME).is_err()
+            };
             return Err(Stop::Failed {
                 step: planned.id.clone(),
                 why: error.0,
                 left,
-                is_down: was_up && stays_up(act.as_look(), clock, NAME).is_err(),
+                is_down,
             });
         }
         if let Some(listing) = &step.listing {
@@ -283,7 +324,15 @@ pub fn apply(
         mark(record, &step.id, State::Done);
     }
     for listing in listings {
-        record.add_listing(listing);
+        // One that is as the host wants it, and that no change here made, was there.
+        let mut own = steps
+            .iter()
+            .filter(|step| step.listing.as_ref() == Some(listing));
+        let is_made = own.any(|step| record.changes.iter().any(|row| row.step == step.id));
+        record.add_listing(&Listing {
+            created: listing.created && is_made,
+            ..listing.clone()
+        });
     }
     save(act, record, None)
 }
@@ -298,8 +347,9 @@ fn mark(record: &mut Record, step: &str, state: State) {
 
 /// Writes a change down as started. One that is there already stays in its place
 /// among the others, and so does a file of hostmux's own that is replaced. A new
-/// one comes before the service, which an uninstall stops first, and a key before
-/// the settings that name it.
+/// one comes before the service, which an uninstall stops first, a key before the
+/// settings that name it, and the user before both: an uninstall knows a key by its
+/// owner's number, so the user has to go last.
 fn begin(
     act: &dyn Act,
     clock: &dyn Clock,
@@ -320,8 +370,10 @@ fn begin(
         Some(at) => record.changes[at] = row,
         None => {
             let is_key = matches!(change, Change::Key { .. });
+            let is_user = matches!(change, Change::User { .. });
             let is_later = |row: &Row| match &row.change {
-                Change::File { path, .. } => is_key && path == SETTINGS,
+                Change::File { path, .. } => (is_key || is_user) && path == SETTINGS,
+                Change::Key { .. } => is_user,
                 other => matches!(other, Change::Service { .. }),
             };
             let at = match change {
@@ -368,7 +420,11 @@ fn take_back(
         let earlier = rows.find(|it| it.step == step && it.change.is_in_place_of(change));
         let place = row.change.place();
         if let Some(why) = &row.cannot_be_undone {
-            left.push(format!("{place}, perhaps half done: {why}"));
+            let how = match row.is_listing() {
+                true => "which may be there",
+                false => "perhaps half done",
+            };
+            left.push(format!("{place}, {how}: {why}"));
             continue;
         }
         let undone = match row.change.replaced() {
@@ -417,6 +473,9 @@ fn take_back(
 /// Whether the machine may be taken out of use now.
 pub type MayStop<'a> = &'a dyn Fn(&dyn Look) -> Result<(), String>;
 
+/// What stays on the marketplaces, for the host.
+pub type LookElsewhere<'a> = &'a dyn Fn(&dyn Look) -> Elsewhere;
+
 /// Why an uninstall stopped.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UninstallStop {
@@ -436,7 +495,9 @@ pub enum UninstallStop {
 /// and why.
 ///
 /// `may_stop` is asked again once the service has stopped, because someone can
-/// get a GPU until then.
+/// get a GPU until then. `elsewhere` is asked once in each run, after the service has
+/// stopped, which can then make nothing new, and before the keys go that it takes to
+/// look. Its answer is written down before anything else is undone.
 ///
 /// # Errors
 ///
@@ -444,10 +505,12 @@ pub enum UninstallStop {
 pub fn undo(
     record: &mut Record,
     may_stop: MayStop<'_>,
+    elsewhere: LookElsewhere<'_>,
     hands: &mut Hands<'_>,
 ) -> Result<Vec<String>, UninstallStop> {
     let Hands { act, clock, .. } = *hands;
     let mut left = Vec::new();
+    let mut has_looked = false;
     for at in (0..record.changes.len()).rev() {
         let row = record.changes[at].clone();
         let place = row.change.place();
@@ -455,10 +518,26 @@ pub fn undo(
             place: place.clone(),
             why: error.0,
         };
-        if let Some(why) = &row.cannot_be_undone {
-            left.push(format!("{place}, which cannot be undone: {why}"));
-            record.changes.remove(at);
+        if !has_looked && !matches!(row.change, Change::Service { .. }) {
+            (hands.tell)("Looking whether anything of hostmux stays on a marketplace");
+            let found = elsewhere(act.as_look());
+            // Now, too: whoever stops the run may never see its end.
+            found.found.iter().for_each(|text| (hands.tell)(text));
+            record.elsewhere = Some(found);
+            has_looked = true;
             record.save(act).map_err(failed)?;
+        }
+        if let Some(why) = &row.cannot_be_undone {
+            // The host is told of the listings that are there by themselves. It stays on
+            // record until the end, so that a run that is stopped does not lose it.
+            match (row.is_listing(), row.state) {
+                (true, State::Done) => {}
+                (true, State::Started) => left.push(format!(
+                    "{place}, which may be there: setup sent it or was about to, and did not see \
+                     what became of it. {why}"
+                )),
+                (false, _) => left.push(format!("{place}, which cannot be undone: {why}")),
+            }
             continue;
         }
         (hands.tell)(&format!("Undoing {place}"));
@@ -483,9 +562,12 @@ pub fn undo(
             Undone::Left(why) => left.push(format!("{place}: {why}")),
         }
     }
-    if record.changes.is_empty() && !record.is_empty() {
-        // The host was told of the listings. Nothing else is in it.
+    let mut rows = record.changes.iter();
+    if rows.all(|row| row.cannot_be_undone.is_some()) && !record.is_empty() {
+        // The host is told of what stays. Nothing else is in it.
+        record.changes.clear();
         record.listings.clear();
+        record.elsewhere = None;
         record.save(act).map_err(|error| UninstallStop::Failed {
             place: record::FILE.to_owned(),
             why: error.0,

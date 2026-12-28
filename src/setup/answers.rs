@@ -115,15 +115,23 @@ pub fn cannot_choose(entry: &Entry) -> String {
 }
 
 fn choice(entry: &Entry, node: &Node) -> Result<Choice, Wrong> {
-    let fields = node.known("a marketplace", &["listing", "commitments", "keys"])?;
+    let fields = node.known(
+        "a marketplace",
+        &["listing", "machine", "commitments", "keys"],
+    )?;
     let mut choice = Choice::default();
     if let Some(listing) = fields.get("listing") {
         choice.listing = Some(match listing.text("`listing`")? {
             "create" => ListingChoice::Create,
+            "change" => ListingChoice::Change,
             "keep" => ListingChoice::Keep,
             "later" => ListingChoice::Later,
-            _ => return Err(listing.wrong("`listing` is create, keep or later")),
+            _ => return Err(listing.wrong("`listing` is create, change, keep or later")),
         });
+    }
+    if let Some(node) = fields.get("machine") {
+        let number = machine(node.text("`machine`")?);
+        choice.machine = Some(number.ok_or_else(|| node.wrong(MACHINE))?);
     }
     if let Some(node) = fields.get("commitments") {
         let names: Vec<&str> = entry
@@ -190,6 +198,15 @@ fn date_of(node: &Node) -> Result<String, Wrong> {
     date(text).ok_or_else(|| node.wrong(DATE))
 }
 
+/// What a marketplace's number for a machine looks like.
+pub const MACHINE: &str = "`machine` is the marketplace's number for this machine, above 0";
+
+/// That number, if it is one.
+#[must_use]
+pub fn machine(text: &str) -> Option<u64> {
+    text.trim().parse().ok().filter(|number| *number > 0)
+}
+
 /// What a price looks like.
 pub const PRICE: &str = "a price is dollars, such as 0.42, above 0 and below 1000";
 /// What a date looks like.
@@ -232,7 +249,7 @@ pub fn missing(kit: &Kit, choices: &Choices, gpus: &[Gpu]) -> Vec<String> {
         let name = &entry.name;
         match choice.listing {
             None => missing.push(format!("`marketplaces.{name}.listing`")),
-            Some(ListingChoice::Create) => {
+            Some(ListingChoice::Create | ListingChoice::Change) => {
                 creates = true;
                 for commitment in &entry.commitments {
                     if !choice.commitments.contains_key(&commitment.name) {
@@ -268,7 +285,10 @@ pub fn key(look: &dyn Look, source: &KeySource) -> Result<Secret, String> {
             let failed = |why: &str| format!("the file that the answers file names: {why}");
             match look.find(path) {
                 Ok(Found::File(file)) if file.mode & 0o077 != 0 => {
-                    return Err(failed("others can read it (`chmod 600` it)"));
+                    return Err(failed(
+                        "others can read it, and may have. Revoke this key, make another, and \
+                         `chmod 600` its file",
+                    ));
                 }
                 Ok(Found::File(file)) => {
                     String::from_utf8(file.bytes).map_err(|_| failed("it is not text"))?

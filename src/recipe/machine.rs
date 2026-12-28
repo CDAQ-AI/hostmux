@@ -5,13 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
-use super::{Choices, Recipe, Setting};
+use super::{At, Choices, Recipe, Setting};
 use crate::engine::change::{Change, DOCKER_DIRECTORY, configuration, fits};
 pub use crate::engine::change::{DOCKER, NAME, RUNTIME, RUNTIME_PROGRAM, SETTINGS_DIRECTORY, UNIT};
 use crate::engine::entry::{self, Standing};
 use crate::engine::host::{Found, Kind, Look, Reload, group, user};
 use crate::engine::record::{Record, State};
 use crate::engine::{Phase, Probe, Step};
+use crate::machine::PATH;
 use crate::service;
 
 /// The program that the service starts.
@@ -22,6 +23,8 @@ const UNIT_TEXT: &str = include_str!("../../packaging/hostmux.service");
 /// The directories that the program is in. Whoever can change one of them can put
 /// another program in its place.
 const ABOVE_PROGRAM: &[&str] = &["/", "/usr", "/usr/local", "/usr/local/bin"];
+/// The same for NVIDIA's runtime, which Docker starts as root.
+const ABOVE_RUNTIME: &[&str] = &["/", "/usr", "/usr/bin"];
 /// The versions of Ubuntu that hostmux is meant for.
 const SYSTEMS: &[&str] = &["22.04", "24.04"];
 /// The free space it wants for its records, in bytes. A full disk stops every
@@ -63,7 +66,7 @@ impl Recipe for Machine {
         None
     }
 
-    fn steps(&self, choices: &Choices) -> Vec<Step> {
+    fn steps(&self, choices: &Choices, _: At<'_>) -> Vec<Step> {
         let condition = |id, says, probe: fn(&dyn Look) -> Probe| {
             step(id, Phase::PreFlight, says, move |look, _| probe(look))
         };
@@ -149,7 +152,7 @@ impl Recipe for Machine {
         steps
     }
 
-    fn setting(&self, _: &Choices) -> Option<Setting> {
+    fn setting(&self, _: &Choices, _: At<'_>) -> Option<Setting> {
         None
     }
 }
@@ -195,14 +198,18 @@ fn system(look: &dyn Look) -> Probe {
         return Probe::Blocked("hostmux needs Ubuntu 22.04 or 24.04".to_owned());
     }
     if !look.has_command("systemctl") {
-        return Probe::Blocked("hostmux needs systemd to run its service".to_owned());
+        return Probe::Blocked(format!(
+            "there is no `systemctl` in {PATH}. hostmux needs systemd to run its service"
+        ));
     }
     Probe::Satisfied
 }
 
 fn driver(look: &dyn Look) -> Probe {
     if !look.has_command("nvidia-smi") {
-        return Probe::Blocked("NVIDIA's driver is not installed. Install it first".to_owned());
+        return Probe::Blocked(format!(
+            "there is no `nvidia-smi` in {PATH}. Install NVIDIA's driver first"
+        ));
     }
     match look.gpus() {
         Ok(_) => Probe::Satisfied,
@@ -212,9 +219,9 @@ fn driver(look: &dyn Look) -> Probe {
 
 fn docker(look: &dyn Look) -> Probe {
     if !look.has_command("docker") {
-        return Probe::Blocked(
-            "Docker is not installed. Install it first, and not as a snap".to_owned(),
-        );
+        return Probe::Blocked(format!(
+            "there is no `docker` in {PATH}. Install Docker first, and not as a snap"
+        ));
     }
     match look.service("docker") {
         Err(error) => return Probe::Unknown(format!("Docker's service: {error}")),
@@ -347,6 +354,18 @@ fn is_dockers_own(runtime: &str) -> bool {
 
 fn runtime(look: &dyn Look, record: &Record) -> Probe {
     let blocked = |why: String| Probe::Blocked(format!("{DOCKER}: {why}. It was not touched"));
+    for path in ABOVE_RUNTIME.iter().chain([&RUNTIME_PROGRAM]) {
+        match look.about(path) {
+            Err(error) => return Probe::Unknown(format!("{path}: {error}")),
+            Ok(Some(it)) if !it.is_roots_alone() && it.kind != Kind::Other => {
+                return Probe::Blocked(format!(
+                    "others than root can change {path}, and Docker starts {RUNTIME_PROGRAM} as \
+                     root. Make it belong to root and let nobody else write it"
+                ));
+            }
+            Ok(_) => {}
+        }
+    }
     match look.about(RUNTIME_PROGRAM) {
         Ok(Some(it)) if it.kind == Kind::File && it.mode & 0o111 != 0 => {}
         Ok(_) => {
@@ -580,7 +599,8 @@ pub fn remembered(look: &dyn Look) -> Option<String> {
     }
     Some(format!(
         "Docker still knows the runtime {RUNTIME}, which no file names any more. Nothing uses it, \
-         and Docker forgets it when it starts the next time"
+         unless Docker had it as its `default-runtime`: then new containers still start with it. \
+         Docker forgets it when it starts the next time"
     ))
 }
 

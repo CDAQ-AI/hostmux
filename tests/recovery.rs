@@ -591,6 +591,137 @@ fn a_rehearsal_whose_block_was_lost_while_it_ran_has_failed() {
     }
 }
 
+/// A failure that is known at the release is on the disk with it, so that a crash before
+/// the look after the release does not bring an earlier proof back.
+#[test]
+fn a_crash_right_after_the_release_does_not_forget_that_a_rehearsal_failed() {
+    for (what, outcome) in [
+        ("the host says so", Some(Outcome::Failed)),
+        ("a block was lost", None),
+        (
+            "a block was lost, and nobody saw it but the coordinator",
+            Some(Outcome::Passed),
+        ),
+    ] {
+        let world = World::new(1, &[Scope::Gpu]);
+        let coordinator = world.start();
+        let rehearse = |reference: &str| {
+            let hold = coordinator.create_hold(&Caller::Host, &world.rehearsal(reference, 0));
+            hold.expect("a rehearsal").id
+        };
+        let first = rehearse("a");
+        let passed = Some(Outcome::Passed);
+        coordinator
+            .release_hold(&Caller::Host, &first, passed)
+            .expect("a release");
+        assert_eq!(world.disk.book().sharing.state, Proof::Proven);
+
+        let second = rehearse("b");
+        if outcome != Some(Outcome::Failed) {
+            world.markets[0].lose_blocks();
+            tick_later(&world, &coordinator);
+        }
+        // The disk as it is when the release was written down, and nothing after it.
+        let kept = Arc::new(Mutex::new(None));
+        let (there, id) = (kept.clone(), second.clone());
+        world.disk.on_save(move |book| {
+            let mut there = there.lock().unwrap();
+            if there.is_none() && book.holds.iter().all(|hold| hold.id != id) {
+                *there = Some(book.sharing.state);
+            }
+            Ok(())
+        });
+        coordinator
+            .release_hold(&Caller::Host, &second, outcome)
+            .expect("a release");
+        assert_eq!(*kept.lock().unwrap(), Some(Proof::Failed), "{what}");
+    }
+}
+
+/// The same for a failure that is said after the release: it is on the disk before the
+/// marketplaces are looked at again.
+#[test]
+fn a_failure_that_is_said_later_is_on_the_disk_before_the_next_look() {
+    let world = World::new(1, &[Scope::Gpu]);
+    let coordinator = world.start();
+    let hold = coordinator.create_hold(&Caller::Host, &world.rehearsal("a", 0));
+    let id = hold.expect("a rehearsal").id;
+    let host = &Caller::Host;
+    coordinator.release_hold(host, &id, None).expect("released");
+    let (disk, seen) = (world.disk.clone(), Arc::new(Mutex::new(None)));
+    let there = seen.clone();
+    world.markets[0].inside_next_observe(move |_| {
+        *there.lock().unwrap() = Some(disk.book().sharing.state);
+    });
+    let failed = Some(Outcome::Failed);
+    coordinator.release_hold(host, &id, failed).expect("said");
+    assert_eq!(*seen.lock().unwrap(), Some(Proof::Failed));
+}
+
+/// A release that could not be written down has not happened, and shows nothing.
+#[test]
+fn a_release_that_is_not_written_down_does_not_fail_the_rehearsal() {
+    let world = World::new(1, &[Scope::Gpu]);
+    let coordinator = world.start();
+    let hold = coordinator.create_hold(&Caller::Host, &world.rehearsal("a", 0));
+    let id = hold.expect("a rehearsal").id;
+    world.disk.set_full(true);
+    let failed = Some(Outcome::Failed);
+    let released = coordinator.release_hold(&Caller::Host, &id, failed);
+    assert_eq!(refusal(released), Refusal::StorageFailed);
+    let sharing = coordinator.view(&Caller::Host).status.sharing;
+    assert_eq!(sharing.state, Proof::NotYetProven);
+}
+
+/// A marketplace that cannot say of its own block whether it is good, as after a restart
+/// without what it had written down, shows neither that it works nor that it does not.
+#[test]
+fn a_block_of_which_its_marketplace_knows_nothing_is_no_failure() {
+    // Whether the block is shown again before it is lost for good.
+    for is_shown_again in [false, true] {
+        let world = World::new(1, &[Scope::Machine]);
+        let market = &world.markets[0];
+        let coordinator = world.start();
+        let hold = coordinator.create_hold(&Caller::Host, &world.rehearsal("a", 0));
+        let id = hold.expect("a rehearsal").id;
+        drop(coordinator);
+        market.unsettle();
+        let blocked = market.blocked();
+        market.lose_blocks();
+        // The first look does not show the block. What follows it settles that.
+        let coordinator = world.start();
+        if is_shown_again {
+            market.make_blocks(&blocked);
+            tick_later(&world, &coordinator);
+            market.lose_blocks();
+            tick_later(&world, &coordinator);
+        }
+        let released = coordinator.release_hold(&Caller::Host, &id, None);
+        released.expect("a release");
+        let expected = match is_shown_again {
+            true => Proof::Failed,
+            false => Proof::NotYetProven,
+        };
+        assert_eq!(
+            world.disk.book().sharing.state,
+            expected,
+            "{is_shown_again}"
+        );
+    }
+    // A renter on the GPU is no question of what it knows of its block.
+    let world = World::new(1, &[Scope::Machine]);
+    let coordinator = world.start();
+    let hold = coordinator.create_hold(&Caller::Host, &world.rehearsal("a", 0));
+    let id = hold.expect("a rehearsal").id;
+    world.markets[0].unsettle();
+    world.markets[0].rent_through_a_block(&world.gpu(0), Class::OnDemand);
+    world.markets[0].lose_blocks();
+    tick_later(&world, &coordinator);
+    let released = coordinator.release_hold(&Caller::Host, &id, None);
+    released.expect("a release");
+    assert_eq!(world.disk.book().sharing.state, Proof::Failed);
+}
+
 #[test]
 fn a_renters_hold_whose_block_was_lost_shows_nothing() {
     let world = World::new(1, &[Scope::Gpu]);
@@ -710,7 +841,7 @@ fn what_the_end_of_a_hold_shows() {
     use Machine::{IsNotRead, IsNotReadSinceTheStart, IsRead, LostTheGpu};
     use Proof::{Failed, NotYetProven, Proven};
     // The scope, the GPU that a standing hold keeps blocked, the machine, whether
-    // the released GPU 0 is still shown as blocked, and what a rehearsal shows.
+    // the released GPU 0 is still shown as blocked, and what the end shows.
     // None: the marketplace does not answer.
     let rows = [
         // Nobody can see it.
@@ -759,7 +890,8 @@ fn what_the_end_of_a_hold_shows() {
     let mut wrong = Vec::new();
     for row in rows {
         let (scope, kept, machine, is_blocked, expected) = row;
-        // A renter's first hold proves the same and never that sharing fails.
+        // A renter's first hold never shows that sharing fails. A rehearsal of which
+        // nobody says that it passed never shows that it works.
         for is_rehearsal in [true, false] {
             let world = World::new(2, &[scope]);
             let mut coordinator = world.start();
@@ -799,7 +931,7 @@ fn what_the_end_of_a_hold_shows() {
             });
             assert!(coordinator.release_hold(&caller, &hold.id, None).is_ok());
             let expected = match (is_rehearsal, expected) {
-                (false, Failed) => NotYetProven,
+                (false, Failed) | (true, Proven) => NotYetProven,
                 (_, expected) => expected,
             };
             let shown = world.disk.book().sharing.state;

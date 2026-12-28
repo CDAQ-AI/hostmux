@@ -26,6 +26,12 @@ impl Timestamp {
         Self(if seconds > LATEST { LATEST } else { seconds })
     }
 
+    /// The seconds from the start of 1970 to this moment.
+    #[must_use]
+    pub const fn unix(self) -> u64 {
+        self.0
+    }
+
     /// This moment and `later` after it.
     #[must_use]
     pub const fn plus(self, later: Duration) -> Self {

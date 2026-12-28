@@ -331,6 +331,11 @@ impl Desk {
         })
     }
 
+    /// Whether this GPU is one of them, or nobody can say because there is no report.
+    pub(super) fn may_miss(&self, index: usize, need: &Need, gpu: &GpuId) -> bool {
+        self.stands[index].reported.is_none() || self.missing(index, need).any(|it| it == gpu)
+    }
+
     /// Those among them whose block was accepted and should have been reported
     /// by now.
     pub(super) fn overdue(&self, index: usize, need: &Need) -> BTreeSet<GpuId> {

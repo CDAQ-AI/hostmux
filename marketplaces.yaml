@@ -14,7 +14,8 @@
 #   needs_runtime  its agent starts containers itself, with NVIDIA's own runtime
 #   ports        the TCP ports it needs on the machine
 #   ends_at      where the host ends a listing
-#   keys         the keys it needs, with the permissions
+#   keys         the keys it needs, with the permissions. One that hostmux needs only
+#                once has `revoke_at`, where the host revokes it afterwards
 #   commitments  what the host binds themselves to with a listing, as a date or a price
 #   risks        what sharing can cost there, in the marketplace's own words. With
 #                `when: on_demand_first`, only under that priority
@@ -42,7 +43,10 @@ marketplaces:
           a key with the permissions machine_read, instance_read, instance_write and misc, and
           without machine_write
       - name: setup
-        says: a key with the permission machine_write, only if hostmux is to make the listing
+        says: >-
+          a key with the permission machine_write and no other, only if hostmux is to make or
+          change the listing. It is kept in memory and never written down
+        revoke_at: Vast's console, under Keys (https://cloud.vast.ai/manage-keys/)
     commitments:
       - name: end_date
         kind: date

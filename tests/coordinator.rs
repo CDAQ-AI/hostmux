@@ -13,7 +13,7 @@ use hostmux::adapter::fake::{Call, Faults};
 use hostmux::adapter::{AdapterError, Scope};
 use hostmux::coordinator::book::{Book, Kind, Phase, Proof};
 use hostmux::coordinator::view::{Occupancy, Repair};
-use hostmux::coordinator::{Alert, Caller, HoldRequest, Outcome, Refusal, TICK};
+use hostmux::coordinator::{Alert, Caller, Coordinator, HoldRequest, Outcome, Refusal, TICK};
 use hostmux::names::Class;
 use world::{World, cdaq, name, refusal, second, see, tick_later};
 
@@ -880,11 +880,11 @@ fn a_failed_rehearsal_refuses_holds_until_one_passes() {
     let earlier = coordinator
         .create_hold(&cdaq(), &world.request("earlier", &[1]))
         .expect("a hold");
-    world.markets[0].fault(|faults| faults.block_has_no_effect = true);
     let rehearsed = coordinator.create_hold(&Caller::Host, &world.rehearsal("r1", 0));
-    assert_eq!(refusal(rehearsed), Refusal::BlockUnconfirmed);
+    let id = rehearsed.expect("a rehearsal").id;
+    let released = coordinator.release_hold(&Caller::Host, &id, Some(Outcome::Failed));
+    released.expect("a release");
     assert_eq!(proof(&world), Proof::Failed);
-    world.markets[0].fault(|faults| *faults = Default::default());
 
     let coordinator = {
         drop(coordinator);
@@ -907,15 +907,57 @@ fn a_failed_rehearsal_refuses_holds_until_one_passes() {
     coordinator
         .release_hold(&Caller::Host, &rehearsal.id, None)
         .expect("a release");
+    assert_eq!(proof(&world), Proof::Failed, "nobody says that it passed");
+    let rehearsal = coordinator
+        .create_hold(&Caller::Host, &world.rehearsal("r3", 0))
+        .expect("another one");
+    coordinator
+        .release_hold(&Caller::Host, &rehearsal.id, Some(Outcome::Passed))
+        .expect("a release");
     assert_eq!(proof(&world), Proof::Proven);
     let asked = coordinator.create_hold(&cdaq(), &world.request("a", &[0]));
     assert!(asked.is_ok());
 }
 
+/// A renter who took the GPU at the moment of the block may be shown only later, and until
+/// then it looks like a block that does nothing. So a refusal shows nothing.
+#[test]
+fn a_rehearsal_whose_block_is_not_made_shows_nothing() {
+    for (is_refused, before) in [
+        (false, Proof::NotYetProven),
+        (true, Proof::NotYetProven),
+        (false, Proof::Proven),
+        (false, Proof::Failed),
+    ] {
+        let world = World::new(1, &[Scope::Gpu]);
+        let coordinator = world.start();
+        let outcome = match before {
+            Proof::NotYetProven => None,
+            Proof::Proven => Some(Outcome::Passed),
+            Proof::Failed => Some(Outcome::Failed),
+        };
+        let hold = coordinator.create_hold(&Caller::Host, &world.rehearsal("first", 0));
+        let id = hold.expect("a rehearsal").id;
+        let released = coordinator.release_hold(&Caller::Host, &id, outcome);
+        released.expect("a release");
+        assert_eq!(proof(&world), before);
+        world.markets[0].fault(|faults| match is_refused {
+            true => faults.block = unreachable(),
+            false => faults.block_has_no_effect = true,
+        });
+        let asked = coordinator.create_hold(&Caller::Host, &world.rehearsal("r", 0));
+        assert_eq!(refusal(asked), Refusal::BlockUnconfirmed);
+        assert_eq!(proof(&world), before, "{is_refused}");
+        assert_eq!(world.disk.book().holds, []);
+    }
+}
+
 #[test]
 fn a_rehearsal_fails_if_the_block_stays_or_its_caller_says_so() {
     for (fault, outcome, expected) in [
-        ("none", None, Proof::Proven),
+        // A block that came and went need not have done anything.
+        ("none", None, Proof::NotYetProven),
+        ("stays", None, Proof::Failed),
         ("none", Some(Outcome::Passed), Proof::Proven),
         ("none", Some(Outcome::Failed), Proof::Failed),
         ("stays", Some(Outcome::Passed), Proof::Failed),
@@ -938,6 +980,79 @@ fn a_rehearsal_fails_if_the_block_stays_or_its_caller_says_so() {
     }
 }
 
+/// Whether what left the offers comes back shows only after the release, so what a
+/// rehearsal showed can be said then: once, of the last one, by the host.
+#[test]
+fn what_a_rehearsal_showed_can_be_said_after_its_release() {
+    use Outcome::{Failed, Passed};
+    let ended = |world: &World, coordinator: &Coordinator, reference: &str| {
+        let hold = coordinator.create_hold(&Caller::Host, &world.rehearsal(reference, 0));
+        let id = hold.expect("a rehearsal").id;
+        let released = coordinator.release_hold(&Caller::Host, &id, None);
+        released.expect("a release");
+        id
+    };
+    for (outcome, expected) in [(Passed, Proof::Proven), (Failed, Proof::Failed)] {
+        let world = World::new(1, &[Scope::Gpu]);
+        let coordinator = world.start();
+        let id = ended(&world, &coordinator, "a");
+        assert_eq!(proof(&world), Proof::NotYetProven);
+        for (caller, outcome) in [(Caller::Host, None), (cdaq(), Some(outcome))] {
+            let odd = coordinator.release_hold(&caller, &id, outcome);
+            assert_eq!(refusal(odd), Refusal::UnknownHold);
+        }
+        let said = coordinator.release_hold(&Caller::Host, &id, Some(outcome));
+        assert_eq!(said.expect("the hold as it was").id, id);
+        assert_eq!(proof(&world), expected);
+        let again = coordinator.release_hold(&Caller::Host, &id, Some(Passed));
+        assert_eq!(refusal(again), Refusal::UnknownHold);
+        assert_eq!(proof(&world), expected);
+    }
+
+    // It is not taken of one that is not the last, of one that the coordinator saw fail,
+    // after a restart, or of a hold that was no rehearsal.
+    let world = World::new(2, &[Scope::Gpu]);
+    let mut coordinator = world.start();
+    let first = ended(&world, &coordinator, "a");
+    let hold = coordinator.create_hold(&Caller::Host, &world.rehearsal("b", 0));
+    let refused = coordinator.release_hold(&Caller::Host, &first, Some(Passed));
+    assert_eq!(refusal(refused), Refusal::UnknownHold);
+    let second = hold.expect("a rehearsal").id;
+    assert!(
+        coordinator
+            .release_hold(&Caller::Host, &second, None)
+            .is_ok()
+    );
+    coordinator = world.start();
+    let refused = coordinator.release_hold(&Caller::Host, &second, Some(Passed));
+    assert_eq!(refusal(refused), Refusal::UnknownHold);
+    let standing = HoldRequest {
+        kind: Kind::Standing,
+        marketplace: Some(name("cdaq")),
+        ..world.request("kept", &[1])
+    };
+    let kept = coordinator.create_hold(&Caller::Host, &standing);
+    let kept = kept.expect("a hold").id;
+    assert!(coordinator.release_hold(&Caller::Host, &kept, None).is_ok());
+    let refused = coordinator.release_hold(&Caller::Host, &kept, Some(Passed));
+    assert_eq!(refusal(refused), Refusal::UnknownHold);
+    // Nor of a renter's, also if nobody saw how it ended.
+    let rented = coordinator.create_hold(&cdaq(), &world.request("rented", &[1]));
+    let rented = rented.expect("a hold").id;
+    world.markets[0].fault(|faults| faults.observe = unreachable());
+    assert!(coordinator.release_hold(&cdaq(), &rented, None).is_ok());
+    world.markets[0].fault(|faults| faults.observe = None);
+    let refused = coordinator.release_hold(&Caller::Host, &rented, Some(Passed));
+    assert_eq!(refusal(refused), Refusal::UnknownHold);
+    assert_eq!(proof(&world), Proof::NotYetProven);
+    world.markets[0].fault(|faults| faults.unblock_has_no_effect = true);
+    let stays = ended(&world, &coordinator, "c");
+    world.markets[0].fault(|faults| *faults = Default::default());
+    let refused = coordinator.release_hold(&Caller::Host, &stays, Some(Passed));
+    assert_eq!(refusal(refused), Refusal::UnknownHold);
+    assert_eq!(proof(&world), Proof::Failed);
+}
+
 #[test]
 fn a_rehearsal_that_could_not_run_or_lost_a_race_says_nothing() {
     let world = World::new(1, &[Scope::Gpu]);
@@ -954,6 +1069,117 @@ fn a_rehearsal_that_could_not_run_or_lost_a_race_says_nothing() {
     let asked = coordinator.create_hold(&Caller::Host, &world.rehearsal("r", 0));
     assert_eq!(refusal(asked), Refusal::GpuHeld);
     assert_eq!(proof(&world), Proof::NotYetProven);
+}
+
+/// A renter who came before the hold can be shown only after it. Where no block was made,
+/// because the machine is not on offer, they say nothing of a block, nor does it that the
+/// GPU is not blocked once they are seen. The host is told of them all the same.
+#[test]
+fn a_rehearsal_does_not_fail_where_no_block_was_shown() {
+    for outcome in [None, Some(Outcome::Passed)] {
+        for scope in [Scope::Gpu, Scope::Machine] {
+            for is_listed_again in [false, true] {
+                let world = World::new(2, &[scope]);
+                let market = &world.markets[0];
+                market.set_off_market(true);
+                let coordinator = world.start();
+                let hold = coordinator.create_hold(&Caller::Host, &world.rehearsal("r", 0));
+                let id = hold.expect("nobody can rent it there").id;
+                market.rent_through_a_block(&world.gpu(0), Class::OnDemand);
+                market.set_off_market(!is_listed_again);
+                tick_later(&world, &coordinator);
+                let gpu = world.gpu(0);
+                let marketplaces = [name("hostmux"), name("watched-1")];
+                let double = Alert::DoubleBooking { gpu, marketplaces };
+                assert!(world.alerts.take().contains(&double));
+                let released = coordinator.release_hold(&Caller::Host, &id, outcome);
+                assert!(released.expect("a release").conflict_since.is_some());
+                assert_eq!(proof(&world), Proof::NotYetProven, "{scope:?} {outcome:?}");
+            }
+        }
+    }
+}
+
+/// Each marketplace answers for its own block alone, from the look that shows it on. A
+/// restart forgets none of that.
+#[test]
+fn a_rehearsal_fails_by_a_block_that_was_shown() {
+    // Which marketplace is not on offer at the hold, whether it is again after that, and on
+    // which one a renter gets in or the block is lost.
+    for (off, is_back, at, expected) in [
+        (0, false, 0, Proof::NotYetProven),
+        (0, false, 1, Proof::Failed),
+        (0, true, 0, Proof::Failed),
+        (1, false, 0, Proof::Failed),
+    ] {
+        for is_rented in [true, false] {
+            for restarts in [false, true] {
+                let when = format!("{off} {is_back} {at} {is_rented} {restarts}");
+                let world = World::new(1, &[Scope::Gpu, Scope::Machine]);
+                world.markets[off].set_off_market(true);
+                let mut coordinator = world.start();
+                let hold = coordinator.create_hold(&Caller::Host, &world.rehearsal("r", 0));
+                let id = hold.expect("a rehearsal").id;
+                if is_back {
+                    world.markets[off].set_off_market(false);
+                    // It is blocked after the first look, and the second one shows that.
+                    tick_later(&world, &coordinator);
+                    tick_later(&world, &coordinator);
+                }
+                if restarts {
+                    drop(coordinator);
+                    coordinator = world.start();
+                }
+                match is_rented {
+                    true => world.markets[at].rent_through_a_block(&world.gpu(0), Class::OnDemand),
+                    false => world.markets[at].lose_blocks(),
+                }
+                tick_later(&world, &coordinator);
+                if restarts {
+                    drop(coordinator);
+                    coordinator = world.start();
+                }
+                let released = coordinator.release_hold(&Caller::Host, &id, None);
+                released.expect("a release");
+                assert_eq!(proof(&world), expected, "{when}");
+            }
+        }
+    }
+}
+
+/// A block that somebody else left there, and one that is first seen together with a renter,
+/// tell nothing of what hostmux asked for.
+#[test]
+fn a_rehearsal_does_not_fail_by_a_block_that_is_not_its_own() {
+    for what in ["it goes", "it stays", "a renter is there"] {
+        let world = World::new(1, &[Scope::Gpu]);
+        let market = &world.markets[0];
+        market.set_off_market(true);
+        let mut coordinator = world.start();
+        let hold = coordinator.create_hold(&Caller::Host, &world.rehearsal("r", 0));
+        let id = hold.expect("nobody can rent it there").id;
+        market.make_blocks(&world.gpus(&[0]));
+        if what == "a renter is there" {
+            market.rent_through_a_block(&world.gpu(0), Class::OnDemand);
+        } else {
+            // After a restart nothing was asked for yet, and then no block is taken.
+            drop(coordinator);
+            market.fault(|faults| faults.block = unreachable());
+            market.set_off_market(false);
+            coordinator = world.start();
+        }
+        market.set_off_market(false);
+        tick_later(&world, &coordinator);
+        match what {
+            "it goes" => market.lose_blocks(),
+            "it stays" => market.fault(|faults| faults.unblock_has_no_effect = true),
+            _ => {}
+        }
+        tick_later(&world, &coordinator);
+        let released = coordinator.release_hold(&Caller::Host, &id, None);
+        released.expect("a release");
+        assert_eq!(proof(&world), Proof::NotYetProven, "{what}");
+    }
 }
 
 // What a caller learns.

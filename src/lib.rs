@@ -21,6 +21,7 @@ pub mod recipe;
 pub mod secret;
 pub mod service;
 pub mod setup;
+mod text;
 pub mod yaml;
 
 pub use cli::{Exit, Session, run};

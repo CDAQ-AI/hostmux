@@ -14,6 +14,7 @@ use super::entry::{self, Entry, Standing, Without};
 use super::host::{
     Act, FileAt, Found, Group, HostError, Kind, Look, Reload, Service, User, group, user,
 };
+use super::listing::Offer;
 use crate::clock::Clock;
 use crate::secret::Secret;
 use crate::service::STATE_DIRECTORY;
@@ -110,6 +111,8 @@ pub enum Change {
         /// It ran before.
         was_active: bool,
     },
+    /// A listing on a marketplace. It is made through [`super::listing::Market`].
+    Listing(Offer),
 }
 
 /// How a change's place stood before a run made the change.
@@ -170,13 +173,18 @@ impl Change {
                     "{writes}. {reads}If the coordinator runs, it starts again and keeps every hold"
                 )
             }
-            Self::Key { path, owner, .. } => {
-                format!("writes the key to {path}, which only {owner} can read")
-            }
+            Self::Key { path, owner, .. } => format!(
+                "writes the key to {path}, which only {owner} can read. If the coordinator runs, \
+                 it starts again and keeps every hold"
+            ),
             Self::User { name, .. } => format!("makes the system user {name}, who cannot log in"),
             Self::Service { name, .. } => {
                 format!("starts the service {name}, now and with the machine")
             }
+            Self::Listing(offer) => format!(
+                "sends {} these values for machine {}, once",
+                offer.title, offer.machine
+            ),
         }
     }
 
@@ -190,6 +198,7 @@ impl Change {
             }
             Self::User { name, .. } => format!("the user {name}"),
             Self::Service { name, .. } => format!("the service {name}"),
+            Self::Listing(offer) => format!("the listing on {}", offer.title),
         }
     }
 
@@ -214,15 +223,18 @@ impl Change {
             Self::Key { path, owner, .. } => is_own_path(path) && is_whose(owner),
             Self::User { name, home, .. } => name == NAME && home == STATE_DIRECTORY,
             Self::Service { name, .. } => name == NAME,
+            // Undoing one does nothing.
+            Self::Listing(_) => true,
         }
     }
 
     /// Whether its row in the record is for this change too: it is the same one,
-    /// or it is the file that this one replaces.
+    /// or it is the file or the listing that this one replaces.
     #[must_use]
     pub fn is_in_place_of(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::File { path: one, .. }, Self::File { path: two, .. }) => one == two,
+            (Self::Listing(one), Self::Listing(two)) => one.marketplace == two.marketplace,
             _ => self == other,
         }
     }
@@ -298,14 +310,28 @@ impl Change {
                 service = look.service(NAME)?;
                 matches!(look.find(path)?, Found::File(file) if file.bytes == text.as_bytes())
             }
-            Self::Directory { path, .. } | Self::Key { path, .. } => look.about(path)?.is_some(),
+            Self::Directory { path, .. } => look.about(path)?.is_some(),
+            Self::Key { path, .. } => {
+                service = look.service(NAME)?;
+                look.about(path)?.is_some()
+            }
             Self::User { name, .. } => user(look, name)?.is_some(),
             Self::Service { name, .. } => {
                 service = look.service(name)?;
                 false
             }
+            Self::Listing(_) => false,
         };
         Ok(Before { is_there, service })
+    }
+
+    /// Whether making it ends with a look whether the coordinator stays up.
+    pub(super) const fn is_looked_at(&self, before: Before) -> bool {
+        match self {
+            Self::Service { .. } => true,
+            Self::File { .. } | Self::Key { .. } => before.was_up(),
+            _ => false,
+        }
     }
 
     /// Takes back what a run did that made this change and failed. What was there
@@ -322,6 +348,8 @@ impl Change {
                 Ok(Undone::Yes)
             }
             _ if before.is_there => Ok(Undone::Yes),
+            // It was put in a moment ago, so no container was made with it.
+            Self::Runtime { path, entry } => remove_runtime(act, clock, path, entry),
             _ => self.undo(act, clock),
         }
     }
@@ -374,9 +402,16 @@ impl Change {
                     gid,
                 };
                 match act.find(path)? {
-                    Found::Nothing => act.write(path, &new),
-                    Found::File(file) if file == new => Ok(()),
-                    _ => Err(HostError(format!("{path} is there already"))),
+                    Found::Nothing => act.write(path, &new)?,
+                    Found::File(file) if file == new => {}
+                    _ => return Err(HostError(format!("{path} is there already"))),
+                }
+                // The coordinator reads its keys when it starts.
+                let was_up = act.service(NAME)?.is_active;
+                read_again(act, Reload::Coordinator)?;
+                match was_up {
+                    true => stays_up(act.as_look(), clock, NAME),
+                    false => Ok(()),
                 }
             }
             Self::User {
@@ -402,6 +437,7 @@ impl Change {
                 act.run(name, true)?;
                 stays_up(act.as_look(), clock, name)
             }
+            Self::Listing(_) => Err(HostError("a marketplace makes a listing".to_owned())),
         }
     }
 
@@ -424,7 +460,13 @@ impl Change {
     /// It may still be there, in part or whole.
     pub fn undo(&self, act: &dyn Act, clock: &dyn Clock) -> Result<Undone, HostError> {
         match self {
-            Self::Runtime { path, entry } => remove_runtime(act, clock, path, entry),
+            Self::Runtime { path, entry } => match still_needed(act.as_look(), path, entry)? {
+                Some(why) => {
+                    act.clear_beside(path)?;
+                    Ok(Undone::Left(why))
+                }
+                None => remove_runtime(act, clock, path, entry),
+            },
             Self::Directory { path, .. } => Ok(match act.find(path)? {
                 Found::Nothing => Undone::Yes,
                 Found::Directory { .. } if act.remove_directory(path)? => Undone::Yes,
@@ -465,7 +507,11 @@ impl Change {
                 {
                     act.remove_file(path).map(|()| Undone::Yes)
                 }
-                Some(_) => Ok(Undone::Left("it is not as setup wrote it".to_owned())),
+                Some(_) => {
+                    // What a run that was stopped left beside it holds the key.
+                    act.clear_beside(path)?;
+                    Ok(Undone::Left("it is not as setup wrote it".to_owned()))
+                }
             },
             Self::User {
                 name,
@@ -516,6 +562,7 @@ impl Change {
                 };
                 go_back(act, name, was).map(|()| Undone::Yes)
             }
+            Self::Listing(_) => Ok(Undone::Left("hostmux ends no listing".to_owned())),
         }
     }
 }
@@ -552,6 +599,17 @@ fn go_back(act: &dyn Act, name: &str, was: Service) -> Result<(), HostError> {
         return Err(HostError(format!("the service {name} still runs")));
     }
     Ok(())
+}
+
+/// Starts a service that ran before and that systemd has given up or someone has
+/// stopped meanwhile. It is looked at afterwards, so an error says nothing more.
+pub(super) fn start_again(act: &dyn Act, name: &str) {
+    if act
+        .service(name)
+        .is_ok_and(|is| !is.is_active && !is.is_changing)
+    {
+        let _ = act.run(name, true);
+    }
 }
 
 /// Returns once a service was found running several times in a row.
@@ -683,6 +741,38 @@ fn add_runtime(
              something in the file, `journalctl -u docker` says what",
             entry.name
         ))
+    }))
+}
+
+/// Why Docker has to keep a runtime. It looks a container's runtime up by its name
+/// each time it starts it, so one that was made with a runtime that is gone never
+/// starts again, and that may be a renter's.
+fn still_needed(look: &dyn Look, path: &str, entry: &Entry) -> Result<Option<String>, HostError> {
+    let is_there = configuration(look, path).is_ok_and(|now| {
+        let text = now.as_ref().map(|now| now.0.as_str());
+        entry::standing(text, &entry.name, &entry.program) == Ok(Standing::There)
+    });
+    let docker = look.service("docker")?;
+    if !is_there {
+        return Ok(None);
+    }
+    if !docker.is_known {
+        return Ok(None);
+    }
+    if !docker.is_active {
+        return Ok(Some(
+            "Docker does not run, so whether a container needs it cannot be told. Start Docker, \
+             with `systemctl start docker`"
+                .to_owned(),
+        ));
+    }
+    let containers: Vec<String> = look.containers_of(&entry.name)?.into_iter().collect();
+    Ok((!containers.is_empty()).then(|| {
+        format!(
+            "Docker cannot start a container again without the runtime it was made with, and these \
+             were made with this one: {}. Once nobody needs them, remove them, with `docker rm`",
+            containers.join(", ")
+        )
     }))
 }
 

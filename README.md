@@ -18,7 +18,7 @@ You list the same GPUs on every marketplace you choose. When a renter on one of 
 It is open source, it runs on your own machine, and your marketplace keys never leave it.
 
 > [!IMPORTANT]
-> **hostmux is in development and has no release yet.** This repository is being built in the open, one pull request at a time. Today it holds the coordinator, which keeps one holder per GPU, and the local interface through which a marketplace's agent asks it for GPUs. It also holds the adapter for Vast, the first marketplace it watches, which has been tested against a double of Vast and not against Vast itself. `check`, `setup` and `uninstall` prepare a machine, start the coordinator and undo both. They cannot connect a marketplace yet, so nothing sets Vast up, or CDAQ, and no GPU is shared. [Status](#status) shows what works now and what comes next.
+> **hostmux is in development and has no release yet.** This repository is being built in the open, one pull request at a time. Today it holds the coordinator, which keeps one holder per GPU, and the local interface through which a marketplace's agent asks it for GPUs. `check`, `setup` and `uninstall` prepare a machine, start the coordinator and undo both. A build made for it also connects Vast, the first marketplace that hostmux watches: it checks the key, makes or keeps your listing, and `verify` says whether the machine can be rented. All of that has been tested against a double of Vast and not against Vast itself. Nothing sets CDAQ up yet, so there is no second marketplace, and no GPU is shared. [Status](#status) shows what works now and what comes next.
 
 ## Why
 
@@ -54,9 +54,9 @@ More in [How it works](docs/how-it-works.md).
 | Foundation | This repository, the command list, tests and checks | Done |
 | Live-machine test | Blocking and releasing a GPU, measured on a real listed machine | Done for Vast, with one GPU |
 | Coordinator | One holder per GPU, and the local interface for cooperating marketplaces | Done |
-| First watched marketplace | Seeing a rental on [Vast](docs/marketplaces/vast.md) and blocking GPUs there | Adapter built, not yet run against Vast. No command sets it up |
-| Setup | [`check`, `setup`](docs/setup.md) and [`uninstall`](docs/uninstall.md), with the plan and the record of changes | Done for the machine, tested on a simulated one. Connecting a marketplace comes with listing |
-| Listing | Listing on each marketplace you choose, `verify`, and a rehearsal that proves sharing works | Planned |
+| First watched marketplace | Seeing a rental on [Vast](docs/marketplaces/vast.md) and blocking GPUs there | Built, not yet run against Vast. In a build only if you ask for it |
+| Setup | [`check`, `setup`](docs/setup.md) and [`uninstall`](docs/uninstall.md), with the plan and the record of changes | Done for the machine and for Vast, tested on a simulated machine. CDAQ is next |
+| Listing | [Listing](docs/listing.md) on each marketplace you choose, `verify`, and a rehearsal that proves sharing works | Listing on Vast, `verify` and the rehearsal are built, not yet run against Vast |
 | **First release** | `status`, `repair`, the day-two commands, signed releases and an installer | Planned |
 | Web page | Setup and status in a browser, served from your machine (`ui`) | Planned |
 | Usage | Which marketplace rented your GPUs and when, with earnings where a marketplace reports them (`usage`) | Planned |
@@ -97,7 +97,7 @@ sudo hostmux check
 sudo hostmux setup
 ```
 
-This build prepares the machine and connects no marketplace. [Setup](docs/setup.md) says what it changes, and [Uninstalling](docs/uninstall.md) how to undo it.
+This build prepares the machine and connects no marketplace. One with Vast in it needs a C compiler, and is made with `cargo build --release --locked --features vast,vast-listing`. Without `vast-listing` it never lists, and shows you the values instead. [Setup](docs/setup.md) says what it changes, and [Uninstalling](docs/uninstall.md) how to undo it.
 
 From the first release, hostmux will be one binary for Linux with a signed installer, and the path will be:
 
@@ -129,7 +129,7 @@ The guide is [docs/agent-setup.md](docs/agent-setup.md). It tells the agent what
 | `check` | Read the machine and show what setup would change | No | Yes |
 | `setup` | Choose marketplaces, read the plan, confirm and apply it | After you confirm | Yes |
 | `status` | Show each marketplace's state and who holds each GPU | No | Not yet |
-| `verify` | Ask each marketplace whether the machine can be rented | No | Not yet |
+| `verify` | Ask each marketplace whether the machine can be rented | No | Yes |
 | `repair` | Re-apply a setup step that no longer holds | After you confirm | Not yet |
 | `list` | Create or change a listing on a marketplace | After you confirm | Not yet |
 | `add` | Add a marketplace to a machine that is set up | After you confirm | Not yet |
@@ -143,6 +143,8 @@ The guide is [docs/agent-setup.md](docs/agent-setup.md). It tells the agent what
 | `commands` | List every command and whether this build has it | No | Yes |
 | `help` | Show help for hostmux or for one command | No | Yes |
 <!-- commands:end -->
+
+`verify --rehearse` is the exception: it takes one free GPU, shows that sharing works, and gives the GPU back. Nobody can rent that GPU meanwhile, and on Vast none of the machine's free GPUs, because Vast can only be blocked on all of them at once.
 
 A test keeps this table equal to what the tool itself reports, so it cannot drift.
 
@@ -169,6 +171,7 @@ If you host GPUs, [cdaq.ai/host](https://www.cdaq.ai/host) says what selling on 
 
 - [How it works](docs/how-it-works.md): the parts, who holds a GPU, setup, keys and what is stored
 - [Setup](docs/setup.md): what it changes, the answers file, and what to do when a run stops
+- [Listing](docs/listing.md): what hostmux sends for your listing, and whether the machine can be rented
 - [Uninstalling](docs/uninstall.md): what is undone and what is left
 - [Risks](docs/risks.md): what sharing can cost you on each marketplace
 - [Vast](docs/marketplaces/vast.md): what hostmux does on your Vast account, the key it needs and the risks

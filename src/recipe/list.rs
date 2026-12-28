@@ -42,6 +42,8 @@ pub struct Named {
     pub name: String,
     /// What it is.
     pub says: String,
+    /// Where the host revokes a key that hostmux needs only once.
+    pub revoke_at: Option<String>,
 }
 
 /// What a commitment is given as.
@@ -194,10 +196,14 @@ fn entry(node: &Node) -> Result<Entry, Wrong> {
     }
     let mut keys = Vec::new();
     for key in list("keys")? {
-        let fields = key.known("a key", &["name", "says"])?;
+        let fields = key.known("a key", &["name", "says", "revoke_at"])?;
         keys.push(Named {
             name: fields.need("name")?.text("`name`")?.to_owned(),
             says: fields.need("says")?.text("`says`")?.to_owned(),
+            revoke_at: match fields.get("revoke_at") {
+                Some(place) => Some(place.text("`revoke_at`")?.to_owned()),
+                None => None,
+            },
         });
     }
     let mut commitments = Vec::new();

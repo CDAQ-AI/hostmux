@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::list::{State, read};
 use super::machine::{Machine, PROGRAM};
-use super::{Choices, Kit, Priority, Recipe, Setting};
+use super::{At, Choices, Kit, Priority, Recipe, Setting};
 use crate::FIRST_SCREEN_CREDIT;
-use crate::engine::change::Change;
+use crate::engine::change::{Change, Keys};
 use crate::engine::record::Record;
 use crate::engine::simulated::SimulatedHost;
 use crate::engine::{Phase, Plan, Probe};
@@ -59,9 +59,13 @@ fn a_list_that_says_too_little_is_refused() {
     assert!(read("format: 1\nmarketplaces:\n").is_err());
 }
 
+fn at<'a>(look: &'a SimulatedHost, keys: &'a Keys) -> At<'a> {
+    At { look, keys }
+}
+
 fn probe(host: &SimulatedHost, machine: &Machine, id: &str) -> Probe {
     let plan = Plan::build(
-        &machine.steps(&Choices::default()),
+        &machine.steps(&Choices::default(), at(host, &Keys::new())),
         host,
         &Record::default(),
     );
@@ -121,14 +125,14 @@ fn the_machines_steps_come_in_the_order_of_their_phases() {
         needs_runtime: true,
         ..Machine::default()
     };
-    let steps = machine.steps(&Choices::default());
+    let host = SimulatedHost::default();
+    let steps = machine.steps(&Choices::default(), at(&host, &Keys::new()));
     let phases: Vec<Phase> = steps.iter().map(|step| step.phase).collect();
     assert!(phases.is_sorted());
     assert!(!phases.contains(&Phase::Install));
     let ids: BTreeSet<&String> = steps.iter().map(|step| &step.id).collect();
     assert_eq!(ids.len(), steps.len());
     // The conditions change nothing, whatever they find.
-    let host = SimulatedHost::default();
     let plan = Plan::build(&steps, &host, &Record::default());
     for step in plan.steps {
         assert!(step.phase != Phase::PreFlight || !matches!(step.probe, Probe::Needed(_)));
@@ -151,7 +155,11 @@ fn the_service_reads_the_settings_that_setup_writes() {
         };
         for machine in [&machine, &Machine::default()] {
             let host = SimulatedHost::ready();
-            let plan = Plan::build(&machine.steps(&choices), &host, &Record::default());
+            let plan = Plan::build(
+                &machine.steps(&choices, at(&host, &Keys::new())),
+                &host,
+                &Record::default(),
+            );
             let text = plan.missing().find_map(|(_, change)| match change {
                 Change::File { path, text, .. } if path.ends_with(".json") => Some(text.clone()),
                 _ => None,

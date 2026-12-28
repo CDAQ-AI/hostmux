@@ -107,11 +107,7 @@ impl Answers {
         client: &Client,
         until: Duration,
     ) -> Result<KeyReport, AdapterError> {
-        let is_there = (422, "No such machine");
-        let call = Call::TryToPrice;
-        let pricing = self
-            .pricing
-            .ask(client, &call, until, "machine_write", is_there)?;
+        let pricing = self.ask_pricing(client, until)?;
         if pricing == Verdict::Cannot {
             let is_there = (404, "no_such_instance");
             let call = Call::TryToDestroy;
@@ -119,6 +115,24 @@ impl Answers {
                 .ask(client, &call, until, "instance_write", is_there)?;
         }
         Ok(self.report().expect("everything was asked"))
+    }
+}
+
+impl Answers {
+    /// Asks whether the key can list and price, and nothing else.
+    ///
+    /// # Errors
+    ///
+    /// As [`Answers::ask`].
+    pub(super) fn ask_pricing(
+        &mut self,
+        client: &Client,
+        until: Duration,
+    ) -> Result<Verdict, AdapterError> {
+        let is_there = (422, "No such machine");
+        let call = Call::TryToPrice;
+        self.pricing
+            .ask(client, &call, until, "machine_write", is_there)
     }
 }
 

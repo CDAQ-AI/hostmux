@@ -559,6 +559,42 @@ fn a_gone_gpu_that_stops_other_requests_says_so() {
     assert!(gone().is_empty());
 }
 
+/// A GPU that two marketplaces do not block, one after the other, is one piece of news as
+/// long as no look showed it blocked on both.
+#[test]
+fn a_gone_gpu_that_is_missing_on_two_marketplaces_is_told_once() {
+    let world = World::new(1, &[Scope::Gpu, Scope::Gpu]);
+    let coordinator = world.start();
+    let hold = coordinator.create_hold(&cdaq(), &world.request("a", &[0]));
+    hold.expect("a hold");
+    let lost = world.gpus(&[0]);
+    world.machine.lose_gpu(&world.gpu(0));
+    let lose = |market: usize| {
+        let market = &world.markets[market];
+        let lost = lost.clone();
+        market.fault(|faults| faults.never_blocks = lost);
+        market.lose_blocks();
+    };
+    lose(0);
+    for _ in 0..5 {
+        coordinator.tick();
+    }
+    // The second one loses it at the moment in which the first one shows it.
+    lose(1);
+    world.markets[0].fault(|faults| *faults = Default::default());
+    world.markets[0].make_blocks(&lost);
+    for _ in 0..5 {
+        coordinator.tick();
+    }
+    let told = world.alerts.take().into_iter().filter(|alert| {
+        let Alert::GpuGone { stops_requests, .. } = alert else {
+            return false;
+        };
+        *stops_requests
+    });
+    assert_eq!(told.count(), 1);
+}
+
 #[test]
 fn a_disk_that_stays_full_is_told_once() {
     let world = World::new(1, &[Scope::Gpu]);

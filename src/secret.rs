@@ -43,6 +43,12 @@ impl Secret {
         Ok(Self(key.to_owned()))
     }
 
+    /// The key itself, for the marketplace that it belongs to.
+    #[cfg(feature = "vast")]
+    pub(crate) fn text(&self) -> &str {
+        &self.0
+    }
+
     /// What goes into the key's file.
     pub(crate) fn line(&self) -> Vec<u8> {
         format!("{}\n", self.0).into_bytes()

@@ -16,6 +16,9 @@ priority = []
 # The adapter for Vast, and the HTTPS client that it needs. A build without it
 # holds no code that can open a network connection.
 vast = ["dep:rustls", "dep:ureq"]
+# Setup makes and changes the listing on Vast. A build without it holds no call that
+# lists or prices, and shows the values for the host to enter.
+vast-listing = ["vast"]
 
 [dependencies]
 nix = { version = "0.32.0", default-features = false, features = ["fs", "process", "socket", "term", "user"] }

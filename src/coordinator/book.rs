@@ -73,6 +73,13 @@ pub struct Hold {
     /// kept, so that a restart does not make a good end of it.
     #[serde(default)]
     pub lost_a_block: bool,
+    /// Of a rehearsal: the marketplaces that took its block and showed it. What goes wrong
+    /// on any other says nothing of a block.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub shown_by: BTreeSet<Marketplace>,
+    /// On one of those the block was gone later, or a renter got in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub block_failed: bool,
     /// The GPUs whose interruptible renter this pending hold may displace. The
     /// wait ends with the process, so neither this nor its end is kept.
     #[serde(skip)]
