@@ -4,8 +4,15 @@
 use std::time::Duration;
 
 use super::answers::{Listed, Machines, PricedOffers};
-use super::client::Call;
+use super::client::{Call, UNEXPLAINED};
 use super::{AdapterError, LEAST_DISK_GB, Vast, failed};
+
+/// Whether Vast refused the key itself, or named a permission that it lacks. Any
+/// other refusal can have another reason, such as where the request came from.
+#[must_use]
+pub fn is_about_the_key(error: &AdapterError) -> bool {
+    matches!(error, AdapterError::Denied(why) if !why.starts_with(UNEXPLAINED))
+}
 
 /// This machine as Vast shows it.
 #[derive(Clone, Debug, PartialEq)]

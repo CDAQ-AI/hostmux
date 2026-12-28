@@ -204,6 +204,26 @@ impl Record {
         files.next().map(|(row, text, _)| (text, row.state))
     }
 
+    /// What a file of setup's held when setup last finished with it. One whose
+    /// replacement was only started may still have been the old one.
+    #[must_use]
+    pub fn settled_text<'a>(&'a self, path: &'a str) -> Option<&'a str> {
+        let mut files = self.files(path);
+        files
+            .next()
+            .and_then(|(row, text, before)| match row.state {
+                State::Done => Some(text),
+                State::Started => before,
+            })
+    }
+
+    /// Whether setup began to send a listing to this marketplace.
+    #[must_use]
+    pub fn has_sent_listing(&self, title: &str) -> bool {
+        let mut rows = self.changes.iter();
+        rows.any(|row| matches!(&row.change, Change::Listing(offer) if offer.title == title))
+    }
+
     /// The change that last wrote this text to a file, and how far it has come.
     #[must_use]
     pub fn file<'a>(&'a self, path: &'a str, text: &str) -> Option<(&'a Change, State)> {

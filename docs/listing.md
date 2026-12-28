@@ -58,7 +58,7 @@ You cannot give the last six another value here. If one does not suit you, list 
 
 1. The listing comes last, when the coordinator runs.
 2. hostmux looks at the machine on Vast once more. If the price, the minimum bid or the end date is not the one in the plan any more, it sends nothing.
-3. It looks who holds a GPU here. While another marketplace's renter has one, it sends nothing: neither a new listing nor new values, which can open one that had ended.
+3. It looks who holds a GPU here. While another marketplace's renter has one, it sends nothing: neither a new listing nor new values, which can open one that had ended. Someone can still get a GPU between this look and the request. Then the new listing offers it on Vast until the coordinator has blocked it there, after its next look.
 4. It sends the listing once.
 5. It says that the listing is there only when Vast shows its price, minimum bid and end date as you gave them. The other values are not shown by Vast in a way that hostmux knows, so it cannot check them.
 
@@ -66,7 +66,7 @@ If no clear answer comes and Vast does not show the listing within 30 seconds, s
 
 **What changes on Vast in the last moment is overwritten.** A moment lies between hostmux's last look and its request, and Vast's call takes no condition, so a change that you make in the console just then is lost.
 
-**A machine number that you give decides which machine is listed.** Setup reads the number from Vast's software. If that is not here and you give `machine_id` yourself, hostmux can compare only the number of GPUs. Look at the number in the plan before you say yes.
+**A machine number that you give decides which machine is listed.** Setup reads the number from Vast's software. If that is not here and you give `machine` yourself, hostmux can compare only the number of GPUs. Look at the number in the plan before you say yes.
 
 ## The two keys
 
@@ -126,7 +126,8 @@ What Vast documents and what was only seen, on one machine with one GPU, is not 
 | It answers with `success`, and with `extended` for the contracts that it extended | [Yes](https://docs.vast.ai/api-reference/machines/list-machine) | `success` |
 | The price, the minimum bid and the end date show in the machine's own data | No | Yes |
 | A listing that was taken down shows no price and no end date | No | Yes |
-| A listing whose end date has passed is still listed, and takes no new renter | [Yes](https://docs.vast.ai/host/hosting-overview) | No |
+| A listing whose end date has passed takes no new renter | [Yes](https://docs.vast.ai/host/hosting-overview) | No |
+| Whether it still counts as listed then: hostmux takes both | Its pages disagree. One says that the machine [is unlisted on that day](https://docs.vast.ai/host/cli/list-machine), and [another](https://docs.vast.ai/host/hosting-overview) reads as if it stayed listed | No |
 | A listing can be without an end date, and stays open then | [Yes](https://docs.vast.ai/host/hosting-overview) | No. hostmux says that Vast shows none |
 | An error that Vast found shows in the machine's own data | [In the console](https://docs.vast.ai/host/hosting-overview) | No |
 | Vast's software keeps the machine's number in `machine_num_id` | No | Yes |

@@ -94,10 +94,14 @@ impl Key {
     /// Makes a text from outside fit for a log: without this key and the others of
     /// the run, on one line and short.
     pub(super) fn clean(&self, text: &str) -> String {
-        let mut text = text.replace(&self.text, "<key>");
         let others = self.others.lock().unwrap_or_else(PoisonError::into_inner);
-        for other in others.iter() {
-            text = text.replace(other, "<key>");
+        let mut keys: Vec<&str> = others.iter().map(String::as_str).collect();
+        keys.push(&self.text);
+        // One can be the start of another, whose rest would then stay.
+        keys.sort_by_key(|key| std::cmp::Reverse(key.len()));
+        let mut text = text.to_owned();
+        for key in keys {
+            text = text.replace(key, "<key>");
         }
         // Some characters turn the text after them round, or cannot be seen.
         let is_unseen = |c| matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');

@@ -1216,7 +1216,7 @@ pub fn uninstall(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Res
         Ok(left) => {
             let mut traces = machine::traces(act.as_look());
             traces.extend(machine::remembered(act.as_look()));
-            show::left(session.out, &left, &traces, &before.listings, &elsewhere)?;
+            show::left(session.out, &left, &traces, &before, &elsewhere)?;
             if record.changes.is_empty() {
                 writeln!(session.out, "hostmux is uninstalled.")?;
                 if elsewhere.is_empty() {
@@ -1294,7 +1294,7 @@ fn plan_uninstall(
             writeln!(session.out, "There is nothing to undo.")?;
             let remembered = machine::remembered(look).into_iter();
             let traces: Vec<String> = traces.into_iter().chain(remembered).collect();
-            show::left(session.out, &[], &traces, &[], &[])?;
+            show::left(session.out, &[], &traces, &record, &[])?;
             return Ok(Err(Exit::Ok));
         }
         writeln!(
@@ -1340,16 +1340,21 @@ fn plan_uninstall(
         }
     }
     for listing in &record.listings {
-        show::listing(session.out, listing)?;
+        show::listing(session.out, listing, &record)?;
     }
-    let is_there = match (leftovers(kit, look, &record, false), &record.elsewhere) {
+    let looked = leftovers(kit, look, &record, false);
+    let is_known = looked.is_ok();
+    let is_there = match (looked, &record.elsewhere) {
         (Err(_), Some(earlier)) => told_again(earlier),
         (Ok(found) | Err(found), _) => found,
     };
     for text in &is_there {
         show::wrapped(session.out, "  - ", text)?;
     }
-    if !is_there.is_empty() && record.elsewhere.is_none() {
+    // Without its settings it does not start again, and nothing says how long it runs.
+    let goes_on = look.service(NAME).is_ok_and(|service| service.is_active)
+        && matches!(look.find(service::SETTINGS), Ok(Found::File(_)));
+    if is_known && goes_on && !is_there.is_empty() {
         let text = "The coordinator removes its blocks by itself once nobody needs them, as long as \
                     it runs. Wait for that and run this again, or go on and do it yourself.";
         show::wrapped(session.out, "", text)?;
@@ -1410,7 +1415,19 @@ fn leftovers(
         Err(error) => Err(error.0),
     };
     let entries = match settings {
-        Ok(entries) => entries,
+        Ok(mut entries) => {
+            // Settings that were edited can leave out what setup had connected. The
+            // blocks there did not go with it.
+            let machine = |it: &service::Named| it.entry.get("machine").cloned();
+            let written = record.settled_text(service::SETTINGS).unwrap_or("{}");
+            for it in service::entries(written.as_bytes()).unwrap_or_default() {
+                let mut now = entries.iter();
+                if !now.any(|now| now.name == it.name && machine(now) == machine(&it)) {
+                    entries.push(it);
+                }
+            }
+            entries
+        }
         Err(why) => {
             return Err(vec![format!(
                 "Whether hostmux leaves anything on a marketplace cannot be told, because {} \

@@ -52,7 +52,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-pub use account::{Owned, Shown};
+pub use account::{Owned, Shown, is_about_the_key};
 use answers::{
     Contract, Contracts, Created, Instance, Instances, Machine, Machines, Offer, Offers,
 };

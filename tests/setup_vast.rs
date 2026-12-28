@@ -18,7 +18,7 @@ use hostmux::adapter::vast::{CALLS, LISTING_CALLS, Pace};
 use hostmux::clock::ManualClock;
 use hostmux::engine::change::Change;
 use hostmux::engine::host::Look;
-use hostmux::engine::simulated::{Fault, Item, SimulatedHost};
+use hostmux::engine::simulated::{Content, Fault, Item, SimulatedHost};
 use hostmux::names::Class;
 use hostmux::recipe::vast::{KEY_FILE, NUMBER_FILE, VastRecipe};
 use hostmux::recipe::{Kit, list};
@@ -1061,6 +1061,181 @@ fn a_second_uninstall_looks_again_or_says_when_it_was_looked() {
 }
 
 /// A key's place, a price and what is there now are each part of what a yes is to.
+/// Settings that somebody edited can leave Vast out. The blocks there stay.
+#[test]
+fn an_uninstall_looks_where_the_edited_settings_no_longer_do() {
+    for watched in [
+        json!([]),
+        json!([{ "marketplace": "vast", "machine": 4200, "key_file": KEY_FILE }]),
+    ] {
+        let scene = Scene::new();
+        scene.is_set_up("later");
+        let label = format!("hostmux-{MACHINE}");
+        let block = scene.vast.rent_to_host(MACHINE, &[0], Some(&label));
+        let text = scene.host.text(SETTINGS).expect("the settings");
+        let mut settings: Value = serde_json::from_str(&text).expect("JSON");
+        settings["watched"] = watched;
+        scene.host.put(SETTINGS, &settings.to_string());
+        for args in [&["uninstall", "--dry-run"], UNINSTALL] {
+            scene
+                .run(args)
+                .says(&format!("your instances {block}, whose"));
+        }
+    }
+}
+
+/// Setup without Vast forgets what is there, so it stops as long as something may be.
+#[test]
+fn setup_without_vast_stops_while_a_block_may_be_there() {
+    let without = "format: 1\nmarketplaces: {}\n";
+    let gone = |scene: &Scene| {
+        let remove = |content: &mut Content| drop(content.items.remove(SETTINGS));
+        scene.host.change(remove);
+    };
+    let scene = Scene::new();
+    scene.is_set_up("later");
+    gone(&scene);
+    scene.host.put("/answers", without);
+    let before = scene.host.content();
+    let run = scene.setup();
+    assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+    run.says("the coordinator watches Vast, and the answers leave it out");
+    assert!(before == scene.host.content());
+    // With Vast, the coordinator looks after its blocks again.
+    scene.is_set_up("later");
+
+    // An uninstall that was stopped had removed the settings, from the record too.
+    let mut is_met = false;
+    for call in 0.. {
+        let scene = Scene::new();
+        scene.is_set_up("later");
+        let label = format!("hostmux-{MACHINE}");
+        let block = scene.vast.rent_to_host(MACHINE, &[0], Some(&label));
+        scene.host.set_fault(call, Fault::EndsAfter);
+        scene.run(UNINSTALL);
+        if !scene.host.has_ended() {
+            break;
+        }
+        scene.host.restart();
+        if record(&scene.host).elsewhere.is_none() {
+            continue;
+        }
+        is_met = true;
+        scene.host.put("/answers", without);
+        let run = scene.setup();
+        assert_eq!(run.exit, Exit::Attention, "{call}: {}", run.text());
+        assert!(record(&scene.host).elsewhere.is_some(), "{call}");
+        let named = format!("your instances {block},");
+        scene.run(UNINSTALL).says(&named);
+    }
+    assert!(is_met);
+}
+
+/// What an uninstall that was stopped had found is old once setup ran again.
+#[test]
+fn setup_forgets_what_a_stopped_uninstall_found() {
+    let scene = Scene::new();
+    for call in 0.. {
+        scene.is_set_up("later");
+        scene.host.set_fault(call, Fault::EndsBefore);
+        scene.run(UNINSTALL);
+        assert!(scene.host.has_ended(), "{call}");
+        scene.host.restart();
+        if record(&scene.host).elsewhere.is_some() {
+            break;
+        }
+    }
+    scene.is_set_up("later");
+    assert_eq!(record(&scene.host).elsewhere, None);
+}
+
+#[test]
+fn an_empty_error_is_none() {
+    for nothing in [
+        json!(false),
+        json!(0),
+        json!(0.0),
+        json!([]),
+        json!({}),
+        json!(""),
+    ] {
+        let scene = Scene::new();
+        scene.vast.list_with(listed());
+        scene.is_set_up("keep");
+        let odd = json!({ "error_description": nothing });
+        scene.vast.fault(|it| it.machine = Some(odd));
+        let (exit, answer) = scene.verify();
+        assert_eq!(exit, Exit::Ok, "{answer}");
+    }
+}
+
+/// Such a refusal can have to do with something else than the key.
+#[test]
+fn a_refusal_without_a_reason_is_no_word_against_the_key() {
+    let scene = Scene::new();
+    scene.is_set_up("later");
+    scene.vast.fault(|it| it.status = Some(403));
+    let run = scene.setup();
+    assert_eq!(run.exit, Exit::Failed, "{}", run.text());
+    run.says("did not say that it is because of the key");
+    assert!(!run.text().contains("remove"), "{}", run.text());
+}
+
+/// One that is seen does not say that it is the one that was asked for.
+#[test]
+fn an_uninstall_tells_of_a_second_block_and_of_a_file_that_it_cannot_read() {
+    let path = "/var/lib/hostmux/vast-blocks.json";
+    let asked = json!({ "behind": {}, "stopped": [], "running": [], "covered": [] });
+    let kept = json!({ "format": 1, "machine": MACHINE, "asked": asked }).to_string();
+    for (kept, says) in [
+        (
+            kept.as_str(),
+            "may be one of those that are named, or show later",
+        ),
+        ("not JSON", "vast-blocks.json cannot be understood"),
+    ] {
+        let scene = Scene::new();
+        scene.is_set_up("later");
+        let label = format!("hostmux-{MACHINE}");
+        let block = scene.vast.rent_to_host(MACHINE, &[0], Some(&label));
+        scene.host.put(path, kept);
+        let run = scene.run(UNINSTALL);
+        assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+        run.says(&format!("your instances {block},"));
+        run.says(says);
+    }
+}
+
+/// Without its settings the coordinator does not start again, so it is not said to
+/// clear up by itself.
+#[test]
+fn nobody_is_told_to_wait_for_a_coordinator_that_may_not_come_back() {
+    let scene = Scene::new();
+    scene.is_set_up("later");
+    let label = format!("hostmux-{MACHINE}");
+    scene.vast.rent_to_host(MACHINE, &[0], Some(&label));
+    scene
+        .host
+        .change(|content| drop(content.items.remove(SETTINGS)));
+    let dry = scene.run(&["uninstall", "--dry-run"]);
+    assert!(!dry.text().contains("Wait for that"), "{}", dry.text());
+}
+
+/// Vast counts fewer GPUs than the driver has, or more, before anything is written.
+#[test]
+fn another_number_of_gpus_connects_nothing() {
+    for count in [0, 1, 3] {
+        let scene = Scene::new();
+        let odd = json!({ "num_gpus": count });
+        scene.vast.fault(|it| it.machine = Some(odd));
+        let before = scene.answer("later").host.content();
+        let run = scene.setup();
+        assert_eq!(run.exit, Exit::Attention, "{count}: {}", run.text());
+        run.says(&format!("Vast counts {count} GPUs"));
+        assert!(before == scene.host.content(), "{count}");
+    }
+}
+
 #[test]
 fn the_digest_changes_with_what_the_host_would_agree_to() {
     let digest = |scene: &Scene| {
@@ -1589,6 +1764,75 @@ mod listing {
         let run = scene.run(UNINSTALL);
         run.says("the listing on Vast, which may be there");
         assert!(!run.text().contains("stays: it cannot be undone"));
+    }
+
+    /// It is on record until the uninstall is through.
+    #[test]
+    fn a_stopped_uninstall_does_not_lose_a_listing_that_may_be_there() {
+        for fault in [Fault::EndsBefore, Fault::EndsWithin, Fault::EndsAfter] {
+            for call in 0.. {
+                let scene = Scene::new();
+                scene.vast.fault(|it| {
+                    it.listing = Listing::MadeAndLost;
+                    it.listing_lag = Duration::from_secs(900);
+                });
+                assert_eq!(scene.answer("create").setup().exit, Exit::Failed);
+                scene.host.set_fault(call, fault);
+                scene.run(UNINSTALL);
+                if !scene.host.has_ended() {
+                    assert!(call > 5);
+                    break;
+                }
+                scene.host.restart();
+                let has_record = !record(&scene.host).is_empty();
+                let run = scene.run(UNINSTALL);
+                // The last thing that goes is the record, and it goes once all is done.
+                assert!(
+                    !has_record
+                        || run
+                            .text()
+                            .contains("which may be there: setup sent it or was"),
+                    "{fault:?} {call}: {}",
+                    run.text()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_listing_that_a_run_may_have_made_is_not_said_to_be_somebody_elses() {
+        let scene = Scene::new();
+        scene
+            .vast
+            .fault(|it| it.listing_lag = Duration::from_secs(60));
+        assert_eq!(scene.answer("create").setup().exit, Exit::Failed);
+        scene.clock.advance(Duration::from_secs(90));
+        let run = scene.is_set_up("keep");
+        run.says("a run of setup sent one or was about to, and this may be it");
+        scene
+            .run(&["uninstall", "--dry-run"])
+            .says("this may be it");
+    }
+
+    /// Whether the second key is needed is known only once Vast has answered.
+    #[test]
+    fn a_lost_answer_does_not_ask_the_host_for_a_key_that_is_there() {
+        let mut is_met = false;
+        for first in 0..12 {
+            let scene = Scene::new();
+            scene.vast.fault(|it| it.fails = Some((first, 2)));
+            let run = scene.answer("create").setup();
+            if run.exit == Exit::Ok {
+                continue;
+            }
+            assert_eq!(run.exit, Exit::Failed, "{first}: {}", run.text());
+            is_met |= run
+                .text()
+                .contains("looked whether it needs the key `setup`");
+            assert!(scene.vast.listings().is_empty(), "{first}");
+            scene.is_set_up("create");
+        }
+        assert!(is_met);
     }
 
     #[test]

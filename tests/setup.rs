@@ -1433,7 +1433,7 @@ fn a_listing_that_is_kept_is_named_at_the_end_and_never_ended() {
     let undone = run(&host, &kit, UNINSTALL);
     assert_eq!(undone.exit, Exit::Ok);
     undone.says(
-        "Your listing on Alpha is left as it is (it was there before hostmux). You end it in \
+        "Your listing on Alpha is left as it is (it was there already). You end it in \
          Alpha's console.",
     );
     assert!(record(&host).is_empty());

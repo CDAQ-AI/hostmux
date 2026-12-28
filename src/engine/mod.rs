@@ -528,17 +528,16 @@ pub fn undo(
             record.save(act).map_err(failed)?;
         }
         if let Some(why) = &row.cannot_be_undone {
-            // The host is told of the listings that are there by themselves.
+            // The host is told of the listings that are there by themselves. It stays on
+            // record until the end, so that a run that is stopped does not lose it.
             match (row.is_listing(), row.state) {
                 (true, State::Done) => {}
                 (true, State::Started) => left.push(format!(
-                    "{place}, which may be there: setup sent it and did not see what became of \
-                     it. {why}"
+                    "{place}, which may be there: setup sent it or was about to, and did not see \
+                     what became of it. {why}"
                 )),
                 (false, _) => left.push(format!("{place}, which cannot be undone: {why}")),
             }
-            record.changes.remove(at);
-            record.save(act).map_err(failed)?;
             continue;
         }
         (hands.tell)(&format!("Undoing {place}"));
@@ -563,8 +562,10 @@ pub fn undo(
             Undone::Left(why) => left.push(format!("{place}: {why}")),
         }
     }
-    if record.changes.is_empty() && !record.is_empty() {
-        // The host was told of the listings. Nothing else is in it.
+    let mut rows = record.changes.iter();
+    if rows.all(|row| row.cannot_be_undone.is_some()) && !record.is_empty() {
+        // The host is told of what stays. Nothing else is in it.
+        record.changes.clear();
         record.listings.clear();
         record.elsewhere = None;
         record.save(act).map_err(|error| UninstallStop::Failed {

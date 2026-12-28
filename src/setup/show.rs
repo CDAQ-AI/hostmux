@@ -149,8 +149,10 @@ pub(super) fn plan(out: &mut dyn Write, kit: &Kit, survey: &Survey) -> io::Resul
     steps(out, kit, plan)?;
     // One that is made is a step of its own.
     let listings = kit.listings(&survey.choices).into_iter();
+    let nothing = Record::default();
+    let record = survey.record.as_ref().unwrap_or(&nothing);
     for listing in listings.filter(|listing| !listing.created) {
-        self::listing(out, &listing)?;
+        self::listing(out, &listing, record)?;
     }
     by_hand(out, &survey.by_hand)?;
     writeln!(out)
@@ -228,10 +230,13 @@ fn steps(out: &mut dyn Write, kit: &Kit, plan: &Plan) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn listing(out: &mut dyn Write, listing: &Listing) -> io::Result<()> {
+pub(super) fn listing(out: &mut dyn Write, listing: &Listing, record: &Record) -> io::Result<()> {
     let how = match listing.created {
         true => "hostmux gave it its values",
-        false => "it was there before hostmux",
+        false if record.has_sent_listing(&listing.marketplace) => {
+            "a run of setup sent one or was about to, and this may be it"
+        }
+        false => "it was there already",
     };
     let text = format!(
         "Your listing on {} is left as it is ({how}). You end it in {}.",
@@ -298,7 +303,7 @@ pub(super) fn done(out: &mut dyn Write, record: &Record) -> io::Result<()> {
     );
     wrapped(out, "", &text)?;
     for listing in &record.listings {
-        self::listing(out, listing)?;
+        self::listing(out, listing, record)?;
     }
     Ok(())
 }
@@ -374,9 +379,10 @@ pub(super) fn left(
     out: &mut dyn Write,
     left: &[String],
     traces: &[String],
-    listings: &[Listing],
+    before: &Record,
     elsewhere: &[String],
 ) -> io::Result<()> {
+    let listings = &before.listings;
     let is_all = left.is_empty() && traces.is_empty() && elsewhere.is_empty();
     if is_all && listings.is_empty() {
         return writeln!(out, "Nothing of hostmux is left but this program.");
@@ -386,7 +392,7 @@ pub(super) fn left(
         wrapped(out, "  - ", text)?;
     }
     for listing in listings {
-        self::listing(out, listing)?;
+        self::listing(out, listing, before)?;
     }
     Ok(())
 }

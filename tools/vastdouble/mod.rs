@@ -20,9 +20,11 @@
 //! - A listing takes `machine_write` alone, is made and changed by one call, and
 //!   shows its price, minimum bid and end date in the machine's own row.
 //! - A listing can lack any of the three, as one that was made in Vast's console
-//!   without an end date, which stays open. One whose end date has passed is still
-//!   listed, and takes no new renter
-//!   (<https://docs.vast.ai/host/hosting-overview>).
+//!   without an end date, which stays open. One whose end date has passed takes no
+//!   new renter, and is still listed here
+//!   (<https://docs.vast.ai/host/hosting-overview>). Another page of Vast's says that
+//!   it is taken down then (<https://docs.vast.ai/host/cli/list-machine>). A machine
+//!   without a listing is played too, so a test has both.
 //!
 //! What Vast documents and nobody saw yet is played both ways: how it refuses a
 //! listing, and whether it extends renters' contracts.
@@ -201,6 +203,8 @@ pub struct Faults {
     pub dies_after: Option<usize>,
     /// Every request is answered with this status.
     pub status: Option<u16>,
+    /// After so many more requests, so many are answered with a 503.
+    pub fails: Option<(u32, u32)>,
     /// How long an answer takes.
     pub latency: Duration,
     /// The least time between two requests of one kind. One that comes sooner
@@ -298,6 +302,7 @@ impl Default for Faults {
             hangs: false,
             dies_after: None,
             status: None,
+            fails: None,
             latency: Duration::ZERO,
             interval: Duration::ZERO,
             names_interval: false,
@@ -995,6 +1000,14 @@ impl Double {
             }
             if let Some(status) = state.faults.status {
                 return Some(refusal(status, "out of order"));
+            }
+            match &mut state.faults.fails {
+                Some((first @ 1.., _)) => *first -= 1,
+                Some((_, left @ 1..)) => {
+                    *left -= 1;
+                    return Some(refusal(503, "out of order"));
+                }
+                _ => {}
             }
             let faults = state.faults.clone();
             // The checks of the key are requests of the same endpoints.

@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use ureq::tls::{Certificate, PemItem, RootCerts, TlsConfig};
 
 use super::key::Key;
+use super::probe::missing_permission;
 use crate::VERSION;
 use crate::adapter::AdapterError;
 use crate::clock::Clock;
@@ -556,7 +557,10 @@ impl Client {
     pub(super) fn refused(&self, answer: &Answer) -> AdapterError {
         let why = self.said(answer);
         match answer.status {
-            401 | 403 => AdapterError::Denied(why),
+            401 => AdapterError::Denied(why),
+            403 if missing_permission(answer.text()).is_some() => AdapterError::Denied(why),
+            // It is counted as a word against the key. Whether it is one, it does not say.
+            403 => AdapterError::Denied(format!("{UNEXPLAINED} {why}")),
             status if status >= 500 => {
                 AdapterError::Unreachable(format!("Vast answered {status} {why}"))
             }
@@ -577,6 +581,9 @@ impl Client {
         self.clean(&words.unwrap_or_default())
     }
 }
+
+/// The start of a refusal that names no permission and not the key either.
+pub(super) const UNEXPLAINED: &str = "Vast answered 403";
 
 /// The most that is read of an answer.
 const LONGEST_ANSWER: u64 = 8 * 1024 * 1024;

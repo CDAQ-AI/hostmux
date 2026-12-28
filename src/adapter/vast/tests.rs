@@ -9,7 +9,7 @@ use super::client::{Call, retry_after, threshold};
 use super::memory::Memory;
 use super::probe::missing_permission;
 use super::{
-    AdapterError, Block, Blocks, CALLS, Key, LISTING_CALLS, PERMISSIONS, View, label, open,
+    AdapterError, Block, Blocks, CALLS, Key, LISTING_CALLS, Others, PERMISSIONS, View, label, open,
     read_label,
 };
 
@@ -1112,4 +1112,16 @@ fn a_key_that_others_can_read_is_refused() {
         "{wrong}"
     );
     fs::remove_dir_all(&dir).expect("removed");
+}
+
+#[test]
+fn no_part_of_a_key_that_begins_like_another_stays() {
+    let others = Others::default();
+    others.lock().expect("the keys").extend([
+        "invented-key".to_owned(),
+        "invented-key-and-more-of-it".to_owned(),
+    ]);
+    let key = Key::new("invented-key-and").expect("a key").beside(others);
+    let words = "invented-key-and-more-of-it invented-key-and invented-key";
+    assert_eq!(key.clean(words), "<key> <key> <key>");
 }

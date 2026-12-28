@@ -376,7 +376,10 @@ impl Kit {
             settings: settings.collect(),
         };
         let mut steps = machine.steps(choices, at);
-        steps.push(self.watched_step());
+        let is_watched = |it: &(&Entry, &dyn Recipe, &Choice)| {
+            matches!(it.1.setting(choices, at), Some(Setting::Watched(_)))
+        };
+        steps.push(self.watched_step(connected.iter().any(is_watched)));
         for entry in &self.marketplaces {
             if !choices.chosen.contains_key(&entry.name) {
                 let recipe = self.recipe(&entry.name);
@@ -395,20 +398,38 @@ impl Kit {
 
     /// The step that looks whether the coordinator watches a marketplace that this
     /// build knows nothing of. New settings would leave it out, and its blocks there
-    /// would stay without anybody being told.
-    fn watched_step(&self) -> Step {
+    /// would stay without anybody being told. `goes_on` says that the coordinator will
+    /// watch one that this build knows.
+    fn watched_step(&self, goes_on: bool) -> Step {
         let recipes = self.recipes.iter().filter_map(|it| it.marketplace());
         let known: BTreeSet<String> = recipes.map(str::to_owned).collect();
         let entries = self.marketplaces.iter();
         let titles: BTreeMap<String, String> = entries
             .map(|entry| (entry.name.clone(), entry.title.clone()))
             .collect();
-        let probe = move |look: &dyn Look, _: &Record| {
+        let probe = move |look: &dyn Look, record: &Record| {
             // Settings that cannot be read or used are for the step that writes them.
-            let Ok(Found::File(file)) = look.find(service::SETTINGS) else {
-                return Probe::Satisfied;
+            let entries = match look.find(service::SETTINGS) {
+                Ok(Found::File(file)) => service::entries(&file.bytes),
+                // Blocks do not go with the file. Setup wrote down what it had in it.
+                Ok(Found::Nothing) => {
+                    let text = record.settled_text(service::SETTINGS);
+                    service::entries(text.unwrap_or("{}").as_bytes())
+                }
+                _ => return Probe::Satisfied,
             };
-            let entries = service::entries(&file.bytes).unwrap_or_default();
+            let entries = entries.unwrap_or_default();
+            // An uninstall that was stopped may have removed its part of the record, and
+            // setup forgets what it found.
+            let found = record.elsewhere.iter().flat_map(|it| &it.found);
+            let found: Vec<&str> = found.map(String::as_str).collect();
+            if !goes_on && !found.is_empty() {
+                return Probe::Blocked(format!(
+                    "an uninstall that was stopped found something of hostmux's on a marketplace, \
+                     and setup would forget it: {} Run `hostmux uninstall` to its end first",
+                    found.join(" ")
+                ));
+            }
             let mut watched = entries.iter().filter(|it| it.is_watched);
             match watched.find(|it| !known.contains(&it.name)) {
                 None => Probe::Satisfied,

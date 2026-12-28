@@ -19,6 +19,7 @@ use crate::adapter::AdapterError;
 use crate::adapter::vast::Lister;
 use crate::adapter::vast::{
     Key, KeyReport, NAME, Others, PERMISSIONS, PROOFS, Pace, Parts, Shown, Vast, Verdict,
+    is_about_the_key,
 };
 use crate::clock::{Clock, SystemClock, Timestamp};
 use crate::engine::change::{Change, NAME as USER};
@@ -147,7 +148,11 @@ impl From<AdapterError> for Trouble {
     fn from(error: AdapterError) -> Self {
         let why = format!("{TITLE}: {error}");
         match error {
-            AdapterError::Denied(_) => Self::Key(why),
+            AdapterError::Denied(_) if is_about_the_key(&error) => Self::Key(why),
+            AdapterError::Denied(said) => Self::Unknown(format!(
+                "{TITLE} refused the request and did not say that it is because of the key: {said}. \
+                 Run this again later"
+            )),
             AdapterError::Unreachable(_) | AdapterError::Failed(_) => Self::Unknown(why),
         }
     }
@@ -206,17 +211,20 @@ fn number(look: &dyn Look, choice: Option<&Choice>) -> Result<u64, Trouble> {
     }
 }
 
-/// What the coordinator's settings, as they are now, say of Vast.
-fn setting_now(look: &dyn Look) -> Result<Option<Value>, Trouble> {
-    match look.find(service::SETTINGS)? {
-        Found::File(file) => {
-            // One that cannot be understood is not setup's, and its own step says so.
-            let entries = service::entries(&file.bytes).unwrap_or_default();
-            let mut entries = entries.into_iter();
-            Ok(entries.find(|it| it.name == NAME).map(|it| it.entry))
+/// What the coordinator's settings say of Vast: as they are now, or as setup wrote
+/// them if they are gone. Its blocks do not go with the file.
+fn setting_now(look: &dyn Look, record: &Record) -> Result<Option<Value>, Trouble> {
+    let entries = match look.find(service::SETTINGS)? {
+        // One that cannot be understood is not setup's, and its own step says so.
+        Found::File(file) => service::entries(&file.bytes),
+        Found::Nothing => {
+            let text = record.settled_text(service::SETTINGS);
+            service::entries(text.unwrap_or("{}").as_bytes())
         }
-        _ => Ok(None),
-    }
+        _ => return Ok(None),
+    };
+    let mut entries = entries.unwrap_or_default().into_iter();
+    Ok(entries.find(|it| it.name == NAME).map(|it| it.entry))
 }
 
 /// Setup's own key file, if it is there. An error if what is there is no use.
@@ -252,20 +260,22 @@ fn read_key(look: &dyn Look, path: &str) -> Result<Secret, Trouble> {
 }
 
 /// Whether the coordinator's own file says that it asked for a block on this machine
-/// and did not see yet what became of it.
-fn has_asked(look: &dyn Look, machine: Option<u64>) -> bool {
+/// and did not see yet what became of it. An error if the file cannot be read.
+fn has_asked(look: &dyn Look, machine: Option<u64>) -> Result<bool, String> {
     let read = |path: &str| match look.find(path) {
-        Ok(Found::File(file)) => serde_json::from_slice::<Value>(&file.bytes).ok(),
-        _ => None,
+        Ok(Found::Nothing) => Ok(Value::Null),
+        Ok(Found::File(file)) => serde_json::from_slice::<Value>(&file.bytes)
+            .map_err(|_| format!("{path} cannot be understood")),
+        Ok(_) => Err(format!("{path} is no plain file")),
+        Err(error) => Err(format!("{path}: {error}")),
     };
     let settings = read(service::SETTINGS).unwrap_or_default();
     let directory = settings.get("state_directory").and_then(Value::as_str);
     let directory = directory.unwrap_or(service::STATE_DIRECTORY);
-    let kept = read(&format!("{}/{PROOFS}", directory.trim_end_matches('/')));
-    kept.is_some_and(|kept| {
-        kept.get("machine").and_then(Value::as_u64) == machine
-            && kept.get("asked").is_some_and(|asked| !asked.is_null())
-    })
+    let kept = read(&format!("{}/{PROOFS}", directory.trim_end_matches('/')))?;
+    let is_here = kept.get("machine").and_then(Value::as_u64) == machine;
+    let has_asked = kept.get("asked").is_some_and(|asked| !asked.is_null());
+    Ok(is_here && has_asked)
 }
 
 /// What is wrong with the key that the coordinator is to have.
@@ -404,32 +414,37 @@ fn machine_step(choice: Option<Choice>) -> Step {
         Some(_) => "This machine is on Vast, and its number there is known",
         None => "The coordinator does not watch Vast, which is not chosen",
     };
-    step("vast-machine", Phase::PreFlight, says, move |look, _| {
-        let first = "Run `hostmux uninstall` first, which names the blocks that hostmux may have \
+    step(
+        "vast-machine",
+        Phase::PreFlight,
+        says,
+        move |look, record| {
+            let first = "Run `hostmux uninstall` first, which names the blocks that hostmux may have \
                      left there, and then setup";
-        // Who may not read the settings is told so at the step that writes them.
-        let watched = match setting_now(look) {
-            Ok(watched) => watched.map(|entry| entry.get("machine").and_then(Value::as_u64)),
-            Err(_) if choice.is_none() => None,
-            Err(error) => return Err(error),
-        };
-        let Some(choice) = &choice else {
-            return match watched {
-                None => Ok(Probe::Satisfied),
-                Some(_) => blocked(format!(
-                    "the coordinator watches Vast, and the answers leave it out. {first}"
-                )),
+            // Who may not read the settings is told so at the step that writes them.
+            let watched = match setting_now(look, record) {
+                Ok(watched) => watched.map(|entry| entry.get("machine").and_then(Value::as_u64)),
+                Err(_) if choice.is_none() => None,
+                Err(error) => return Err(error),
             };
-        };
-        let number = number(look, Some(choice))?;
-        match watched {
-            Some(Some(watched)) if watched != number => blocked(format!(
-                "the coordinator watches machine {watched} on Vast, and this is machine {number}. \
+            let Some(choice) = &choice else {
+                return match watched {
+                    None => Ok(Probe::Satisfied),
+                    Some(_) => blocked(format!(
+                        "the coordinator watches Vast, and the answers leave it out. {first}"
+                    )),
+                };
+            };
+            let number = number(look, Some(choice))?;
+            match watched {
+                Some(Some(watched)) if watched != number => blocked(format!(
+                    "the coordinator watches machine {watched} on Vast, and this is machine {number}. \
                  {first}"
-            )),
-            _ => Ok(Probe::Satisfied),
-        }
-    })
+                )),
+                _ => Ok(Probe::Satisfied),
+            }
+        },
+    )
 }
 
 impl VastRecipe {
@@ -631,7 +646,12 @@ impl VastRecipe {
         at: At<'_>,
     ) -> Result<Probe, Trouble> {
         let Some(lister) = self.lister(machine, at)? else {
-            return blocked("the key `setup` is needed to make the listing");
+            // It is asked for once Vast shows that something is to be sent.
+            return Err(Trouble::Unknown(
+                "Vast did not answer when setup looked whether it needs the key `setup`, and shows \
+                 now that it does. Run this again"
+                    .to_owned(),
+            ));
         };
         match lister.can_list()? {
             Verdict::Can => {}
@@ -1178,21 +1198,42 @@ impl Recipe for VastRecipe {
             Ok(session.vast.blocks()?)
         });
         match blocks {
-            Ok(blocks) if blocks.is_empty() && is_after && has_asked(look, machine) => {
-                Ok(vec![format!(
-                    "The coordinator asked Vast for a block, and Vast shows none. It may show \
-                     later, or the key lacks instance_read, without which Vast shows none at all. \
-                     Look for instances of yours whose label begins with {label}. {destroy}"
-                )])
-            }
-            Ok(blocks) if blocks.is_empty() => Ok(Vec::new()),
             Ok(blocks) => {
-                let numbers: Vec<String> = blocks.iter().map(u64::to_string).collect();
-                Ok(vec![format!(
-                    "On Vast, blocks that hostmux made are still there: your instances {}, whose \
-                     label begins with {label}. {destroy}",
-                    numbers.join(", ")
-                )])
+                let mut found = Vec::new();
+                if !blocks.is_empty() {
+                    let numbers: Vec<String> = blocks.iter().map(u64::to_string).collect();
+                    found.push(format!(
+                        "On Vast, blocks that hostmux made are still there: your instances {}, \
+                         whose label begins with {label}. {destroy}",
+                        numbers.join(", ")
+                    ));
+                }
+                // While it runs, it is the coordinator that waits for this one.
+                let asked = if is_after {
+                    has_asked(look, machine)
+                } else {
+                    Ok(false)
+                };
+                let look_for = format!(
+                    "Look for instances of yours whose label begins with {label}. {destroy}"
+                );
+                match (asked, blocks.is_empty()) {
+                    (Ok(false), _) => {}
+                    (Ok(true), true) => found.push(format!(
+                        "The coordinator asked Vast for a block, and Vast shows none. It may show \
+                         later, or the key lacks instance_read, without which Vast shows none at \
+                         all. {look_for}"
+                    )),
+                    (Ok(true), false) => found.push(format!(
+                        "The coordinator asked Vast for a block and did not see what became of it. \
+                         It may be one of those that are named, or show later. {look_for}"
+                    )),
+                    (Err(why), _) => found.push(format!(
+                        "Whether the coordinator asked Vast for a block that does not show yet \
+                         cannot be told: {why}. {look_for}"
+                    )),
+                }
+                Ok(found)
             }
             Err(trouble) => Err(format!(
                 "Whether blocks that hostmux made are still on Vast cannot be told: {}. Look for \
