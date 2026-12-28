@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use hostmux::Exit;
 use hostmux::adapter::vast::{Key, Pace, Parts, Vast};
@@ -360,6 +361,9 @@ fn a_gpu_that_does_not_come_back_is_a_failure() {
     run.says("does not offer it again");
     assert_eq!(scene.proof(), Proof::Failed);
     assert_eq!(scene.book().holds, []);
+    // As long as it is there, the next one has nothing to look at.
+    let run = scene.run(REHEARSE);
+    run.says("deferred: blocks that hostmux made on Vast are not gone yet");
 
     scene.vast.fault(|faults| faults.keeps_instances = false);
     let run = scene.run(REHEARSE);
@@ -690,7 +694,7 @@ fn without_a_free_gpu_it_says_so_at_once() {
     let run = scene.run(REHEARSE);
     run.says("The rehearsal is deferred: no GPU is free now");
     let took = scene.clock.elapsed() - begun;
-    assert!(took < std::time::Duration::from_secs(60), "{took:?}");
+    assert!(took < Duration::from_secs(60), "{took:?}");
 }
 
 /// Vast cuts its offers into one, two, four or eight GPUs. Beside interruptible renters the
@@ -787,6 +791,75 @@ fn a_renter_whose_kind_changes_leaves_it_open() {
         assert!(scene.vast.is_running(renter));
         scene.is_clear("a kind that changed");
     }
+}
+
+/// Whatever changes at Vast leaves it open, also if it takes no GPU, and if it is as
+/// before when the GPU is given back.
+#[test]
+fn whatever_changes_at_vast_leaves_it_open() {
+    let terms =
+        |price: f64| json!({ "price_gpu": price, "price_min_bid": 0.2, "end_date": 1_790_000_000 });
+    for what in ["a price", "a price for a while", "a renter", "an instance"] {
+        let scene = Scene::ready();
+        // One that has stopped has no GPU, and is there.
+        let stopped = match what {
+            "a renter" => scene.vast.rent(1, Class::OnDemand),
+            "an instance" => Some(scene.vast.rent_to_host(MACHINE, &[1], None)),
+            _ => None,
+        };
+        if let Some(id) = stopped {
+            scene.vast.stop(id);
+        }
+        scene.vast.before_create(move |vast| match stopped {
+            Some(id) => vast.end(id),
+            None => vast.list_with(terms(0.7)),
+        });
+        if what == "a price for a while" {
+            let vast = scene.vast.machine();
+            scene.before("/release", 1, move |_| vast.list_with(terms(0.5)));
+        }
+        let run = scene.run(REHEARSE);
+        assert_eq!(run.exit, Exit::Failed, "{what}: {}", run.text());
+        run.says("somebody came, went or changed meanwhile");
+        assert_eq!(scene.proof(), Proof::NotYetProven, "{what}");
+        scene.is_clear(what);
+    }
+}
+
+/// The moment has to be quiet until the end, for the coordinator's own holds too.
+#[test]
+fn a_hold_that_comes_after_the_return_leaves_it_open() {
+    let scene = Scene::ready();
+    let clock = scene.clock.clone();
+    scene.before("GET /v1/gpus", 4, move |ask| {
+        // The block's container needs a moment to go.
+        clock.advance(Duration::from_secs(60));
+        takes(ask, 1);
+    });
+    let run = scene.run(REHEARSE);
+    assert_eq!(run.exit, Exit::Failed, "{}", run.text());
+    run.says("The GPU is back in Vast's offers");
+    run.says("somebody came, went or changed meanwhile");
+    assert_eq!(scene.proof(), Proof::NotYetProven);
+}
+
+/// The coordinator looks by itself before it writes that one passed. What it wrote earlier
+/// is not taken for that.
+#[test]
+fn an_earlier_proof_is_not_taken_for_this_one() {
+    let scene = Scene::ready();
+    let run = scene.run(REHEARSE);
+    assert_eq!(run.exit, Exit::Ok, "{}", run.text());
+    let before = scene.book().sharing;
+    assert_eq!(before.state, Proof::Proven);
+    let vast = scene.vast.machine();
+    scene.before("/release", 2, move |_| {
+        vast.fault(|faults| faults.status = Some(503));
+    });
+    let run = scene.run(REHEARSE);
+    assert_eq!(run.exit, Exit::Failed, "{}", run.text());
+    run.says("the coordinator did not confirm it");
+    assert_eq!(scene.book().sharing, before);
 }
 
 /// The hold of a rehearsal that was cut off is ended without a word on what was offered,

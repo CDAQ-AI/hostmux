@@ -128,6 +128,18 @@ enum Shown {
     Unread(String),
 }
 
+impl Shown {
+    fn of(now: &Offers, is_quiet: bool) -> Self {
+        match (now.blocked + now.rented).cmp(&now.gpus) {
+            Ordering::Greater => Self::Rented,
+            _ if !is_quiet => Self::Changed,
+            Ordering::Less => Self::Unblocked,
+            Ordering::Equal if now.offered.is_empty() => Self::Gone,
+            Ordering::Equal => Self::Offered,
+        }
+    }
+}
+
 impl Watched<'_> {
     fn read(&mut self, look: &dyn Look) -> Result<Offers, String> {
         let gone = || Err("it does not say what it offers any more".to_owned());
@@ -141,16 +153,9 @@ impl Watched<'_> {
     }
 
     fn look(&mut self, look: &dyn Look) -> Shown {
-        let now = match self.read(look) {
-            Ok(now) => now,
-            Err(why) => return Shown::Unread(why),
-        };
-        match (now.blocked + now.rented).cmp(&now.gpus) {
-            Ordering::Greater => Shown::Rented,
-            _ if !self.is_quiet => Shown::Changed,
-            Ordering::Less => Shown::Unblocked,
-            Ordering::Equal if now.offered.is_empty() => Shown::Gone,
-            Ordering::Equal => Shown::Offered,
+        match self.read(look) {
+            Ok(now) => Shown::of(&now, self.is_quiet),
+            Err(why) => Shown::Unread(why),
         }
     }
 
@@ -769,6 +774,33 @@ mod tests {
     fn what_the_coordinator_says_is_made_fit_to_be_shown() {
         let answer = json!({ "error": { "message": "held\u{1b}[2J\u{202e}by\u{61c}it" } });
         assert_eq!(words(&answer), "held [2J by it");
+    }
+
+    /// That nothing is offered says something of a block only where all of it is shown.
+    #[test]
+    fn a_block_counts_only_if_all_of_it_is_shown() {
+        let shown = |blocked, rented, offered: &[usize], is_quiet| {
+            let now = Offers {
+                is_listed: true,
+                gpus: 4,
+                offered: offered.iter().copied().collect(),
+                rented,
+                displaceable: 0,
+                blocked,
+                own: 0,
+                who: Vec::new(),
+            };
+            Shown::of(&now, is_quiet)
+        };
+        assert_eq!(shown(3, 1, &[], true), Shown::Gone);
+        assert_eq!(shown(3, 1, &[1], true), Shown::Offered);
+        assert_eq!(shown(2, 1, &[], true), Shown::Unblocked);
+        assert_eq!(shown(2, 1, &[1], true), Shown::Unblocked);
+        for offered in [&[][..], &[1]] {
+            assert_eq!(shown(3, 1, offered, false), Shown::Changed);
+            assert_eq!(shown(2, 1, offered, false), Shown::Changed);
+            assert_eq!(shown(4, 1, offered, false), Shown::Rented);
+        }
     }
 
     #[test]

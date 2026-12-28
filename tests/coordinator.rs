@@ -1003,6 +1003,14 @@ fn what_a_rehearsal_showed_can_be_said_after_its_release() {
     assert!(coordinator.release_hold(&Caller::Host, &kept, None).is_ok());
     let refused = coordinator.release_hold(&Caller::Host, &kept, Some(Passed));
     assert_eq!(refusal(refused), Refusal::UnknownHold);
+    // Nor of a renter's, also if nobody saw how it ended.
+    let rented = coordinator.create_hold(&cdaq(), &world.request("rented", &[1]));
+    let rented = rented.expect("a hold").id;
+    world.markets[0].fault(|faults| faults.observe = unreachable());
+    assert!(coordinator.release_hold(&cdaq(), &rented, None).is_ok());
+    world.markets[0].fault(|faults| faults.observe = None);
+    let refused = coordinator.release_hold(&Caller::Host, &rented, Some(Passed));
+    assert_eq!(refusal(refused), Refusal::UnknownHold);
     assert_eq!(proof(&world), Proof::NotYetProven);
     world.markets[0].fault(|faults| faults.unblock_has_no_effect = true);
     let stays = ended(&world, &coordinator, "c");

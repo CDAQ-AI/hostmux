@@ -150,6 +150,8 @@ struct State {
     comers: usize,
     /// The rehearsal's block had a GPU that could be rented all the same.
     has_leaked: bool,
+    /// When each look began and ended that found something blocked from the start.
+    looks: Vec<(Duration, Duration)>,
 }
 
 struct Market {
@@ -297,6 +299,8 @@ impl Market {
         if let Some(coordinator) = self.coordinator.get().and_then(Weak::upgrade) {
             coordinator.tick();
         }
+        let begun = self.clock.elapsed();
+        let is_blocked = !self.state.lock().unwrap().now.blocked.is_empty();
         let is_listed = !self.answers(List::Machine).0.is_unlisted;
         let instances = self.answers(List::Instances).0;
         let renters = self.answers(List::Renters).0.rented;
@@ -309,6 +313,10 @@ impl Market {
         let looks = self.looks.fetch_add(1, Ordering::Relaxed);
         if self.case.flaps && looks % 2 == 0 {
             offered = (1..=self.gpus.len()).collect();
+        }
+        if is_blocked {
+            let look = (begun, self.clock.elapsed());
+            self.state.lock().unwrap().looks.push(look);
         }
         Offers {
             is_listed,
@@ -486,6 +494,7 @@ struct Shown {
     before: Sharing,
     after: Sharing,
     has_leaked: bool,
+    looks: Vec<(Duration, Duration)>,
     text: String,
     steps: usize,
     asked: usize,
@@ -525,6 +534,7 @@ fn play(case: &Case) -> Shown {
             asked: 0,
             comers: 0,
             has_leaked: false,
+            looks: Vec::new(),
         }),
     });
     let disk = Arc::new(Disk::default());
@@ -629,6 +639,7 @@ fn play(case: &Case) -> Shown {
         before,
         after: disk.book().sharing,
         has_leaked: state.has_leaked,
+        looks: state.looks.clone(),
         text: run.text(),
         steps: state.steps,
         asked: state.asked,
@@ -952,6 +963,32 @@ fn however_much_happens_it_is_not_taken_for_the_block() {
 
 /// Offers that never say the same for long are no ground for anything, and are not
 /// looked at for ever.
+/// Marketplaces answer slowly, and time in which nobody looks shows nothing. So it counts
+/// from the end of the first look at what is gone to the start of the last one.
+#[test]
+fn what_is_gone_has_to_stay_so_between_two_looks() {
+    for answer in 0..=5 {
+        let case = Case {
+            gpus: vec![Has::Nobody, Has::Nobody],
+            dead: BTreeSet::new(),
+            cut: Cut::Any,
+            least: 1,
+            lags: [0; 4],
+            answer,
+            takes: 0,
+            flaps: false,
+            proof: Proof::NotYetProven,
+            events: Vec::new(),
+        };
+        let shown = play(&case);
+        assert_eq!(shown.after.state, Proof::Proven, "{}", shown.text);
+        let (first, last) = (shown.looks.first(), shown.looks.last());
+        let (first, last) = (first.expect("a look"), last.expect("a look"));
+        let between = last.0.saturating_sub(first.1);
+        assert!(between >= Duration::from_secs(15), "{answer}: {between:?}");
+    }
+}
+
 #[test]
 fn offers_that_flap_decide_nothing() {
     for works in [true, false] {
