@@ -194,7 +194,7 @@ impl Change {
         else {
             return Err(HostError("this is no file".to_owned()));
         };
-        let new = self.file(act, text)?;
+        let new = self.file(act.as_look(), text)?;
         let is_own = |file: &FileAt| {
             let old = before.as_ref().map(String::as_bytes);
             file.bytes == text.as_bytes() || Some(file.bytes.as_slice()) == old
@@ -217,7 +217,7 @@ impl Change {
         match self {
             Self::Runtime { path, entry } => add_runtime(act, clock, path, entry),
             Self::Directory { path, mode, owner } => {
-                let uid = id_of(act, owner)?;
+                let uid = id_of(act.as_look(), owner)?;
                 match act.find(path)? {
                     Found::Nothing => act.make_directory(path, *mode, uid, 0),
                     Found::Directory {
@@ -238,14 +238,14 @@ impl Change {
                 let secret = keys.get(&(marketplace.clone(), key.clone()));
                 let secret =
                     secret.ok_or_else(|| HostError("the key is not at hand".to_owned()))?;
-                let gid = match group(act, owner)? {
+                let gid = match group(act.as_look(), owner)? {
                     Some(group) => group.gid,
                     None => return Err(HostError(format!("there is no group {owner}"))),
                 };
                 let new = FileAt {
                     bytes: secret.line(),
                     mode: 0o600,
-                    uid: id_of(act, owner)?,
+                    uid: id_of(act.as_look(), owner)?,
                     gid,
                 };
                 match act.find(path)? {
@@ -259,10 +259,13 @@ impl Change {
                 home,
                 joins_group,
             } => {
-                if user(act, name)?.is_none() {
+                if user(act.as_look(), name)?.is_none() {
                     act.add_user(name, home, *joins_group)?;
                 }
-                match fits(user(act, name)?.as_ref(), group(act, name)?.as_ref()) {
+                match fits(
+                    user(act.as_look(), name)?.as_ref(),
+                    group(act.as_look(), name)?.as_ref(),
+                ) {
                     true => Ok(()),
                     false => Err(HostError(format!(
                         "the user {name} was not made as planned"
@@ -345,7 +348,7 @@ impl Change {
             Self::User {
                 name, joins_group, ..
             } => {
-                let there = user(act, name)?;
+                let there = user(act.as_look(), name)?;
                 if there.is_some() {
                     if there.as_ref().is_some_and(|user| !is_locked(user)) {
                         return Ok(Undone::Left("it was changed since".to_owned()));
@@ -355,7 +358,7 @@ impl Change {
                 if *joins_group {
                     return Ok(Undone::Yes);
                 }
-                match group(act, name)? {
+                match group(act.as_look(), name)? {
                     Some(group) if group.members.is_empty() => {
                         act.remove_group(name).map(|()| Undone::Yes)
                     }
@@ -458,7 +461,7 @@ fn add_runtime(
     entry: &Entry,
 ) -> Result<(), HostError> {
     let failed = |why: String| HostError(format!("{path}: {why}"));
-    let now = configuration(act, path).map_err(|error| failed(error.0))?;
+    let now = configuration(act.as_look(), path).map_err(|error| failed(error.0))?;
     let text = now.as_ref().map(|now| now.0.as_str());
     match entry::standing(text, &entry.name, &entry.program).map_err(failed)? {
         Standing::There => {}
@@ -500,7 +503,7 @@ fn add_runtime(
 }
 
 fn remove_runtime(act: &dyn Act, path: &str, entry: &Entry) -> Result<Undone, HostError> {
-    let now = match configuration(act, path) {
+    let now = match configuration(act.as_look(), path) {
         Ok(now) => now,
         Err(error) => return Ok(Undone::Left(error.0)),
     };

@@ -142,6 +142,9 @@ pub trait Look: Send + Sync {
 /// A call that fails may have done what was asked all the same. Whoever needs
 /// to know looks again.
 pub trait Act: Look {
+    /// The same machine, to read alone.
+    fn as_look(&self) -> &dyn Look;
+
     /// Puts a file in place as a whole. When it returns, the new one survives a
     /// loss of power.
     ///

@@ -204,7 +204,7 @@ pub fn apply(
     for planned in &plan.steps {
         let step = steps.iter().find(|step| step.id == planned.id);
         let step = step.ok_or_else(|| Stop::Changed(planned.id.clone()))?;
-        if (step.probe)(act, record) != planned.probe {
+        if (step.probe)(act.as_look(), record) != planned.probe {
             return Err(Stop::Changed(planned.id.clone()));
         }
         let Probe::Needed(changes) = &planned.probe else {
@@ -225,7 +225,7 @@ pub fn apply(
         // What an earlier run left as started is there too if it is.
         let result = result.and_then(|()| {
             mark(record, &planned.id, State::Done);
-            match (step.probe)(act, record) {
+            match (step.probe)(act.as_look(), record) {
                 Probe::Satisfied => Ok(()),
                 Probe::Needed(_) => Err(HostError(
                     "everything was done, and the machine does not show it".to_owned(),
@@ -403,7 +403,7 @@ pub fn undo(
         (hands.tell)(&format!("Undoing {place}"));
         let undone = row.change.undo(act).map_err(failed)?;
         if matches!(row.change, Change::Service { .. }) {
-            if let Err(why) = may_stop(act) {
+            if let Err(why) = may_stop(act.as_look()) {
                 let again = row.change.make(act, clock, hands.keys);
                 return Err(UninstallStop::InUse(match again {
                     Ok(()) => format!("{why} The service was started again"),

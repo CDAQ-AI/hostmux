@@ -454,6 +454,10 @@ impl Look for SimulatedHost {
 }
 
 impl Act for SimulatedHost {
+    fn as_look(&self) -> &dyn Look {
+        self
+    }
+
     fn write(&self, path: &str, file: &FileAt) -> Result<(), HostError> {
         self.call(format!("write {path}"), |inner| {
             let items = &mut inner.content.items;

@@ -285,6 +285,10 @@ impl<E: Exec> Rooted<E> {
 }
 
 impl<E: Exec> Act for Rooted<E> {
+    fn as_look(&self) -> &dyn Look {
+        self
+    }
+
     fn write(&self, path: &str, file: &FileAt) -> Result<(), HostError> {
         let written = self.put(path, file);
         written.map_err(|error| HostError(format!("{path} cannot be written: {error}")))

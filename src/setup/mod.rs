@@ -634,7 +634,7 @@ fn change_machine(
     act: &dyn Act,
     session: &mut Session<'_>,
 ) -> io::Result<Exit> {
-    let survey = match plan(options, kit, act, session)? {
+    let survey = match plan(options, kit, act.as_look(), session)? {
         Ok(survey) => survey,
         Err(exit) => return Ok(exit),
     };
@@ -649,7 +649,7 @@ fn change_machine(
         let why = "nobody is at a terminal to say yes to the plan. `--yes` says it";
         return attention(session, why);
     }
-    let keys = match read_keys(kit, &survey, act, session)? {
+    let keys = match read_keys(kit, &survey, act.as_look(), session)? {
         Ok(keys) => keys,
         Err(why) => return attention(session, &why),
     };
@@ -675,7 +675,7 @@ fn change_machine(
         Ok(None) => return attention(session, "another setup or uninstall is running"),
         Err(error) => return failed(session, &error.0),
     };
-    let mut record = match Record::read(act) {
+    let mut record = match Record::read(act.as_look()) {
         Ok(record) if record == *before => record,
         Ok(_) => {
             let why = "another run changed this machine meanwhile. Run this again to see the plan \
@@ -706,7 +706,12 @@ fn change_machine(
             show::stop(session.err, &stop, &record)?;
             if let Stop::Changed(_) = stop {
                 writeln!(session.out, "This is the plan as it is now:")?;
-                let again = self::survey(act, kit, survey.choices.clone(), survey.is_from_file);
+                let again = self::survey(
+                    act.as_look(),
+                    kit,
+                    survey.choices.clone(),
+                    survey.is_from_file,
+                );
                 show::plan(session.out, kit, &again)?;
                 if record == *before {
                     return Ok(Exit::Attention);
@@ -808,7 +813,7 @@ pub fn uninstall(args: &[&str], session: &mut Session<'_>) -> io::Result<Exit> {
         Err(exit) => return Ok(exit),
     };
     let act = &*act;
-    let before = match plan_uninstall(act, session)? {
+    let before = match plan_uninstall(act.as_look(), session)? {
         Ok(record) => record,
         Err(Exit::Ok) => {
             sweep(act);
@@ -833,12 +838,12 @@ pub fn uninstall(args: &[&str], session: &mut Session<'_>) -> io::Result<Exit> {
         Ok(None) => return attention(session, "another setup or uninstall is running"),
         Err(error) => return failed(session, &error.0),
     };
-    let mut record = match Record::read(act) {
+    let mut record = match Record::read(act.as_look()) {
         Ok(record) if record == before => record,
         Ok(_) => return attention(session, "another run changed this machine meanwhile"),
         Err(error) => return failed(session, &error.to_string()),
     };
-    if let Err(why) = nobody_holds(act) {
+    if let Err(why) = nobody_holds(act.as_look()) {
         return attention(session, why.trim_end_matches('.'));
     }
     let clock = SystemClock::default();
@@ -850,7 +855,7 @@ pub fn uninstall(args: &[&str], session: &mut Session<'_>) -> io::Result<Exit> {
     });
     match result {
         Ok(left) => {
-            let traces = machine::traces(act);
+            let traces = machine::traces(act.as_look());
             show::left(session.out, &left, &traces, &before.listings)?;
             if record.changes.is_empty() {
                 writeln!(session.out, "hostmux is uninstalled.")?;
@@ -885,7 +890,7 @@ pub fn uninstall(args: &[&str], session: &mut Session<'_>) -> io::Result<Exit> {
 fn sweep(act: &dyn Act) {
     if act.find(record::DIRECTORY) != Ok(Found::Nothing) {
         if let Ok(Some(_lock)) = act.lock(record::DIRECTORY) {
-            if Record::read(act).is_ok_and(|record| record.is_empty()) {
+            if Record::read(act.as_look()).is_ok_and(|record| record.is_empty()) {
                 let _ = Record::default().save(act);
             }
         }
