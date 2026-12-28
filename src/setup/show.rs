@@ -1,0 +1,406 @@
+//! What setup prints. Nothing here is given a key.
+
+use std::io::{self, Write};
+
+use serde::Serialize;
+
+use super::{Standing, Survey, answers, is_installed};
+use crate::VERSION;
+use crate::engine::host::Look;
+use crate::engine::record::{self, Listing, Record};
+use crate::engine::{Phase, Plan, Probe, Stop};
+use crate::recipe::list::{Commitment, Named, Risk, State};
+use crate::recipe::{Choices, Kit};
+
+/// How wide a line of text is.
+const WIDTH: usize = 80;
+
+/// Writes a text in lines. The ones after the first start under its text.
+pub(super) fn wrapped(out: &mut dyn Write, start: &str, text: &str) -> io::Result<()> {
+    let mut line = start.to_owned();
+    let indent = " ".repeat(start.chars().count());
+    let mut is_fresh = true;
+    for word in text.split_whitespace() {
+        let length = line.chars().count() + word.chars().count() + 1;
+        if !is_fresh && length > WIDTH {
+            writeln!(out, "{line}")?;
+            line.clone_from(&indent);
+            is_fresh = true;
+        }
+        if !is_fresh {
+            line.push(' ');
+        }
+        line.push_str(word);
+        is_fresh = false;
+    }
+    writeln!(out, "{line}")
+}
+
+pub(super) fn machine(out: &mut dyn Write, survey: &Survey) -> io::Result<()> {
+    writeln!(out)?;
+    match &survey.gpus {
+        Err(error) => wrapped(out, "", &format!("The GPUs cannot be read: {error}")),
+        Ok(gpus) => {
+            let models = answers::models(gpus);
+            let models = models
+                .iter()
+                .map(|(model, count)| format!("{count} x {model}"));
+            let models: Vec<String> = models.collect();
+            writeln!(out, "This machine: {}", models.join(", "))
+        }
+    }
+}
+
+pub(super) fn marketplaces(
+    out: &mut dyn Write,
+    look: &dyn Look,
+    kit: &Kit,
+    choices: &Choices,
+) -> io::Result<()> {
+    writeln!(out, "\nMarketplaces:")?;
+    for (entry, number) in kit.marketplaces.iter().zip(1..) {
+        let mark = if choices.chosen.contains_key(&entry.name) {
+            "x"
+        } else {
+            " "
+        };
+        let mut text = entry.title.clone();
+        if let Some(label) = &entry.label {
+            text = format!("{text}, {label}");
+        }
+        if is_installed(look, entry) == Some(true) {
+            text.push_str(" (its software is on this machine)");
+        }
+        match entry.state {
+            State::Ready if kit.has_recipe(&entry.name) => {}
+            State::Ready => text.push_str(". This build cannot connect it yet"),
+            State::ComingSoon | State::CannotShare => {
+                text = format!("{text}. {}", answers::cannot_choose(entry));
+            }
+        }
+        wrapped(out, &format!("  {number}. [{mark}] "), &text)?;
+        if entry.state == State::Ready {
+            for risk in &entry.risks {
+                let when = match risk.only_on_demand_first {
+                    true => " (only with the priority on_demand_first)",
+                    false => "",
+                };
+                wrapped(
+                    out,
+                    "         ",
+                    &format!("risk {}{when}: {}", risk.id, risk.says),
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn plan(out: &mut dyn Write, kit: &Kit, survey: &Survey) -> io::Result<()> {
+    writeln!(out)?;
+    if let Err(error) = &survey.record {
+        return wrapped(out, "", &error.to_string());
+    }
+    let plan = &survey.plan;
+    let stands_in_the_way = plan.is_blocked() || plan.is_unknown();
+    if stands_in_the_way {
+        writeln!(out, "This machine cannot be set up as it is:")?;
+        for step in &plan.steps {
+            match &step.probe {
+                Probe::Blocked(why) => wrapped(out, "  - ", &format!("{}: {why}", step.id))?,
+                Probe::Unknown(why) => {
+                    let text = format!("{}: this cannot be told: {why}", step.id);
+                    wrapped(out, "  - ", &text)?;
+                }
+                Probe::Satisfied | Probe::Needed(_) => {}
+            }
+        }
+        return writeln!(out, "Nothing was changed.");
+    }
+    if let Ok(record) = &survey.record {
+        let is_open = |row: &&record::Row| row.state == record::State::Started;
+        if record.changes.iter().any(|row| is_open(&row)) {
+            wrapped(
+                out,
+                "",
+                "An earlier run was stopped before its end. This plan goes on from there.",
+            )?;
+        }
+    }
+    writeln!(out, "The plan. Nothing has changed yet.")?;
+    steps(out, kit, plan)?;
+    // One that is made is a step of its own.
+    let listings = kit.listings(&survey.choices).into_iter();
+    for listing in listings.filter(|listing| !listing.created) {
+        self::listing(out, &listing)?;
+    }
+    writeln!(out)
+}
+
+fn steps(out: &mut dyn Write, kit: &Kit, plan: &Plan) -> io::Result<()> {
+    let mut number = 0;
+    let mut under = None;
+    let mut satisfied = 0;
+    for step in &plan.steps {
+        let Probe::Needed(changes) = &step.probe else {
+            satisfied += usize::from(step.phase != Phase::PreFlight);
+            continue;
+        };
+        if under != Some(&step.marketplace) {
+            let name = step.marketplace.as_deref().and_then(|name| kit.entry(name));
+            let name = name.map_or("This machine", |entry| entry.title.as_str());
+            writeln!(out, "\n  {name}")?;
+            under = Some(&step.marketplace);
+        }
+        number += 1;
+        wrapped(out, &format!("  {number:>3}. "), &format!("{}.", step.says))?;
+        for change in changes {
+            wrapped(out, "       - ", &change.says())?;
+        }
+        if let Some(why) = &step.cannot_be_undone {
+            wrapped(out, "       ", &format!("This cannot be undone: {why}."))?;
+        }
+        if !step.risks.is_empty() {
+            wrapped(
+                out,
+                "       ",
+                &format!("Risks: {}.", step.risks.join(", ")),
+            )?;
+        }
+    }
+    if number == 0 {
+        writeln!(out, "\n  Nothing is missing.")?;
+    } else if satisfied > 0 {
+        writeln!(out, "\n  {satisfied} other steps are done already.")?;
+    }
+    Ok(())
+}
+
+pub(super) fn listing(out: &mut dyn Write, listing: &Listing) -> io::Result<()> {
+    let how = match listing.created {
+        true => "hostmux made it",
+        false => "it was there before hostmux",
+    };
+    let text = format!(
+        "Your listing on {} is left as it is ({how}). You end it in {}.",
+        listing.marketplace, listing.ends_at
+    );
+    wrapped(out, "  - ", &text)
+}
+
+pub(super) fn risk(out: &mut dyn Write, risk: &Risk) -> io::Result<()> {
+    wrapped(out, "", &format!("Risk {} ({})", risk.id, risk.marketplace))?;
+    wrapped(out, "  ", &risk.says)?;
+    match &risk.source {
+        Some(source) => writeln!(out, "  {source}"),
+        None => Ok(()),
+    }
+}
+
+pub(super) fn open_risks(out: &mut dyn Write, kit: &Kit, survey: &Survey) -> io::Result<()> {
+    writeln!(out, "The answers file does not accept these risks:")?;
+    let risks = kit.risks(&survey.choices);
+    for risk in risks.iter().filter(|it| survey.open_risks.contains(&it.id)) {
+        writeln!(out)?;
+        self::risk(out, risk)?;
+    }
+    writeln!(out)?;
+    wrapped(
+        out,
+        "",
+        "If you accept them, add each id to `accept_risks` in the file and run this again.",
+    )
+}
+
+/// Says for which chosen marketplaces nothing was done.
+pub(super) fn unconnected(out: &mut dyn Write, kit: &Kit, choices: &Choices) -> io::Result<()> {
+    let entries = kit.marketplaces.iter();
+    let names: Vec<&str> = entries
+        .filter(|it| choices.chosen.contains_key(&it.name) && !kit.has_recipe(&it.name))
+        .map(|entry| entry.title.as_str())
+        .collect();
+    let is_shared = choices.chosen.keys().any(|name| kit.has_recipe(name));
+    if !names.is_empty() {
+        let text = format!(
+            "This build of hostmux cannot connect {} yet. Nothing was done there, and no key was \
+             asked for.",
+            names.join(" and ")
+        );
+        wrapped(out, "", &text)?;
+    }
+    if !is_shared {
+        let text = "No marketplace is connected, so no GPU is shared and none is protected from a \
+                    double booking.";
+        wrapped(out, "", text)?;
+    }
+    Ok(())
+}
+
+pub(super) fn done(out: &mut dyn Write, record: &Record) -> io::Result<()> {
+    writeln!(out)?;
+    let count = record.changes.len();
+    let text = format!(
+        "Done. {count} changes of this machine are in {}. `hostmux uninstall` undoes them.",
+        record::FILE
+    );
+    wrapped(out, "", &text)?;
+    for listing in &record.listings {
+        self::listing(out, listing)?;
+    }
+    Ok(())
+}
+
+pub(super) fn stop(err: &mut dyn Write, stop: &Stop, record: &Record) -> io::Result<()> {
+    match stop {
+        Stop::Changed(step) => {
+            writeln!(
+                err,
+                "hostmux: the machine is not as the plan had it, at {step}. Setup stopped before \
+                 that step."
+            )?;
+        }
+        Stop::Failed { step, why, left } => {
+            writeln!(err, "hostmux: {step} failed: {why}.")?;
+            if left.is_empty() {
+                writeln!(err, "What it had done of that step was undone.")?;
+            } else {
+                writeln!(err, "This of it is still there:")?;
+                for left in left {
+                    writeln!(err, "  - {left}")?;
+                }
+            }
+        }
+        Stop::Unrecorded { why, made } => {
+            writeln!(
+                err,
+                "hostmux: what setup does cannot be written down: {why}."
+            )?;
+            match made {
+                Some(step) => writeln!(err, "This was done, and the next run goes on: {step}.")?,
+                None => writeln!(err, "So the next change was not made.")?,
+            }
+        }
+    }
+    let mut steps: Vec<&str> = record.changes.iter().map(|row| row.step.as_str()).collect();
+    steps.dedup();
+    if steps.is_empty() {
+        return writeln!(err, "Nothing is left changed on this machine.");
+    }
+    writeln!(
+        err,
+        "On this machine and in the record: {}.",
+        steps.join(", ")
+    )?;
+    writeln!(
+        err,
+        "Run `hostmux setup` again to go on, or `hostmux uninstall` to undo it all."
+    )
+}
+
+/// Says what an uninstall left, whoever put it there.
+pub(super) fn left(
+    out: &mut dyn Write,
+    left: &[String],
+    traces: &[String],
+    listings: &[Listing],
+) -> io::Result<()> {
+    if left.is_empty() && traces.is_empty() && listings.is_empty() {
+        return writeln!(out, "Nothing of hostmux is left but this program.");
+    }
+    writeln!(out, "This is left:")?;
+    for text in left.iter().chain(traces) {
+        wrapped(out, "  - ", text)?;
+    }
+    for listing in listings {
+        self::listing(out, listing)?;
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct Document<'a> {
+    format: u32,
+    hostmux: &'a str,
+    status: Standing,
+    /// Why there is no plan, if there is none.
+    problem: Option<String>,
+    gpus: Vec<Gpu<'a>>,
+    marketplaces: Vec<Marketplace<'a>>,
+    #[serde(flatten)]
+    plan: &'a Plan,
+    risks: Vec<Accepted<'a>>,
+    listings: Vec<Listing>,
+}
+
+#[derive(Serialize)]
+struct Gpu<'a> {
+    index: u32,
+    model: &'a str,
+}
+
+#[derive(Serialize)]
+struct Marketplace<'a> {
+    name: &'a str,
+    title: &'a str,
+    label: Option<&'a str>,
+    state: State,
+    reason: Option<&'a str>,
+    /// `null` if it cannot be told.
+    installed: Option<bool>,
+    chosen: bool,
+    /// Whether this build can connect it.
+    connects: bool,
+    keys: &'a [Named],
+    commitments: &'a [Commitment],
+    risks: &'a [Risk],
+}
+
+#[derive(Serialize)]
+struct Accepted<'a> {
+    id: &'a str,
+    accepted: bool,
+}
+
+pub(super) fn json(
+    out: &mut dyn Write,
+    look: &dyn Look,
+    kit: &Kit,
+    survey: &Survey,
+    standing: Standing,
+) -> io::Result<()> {
+    let gpus = survey.gpus.as_deref().unwrap_or_default().iter();
+    let marketplaces = kit.marketplaces.iter().map(|entry| Marketplace {
+        name: &entry.name,
+        title: &entry.title,
+        label: entry.label.as_deref(),
+        state: entry.state,
+        reason: entry.reason.as_deref(),
+        installed: is_installed(look, entry),
+        chosen: survey.choices.chosen.contains_key(&entry.name),
+        connects: kit.has_recipe(&entry.name),
+        keys: &entry.keys,
+        commitments: &entry.commitments,
+        risks: &entry.risks,
+    });
+    let risks = kit.risks(&survey.choices).into_iter().map(|risk| Accepted {
+        id: &risk.id,
+        accepted: !survey.open_risks.contains(&risk.id),
+    });
+    let document = Document {
+        format: 1,
+        hostmux: VERSION,
+        status: standing,
+        problem: survey.record.as_ref().err().map(ToString::to_string),
+        gpus: gpus
+            .map(|gpu| Gpu {
+                index: gpu.index,
+                model: &gpu.name,
+            })
+            .collect(),
+        marketplaces: marketplaces.collect(),
+        plan: &survey.plan,
+        risks: risks.collect(),
+        listings: kit.listings(&survey.choices),
+    };
+    writeln!(out, "{}", serde_json::to_string(&document)?)
+}

@@ -6,9 +6,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use hostmux::commands::{COMMANDS, SERVICE, Status};
+use hostmux::commands::{COMMANDS, SERVICE, Status, find};
+use hostmux::engine::record;
 use hostmux::local::OPERATIONS;
+use hostmux::recipe::list::{Entry, State};
+use hostmux::recipe::machine::Machine;
+use hostmux::recipe::{Choices, Kit, Recipe};
 use hostmux::service;
+use hostmux::setup::answers;
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -153,9 +158,11 @@ fn the_guide_for_agents_names_every_exit_status() {
         hostmux::Exit::Failed,
         hostmux::Exit::Usage,
         hostmux::Exit::NotBuilt,
+        hostmux::Exit::Attention,
     ] {
         let cell = format!("| `{}` |", exit.code());
         assert!(guide.contains(&cell), "the guide has no row for {exit:?}");
+        assert!(read("docs/setup.md").contains(&cell), "setup.md: {exit:?}");
     }
     assert!(guide.contains("hostmux commands --json"));
 }
@@ -294,12 +301,88 @@ fn the_page_on_vast_says_what_the_adapter_does() {
     assert!(page.contains(&key), "the page does not show the key {key}");
 }
 
-/// No command sets a watched marketplace up, and the README may not promise it.
+/// No command connects a marketplace, and no document may promise it.
 #[test]
-fn the_readme_says_that_vast_cannot_be_set_up_yet() {
-    let is_planned = COMMANDS
-        .iter()
-        .any(|command| command.name == "setup" && command.status == Status::Planned);
-    let promises_nothing = read("README.md").contains("nothing sets Vast up");
-    assert_eq!(is_planned, promises_nothing);
+fn the_documents_say_which_marketplaces_can_be_connected() {
+    let kit = Kit::of_this_build();
+    let connects = kit.has_recipe("vast") || kit.has_recipe("cdaq");
+    for (page, says) in [
+        ("README.md", "nothing sets Vast up, or CDAQ"),
+        ("docs/setup.md", "It cannot connect a marketplace yet"),
+        ("docs/agent-setup.md", "No build can connect one yet"),
+        ("docs/marketplaces/vast.md", "no command sets Vast up"),
+    ] {
+        assert_eq!(!connects, read(page).contains(says), "{page}");
+    }
+}
+
+#[test]
+fn the_page_on_risks_has_every_risk_as_setup_shows_it() {
+    let page = read("docs/risks.md");
+    let kit = Kit::of_this_build();
+    let risks: Vec<_> = kit.marketplaces.iter().flat_map(|it| &it.risks).collect();
+    assert!(risks.len() >= 3);
+    assert_eq!(page.matches("\n### `").count(), risks.len());
+    for risk in risks {
+        let part = page.split_once(&format!("### `{}`\n", risk.id));
+        let (_, part) = part.unwrap_or_else(|| panic!("{} is missing", risk.id));
+        let part = part.split("\n### ").next().expect("a part");
+        assert!(part.contains(&risk.says), "{}", risk.id);
+        let source = risk.source.as_deref().expect("a source");
+        assert!(part.contains(&format!("<{source}>")), "{}", risk.id);
+        assert_eq!(
+            part.contains("Only with the priority `on_demand_first`."),
+            risk.only_on_demand_first
+        );
+    }
+    for entry in &kit.marketplaces {
+        assert!(page.contains(&format!("\n## {}\n", entry.title)));
+    }
+}
+
+/// The examples of the answers file are ones that setup takes, field by field.
+#[test]
+fn the_examples_of_answers_are_read_by_setup() {
+    let page = read("docs/setup.md");
+    let example = page
+        .split_once("```yaml\n")
+        .and_then(|(_, rest)| rest.split_once("```"))
+        .map(|(example, _)| example)
+        .expect("an example");
+    let help = find("setup").expect("setup").details;
+    let (_, rest) = help.split_once("needed:\n\n").expect("the example");
+    let (in_help, _) = rest.split_once("\n\nThis build").expect("its end");
+    // Every build reads both, once it knows Vast.
+    let marketplaces = Kit::of_this_build().marketplaces;
+    let ready = marketplaces.into_iter().map(|entry| Entry {
+        state: State::Ready,
+        ..entry
+    });
+    let kit = Kit::new(ready.collect(), |_| true, Vec::new());
+    for (what, text) in [("setup.md", example), ("help", in_help)] {
+        answers::read(text, &kit).unwrap_or_else(|wrong| panic!("{what}: {wrong}"));
+        for field in answers::FIELDS {
+            assert!(text.contains(&format!("{field}:")), "{what}: {field}");
+        }
+    }
+    let guide = read("docs/agent-setup.md");
+    for field in answers::FIELDS {
+        assert!(page.contains(&format!("| `{field}` |")), "{field}");
+        assert!(guide.contains(&format!("`{field}`")), "{field}");
+    }
+}
+
+#[test]
+fn the_page_on_setup_has_every_step_and_the_record() {
+    let machine = Machine {
+        needs_runtime: true,
+        ..Machine::default()
+    };
+    let page = read("docs/setup.md");
+    for step in machine.steps(&Choices::default()) {
+        assert!(page.contains(&format!("`{}`", step.id)), "{}", step.id);
+    }
+    for page in ["docs/setup.md", "docs/uninstall.md", "docs/how-it-works.md"] {
+        assert!(read(page).contains(record::FILE), "{page}");
+    }
 }

@@ -31,6 +31,9 @@ pub struct Command {
     pub changes: bool,
     /// Whether this build can run it.
     pub status: Status,
+    /// Its options and what they do, for `hostmux help <command>`.
+    #[serde(skip)]
+    pub details: &'static str,
 }
 
 const fn planned(name: &'static str, summary: &'static str, changes: bool) -> Command {
@@ -39,29 +42,93 @@ const fn planned(name: &'static str, summary: &'static str, changes: bool) -> Co
         summary,
         changes,
         status: Status::Planned,
+        details: "",
     }
 }
 
-const fn available(name: &'static str, summary: &'static str) -> Command {
+const fn available(
+    name: &'static str,
+    summary: &'static str,
+    changes: bool,
+    details: &'static str,
+) -> Command {
     Command {
         name,
         summary,
-        changes: false,
+        changes,
         status: Status::Available,
+        details,
     }
 }
 
+const CHECK: &str = "\
+Options:
+  --answers <file>  Plan for these answers. Without it, for the marketplaces that
+                    setup would mark at first
+  --json            Print what was found and the plan for a program
+  --dry-run         The same as without it: this command never changes anything
+
+Exit status:
+  0  Ready: setup can do what the plan says, or there is nothing left to do
+  4  Needs attention: something has to be put right or accepted first
+  1  Failed: something could not be read, so nobody can tell";
+
+const SETUP: &str = "\
+Options:
+  --answers <file>  Take every answer from this file and ask none of the questions
+  --yes             Say yes to the plan. Only with --answers
+  --dry-run         Show the plan and stop
+  --json            Print the plan for a program. Only with --answers and --dry-run
+
+It needs root, except with --dry-run. It asks which marketplaces, shows the plan,
+asks for a typed yes to each risk and to the plan, and then does it. A run that was
+stopped goes on when you run it again.
+
+A key is never an option. Setup asks for it without showing it, or reads it from the
+file or variable that the answers file names.
+
+The answers file is YAML. Only `format` and `marketplaces` are always needed:
+
+  format: 1
+  marketplaces:
+    cdaq:
+      listing: later                # create, keep or later
+      keys:
+        setup_code:
+          variable: CDAQ_SETUP_CODE # or: file: /root/setup-code
+  prices:                           # dollars for one on-demand GPU-hour, by model
+    NVIDIA GeForce RTX 4090: 0.42
+  priority: never_displace          # or on_demand_first
+  rehearse: false                   # prove at the end that sharing works
+  installer_may_report: false       # CDAQ's installer may report its steps
+  look_for_newer_version: false
+  accept_risks: []                  # each risk by its id
+
+This build cannot connect a marketplace yet. It prepares the machine, and uses of the
+file only `marketplaces`, `priority` and `accept_risks`.";
+
+const UNINSTALL: &str = "\
+Options:
+  --yes      Undo everything without asking
+  --dry-run  Show what would be undone and stop
+
+It needs root. It refuses while a marketplace holds a GPU. It undoes what setup
+recorded, the newest first, and says what is left. It never ends a listing: it says
+where you do.";
+
 /// Every command, in the order a host meets them.
 pub const COMMANDS: &[Command] = &[
-    planned(
+    available(
         "check",
         "Read the machine and show what setup would change",
         false,
+        CHECK,
     ),
-    planned(
+    available(
         "setup",
         "Choose marketplaces, read the plan, confirm and apply it",
         true,
+        SETUP,
     ),
     planned(
         "status",
@@ -90,16 +157,24 @@ pub const COMMANDS: &[Command] = &[
         "Fetch a signed release and apply its new steps",
         true,
     ),
-    planned(
+    available(
         "uninstall",
         "Reverse every recorded change and say what is left",
         true,
+        UNINSTALL,
     ),
     available(
         "commands",
         "List every command and whether this build has it",
+        false,
+        "Options:\n  --json  Print the list for a program",
     ),
-    available("help", "Show help for hostmux or for one command"),
+    available(
+        "help",
+        "Show help for hostmux or for one command",
+        false,
+        "",
+    ),
 ];
 
 /// The word that starts the coordinator. The system's service runs it, not a

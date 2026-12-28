@@ -26,10 +26,10 @@ fn version_goes_to_the_output() {
 
 #[test]
 fn a_command_that_is_not_built_exits_with_3_and_writes_only_to_the_error_stream() {
-    let run = hostmux(&["setup"]);
+    let run = hostmux(&["status"]);
     assert_eq!(run.status.code(), Some(3));
     assert!(run.stdout.is_empty());
-    assert!(text(&run.stderr).contains("`setup` is not built yet"));
+    assert!(text(&run.stderr).contains("`status` is not built yet"));
 }
 
 #[test]

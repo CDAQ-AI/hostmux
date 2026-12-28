@@ -7,8 +7,12 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
+use crate::clock::Clock;
 use crate::commands::{COMMANDS, Command, SERVICE, Status, find, to_json};
+use crate::recipe::Kit;
 use crate::service::{self, StartError};
+use crate::setup::person::Person;
+use crate::setup::{self, Hosts};
 use crate::{CREDIT, REPOSITORY, VERSION};
 
 /// What a run of the tool exits with.
@@ -22,6 +26,9 @@ pub enum Exit {
     Usage,
     /// The command is designed and is not in this build.
     NotBuilt,
+    /// The command stopped short, because something has to be put right or
+    /// decided first.
+    Attention,
 }
 
 impl Exit {
@@ -33,6 +40,7 @@ impl Exit {
             Self::Failed => 1,
             Self::Usage => 2,
             Self::NotBuilt => 3,
+            Self::Attention => 4,
         }
     }
 }
@@ -43,17 +51,30 @@ impl From<Exit> for ExitCode {
     }
 }
 
-/// Runs the tool with the arguments that follow its name.
-///
-/// Results go to `out` and anything that explains a failure goes to `err`, so
-/// that a program reading the output never has to tell the two apart.
-pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Exit {
-    // A reader that has gone away (a closed pipe) is not something the tool
-    // can report, so a failed write ends the run as a failure and no more.
-    dispatch(args, out, err).unwrap_or(Exit::Failed)
+/// What a run of the tool has around it.
+pub struct Session<'a> {
+    /// Where results go.
+    pub out: &'a mut dyn Write,
+    /// Where anything that explains a failure goes, so that a program reading
+    /// the output never has to tell the two apart.
+    pub err: &'a mut dyn Write,
+    /// Who can be asked.
+    pub person: &'a mut dyn Person,
+    /// The machine.
+    pub hosts: &'a dyn Hosts,
+    /// The time, if it is not the machine's own.
+    pub clock: Option<&'a dyn Clock>,
 }
 
-fn dispatch(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> io::Result<Exit> {
+/// Runs the tool with the arguments that follow its name.
+pub fn run(args: &[String], session: &mut Session<'_>) -> Exit {
+    // A reader that has gone away (a closed pipe) is not something the tool
+    // can report, so a failed write ends the run as a failure and no more.
+    dispatch(args, session).unwrap_or(Exit::Failed)
+}
+
+fn dispatch(args: &[String], session: &mut Session<'_>) -> io::Result<Exit> {
+    let (out, err) = (&mut *session.out, &mut *session.err);
     let mut words = args.iter().map(String::as_str);
     let Some(first) = words.next() else {
         write_help(out)?;
@@ -96,6 +117,9 @@ fn dispatch(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> io::Re
             writeln!(err, "Run `hostmux help` for the list of commands.")?;
             Ok(Exit::Usage)
         }
+        ("check", args) => setup::check(args, &Kit::of_this_build(), session),
+        ("setup", args) => setup::setup(args, &Kit::of_this_build(), session),
+        ("uninstall", args) => setup::uninstall(args, session),
         (name, _) => match find(name) {
             Some(command) => not_built(err, command),
             None => unknown(err, name),
@@ -228,6 +252,10 @@ fn write_command_help(out: &mut dyn Write, command: &Command) -> io::Result<()> 
     if command.status == Status::Planned {
         writeln!(out)?;
         writeln!(out, "It is not built yet. Progress: {REPOSITORY}#status")?;
+    }
+    if !command.details.is_empty() {
+        writeln!(out)?;
+        writeln!(out, "{}", command.details)?;
     }
     Ok(())
 }

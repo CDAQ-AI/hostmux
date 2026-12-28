@@ -1,0 +1,301 @@
+//! The machine as setup sees it: one interface that reads, and one that also
+//! changes.
+//!
+//! A probe is given a [`Look`]. It has nothing to change the machine with.
+
+use std::collections::BTreeSet;
+use std::fmt;
+
+use crate::machine::Gpu;
+
+/// The machine could not be read or changed. The text is for the host. It says
+/// what was tried and never what a file holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostError(pub String);
+
+impl fmt::Display for HostError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for HostError {}
+
+/// A plain file.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FileAt {
+    /// What it holds. It may be a key.
+    pub bytes: Vec<u8>,
+    /// Who may do what with it, without the kind of file.
+    pub mode: u32,
+    /// Its owner.
+    pub uid: u32,
+    /// Its group.
+    pub gid: u32,
+}
+
+impl fmt::Debug for FileAt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "FileAt({} bytes, {:o})", self.bytes.len(), self.mode)
+    }
+}
+
+/// What is at a path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// Nothing.
+    Nothing,
+    /// A plain file.
+    File(FileAt),
+    /// A directory.
+    Directory {
+        /// Who may do what with it.
+        mode: u32,
+        /// Its owner.
+        uid: u32,
+        /// Its group.
+        gid: u32,
+    },
+    /// A link, a device or anything else. hostmux follows and changes none.
+    Other,
+}
+
+/// A service of the system, as systemd shows it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Service {
+    /// systemd knows it.
+    pub is_known: bool,
+    /// It starts with the machine.
+    pub is_enabled: bool,
+    /// It runs.
+    pub is_active: bool,
+}
+
+/// Something that has to read its files again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reload {
+    /// Docker reads its configuration again. Containers keep running.
+    Docker,
+    /// systemd reads its files again. Services keep running.
+    Systemd,
+    /// The coordinator starts again if it runs. It keeps every hold.
+    Coordinator,
+}
+
+/// Reads the machine. Nothing here changes anything.
+pub trait Look: Send + Sync {
+    /// Whether this process may change the machine.
+    fn is_root(&self) -> bool;
+
+    /// What is at a path.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it cannot be told, for want of a right for example.
+    fn find(&self, path: &str) -> Result<Found, HostError>;
+
+    /// The free space, in bytes, where `path` is or would be made.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it cannot be told.
+    fn free_space(&self, path: &str) -> Result<u64, HostError>;
+
+    /// Whether the file at `path` is the program that runs now, byte for byte.
+    ///
+    /// # Errors
+    ///
+    /// Fails if either cannot be read.
+    fn is_this_program(&self, path: &str) -> Result<bool, HostError>;
+
+    /// A variable of this process's environment. It may be a key.
+    fn variable(&self, name: &str) -> Option<String>;
+
+    /// Whether a command of this name is installed.
+    fn has_command(&self, name: &str) -> bool;
+
+    /// The GPUs, from their driver.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the driver does not answer.
+    fn gpus(&self) -> Result<Vec<Gpu>, HostError>;
+
+    /// The names of the runtimes that Docker has now.
+    ///
+    /// # Errors
+    ///
+    /// Fails if Docker does not answer.
+    fn docker_runtimes(&self) -> Result<BTreeSet<String>, HostError>;
+
+    /// A service.
+    ///
+    /// # Errors
+    ///
+    /// Fails if systemd does not answer.
+    fn service(&self, name: &str) -> Result<Service, HostError>;
+}
+
+/// Changes the machine.
+///
+/// A call that fails may have done what was asked all the same. Whoever needs
+/// to know looks again.
+pub trait Act: Look {
+    /// Puts a file in place as a whole. When it returns, the new one survives a
+    /// loss of power.
+    ///
+    /// # Errors
+    ///
+    /// The file is then the old one or the new one.
+    fn write(&self, path: &str, file: &FileAt) -> Result<(), HostError>;
+
+    /// Removes a file. One that is not there is no error.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it may still be there.
+    fn remove_file(&self, path: &str) -> Result<(), HostError>;
+
+    /// Makes one directory.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it is there already.
+    fn make_directory(&self, path: &str, mode: u32, uid: u32, gid: u32) -> Result<(), HostError>;
+
+    /// Removes a directory if it is empty, and says whether it has gone.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it cannot be told whether it is still there.
+    fn remove_directory(&self, path: &str) -> Result<bool, HostError>;
+
+    /// Makes a system user that cannot log in, in the group of its own name.
+    ///
+    /// # Errors
+    ///
+    /// The user may have been made in part.
+    fn add_user(&self, name: &str, home: &str, joins_group: bool) -> Result<(), HostError>;
+
+    /// Removes a user, and leaves its files.
+    ///
+    /// # Errors
+    ///
+    /// The user may still be there.
+    fn remove_user(&self, name: &str) -> Result<(), HostError>;
+
+    /// Removes a group.
+    ///
+    /// # Errors
+    ///
+    /// The group may still be there.
+    fn remove_group(&self, name: &str) -> Result<(), HostError>;
+
+    /// Has a service start with the machine, or not any more.
+    ///
+    /// # Errors
+    ///
+    /// It may have been done.
+    fn enable(&self, service: &str, on: bool) -> Result<(), HostError>;
+
+    /// Starts a service, or stops it.
+    ///
+    /// # Errors
+    ///
+    /// It may have been done.
+    fn run(&self, service: &str, on: bool) -> Result<(), HostError>;
+
+    /// Has something read its files again.
+    ///
+    /// # Errors
+    ///
+    /// It may have been done.
+    fn reload(&self, what: Reload) -> Result<(), HostError>;
+
+    /// Keeps every other setup and uninstall out for as long as the value
+    /// lives. `None` if one is running.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the directory is not there.
+    fn lock(&self, directory: &str) -> Result<Option<Box<dyn Send>>, HostError>;
+}
+
+/// A user of the system.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct User {
+    /// Its number.
+    pub uid: u32,
+    /// Its group's number.
+    pub gid: u32,
+    /// What starts when it logs in.
+    pub shell: String,
+}
+
+/// A group of the system.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+    /// Its number.
+    pub gid: u32,
+    /// The users that joined it. One whose own group it is, is not among them.
+    pub members: Vec<String>,
+}
+
+fn text(look: &dyn Look, path: &str) -> Result<String, HostError> {
+    match look.find(path)? {
+        Found::File(file) => {
+            String::from_utf8(file.bytes).map_err(|_| HostError(format!("{path} is not text")))
+        }
+        _ => Err(HostError(format!("{path} is not there"))),
+    }
+}
+
+/// The user with this name, if there is one.
+///
+/// # Errors
+///
+/// Fails if the list of users cannot be read.
+pub fn user(look: &dyn Look, name: &str) -> Result<Option<User>, HostError> {
+    let users = text(look, "/etc/passwd")?;
+    let Some(row) = row(&users, name) else {
+        return Ok(None);
+    };
+    let read = || {
+        Some(User {
+            uid: row.get(2)?.parse().ok()?,
+            gid: row.get(3)?.parse().ok()?,
+            shell: (*row.get(6)?).to_owned(),
+        })
+    };
+    let wrong = || HostError("a line of /etc/passwd cannot be understood".to_owned());
+    read().map(Some).ok_or_else(wrong)
+}
+
+/// The group with this name, if there is one.
+///
+/// # Errors
+///
+/// Fails if the list of groups cannot be read.
+pub fn group(look: &dyn Look, name: &str) -> Result<Option<Group>, HostError> {
+    let groups = text(look, "/etc/group")?;
+    let Some(row) = row(&groups, name) else {
+        return Ok(None);
+    };
+    let read = || {
+        let members = row.get(3)?.split(',').filter(|name| !name.is_empty());
+        Some(Group {
+            gid: row.get(2)?.parse().ok()?,
+            members: members.map(str::to_owned).collect(),
+        })
+    };
+    let wrong = || HostError("a line of /etc/group cannot be understood".to_owned());
+    read().map(Some).ok_or_else(wrong)
+}
+
+fn row<'a>(table: &'a str, name: &str) -> Option<Vec<&'a str>> {
+    table
+        .lines()
+        .map(|line| line.split(':').collect::<Vec<_>>())
+        .find(|row| row[0] == name)
+}

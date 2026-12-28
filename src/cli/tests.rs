@@ -1,7 +1,11 @@
 use std::io::{self, Write};
 
-use super::{Exit, run};
+use super::{Exit, Session, run};
 use crate::commands::{COMMANDS, Status};
+use crate::engine::host::{Act, Look};
+use crate::engine::simulated::SimulatedHost;
+use crate::setup::Hosts;
+use crate::setup::person::Person;
 use crate::{CREDIT, VERSION};
 
 struct Run {
@@ -10,11 +14,49 @@ struct Run {
     err: String,
 }
 
-fn hostmux(args: &[&str]) -> Run {
+/// Nobody at a terminal, and a simulated machine that cannot be changed.
+struct Nobody;
+
+impl Person for Nobody {
+    fn is_there(&self) -> bool {
+        false
+    }
+
+    fn ask(&mut self) -> io::Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn ask_unseen(&mut self) -> io::Result<Option<String>> {
+        Ok(None)
+    }
+}
+
+impl Hosts for Nobody {
+    fn look(&self) -> Box<dyn Look> {
+        Box::new(SimulatedHost::ready())
+    }
+
+    fn act(&self) -> Option<Box<dyn Act>> {
+        None
+    }
+}
+
+fn run_with(args: &[&str], out: &mut dyn Write, err: &mut dyn Write) -> Exit {
     let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+    let mut session = Session {
+        out,
+        err,
+        person: &mut Nobody,
+        hosts: &Nobody,
+        clock: None,
+    };
+    run(&args, &mut session)
+}
+
+fn hostmux(args: &[&str]) -> Run {
     let mut out = Vec::new();
     let mut err = Vec::new();
-    let exit = run(&args, &mut out, &mut err);
+    let exit = run_with(args, &mut out, &mut err);
     Run {
         exit,
         out: String::from_utf8(out).expect("the output is UTF-8"),
@@ -122,8 +164,10 @@ fn help_for_one_command_says_whether_it_changes_anything() {
     let changes = hostmux(&["help", "setup"]);
     assert_eq!(changes.exit, Exit::Ok);
     assert!(changes.out.contains("asks before it changes anything"));
-    assert!(changes.out.contains("not built yet"));
+    assert!(changes.out.contains("--answers <file>"));
 
+    let planned = hostmux(&["help", "status"]);
+    assert!(planned.out.contains("not built yet"));
     let built = hostmux(&["help", "commands"]);
     assert!(!built.out.contains("not built yet"));
 }
@@ -149,6 +193,7 @@ fn exit_codes_are_stable() {
     assert_eq!(Exit::Failed.code(), 1);
     assert_eq!(Exit::Usage.code(), 2);
     assert_eq!(Exit::NotBuilt.code(), 3);
+    assert_eq!(Exit::Attention.code(), 4);
 }
 
 struct Closed;
@@ -166,7 +211,7 @@ impl Write for Closed {
 #[test]
 fn a_reader_that_went_away_ends_the_run_as_a_failure() {
     let mut err = Vec::new();
-    let exit = run(&["help".to_owned()], &mut Closed, &mut err);
+    let exit = run_with(&["help"], &mut Closed, &mut err);
     assert_eq!(exit, Exit::Failed);
 }
 
@@ -200,4 +245,40 @@ fn the_service_without_settings_fails_and_says_which_file() {
         "{}",
         run.err
     );
+}
+
+#[test]
+fn the_commands_of_setup_are_reached_with_their_options() {
+    let check = hostmux(&["check"]);
+    assert_eq!(check.exit, Exit::Ok, "{}", check.err);
+    assert!(check.out.contains("The plan. Nothing has changed yet."));
+    let json = hostmux(&["check", "--json"]);
+    assert!(json.out.starts_with("{\"format\":1,"));
+    assert_eq!(hostmux(&["setup"]).exit, Exit::Usage);
+    let refused = hostmux(&["uninstall", "--yes"]);
+    assert_eq!(refused.exit, Exit::NotBuilt);
+    assert!(refused.err.contains("Nothing was changed"));
+    assert_eq!(hostmux(&["uninstall", "--dry-run"]).exit, Exit::Ok);
+}
+
+/// The options that help names are those that the command takes, and no other.
+#[test]
+fn help_names_every_option_of_a_command() {
+    for (name, options) in [
+        ("check", &["--answers", "--json", "--dry-run"][..]),
+        ("setup", &["--answers", "--yes", "--dry-run", "--json"]),
+        ("uninstall", &["--yes", "--dry-run"]),
+    ] {
+        let help = hostmux(&["help", name]).out;
+        let rows = help.lines().filter_map(|line| line.strip_prefix("  --"));
+        let named: Vec<String> = rows
+            .filter_map(|row| row.split([' ', '<']).next())
+            .map(|option| format!("--{option}"))
+            .collect();
+        assert_eq!(named, options, "{name}");
+        assert!(
+            help.lines().all(|line| line.chars().count() <= 88),
+            "{help}"
+        );
+    }
 }

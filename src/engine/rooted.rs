@@ -1,0 +1,375 @@
+//! The machine under one directory: the real one, or a test's.
+
+use std::collections::BTreeSet;
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{
+    DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, chown, fchown,
+};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use nix::errno::Errno;
+use nix::fcntl::{Flock, FlockArg, OFlag};
+use nix::sys::statvfs::statvfs;
+use serde_json::Value;
+
+use super::host::{Act, FileAt, Found, HostError, Look, Reload, Service};
+use crate::file::flush;
+use crate::machine::{Exec, Gpu, Machine, RealMachine, SystemExec};
+
+/// How long a command that changes the machine may take. systemd itself gives a
+/// service 90 seconds to stop.
+const CHANGE_LIMIT: Duration = Duration::from_secs(120);
+
+/// The longest file that setup reads.
+const LONGEST: u64 = 1024 * 1024;
+
+/// A machine whose files are under one directory, and whose commands are run by
+/// `look` if they only read and by `act` if they change something.
+#[derive(Debug)]
+pub struct Rooted<E> {
+    root: PathBuf,
+    look: E,
+    act: E,
+}
+
+/// This machine, to read and not to change. The type does not say what it is, so
+/// that nobody can take more from it.
+#[must_use]
+pub fn this_machine() -> impl Look {
+    real()
+}
+
+/// This machine, to change.
+///
+/// A build with debug assertions has no such function. `cargo test` makes such a
+/// build, so no test can change the machine it runs on, whoever runs it.
+#[cfg(not(debug_assertions))]
+#[must_use]
+pub fn this_machine_to_change() -> impl Act {
+    real()
+}
+
+fn real() -> Rooted<SystemExec> {
+    Rooted {
+        root: PathBuf::from("/"),
+        look: SystemExec::default().with_bare_environment(),
+        act: SystemExec::new(CHANGE_LIMIT).with_bare_environment(),
+    }
+}
+
+impl<E: Exec> Rooted<E> {
+    /// A machine under a directory of a test's own.
+    ///
+    /// # Errors
+    ///
+    /// Fails if that is this machine itself.
+    pub fn under(directory: &Path, look: E, act: E) -> Result<Self, HostError> {
+        let root = fs::canonicalize(directory).map_err(|error| HostError(error.to_string()))?;
+        if root.parent().is_none() {
+            return Err(HostError("that is this machine and no test's".to_owned()));
+        }
+        Ok(Self { root, look, act })
+    }
+
+    fn at(&self, path: &str) -> Result<PathBuf, HostError> {
+        let inside = path.strip_prefix('/').unwrap_or_default();
+        let is_plain = |part: &str| !part.is_empty() && part != "." && part != "..";
+        if !inside.split('/').all(is_plain) {
+            // The path may be a key that was put in the wrong place.
+            return Err(HostError("this is not an absolute path".to_owned()));
+        }
+        Ok(self.root.join(inside))
+    }
+
+    fn change(&self, program: &str, args: &[&str]) -> Result<(), HostError> {
+        let done = self.act.run(program, args);
+        done.map(drop)
+            .map_err(|error| HostError(format!("`{program} {}`: {error}", args.join(" "))))
+    }
+}
+
+/// Where a file is written before it takes its place.
+fn beside(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(".hostmux-new");
+    path.with_file_name(name)
+}
+
+fn is_missing(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
+fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if !is_missing(&error) => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// A name in a directory reaches the disk with the directory.
+fn flush_parent(path: &Path) -> io::Result<()> {
+    flush(&File::open(path.parent().unwrap_or(Path::new("/")))?)
+}
+
+/// Compares two files without holding both.
+fn are_equal(one: &Path, other: &Path) -> io::Result<bool> {
+    let (mut one, mut other) = (File::open(one)?, File::open(other)?);
+    if one.metadata()?.len() != other.metadata()?.len() {
+        return Ok(false);
+    }
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    loop {
+        a.clear();
+        b.clear();
+        Read::by_ref(&mut one).take(LONGEST).read_to_end(&mut a)?;
+        Read::by_ref(&mut other).take(LONGEST).read_to_end(&mut b)?;
+        if a != b || a.is_empty() {
+            return Ok(a == b);
+        }
+    }
+}
+
+impl<E: Exec> Look for Rooted<E> {
+    fn is_root(&self) -> bool {
+        nix::unistd::geteuid().is_root()
+    }
+
+    fn find(&self, path: &str) -> Result<Found, HostError> {
+        let failed = |error: io::Error| HostError(format!("it cannot be read: {error}"));
+        let at = self.at(path)?;
+        let about = match fs::symlink_metadata(&at) {
+            Ok(about) => about,
+            Err(error) if is_missing(&error) => return Ok(Found::Nothing),
+            Err(error) => return Err(failed(error)),
+        };
+        if about.is_dir() {
+            return Ok(Found::Directory {
+                mode: about.mode() & 0o7777,
+                uid: about.uid(),
+                gid: about.gid(),
+            });
+        }
+        if !about.is_file() {
+            return Ok(Found::Other);
+        }
+        // Whatever took its place meanwhile is neither followed nor waited for.
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK).bits())
+            .open(&at)
+            .map_err(failed)?;
+        // The file that was opened is the one that is judged.
+        let about = file.metadata().map_err(failed)?;
+        if !about.is_file() {
+            return Ok(Found::Other);
+        }
+        let mut bytes = Vec::new();
+        file.take(LONGEST + 1)
+            .read_to_end(&mut bytes)
+            .map_err(failed)?;
+        if bytes.len() as u64 > LONGEST {
+            return Err(HostError("it is too large".to_owned()));
+        }
+        Ok(Found::File(FileAt {
+            bytes,
+            mode: about.mode() & 0o7777,
+            uid: about.uid(),
+            gid: about.gid(),
+        }))
+    }
+
+    fn free_space(&self, path: &str) -> Result<u64, HostError> {
+        let at = self.at(path)?;
+        let there = at.ancestors().find(|at| at.exists());
+        let about = statvfs(there.unwrap_or(&self.root))
+            .map_err(|error| HostError(format!("the free space of {path}: {error}")))?;
+        // The types differ between systems.
+        #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
+        let free = u64::from(about.blocks_available()).saturating_mul(about.fragment_size() as u64);
+        Ok(free)
+    }
+
+    fn is_this_program(&self, path: &str) -> Result<bool, HostError> {
+        let this = std::env::current_exe().and_then(|this| are_equal(&this, &self.at_io(path)?));
+        this.map_err(|error| HostError(format!("{path} cannot be compared: {error}")))
+    }
+
+    fn variable(&self, name: &str) -> Option<String> {
+        std::env::var(name).ok()
+    }
+
+    fn has_command(&self, name: &str) -> bool {
+        let paths = std::env::var_os("PATH").unwrap_or_default();
+        std::env::split_paths(&paths).any(|path| path.join(name).is_file())
+    }
+
+    fn gpus(&self) -> Result<Vec<Gpu>, HostError> {
+        let reading = RealMachine::new(&self.look).read();
+        Ok(reading.map_err(|error| HostError(error.0))?.gpus)
+    }
+
+    fn docker_runtimes(&self) -> Result<BTreeSet<String>, HostError> {
+        // The Docker of this machine, whatever context someone has chosen.
+        let args = ["--context", "default", "info"];
+        let args = [&args[..], &["--format", "{{json .Runtimes}}"]].concat();
+        let answer = self.look.run("docker", &args);
+        let answer = answer.map_err(|error| HostError(error.0))?;
+        match serde_json::from_str(&answer) {
+            Ok(Value::Object(runtimes)) => Ok(runtimes.into_iter().map(|(name, _)| name).collect()),
+            _ => Err(HostError(
+                "docker info did not say which runtimes it has".to_owned(),
+            )),
+        }
+    }
+
+    fn service(&self, name: &str) -> Result<Service, HostError> {
+        let what = "--property=LoadState,UnitFileState,ActiveState";
+        let answer = self.look.run("systemctl", &["show", name, what]);
+        let answer = answer.map_err(|error| HostError(error.0))?;
+        let value = |field: &str| {
+            let mut lines = answer.lines().filter_map(|line| line.split_once('='));
+            lines
+                .find(|(name, _)| *name == field)
+                .map(|(_, value)| value)
+                .ok_or_else(|| HostError(format!("systemctl show did not tell {field}")))
+        };
+        Ok(Service {
+            is_known: value("LoadState")? != "not-found",
+            is_enabled: value("UnitFileState")? == "enabled",
+            is_active: value("ActiveState")? == "active",
+        })
+    }
+}
+
+impl<E: Exec> Rooted<E> {
+    fn at_io(&self, path: &str) -> io::Result<PathBuf> {
+        self.at(path).map_err(|error| io::Error::other(error.0))
+    }
+
+    fn put(&self, path: &str, file: &FileAt) -> io::Result<()> {
+        let at = self.at_io(path)?;
+        let new = beside(&at);
+        // One can be left from a run that was stopped.
+        remove(&new)?;
+        let mut out = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&new)?;
+        let made = out
+            .write_all(&file.bytes)
+            // The owner first: a change of owner can take rights away.
+            .and_then(|()| fchown(&out, Some(file.uid), Some(file.gid)))
+            .and_then(|()| out.set_permissions(Permissions::from_mode(file.mode)))
+            .and_then(|()| flush(&out))
+            .and_then(|()| fs::rename(&new, &at));
+        if let Err(error) = made {
+            let _ = remove(&new);
+            return Err(error);
+        }
+        flush_parent(&at)
+    }
+
+    fn make(&self, path: &str, mode: u32, uid: u32, gid: u32) -> io::Result<()> {
+        let at = self.at_io(path)?;
+        DirBuilder::new().mode(0o700).create(&at)?;
+        chown(&at, Some(uid), Some(gid))?;
+        fs::set_permissions(&at, Permissions::from_mode(mode))?;
+        flush_parent(&at)
+    }
+}
+
+impl<E: Exec> Act for Rooted<E> {
+    fn write(&self, path: &str, file: &FileAt) -> Result<(), HostError> {
+        let written = self.put(path, file);
+        written.map_err(|error| HostError(format!("{path} cannot be written: {error}")))
+    }
+
+    fn remove_file(&self, path: &str) -> Result<(), HostError> {
+        let gone = self.at_io(path).and_then(|at| {
+            remove(&beside(&at))?;
+            remove(&at)?;
+            // Without its directory, the file is not there either.
+            flush_parent(&at).or_else(|error| {
+                if is_missing(&error) {
+                    Ok(())
+                } else {
+                    Err(error)
+                }
+            })
+        });
+        gone.map_err(|error| HostError(format!("{path} cannot be removed: {error}")))
+    }
+
+    fn make_directory(&self, path: &str, mode: u32, uid: u32, gid: u32) -> Result<(), HostError> {
+        let made = self.make(path, mode, uid, gid);
+        made.map_err(|error| HostError(format!("{path} cannot be made: {error}")))
+    }
+
+    fn remove_directory(&self, path: &str) -> Result<bool, HostError> {
+        let at = self.at(path)?;
+        match fs::remove_dir(&at) {
+            Ok(()) => {
+                let _ = flush_parent(&at);
+                Ok(true)
+            }
+            Err(error) if is_missing(&error) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(false),
+            Err(error) => Err(HostError(format!("{path} cannot be removed: {error}"))),
+        }
+    }
+
+    fn add_user(&self, name: &str, home: &str, joins_group: bool) -> Result<(), HostError> {
+        let mut args = vec!["--system", "--no-create-home", "--home-dir", home];
+        args.extend(["--shell", "/usr/sbin/nologin"]);
+        match joins_group {
+            true => args.extend(["--gid", name]),
+            false => args.push("--user-group"),
+        }
+        args.push(name);
+        self.change("useradd", &args)
+    }
+
+    fn remove_user(&self, name: &str) -> Result<(), HostError> {
+        self.change("userdel", &[name])
+    }
+
+    fn remove_group(&self, name: &str) -> Result<(), HostError> {
+        self.change("groupdel", &[name])
+    }
+
+    fn enable(&self, service: &str, on: bool) -> Result<(), HostError> {
+        self.change(
+            "systemctl",
+            &[if on { "enable" } else { "disable" }, service],
+        )
+    }
+
+    fn run(&self, service: &str, on: bool) -> Result<(), HostError> {
+        self.change("systemctl", &[if on { "start" } else { "stop" }, service])
+    }
+
+    fn reload(&self, what: Reload) -> Result<(), HostError> {
+        let args: &[&str] = match what {
+            Reload::Docker => &["reload", "docker"],
+            Reload::Systemd => &["daemon-reload"],
+            Reload::Coordinator => &["try-restart", "hostmux"],
+        };
+        self.change("systemctl", args)
+    }
+
+    fn lock(&self, directory: &str) -> Result<Option<Box<dyn Send>>, HostError> {
+        let failed = |error: io::Error| HostError(format!("{directory} cannot be locked: {error}"));
+        let open = File::open(self.at(directory)?).map_err(failed)?;
+        match Flock::lock(open, FlockArg::LockExclusiveNonblock) {
+            Ok(lock) => Ok(Some(Box::new(lock))),
+            Err((_, Errno::EWOULDBLOCK)) => Ok(None),
+            Err((_, error)) => Err(failed(error.into())),
+        }
+    }
+}

@@ -1,0 +1,78 @@
+# The marketplaces that `hostmux setup` lists, in this order.
+#
+# A test holds docs/risks.md to the risks here, and hostmux reads the file when
+# it is built, so a mistake fails the tests. The fields:
+#
+#   name         the short name, used in the answers file and in the settings
+#   title        the name that people know
+#   label        said beside it in the list
+#   state        ready, coming_soon or cannot_share. One that is ready and that a
+#                build leaves out is shown as coming soon by that build
+#   reason       why it cannot share a machine, or what it is waiting for
+#   preselected  chosen unless the host says otherwise, as is one that is installed
+#   found_by     a path that is there if its software is installed
+#   needs_runtime  its agent starts containers itself, with NVIDIA's own runtime
+#   ports        the TCP ports it needs on the machine
+#   ends_at      where the host ends a listing
+#   keys         the keys it needs, with the permissions
+#   commitments  what the host binds themselves to with a listing, as a date or a price
+#   risks        what sharing can cost there, in the marketplace's own words. With
+#                `when: on_demand_first`, only under that priority
+format: 1
+marketplaces:
+  - name: cdaq
+    title: CDAQ
+    label: hostmux's sponsor
+    state: ready
+    preselected: true
+    needs_runtime: true
+    ends_at: CDAQ's console
+    keys:
+      - name: setup_code
+        says: a setup code from CDAQ's console, made by an owner or admin of your organisation
+
+  - name: vast
+    title: Vast
+    state: ready
+    found_by: /var/lib/vastai_kaalia
+    ends_at: Vast's console, under Machines (https://cloud.vast.ai/host/machines/)
+    keys:
+      - name: coordinator
+        says: >-
+          a key with the permissions machine_read, instance_read, instance_write and misc, and
+          without machine_write
+      - name: setup
+        says: a key with the permission machine_write, only if hostmux is to make the listing
+    commitments:
+      - name: end_date
+        kind: date
+        says: >-
+          The day the offer ends. An on-demand renter can stay until then, and you cannot shorten
+          it for someone who is there.
+      - name: minimum_bid
+        kind: price
+        says: >-
+          The least that an interruptible renter pays per GPU-hour. One who pays it has the GPU, and
+          keeps it from every other marketplace until an on-demand renter comes.
+    risks:
+      - id: vast-dedicated-machines
+        says: >-
+          Vast: "Dedicated machines only. Any personal workload, such as mining, gaming, running
+          your own jobs, or using the machine as a desktop, will automatically fail verification."
+          Another marketplace's renter may count as that, and this machine may lose its verified
+          status on Vast. hostmux does not hide them from Vast.
+        source: https://docs.vast.ai/host/verification-stages
+      - id: vast-reliability
+        says: >-
+          Vast lowers a machine's reliability score when "there is a client instance that does not
+          want to start". hostmux blocks GPUs there with rentals of your own, and one that pauses a
+          renter by mistake may count.
+        source: https://docs.vast.ai/host/hosting-overview
+      - id: vast-paused-renters
+        when: on_demand_first
+        says: >-
+          With this priority, hostmux pauses an interruptible renter on Vast when an on-demand
+          renter of another marketplace wants the GPU. Vast's own rule allows an on-demand rental to
+          do that. The renter's work stops until the GPU is free again, and Vast may count an
+          instance that does not start again against the machine.
+        source: https://docs.vast.ai/host/hosting-overview

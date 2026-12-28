@@ -28,7 +28,7 @@ hostmux commands --json
 One line of JSON comes back:
 
 ```json
-{"schema":1,"hostmux":"0.0.0","commands":[{"name":"check","summary":"Read the machine and show what setup would change","changes":false,"status":"planned"}]}
+{"schema":1,"hostmux":"0.0.0","commands":[{"name":"check","summary":"Read the machine and show what setup would change","changes":false,"status":"available"}]}
 ```
 
 | Field | Meaning |
@@ -50,7 +50,8 @@ Every command exits with one of these:
 | `0` | It did what was asked. | Continue. |
 | `1` | It ran and failed. | Show the owner the error. Do not retry a command that changes something without asking. |
 | `2` | The arguments were not understood. | Read `hostmux help <command>` and correct the call. |
-| `3` | The command is not in this build. Nothing was changed. | Stop and tell the owner (rule 6). |
+| `3` | This build cannot do that. Nothing was changed. | Stop and tell the owner (rule 6). |
+| `4` | Something has to be put right or decided first. The output says what, and what was changed if anything was. | Show the owner the output and let them decide. Do not work around it (rule 7). |
 
 If hostmux is not installed, do Step 2 first.
 
@@ -65,13 +66,23 @@ cargo build --release --locked
 ./target/release/hostmux --version
 ```
 
+`setup` works only from `/usr/local/bin/hostmux`, owned by root, because the service starts the program from there. Ask the owner before you put it there:
+
+```sh
+sudo install -o root -g root -m 755 target/release/hostmux /usr/local/bin/hostmux
+```
+
 From the first release there will be one binary for Linux and an installer that verifies the release's signature before it runs anything. The README's "Get it" section will carry the command. Do not guess an installer address.
 
 ## Step 3: look before changing anything
 
 Needs `check` to be `available`.
 
-`hostmux check` reads the machine and prints what it found: the operating system, Docker, the NVIDIA driver, the GPUs, which marketplace software is installed, which marketplaces can share this machine, what setup would change and what each choice risks. It changes nothing.
+`hostmux check` reads the machine and prints what it found: the operating system, Docker, the NVIDIA driver, the GPUs, which marketplace software is installed, which marketplaces can share this machine, what setup would change and what each choice risks. It changes nothing. Run it with `sudo`, so that it can read everything.
+
+`hostmux check --json` prints the same for a program: `status` is `ready`, `needs_attention` or `failed`, as the exit status says (`0`, `4` or `1`). `marketplaces[]` has each one's `state`, `keys`, `commitments` and `risks`, and `connects`, which says whether this build can connect it. `steps[]` has the plan: each step's `state` is `satisfied`, `needed`, `blocked` or `unknown`.
+
+**If `connects` is `false` for a marketplace that the owner wants, tell them before you go on.** Setup then prepares the machine and does nothing for that marketplace: no GPU is shared there. No build can connect one yet.
 
 Show the owner the result. If `check` reports a condition that blocks setup, stop there and report it.
 
@@ -86,19 +97,19 @@ Ask the owner, one question at a time, and write down exactly what they say:
 5. **The priority setting.** The default is that a running renter always keeps the GPU. The other choice lets an on-demand renter take a GPU from an interruptible renter on another marketplace. Read the owner what `check` says it risks before they choose.
 6. **Whether to rehearse** at the end of setup: hostmux takes one free GPU, confirms it left each marketplace's offers, releases it and confirms it came back.
 
-Then tell the owner which keys the chosen marketplaces need, with the exact permissions hostmux printed, and where hostmux will read each one (rule 1).
+Then tell the owner which keys the chosen marketplaces need, with the exact permissions in `marketplaces[].keys` of `hostmux check --json`, and where hostmux will read each one (rule 1).
 
 ## Step 5: plan, confirm, apply
 
 Needs `setup` to be `available`.
 
-hostmux can take the owner's decisions from an answers file, so that a run asks nothing. The file holds no secret: it names the file or environment variable each key is read from. `hostmux help setup` gives the file's format.
+hostmux can take the owner's decisions from an answers file, so that a run asks nothing. The file holds no secret: it names the file or environment variable each key is read from. `hostmux help setup` gives the file's format, and [Setup](setup.md#answers-from-a-file) explains each field: `format`, `marketplaces`, `prices`, `priority`, `rehearse`, `installer_may_report`, `look_for_newer_version` and `accept_risks`. Whether CDAQ's installer may report its steps, and whether `status` may look for a newer version, are the owner's decisions too.
 
 1. Write the answers file from the owner's decisions and show it to them.
 2. Build the plan without applying it: `hostmux setup --answers <file> --dry-run`.
 3. Show the owner the whole plan, and each risk by id (rules 2 and 3).
 4. Add to the answers file only the risks the owner accepted, by id. A run that meets a risk the file does not name stops before it changes anything.
-5. Apply it: `hostmux setup --answers <file> --yes`.
+5. Apply it: `sudo hostmux setup --answers <file> --yes`.
 
 If the machine changed between the plan and the apply, hostmux stops and prints a new plan. Go back to step 3 of this list with the new plan. If a step fails, hostmux stops, says what was done and what was not, and can be continued by running `setup` again. Show the owner the output before continuing.
 
@@ -113,7 +124,7 @@ Report to the owner, in plain words:
 
 - what is live, and on which marketplaces;
 - what is waiting on someone else, and on whom;
-- what was changed on the machine (`hostmux status --changes`);
+- what was changed on the machine, as `setup` printed it;
 - any key the owner should now revoke, as setup told them;
 - that `hostmux uninstall` reverses every recorded change, and that it never ends a listing: it prints where to end each one.
 

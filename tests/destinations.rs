@@ -17,6 +17,18 @@ const PRINTED: &[(&str, &str)] = &[
     ("src/lib.rs", "://www.cdaq.ai"),
 ];
 
+/// Names that are written like a host and are none.
+const NAMES: &[(&str, &str)] = &[
+    // Versions of Ubuntu.
+    ("src/recipe/machine.rs", "22.04"),
+    ("src/recipe/machine.rs", "24.04"),
+    // A price in an example.
+    ("src/commands/mod.rs", "0.42"),
+    // Runtimes of Docker's own.
+    ("src/recipe/machine.rs", "io.containerd"),
+    ("src/engine/simulated.rs", "io.containerd.runc.v2"),
+];
+
 /// Ways to reach a network.
 const CONNECTIONS: &[&str] = &[
     "TcpStream",
@@ -157,12 +169,17 @@ fn the_code_reaches_only_the_marketplaces_its_adapters_name() {
     for part in ["src/main.rs", "src/file.rs", "src/service/mod.rs"] {
         assert!(files.contains(&root.join(part)), "{part} is not swept");
     }
-    let mut known: BTreeSet<_> = CLIENTS.iter().chain(PRINTED).copied().collect();
+    let mut known: BTreeSet<_> = CLIENTS
+        .iter()
+        .chain(PRINTED)
+        .chain(NAMES)
+        .copied()
+        .collect();
     for file in &files {
         let text = fs::read_to_string(file).expect("readable code");
         let mut found = found(&text);
         found.retain(|reaches| {
-            let mut allowed = CLIENTS.iter().chain(PRINTED);
+            let mut allowed = CLIENTS.iter().chain(PRINTED).chain(NAMES);
             let allowed = allowed.find(|(path, what)| file.ends_with(path) && reaches == what);
             if let Some(allowed) = allowed {
                 known.remove(allowed);

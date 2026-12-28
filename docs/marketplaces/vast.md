@@ -2,7 +2,7 @@
 
 How hostmux works with [Vast](https://vast.ai), what it does on your account, and what it can cost you there.
 
-**What is built:** the adapter, the part of the coordinator that watches Vast and blocks GPUs there. It is tested against a double of Vast's API, and what it assumes about Vast was measured on a real listed machine with one GPU. The adapter itself has not run against Vast yet. **What is not:** no command sets Vast up, so there is nothing for a host to turn on. The adapter is left out of a build unless it is asked for, with `--features vast`.
+**What is built:** the adapter, the part of the coordinator that watches Vast and blocks GPUs there. It is tested against a double of Vast's API, and what it assumes about Vast was measured on a real listed machine with one GPU. The adapter itself has not run against Vast yet. **What is not:** no command sets Vast up. `hostmux setup` lists it and does nothing for it yet, so there is nothing for a host to turn on. The adapter is left out of a build unless it is asked for, with `--features vast`.
 
 hostmux is not affiliated with or endorsed by Vast.
 
@@ -73,7 +73,7 @@ hostmux connects to Vast directly. It cannot use a proxy, so a host that reaches
 
 ## What it can cost you
 
-Read these before you share a machine that is listed on Vast. Setup will show them and ask for a yes to each.
+Read these before you share a machine that is listed on Vast. Setup shows them, and asks for a yes to each once it can connect Vast. [Risks](../risks.md) has their ids.
 
 - **Verification.** Vast says: ["Dedicated machines only. Any personal workload, such as mining, gaming, running your own jobs, or using the machine as a desktop, will automatically fail verification."](https://docs.vast.ai/host/verification-stages) Another marketplace's renter may count as that. hostmux does not hide them from Vast.
 - **Reliability.** Vast lowers a machine's score [when "there is a client instance that does not want to start"](https://docs.vast.ai/host/hosting-overview).

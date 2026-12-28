@@ -14,7 +14,7 @@ const LONGEST_OUTPUT: u64 = 8 * 1024 * 1024;
 /// How long a command may take.
 pub const COMMAND_LIMIT: Duration = Duration::from_secs(10);
 
-/// Runs a command that only reads.
+/// Runs a command of the machine.
 pub trait Exec: Send + Sync {
     /// Runs `program` and returns what it wrote to its output.
     ///
@@ -33,6 +33,8 @@ pub trait Exec: Send + Sync {
 #[derive(Clone, Debug)]
 pub struct SystemExec {
     limit: Duration,
+    /// Commands get none of this process's environment but these variables.
+    keeps: Option<&'static [&'static str]>,
     /// The programs that were given up on and have not ended.
     stuck: Arc<Mutex<Vec<String>>>,
 }
@@ -49,8 +51,24 @@ impl SystemExec {
     pub fn new(limit: Duration) -> Self {
         Self {
             limit,
+            keeps: None,
             stuck: Arc::default(),
         }
+    }
+
+    /// Gives a command no more of this process's environment than where programs
+    /// are and whose they are. A key in a variable then stays here, and no
+    /// variable can point `docker` at another machine.
+    #[must_use]
+    pub fn with_bare_environment(mut self) -> Self {
+        self.keeps = Some(&["PATH", "HOME"]);
+        self
+    }
+}
+
+impl<E: Exec + ?Sized> Exec for &E {
+    fn run(&self, program: &str, args: &[&str]) -> Result<String, MachineError> {
+        (**self).run(program, args)
     }
 }
 
@@ -74,6 +92,13 @@ impl Exec for SystemExec {
             return Err(failed("has not ended since an earlier call".to_owned()));
         }
         let mut command = Command::new(program);
+        if let Some(keeps) = self.keeps {
+            command.env_clear();
+            let kept = keeps
+                .iter()
+                .filter_map(|name| Some((name, std::env::var_os(name)?)));
+            command.envs(kept);
+        }
         command
             .args(args)
             .env("LC_ALL", "C")

@@ -18,7 +18,7 @@ You list the same GPUs on every marketplace you choose. When a renter on one of 
 It is open source, it runs on your own machine, and your marketplace keys never leave it.
 
 > [!IMPORTANT]
-> **hostmux is in development and has no release yet.** This repository is being built in the open, one pull request at a time. Today it holds the coordinator, which keeps one holder per GPU, and the local interface through which a marketplace's agent asks it for GPUs. It also holds the adapter for Vast, the first marketplace it watches, which has been tested against a double of Vast and not against Vast itself. The commands a host runs are not built yet, so nothing sets Vast up. [Status](#status) shows what works now and what comes next.
+> **hostmux is in development and has no release yet.** This repository is being built in the open, one pull request at a time. Today it holds the coordinator, which keeps one holder per GPU, and the local interface through which a marketplace's agent asks it for GPUs. It also holds the adapter for Vast, the first marketplace it watches, which has been tested against a double of Vast and not against Vast itself. `check`, `setup` and `uninstall` prepare a machine, start the coordinator and undo both. They cannot connect a marketplace yet, so nothing sets Vast up, or CDAQ, and no GPU is shared. [Status](#status) shows what works now and what comes next.
 
 ## Why
 
@@ -55,7 +55,7 @@ More in [How it works](docs/how-it-works.md).
 | Live-machine test | Blocking and releasing a GPU, measured on a real listed machine | Done for Vast, with one GPU |
 | Coordinator | One holder per GPU, and the local interface for cooperating marketplaces | Done |
 | First watched marketplace | Seeing a rental on [Vast](docs/marketplaces/vast.md) and blocking GPUs there | Adapter built, not yet run against Vast. No command sets it up |
-| Setup | `check`, `setup` and `uninstall`, with the plan and the record of changes | Planned |
+| Setup | [`check`, `setup`](docs/setup.md) and [`uninstall`](docs/uninstall.md), with the plan and the record of changes | Done for the machine, tested on a simulated one. Connecting a marketplace comes with listing |
 | Listing | Listing on each marketplace you choose, `verify`, and a rehearsal that proves sharing works | Planned |
 | **First release** | `status`, `repair`, the day-two commands, signed releases and an installer | Planned |
 | Web page | Setup and status in a browser, served from your machine (`ui`) | Planned |
@@ -85,9 +85,19 @@ There is no release to install yet. To try the current build you need [Rust](htt
 ```sh
 git clone https://github.com/CDAQ-AI/hostmux.git
 cd hostmux
-cargo build --release
+cargo build --release --locked
 ./target/release/hostmux commands
 ```
+
+`hostmux check` reads the machine and changes nothing. To have `setup` prepare it, put the program where the service starts it, and run it from there:
+
+```sh
+sudo install -o root -g root -m 755 target/release/hostmux /usr/local/bin/hostmux
+sudo hostmux check
+sudo hostmux setup
+```
+
+This build prepares the machine and connects no marketplace. [Setup](docs/setup.md) says what it changes, and [Uninstalling](docs/uninstall.md) how to undo it.
 
 From the first release, hostmux will be one binary for Linux with a signed installer, and the path will be:
 
@@ -116,8 +126,8 @@ The guide is [docs/agent-setup.md](docs/agent-setup.md). It tells the agent what
 <!-- commands:start -->
 | Command | What it does | Changes anything | In this build |
 | --- | --- | --- | --- |
-| `check` | Read the machine and show what setup would change | No | Not yet |
-| `setup` | Choose marketplaces, read the plan, confirm and apply it | After you confirm | Not yet |
+| `check` | Read the machine and show what setup would change | No | Yes |
+| `setup` | Choose marketplaces, read the plan, confirm and apply it | After you confirm | Yes |
 | `status` | Show each marketplace's state and who holds each GPU | No | Not yet |
 | `verify` | Ask each marketplace whether the machine can be rented | No | Not yet |
 | `repair` | Re-apply a setup step that no longer holds | After you confirm | Not yet |
@@ -129,14 +139,14 @@ The guide is [docs/agent-setup.md](docs/agent-setup.md). It tells the agent what
 | `usage` | Show which marketplace rented the GPUs and when | No | Not yet |
 | `ui` | Serve setup and status as a local web page | After you confirm | Not yet |
 | `upgrade` | Fetch a signed release and apply its new steps | After you confirm | Not yet |
-| `uninstall` | Reverse every recorded change and say what is left | After you confirm | Not yet |
+| `uninstall` | Reverse every recorded change and say what is left | After you confirm | Yes |
 | `commands` | List every command and whether this build has it | No | Yes |
 | `help` | Show help for hostmux or for one command | No | Yes |
 <!-- commands:end -->
 
 A test keeps this table equal to what the tool itself reports, so it cannot drift.
 
-The coordinator is a service, not a command for you to run. The system runs it as `hostmux run`, and setup will install it.
+The coordinator is a service, not a command for you to run. The system runs it as `hostmux run`, and setup installs it.
 
 ## What hostmux will and will not do
 
@@ -158,6 +168,9 @@ If you host GPUs, [cdaq.ai/host](https://www.cdaq.ai/host) says what selling on 
 ## Documentation
 
 - [How it works](docs/how-it-works.md): the parts, who holds a GPU, setup, keys and what is stored
+- [Setup](docs/setup.md): what it changes, the answers file, and what to do when a run stops
+- [Uninstalling](docs/uninstall.md): what is undone and what is left
+- [Risks](docs/risks.md): what sharing can cost you on each marketplace
 - [Vast](docs/marketplaces/vast.md): what hostmux does on your Vast account, the key it needs and the risks
 - [The local interface](docs/local-interface.md): how a marketplace's own agent asks for GPUs
 - [Guide for AI agents](docs/agent-setup.md): setting hostmux up on a host's behalf
