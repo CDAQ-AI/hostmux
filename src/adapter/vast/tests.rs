@@ -8,7 +8,10 @@ use serde_json::json;
 use super::client::{Call, retry_after, threshold};
 use super::memory::Memory;
 use super::probe::missing_permission;
-use super::{AdapterError, Block, Blocks, CALLS, Key, PERMISSIONS, View, label, open, read_label};
+use super::{
+    AdapterError, Block, Blocks, CALLS, Key, LISTING_CALLS, PERMISSIONS, View, label, open,
+    read_label,
+};
 
 use crate::machine::Gpu;
 use crate::names::GpuId;
@@ -1036,6 +1039,10 @@ fn no_call_is_made_but_those_in_the_table() {
                 "{word} in {name}"
             );
         }
+        // The coordinator has no way to list: its adapter is in the other files.
+        assert_eq!(count("Call::List {"), usize::from(name == "listing.rs"));
+        let is_lister = ["listing.rs", "mod.rs"].contains(&name.as_str());
+        assert!(is_lister || count("Lister") == 0, "{name}");
         for word in [
             "TcpStream",
             "UnixStream",
@@ -1054,6 +1061,7 @@ fn no_call_is_made_but_those_in_the_table() {
     }
     let listed: Vec<_> = CALLS
         .iter()
+        .chain(LISTING_CALLS)
         .map(|(_, path, _)| ("client.rs".to_owned(), (*path).to_owned()))
         .collect();
     assert_eq!(found, listed);

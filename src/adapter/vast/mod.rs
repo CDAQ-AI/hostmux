@@ -34,9 +34,12 @@
 //! The one exception is a GPU that someone has and that is on offer. It is
 //! covered before anything that is open is settled or reported.
 
+mod account;
 mod answers;
 mod client;
 mod key;
+#[cfg(feature = "vast-listing")]
+mod listing;
 mod memory;
 mod probe;
 #[cfg(test)]
@@ -49,12 +52,15 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+pub use account::{Owned, Shown};
 use answers::{
     Contract, Contracts, Created, Instance, Instances, Machine, Machines, Offer, Offers,
 };
-pub use client::{CALLS, Pace};
+pub use client::{CALLS, LISTING_CALLS, Pace};
 use client::{Call, Client, LONGEST_PAUSE, Limit, Silence};
 pub use key::Key;
+#[cfg(feature = "vast-listing")]
+pub use listing::Lister;
 use memory::Memory;
 pub use probe::{KeyReport, Verdict};
 
@@ -100,6 +106,12 @@ const OFFERS_TRIED: u32 = 3;
 /// A block's container is there long before this. Without one, the rental is on
 /// some other machine.
 const CONTAINER_IS_LATE: Duration = Duration::from_secs(300);
+
+/// Where Vast's API is.
+#[must_use]
+pub const fn address() -> &'static str {
+    client::ADDRESS
+}
 
 /// What an adapter for Vast is made of.
 pub struct Parts {

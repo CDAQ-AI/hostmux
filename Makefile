@@ -8,7 +8,7 @@ MSRV := $(shell sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml).0
 # build changes.
 PRIORITY := --features priority
 VAST := --features vast
-FULL := --features priority,vast
+FULL := --features priority,vast,vast-listing
 
 # Cargo builds from vendor/ and not from the registry (.cargo/config.toml), so
 # whatever has to see the registry runs from outside the repository, with the

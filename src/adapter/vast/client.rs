@@ -68,21 +68,43 @@ pub const CALLS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// The calls that make a listing. Setup alone makes them, with a key of its own
+/// that is forgotten afterwards, and only a build with the feature `vast-listing`
+/// can. The coordinator has no way to them.
+pub const LISTING_CALLS: &[(&str, &str, &str)] = &[(
+    "PUT",
+    "/api/v0/machines/create_asks/",
+    "Make this machine's listing, or give it new values",
+)];
+
 /// One call.
 #[derive(Clone, Debug)]
 pub(super) enum Call {
     Machine,
     Contracts,
-    Instances { after: Option<String> },
-    Offers { disk_gb: u64 },
-    Create { offer: u64, body: Value },
-    Destroy { instance: u64 },
+    Instances {
+        after: Option<String>,
+    },
+    Offers {
+        disk_gb: u64,
+    },
+    Create {
+        offer: u64,
+        body: Value,
+    },
+    Destroy {
+        instance: u64,
+    },
     TryToPrice,
     TryToDestroy,
+    #[cfg(feature = "vast-listing")]
+    List {
+        body: Value,
+    },
 }
 
 impl Call {
-    /// Its place in [`CALLS`].
+    /// Its place in [`CALLS`], with [`LISTING_CALLS`] after them.
     const fn kind(&self) -> usize {
         match self {
             Self::Machine => 0,
@@ -93,13 +115,20 @@ impl Call {
             Self::Destroy { .. } => 5,
             Self::TryToPrice => 6,
             Self::TryToDestroy => 7,
+            #[cfg(feature = "vast-listing")]
+            Self::List { .. } => CALLS.len(),
         }
     }
 
+    /// The method and the path.
+    fn row(&self) -> (&'static str, &'static str) {
+        let mut rows = CALLS.iter().chain(LISTING_CALLS);
+        let row = rows.nth(self.kind()).expect("every kind has a row");
+        (row.0, row.1)
+    }
+
     pub(super) fn path(&self, machine: u64) -> String {
-        let path = CALLS[self.kind()]
-            .1
-            .replace("{machine}", &machine.to_string());
+        let path = self.row().1.replace("{machine}", &machine.to_string());
         match self {
             Self::Machine => path + "?owner=me",
             Self::Instances { after: None } => path + "?limit=25",
@@ -109,6 +138,8 @@ impl Call {
             Self::Create { offer, .. } => path.replace("{offer}", &offer.to_string()),
             Self::Destroy { instance } => path.replace("{instance}", &instance.to_string()),
             Self::Contracts | Self::Offers { .. } | Self::TryToPrice | Self::TryToDestroy => path,
+            #[cfg(feature = "vast-listing")]
+            Self::List { .. } => path,
         }
     }
 
@@ -123,6 +154,8 @@ impl Call {
                 "allocated_storage": disk_gb,
             })),
             Self::Create { body, .. } => Some(body.clone()),
+            #[cfg(feature = "vast-listing")]
+            Self::List { body } => Some(body.clone()),
             Self::Destroy { .. } | Self::TryToPrice | Self::TryToDestroy => Some(json!({})),
         }
     }
@@ -474,7 +507,7 @@ impl Client {
         }
         let agent = &self.agent;
         let body = body.unwrap_or_default();
-        let sent = match CALLS[call.kind()].0 {
+        let sent = match call.row().0 {
             "GET" => prepared!(agent.get(&url)).call(),
             "POST" => prepared!(agent.post(&url)).send(&body),
             "PUT" => prepared!(agent.put(&url)).send(&body),

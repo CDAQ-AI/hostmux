@@ -1,0 +1,123 @@
+//! What setup, `verify` and `uninstall` read of a machine on Vast. Every call here
+//! reads.
+
+use std::time::Duration;
+
+use super::answers::{Listed, Machines, PricedOffers};
+use super::client::Call;
+use super::{AdapterError, LEAST_DISK_GB, Vast, failed};
+
+/// This machine as Vast shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shown {
+    /// How many GPUs Vast counts.
+    pub gpus: usize,
+    /// Whether it is listed.
+    pub is_listed: bool,
+    /// The host's price for a GPU-hour.
+    pub price: Option<f64>,
+    /// The least that an interruptible renter bids for a GPU-hour.
+    pub minimum_bid: Option<f64>,
+    /// When the offer ends, in seconds of Unix time.
+    pub ends: Option<f64>,
+    /// What Vast says is wrong with it.
+    pub error: Option<String>,
+    /// What Vast says of its verification.
+    pub verification: Option<String>,
+}
+
+/// Who has the machine's GPUs, and what is left of them for a renter.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Owned {
+    /// The numbers of hostmux's blocks, stopped ones too.
+    pub blocks: Vec<u64>,
+    /// How many GPUs those have.
+    pub blocked: usize,
+    /// The numbers of the host's other instances here.
+    pub others: Vec<u64>,
+    /// How many GPUs renters have.
+    pub rented: usize,
+    /// The largest offer that a renter can take now: its GPUs, and what Vast asks
+    /// for it in an hour.
+    pub offer: Option<(usize, Option<f64>)>,
+}
+
+impl Vast {
+    /// What Vast shows of this machine now.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it cannot be read, or if Vast does not say whether it is listed.
+    pub fn shown(&self) -> Result<Shown, AdapterError> {
+        let until = self.deadline();
+        let machines: Machines<Listed> = self.client.read(&Call::Machine, until)?;
+        let number = self.client.machine();
+        let mut machines = machines.into_vec().into_iter();
+        let machine = machines
+            .find(|machine| machine.id == number)
+            .ok_or_else(|| failed(format!("machine {number} is not one of this key's account")))?;
+        let is_listed = machine
+            .listed
+            .ok_or_else(|| failed("Vast does not say whether the machine is listed".to_owned()))?;
+        let text = |text: Option<String>| {
+            let text = self.client.clean(text.unwrap_or_default().trim());
+            (!text.is_empty()).then_some(text)
+        };
+        Ok(Shown {
+            gpus: machine.num_gpus,
+            is_listed,
+            price: machine.listed_gpu_cost,
+            minimum_bid: machine.min_bid_price,
+            ends: machine.end_date,
+            error: text(machine.error_description),
+            verification: text(machine.verification),
+        })
+    }
+
+    /// The numbers of hostmux's blocks on this machine.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the host's instances cannot all be read.
+    pub fn blocks(&self) -> Result<Vec<u64>, AdapterError> {
+        let own = self.own(self.deadline())?;
+        Ok(own.blocks.into_keys().collect())
+    }
+
+    /// Who has the GPUs, and whether a renter can take one.
+    ///
+    /// # Errors
+    ///
+    /// Fails if one of the lists cannot be read.
+    pub fn owned(&self) -> Result<Owned, AdapterError> {
+        let until = self.deadline();
+        let own = self.own(until)?;
+        let contracts = self.contracts(until)?;
+        let search = Call::Offers {
+            disk_gb: LEAST_DISK_GB,
+        };
+        let offers: PricedOffers = self.client.read(&search, until)?;
+        let number = self.client.machine();
+        let here = offers.offers.iter().filter(|offer| {
+            offer.machine_id == Some(number)
+                && offer.rentable == Some(true)
+                && offer.num_gpus.unwrap_or_default() > 0
+        });
+        let offer = here.max_by_key(|offer| offer.num_gpus);
+        let rented = contracts.iter().filter(|contract| contract.is_here());
+        Ok(Owned {
+            blocked: own.gpus(),
+            blocks: own.blocks.into_keys().collect(),
+            others: own.others.into_keys().collect(),
+            rented: rented.map(|contract| contract.slots().len()).sum(),
+            offer: offer.map(|offer| (offer.num_gpus.unwrap_or_default(), offer.dph_base)),
+        })
+    }
+
+    /// How long Vast's lists may show what was before a change, and how long to wait
+    /// between two looks.
+    #[must_use]
+    pub fn lag(&self) -> (Duration, Duration) {
+        (self.settle(), self.client.pace().poll)
+    }
+}

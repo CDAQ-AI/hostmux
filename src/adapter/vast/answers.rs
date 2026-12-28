@@ -6,14 +6,14 @@ use serde::Deserialize;
 /// A machine is given alone, in a list or in a list with a name.
 #[derive(Deserialize)]
 #[serde(untagged)]
-pub(super) enum Machines {
-    List(Vec<Machine>),
-    Named { machines: Vec<Machine> },
-    One(Machine),
+pub(super) enum Machines<T = Machine> {
+    List(Vec<T>),
+    Named { machines: Vec<T> },
+    One(T),
 }
 
-impl Machines {
-    pub(super) fn into_vec(self) -> Vec<Machine> {
+impl<T> Machines<T> {
+    pub(super) fn into_vec(self) -> Vec<T> {
         match self {
             Self::List(machines) | Self::Named { machines } => machines,
             Self::One(machine) => vec![machine],
@@ -27,6 +27,20 @@ pub(super) struct Machine {
     pub(super) num_gpus: usize,
     /// Without a word on it, the machine counts as listed.
     pub(super) listed: Option<bool>,
+}
+
+/// The same machine as setup and `verify` read it. Vast documents none of these
+/// fields: they were seen on a listed machine, so each may be missing.
+#[derive(Clone, Deserialize)]
+pub(super) struct Listed {
+    pub(super) id: u64,
+    pub(super) num_gpus: usize,
+    pub(super) listed: Option<bool>,
+    pub(super) listed_gpu_cost: Option<f64>,
+    pub(super) min_bid_price: Option<f64>,
+    pub(super) end_date: Option<f64>,
+    pub(super) error_description: Option<String>,
+    pub(super) verification: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -130,6 +144,21 @@ pub(super) struct Offer {
     pub(super) num_gpus: Option<usize>,
     pub(super) rentable: Option<bool>,
     pub(super) disk_space: Option<f64>,
+}
+
+/// The same offers as `verify` reads them.
+#[derive(Deserialize)]
+pub(super) struct PricedOffers {
+    pub(super) offers: Vec<PricedOffer>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+pub(super) struct PricedOffer {
+    pub(super) machine_id: Option<u64>,
+    pub(super) num_gpus: Option<usize>,
+    pub(super) rentable: Option<bool>,
+    /// What Vast asks a renter for it in an hour.
+    pub(super) dph_base: Option<f64>,
 }
 
 #[derive(Deserialize)]
