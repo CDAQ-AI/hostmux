@@ -200,7 +200,10 @@ struct Notes {
     doubtful: Gpus,
     /// The GPUs that were granted in a book whose writing failed. The disk may have
     /// that book, so that a restart would find them granted, until one is written.
+    /// Only those of a hold that was written down before.
     may_be_granted: Gpus,
+    /// The holds in the last book that is sure to be on the disk.
+    written: BTreeSet<String>,
     /// The GPUs of the last good reading.
     present: Gpus,
     /// The last look could read them.
@@ -331,6 +334,7 @@ impl Stage {
             notes.doubtful.clear();
             notes.may_be_granted.clear();
             notes.requested.clear();
+            notes.written = notes.granted.clone();
             notes.present = self.gpus.iter().cloned().collect();
             notes.storage_told = None;
             notes.machine_told = false;
@@ -1241,13 +1245,15 @@ impl Storage for On {
         if notes.disk_is_full {
             notes.save_failed = Some("no space".to_owned());
             let holds = book.holds.iter();
-            let granted = holds.filter(|hold| hold.phase == Phase::Granted);
-            let gpus = granted.flat_map(|hold| hold.gpus.iter().cloned());
+            let granted = holds
+                .filter(|hold| hold.phase == Phase::Granted && notes.written.contains(&hold.id));
+            let gpus: Gpus = granted.flat_map(|hold| hold.gpus.iter().cloned()).collect();
             notes.may_be_granted.extend(gpus);
             return Err(io::ErrorKind::StorageFull.into());
         }
         notes.save_failed = None;
         notes.may_be_granted.clear();
+        notes.written = book.holds.iter().map(|hold| hold.id.clone()).collect();
         notes.storage_told = None;
         let is_kept = |gpu: &GpuId| {
             let mut holds = book
