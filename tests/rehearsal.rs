@@ -895,6 +895,29 @@ fn the_end_of_one_that_was_cut_off_proves_nothing() {
     scene.is_clear("it was ended");
 }
 
+/// The coordinator starts again while a rehearsal is held, and what the adapter had
+/// written down of its blocks is gone. The block is good, and nobody says otherwise.
+#[test]
+fn a_restart_without_the_adapters_file_is_no_failure() {
+    let scene = Scene::ready();
+    scene.host.restart();
+    scene.host.set_fault(0, Fault::EndsAfter);
+    scene.run(REHEARSE);
+    scene.host.restart();
+    assert_eq!(scene.book().holds.len(), 1);
+    // Its adapter has no file here, so a new one knows nothing.
+    scene.starts();
+    let vast = scene.vast.machine();
+    scene.before("GET /v1/status", 2, move |_| {
+        for slot in [0, 1] {
+            vast.rent(slot, Class::OnDemand).expect("a renter");
+        }
+    });
+    let run = scene.run(REHEARSE);
+    assert!(run.text().contains("was ended"), "{}", run.text());
+    assert_eq!(scene.proof(), Proof::NotYetProven, "{}", run.text());
+}
+
 /// Whoever came while an offer was waited for was there before the GPU was taken, and is
 /// no reason for one that does not come back.
 #[test]

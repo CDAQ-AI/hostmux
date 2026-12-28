@@ -1084,6 +1084,10 @@ impl Adapter for Door {
             let is_good = gpus.is_subset(&look.blocked) && !is_rented;
             let key = (id, self.1);
             match notes.shown.get(&key).copied() {
+                // It does not know of its own block whether it is good.
+                Some(_) if !is_good && !is_rented && look.is_unsettled => {
+                    notes.shown.remove(&key);
+                }
                 Some(is_sure) if !is_good => *notes.broken.entry(key.0).or_default() |= is_sure,
                 // Whether it was asked for as the coordinator wants it is not looked at here.
                 None if is_good && !is_off => {

@@ -678,15 +678,22 @@ impl Coordinator {
             let rehearsals = state.book.holds.iter_mut();
             for hold in rehearsals.filter(|hold| hold.kind == Kind::Rehearsal) {
                 let is_blocked = hold.gpus.is_subset(&seen.blocked);
+                let is_rented = hold.gpus.iter().any(|gpu| seen.rentals.contains_key(gpu));
                 if hold.shown_by.contains(marketplace) {
-                    if !is_blocked && !hold.block_failed {
+                    if !is_blocked && !is_rented && seen.unsettled {
+                        // It cannot say of its own block whether it is good, as after a
+                        // restart without what it had written down. So nothing is known of
+                        // the block until it is shown again.
+                        hold.shown_by.remove(marketplace);
+                        state.unsaved = true;
+                    } else if !is_blocked && !hold.block_failed {
                         hold.block_failed = true;
                         state.unsaved = true;
                     }
                 } else if is_blocked
                     // Off the market, nothing is blocked and all of it counts as if it were.
                     && !seen.off_market
-                    && !hold.gpus.iter().any(|gpu| seen.rentals.contains_key(gpu))
+                    && !is_rented
                     && desk.has_taken(index, &need, &hold.gpus)
                 {
                     hold.shown_by.insert(marketplace.clone());
@@ -819,8 +826,9 @@ impl Coordinator {
 
     /// Tells the host of each GPU that has gone while someone has it: once when
     /// it goes, and once more if it comes to stop every request. That it no
-    /// longer does is told by the marketplace's recovery.
-    fn find_gone(&self, state: &mut State) {
+    /// longer does is told by the marketplace's recovery. It can come to that
+    /// anew only after every other marketplace has shown it as blocked.
+    fn find_gone(&self, desk: &Desk, state: &mut State) {
         if state.machine_error.is_some() {
             // Nothing says that one has gone or come back.
             return;
@@ -847,15 +855,21 @@ impl Coordinator {
                 trouble.overdue.contains(gpu) && adapter.marketplace() != holder
             });
             let key = (gpu.clone(), had_by);
-            let was_told = state.gone.get(&key);
-            if was_told.is_none_or(|stopped| stops_requests && !stopped) {
+            let was_told = state.gone.get(&key).copied();
+            let mut others = self.parts.adapters.iter().enumerate();
+            let is_shown = others.all(|(index, adapter)| {
+                let need = Need::of(state, adapter.marketplace(), adapter.scope());
+                adapter.marketplace() == holder || !desk.may_miss(index, &need, gpu)
+            });
+            let has_stopped = was_told == Some(true) && !is_shown;
+            if was_told.is_none_or(|_| stops_requests && !has_stopped) {
                 self.parts.alerts.raise(&Alert::GpuGone {
                     gpu: key.0.clone(),
                     had_by: key.1.clone(),
                     stops_requests,
                 });
             }
-            gone.insert(key, stops_requests);
+            gone.insert(key, stops_requests || has_stopped);
         }
         state.gone = gone;
     }
@@ -934,7 +948,7 @@ impl Coordinator {
         if state.troubles != before {
             self.announce(&mut state);
         }
-        self.find_gone(&mut state);
+        self.find_gone(desk, &mut state);
         self.tell(desk, &mut state);
     }
 
@@ -1428,6 +1442,12 @@ impl Coordinator {
         if outcome.is_some() && caller.is_host() {
             let told = self.state().untold.take_if(|hold| hold.id == id);
             if let Some(hold) = told {
+                if outcome == Some(Outcome::Failed) {
+                    // Before the look, which takes long enough to be cut off.
+                    let mut state = self.state();
+                    self.prove(&mut state, Proof::Failed);
+                    let _ = self.save(&mut state);
+                }
                 self.learn(&mut desk, &hold, outcome);
                 return Ok(HoldView::new(&hold, None));
             }
@@ -1447,7 +1467,9 @@ impl Coordinator {
         Ok(HoldView::new(&hold, None))
     }
 
-    /// Writes a release down.
+    /// Writes a release down. That a rehearsal failed goes down with it, as far as it is
+    /// known by now: the hold that says so is gone from then on, and a coordinator that
+    /// ends before the look after the release could not know it any more.
     fn take_out(
         &self,
         state: &mut State,
@@ -1457,8 +1479,13 @@ impl Coordinator {
     ) -> Result<Hold, Refusal> {
         let at = releasable(state, caller, id, outcome)?;
         let hold = state.book.holds.remove(at);
+        let sharing = state.book.sharing;
+        if hold.kind == Kind::Rehearsal && (hold.block_failed || outcome == Some(Outcome::Failed)) {
+            self.prove(state, Proof::Failed);
+        }
         if let Err(refusal) = self.save(state) {
             state.book.holds.insert(at, hold);
+            state.book.sharing = sharing;
             return Err(refusal);
         }
         self.announce(state);
