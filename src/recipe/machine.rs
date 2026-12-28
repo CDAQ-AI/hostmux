@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
-use super::{Choices, Recipe, Setting};
+use super::{At, Choices, Recipe, Setting};
 use crate::engine::change::{Change, DOCKER_DIRECTORY, configuration, fits};
 pub use crate::engine::change::{DOCKER, NAME, RUNTIME, RUNTIME_PROGRAM, SETTINGS_DIRECTORY, UNIT};
 use crate::engine::entry::{self, Standing};
@@ -66,7 +66,7 @@ impl Recipe for Machine {
         None
     }
 
-    fn steps(&self, choices: &Choices) -> Vec<Step> {
+    fn steps(&self, choices: &Choices, _: At<'_>) -> Vec<Step> {
         let condition = |id, says, probe: fn(&dyn Look) -> Probe| {
             step(id, Phase::PreFlight, says, move |look, _| probe(look))
         };
@@ -152,7 +152,7 @@ impl Recipe for Machine {
         steps
     }
 
-    fn setting(&self, _: &Choices) -> Option<Setting> {
+    fn setting(&self, _: &Choices, _: At<'_>) -> Option<Setting> {
         None
     }
 }

@@ -8,11 +8,12 @@ use serde::Serialize;
 use super::{Standing, Survey, answers, is_installed};
 use crate::VERSION;
 use crate::digest::sha256;
+use crate::engine::change::Change;
 use crate::engine::host::Look;
 use crate::engine::record::{self, Listing, Record, RecordError};
 use crate::engine::{Phase, Plan, Probe, Stop};
 use crate::recipe::list::{Commitment, Named, Risk, State};
-use crate::recipe::{Choices, KeySource, Kit};
+use crate::recipe::{ByHand, Choices, KeySource, Kit};
 
 /// How wide a line of text is.
 const WIDTH: usize = 80;
@@ -112,8 +113,11 @@ pub(super) fn plan(out: &mut dyn Write, kit: &Kit, survey: &Survey) -> io::Resul
     let stands_in_the_way = plan.is_blocked() || plan.is_unknown();
     if stands_in_the_way {
         writeln!(out, "This machine cannot be set up as it is:")?;
+        // What is in the way of several steps is said once.
+        let mut said = BTreeSet::new();
         for step in &plan.steps {
             match &step.probe {
+                Probe::Blocked(why) | Probe::Unknown(why) if !said.insert(why) => {}
                 Probe::Blocked(why) => wrapped(out, "  - ", &format!("{}: {why}", step.id))?,
                 Probe::Unknown(why) => {
                     let text = format!("{}: this cannot be told: {why}", step.id);
@@ -148,7 +152,28 @@ pub(super) fn plan(out: &mut dyn Write, kit: &Kit, survey: &Survey) -> io::Resul
     for listing in listings.filter(|listing| !listing.created) {
         self::listing(out, &listing)?;
     }
+    by_hand(out, &survey.by_hand)?;
     writeln!(out)
+}
+
+/// The values that this build does not send, and where the host enters them.
+pub(super) fn by_hand(out: &mut dyn Write, listings: &[ByHand]) -> io::Result<()> {
+    for listing in listings {
+        let text = format!(
+            "This build makes no listing on {}. Enter these values yourself, in {}:",
+            listing.marketplace, listing.place
+        );
+        writeln!(out)?;
+        wrapped(out, "  ", &text)?;
+        for term in &listing.terms {
+            let line = format!(
+                "{} = {}: {}. From: {}",
+                term.field, term.value, term.says, term.from
+            );
+            wrapped(out, "       - ", &line)?;
+        }
+    }
+    Ok(())
 }
 
 fn steps(out: &mut dyn Write, kit: &Kit, plan: &Plan) -> io::Result<()> {
@@ -170,6 +195,11 @@ fn steps(out: &mut dyn Write, kit: &Kit, plan: &Plan) -> io::Result<()> {
         wrapped(out, &format!("  {number:>3}. "), &format!("{}.", step.says))?;
         for change in changes {
             wrapped(out, "       - ", &change.says())?;
+            if let Change::Listing(offer) = change {
+                for line in offer.lines() {
+                    wrapped(out, "           ", &line)?;
+                }
+            }
         }
         if let Some(why) = &step.cannot_be_undone {
             wrapped(out, "       ", &format!("This cannot be undone: {why}."))?;
@@ -192,7 +222,7 @@ fn steps(out: &mut dyn Write, kit: &Kit, plan: &Plan) -> io::Result<()> {
 
 pub(super) fn listing(out: &mut dyn Write, listing: &Listing) -> io::Result<()> {
     let how = match listing.created {
-        true => "hostmux made it",
+        true => "hostmux gave it its values",
         false => "it was there before hostmux",
     };
     let text = format!(
@@ -252,7 +282,8 @@ pub(super) fn unconnected(out: &mut dyn Write, kit: &Kit, choices: &Choices) -> 
 
 pub(super) fn done(out: &mut dyn Write, record: &Record) -> io::Result<()> {
     writeln!(out)?;
-    let count = record.changes.len();
+    let mine = record.changes.iter().filter(|row| !row.is_listing());
+    let count = mine.count();
     let text = format!(
         "Done. {count} changes of this machine are in {}. `hostmux uninstall` undoes them.",
         record::FILE
@@ -336,12 +367,14 @@ pub(super) fn left(
     left: &[String],
     traces: &[String],
     listings: &[Listing],
+    elsewhere: &[String],
 ) -> io::Result<()> {
-    if left.is_empty() && traces.is_empty() && listings.is_empty() {
+    let is_all = left.is_empty() && traces.is_empty() && elsewhere.is_empty();
+    if is_all && listings.is_empty() {
         return writeln!(out, "Nothing of hostmux is left but this program.");
     }
     writeln!(out, "This is left:")?;
-    for text in left.iter().chain(traces) {
+    for text in elsewhere.iter().chain(left).chain(traces) {
         wrapped(out, "  - ", text)?;
     }
     for listing in listings {
@@ -363,6 +396,8 @@ struct Document<'a> {
     plan: &'a Plan,
     risks: Vec<Accepted<'a>>,
     listings: Vec<Listing>,
+    /// The values of the listings that the host makes, because this build does not.
+    by_hand: &'a [ByHand],
     /// What `--plan` takes. Only for a plan from a file of answers.
     digest: Option<&'a str>,
 }
@@ -385,6 +420,8 @@ struct Marketplace<'a> {
     chosen: bool,
     /// Whether this build can connect it.
     connects: bool,
+    /// Whether this build can make a listing there. Otherwise it shows the values.
+    lists: bool,
     keys: &'a [Named],
     commitments: &'a [Commitment],
     risks: &'a [Risk],
@@ -413,6 +450,7 @@ pub(super) fn json(
         installed: is_installed(look, entry),
         chosen: survey.choices.chosen.contains_key(&entry.name),
         connects: kit.has_recipe(&entry.name),
+        lists: kit.recipe(&entry.name).is_some_and(|it| it.can_list()),
         keys: &entry.keys,
         commitments: &entry.commitments,
         risks: &entry.risks,
@@ -436,6 +474,7 @@ pub(super) fn json(
         plan: &survey.plan,
         risks: risks.collect(),
         listings: kit.listings(&survey.choices),
+        by_hand: &survey.by_hand,
         digest: survey.digest.as_deref(),
     };
     writeln!(out, "{}", serde_json::to_string(&document)?)
@@ -454,6 +493,7 @@ pub(super) fn json_problem(out: &mut dyn Write, standing: Standing, why: &str) -
         plan: &Plan { steps: Vec::new() },
         risks: Vec::new(),
         listings: Vec::new(),
+        by_hand: &[],
         digest: None,
     };
     writeln!(out, "{}", serde_json::to_string(&document)?)

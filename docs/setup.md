@@ -2,7 +2,7 @@
 
 How to prepare a machine with hostmux, what each step does, and what to do when one stops. [How to undo it](uninstall.md) and [what sharing risks](risks.md) have pages of their own.
 
-**What this build can do.** It prepares the machine and starts the coordinator. It cannot connect a marketplace yet, neither CDAQ nor Vast. You can choose one, and setup says that nothing was done for it. No GPU is shared, and none is protected from a double booking, until a build can connect one.
+**What a build can do.** Every build prepares the machine and starts the coordinator. One made with `--features vast` also connects [Vast](marketplaces/vast.md), and with `--features vast,vast-listing` it can make your [listing](listing.md) there. No build can connect CDAQ yet: you can choose it, and setup says that nothing was done for it. So no GPU is shared between two marketplaces yet. Connecting Vast was tested against a double of Vast and not against Vast itself.
 
 ## Before you start
 
@@ -39,11 +39,16 @@ Each takes `--dry-run`, which shows what it would do and stops. Run that with `s
 | Step | What it does |
 | --- | --- |
 | `machine-system`, `machine-driver`, `machine-docker`, `machine-disk`, `machine-ports`, `machine-program` | Look whether the machine can be set up. They change nothing |
-| `machine-runtime` | Adds the runtime `nvidia-stock`, which is NVIDIA's own, to `/etc/docker/daemon.json`, and has Docker read the file again. Containers keep running. Only the entry is added: the rest of the file keeps its content and its layout. **Docker reads the whole file,** so whatever else was changed in it since Docker last read it takes effect too. Planned only for a marketplace that needs it, and none that this build can connect does. The program and the directories that it is in have to be root's alone, because Docker starts it as root |
+| `machine-runtime` | Adds the runtime `nvidia-stock`, which is NVIDIA's own, to `/etc/docker/daemon.json`, and has Docker read the file again. Containers keep running. Only the entry is added: the rest of the file keeps its content and its layout. **Docker reads the whole file,** so whatever else was changed in it since Docker last read it takes effect too. Planned only for a marketplace that needs it, and none that a build can connect today does: Vast does not. The program and the directories that it is in have to be root's alone, because Docker starts it as root |
 | `machine-user` | Makes the system user `hostmux`, who cannot log in |
 | `machine-service` | Makes `/etc/hostmux`, writes `/etc/systemd/system/hostmux.service`, and has systemd read its files again |
 | `machine-settings` | Writes `/etc/hostmux/coordinator.json`, after the keys that it names. For this file and for the one before, a coordinator that runs already starts again, keeps every hold, and has to stay up. If it does not, the old file is put back, and setup says so if it does not run with that either |
 | `machine-coordinator` | Starts the service `hostmux`, now and whenever the machine starts |
+| `vast-machine` | Looks whether Vast's software is here, and which number Vast gave this machine. It changes nothing. It also stops a run that would leave the coordinator without Vast, or with another number, while its blocks may still be there: `hostmux uninstall` comes first then |
+| `vast-key` | Asks Vast what the coordinator's key can do, and refuses one that can list or price, or that cannot block. Then writes it to `/etc/hostmux/vast.key`, which only `hostmux` can read. A run that finds the key there checks it again. To give the coordinator another key, remove that file and run setup |
+| `vast-listing` | Makes, changes or keeps your listing. [Listing](listing.md) has every value. It comes last, when the coordinator runs, and cannot be undone |
+
+At its end, setup says for each marketplace whether the machine can be rented there now, as `hostmux verify` does.
 
 **The service's user can do what root can.** The coordinator runs as `hostmux` in the group `docker`, because it reads from Docker which containers run. Docker lets everyone in that group start a container with the whole machine in it. So whoever gets control of the coordinator has the machine.
 
@@ -87,7 +92,7 @@ The file may belong to root or to you, and nobody else may be able to write it. 
 format: 1
 marketplaces:            # those you choose, and no others
   cdaq:
-    listing: later       # create, keep or later
+    listing: later       # create, change, keep or later
     keys:
       setup_code:
         variable: CDAQ_SETUP_CODE
@@ -115,14 +120,16 @@ accept_risks:            # each by its id
 | Field | Meaning |
 | --- | --- |
 | `format` | Always `1` |
-| `marketplaces` | Each one that you choose, with its listing, what you commit to, and where its keys are |
-| `prices` | What an on-demand renter pays for a GPU-hour, for each model. Needed only if hostmux makes a listing. It suggests none |
+| `marketplaces` | Each one that you choose, with its [listing](listing.md), what you commit to, and where its keys are. `machine` is the marketplace's number for this machine, only for when setup says that it cannot find it |
+| `prices` | Your price for one on-demand GPU-hour, for each model. Needed only if hostmux makes or changes a listing. It suggests none |
 | `priority` | Whether an on-demand renter may take a GPU from another marketplace's interruptible renter. The default is `never_displace`. A build can lack the other one |
 | `rehearse` | Whether setup proves at its end that sharing works |
 | `installer_may_report` | Whether CDAQ's installer may report its steps to CDAQ |
 | `look_for_newer_version` | Whether `status` may look for a newer version |
 | `accept_risks` | The risks that you accept. A run that meets another one changes nothing and shows it |
 
-**This build uses `marketplaces`, `priority` and `accept_risks`.** It reads and checks the rest, and nothing in it acts on them yet. Vast is known only to a build made with `--features vast`.
+**No build uses `rehearse`, `installer_may_report` or `look_for_newer_version` yet.** They are read and checked, and nothing acts on them. Vast is known only to a build made with `--features vast`.
+
+**The keys are read before the plan,** also in a dry run and in `check --answers`, because Vast has to say what a key can do and what is listed. That takes some seconds. Nothing is written to Vast by it.
 
 **The file holds no key.** It names the file, by its absolute path, or the variable of the environment that each key is read from. A key's file may be readable by its owner alone (`chmod 600`). Because `sudo` drops most variables, a file is the simpler way. A key is never an option of the command, and no message repeats what the answers file holds.

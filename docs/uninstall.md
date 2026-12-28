@@ -13,9 +13,15 @@ It undoes each change in `/var/lib/hostmux-setup/changes.json`, in the order tha
 
 **It refuses while a marketplace holds a GPU,** and says which one. It also refuses if it cannot read who holds one, or if the coordinator runs, or is about to be started again, and its record of holds is not there. If someone gets a GPU just before the service stops, the service is started again.
 
-**It does not look at rentals between marketplaces that hostmux only watches.** A renter whom such a marketplace found is no hold, so `uninstall` does not refuse because of one. A block that hostmux made on another marketplace for that renter stays there afterwards, and you remove it yourself. This build connects no marketplace, so it has made none.
+**It does not look at rentals between marketplaces that hostmux only watches.** A renter whom such a marketplace found is no hold, so `uninstall` does not refuse because of one. A block that hostmux made on another marketplace for that renter stays there afterwards, as the next part says.
 
-**It never ends a listing.** It names each listing that setup made or kept, and where you end it. End your listings, or stop renting out the machine on all marketplaces but one, before you uninstall. Without hostmux nothing prevents a double booking.
+**It removes no block, and names each one that is left.** A block on [Vast](marketplaces/vast.md#what-it-does) is a rental of your own. As long as it is there, Vast rents out no GPU that it has. `uninstall` looks for blocks when it shows what it would undo, and again once the service has stopped and can make no new one, before it removes the key that it looks with. It writes down what it found, so that a run that is stopped does not lose it. It destroys none, because a block may be all that keeps a second renter from a GPU.
+
+- If the dry run names one, you can wait: the coordinator removes its blocks by itself when no other marketplace has a GPU any more. Then uninstall.
+- Or go on. The command gives you the number of each instance and where you destroy it, and exits with `4`. Do that once no other marketplace's renter has a GPU here.
+- If Vast cannot be asked, it says so, how to know a block by its label, and also exits with `4`. hostmux is uninstalled all the same.
+
+**It never ends a listing.** It names each listing that setup made, changed or kept, and where you end it. End your listings, or stop renting out the machine on all marketplaces but one, before you uninstall. Without hostmux nothing prevents a double booking.
 
 ## What it leaves
 

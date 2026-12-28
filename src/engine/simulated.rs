@@ -282,6 +282,11 @@ impl SimulatedHost {
         self.inner().commands.remove(name);
     }
 
+    /// The driver shows these GPUs.
+    pub fn set_gpus(&self, gpus: Vec<Gpu>) {
+        self.inner().gpus = gpus;
+    }
+
     /// Leaves this much free space, in bytes.
     pub fn set_free_space(&self, free: u64) {
         self.inner().free = free;

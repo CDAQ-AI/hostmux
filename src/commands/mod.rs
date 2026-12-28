@@ -97,11 +97,16 @@ The answers file is YAML. Only `format` and `marketplaces` are always needed:
 
   format: 1
   marketplaces:
-    cdaq:
-      listing: later                # create, keep or later
+    vast:
+      listing: create               # create, change, keep or later
+      commitments:                  # for create and change, with no default
+        end_date: 2027-03-01        # the offer ends as this day begins, in UTC
+        minimum_bid: 0.10           # dollars for one GPU-hour
       keys:
-        setup_code:
-          variable: CDAQ_SETUP_CODE # or: file: /root/setup-code
+        coordinator:
+          file: /root/vast-key      # or: variable: VAST_KEY
+        setup:                      # only for create and change
+          file: /root/vast-setup-key
   prices:                           # dollars for one on-demand GPU-hour, by model
     NVIDIA GeForce RTX 4090: 0.42
   priority: never_displace          # or on_demand_first
@@ -110,8 +115,11 @@ The answers file is YAML. Only `format` and `marketplaces` are always needed:
   look_for_newer_version: false
   accept_risks: []                  # each risk by its id
 
-This build cannot connect a marketplace yet. It prepares the machine, and uses of the
-file only `marketplaces`, `priority` and `accept_risks`.";
+`machine`, beside `listing`, is for a marketplace's number for this machine that setup
+cannot find. `rehearse`, `installer_may_report` and `look_for_newer_version` are read
+and do nothing in this build. `hostmux check --json` says of each marketplace whether
+this build `connects` it and `lists` there. Where it does not list, setup shows every
+value and where you enter it.";
 
 const UNINSTALL: &str = "\
 Options:
@@ -120,7 +128,28 @@ Options:
 
 It needs root. It refuses while a marketplace holds a GPU. It undoes what setup
 recorded, the service first, and says what is left. It never ends a listing: it says
-where you do.";
+where you do. It names the blocks that hostmux made on a marketplace and that are
+still there.
+
+Exit status:
+  0  hostmux is gone, and nothing that needs you is left on a marketplace
+  4  Needs attention: it did not start, or hostmux is gone and something that needs
+     you is left on a marketplace, or that cannot be told
+  1  Failed: it stopped on the way, or something could not be read";
+
+const VERIFY: &str = "\
+Options:
+  --json  Print the answers for a program
+
+It asks each marketplace that is connected whether a renter can rent this machine
+now, and otherwise says what that waits for and whose move it is. It needs root to
+read the keys, and changes nothing.
+
+Exit status:
+  0  Ready: a renter can rent it on each of them, or renters have all of it
+  4  Needs attention: something is waited for, or no marketplace is connected
+  1  Failed: a marketplace cannot be asked, or its answer does not say
+  3  This build cannot ask one of them";
 
 /// Every command, in the order a host meets them.
 pub const COMMANDS: &[Command] = &[
@@ -141,10 +170,11 @@ pub const COMMANDS: &[Command] = &[
         "Show each marketplace's state and who holds each GPU",
         false,
     ),
-    planned(
+    available(
         "verify",
         "Ask each marketplace whether the machine can be rented",
         false,
+        VERIFY,
     ),
     planned("repair", "Re-apply a setup step that no longer holds", true),
     planned("list", "Create or change a listing on a marketplace", true),

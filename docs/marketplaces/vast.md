@@ -2,7 +2,7 @@
 
 How hostmux works with [Vast](https://vast.ai), what it does on your account, and what it can cost you there.
 
-**What is built:** the adapter, the part of the coordinator that watches Vast and blocks GPUs there. It is tested against a double of Vast's API, and what it assumes about Vast was measured on a real listed machine with one GPU. The adapter itself has not run against Vast yet. **What is not:** no command sets Vast up. `hostmux setup` lists it and does nothing for it yet, so there is nothing for a host to turn on. The adapter is left out of a build unless it is asked for, with `--features vast`.
+**What is built:** the adapter, the part of the coordinator that watches Vast and blocks GPUs there. It is tested against a double of Vast's API, and what it assumes about Vast was measured on a real listed machine with one GPU. `hostmux setup` connects it, `hostmux verify` says whether the machine can be rented, and setup can make your [listing](../listing.md). None of this has run against Vast itself yet. All of it is left out of a build unless it is asked for, with `--features vast`, and the call that lists with `--features vast,vast-listing`.
 
 hostmux is not affiliated with or endorsed by Vast.
 
@@ -26,12 +26,13 @@ A block is an instance in your Vast account with the label `hostmux-` and your m
 
 ## What it never does
 
-- It never lists, unlists or prices a machine, and grants nothing with a key that could.
+- The coordinator never lists, unlists or prices a machine, and grants nothing with a key that could. Only setup can list, with another key, and only [what its plan showed](../listing.md).
+- Nothing in hostmux takes a listing down.
 - It never touches an instance without its label, or another machine of your account. It destroys only what Vast lists on this machine with that label at that moment. A number in hostmux's own file is not enough.
 - It never displaces an on-demand renter. It displaces an interruptible one only if you turn on [that priority](../how-it-works.md#priority-between-renters), and only by an on-demand rental of your own, which makes Vast pause the interruptible one.
 - It never makes an interruptible bid, and never rents a machine that is not yours.
 
-These are all the calls it makes. A test compares this table with the code. Another one looks for addresses in all of the source, and fails if one is written anywhere but in the file that makes these requests and in the list of the marketplaces that hostmux can reach. That catches a slip, and not someone who hides an address on purpose.
+These are all the calls that the coordinator, setup, `verify` and `uninstall` make, but for the listing's own below. A test compares this table with the code. Another one looks for addresses in all of the source, and fails if one is written anywhere but in the file that makes these requests and in the list of the marketplaces that hostmux can reach. That catches a slip, and not someone who hides an address on purpose.
 
 <!-- calls:start -->
 | Call | What for |
@@ -46,7 +47,15 @@ These are all the calls it makes. A test compares this table with the code. Anot
 | `DELETE /api/v0/instances/0/` | Check that the key can make and remove a block |
 <!-- calls:end -->
 
-**The last two are writes that are meant to find nothing to change.** Vast does not show what a key may do, but it says so when it refuses. So the coordinator sends each of these once when it starts, and does not send it again until the next start. There is one exception. If Vast answers that the request came too soon (429), it did not look at it, and hostmux sends it again after the wait that Vast names, four times in all at the most:
+Setup makes one more, in a build that can list, with the [setup key](../listing.md#the-two-keys) and after your yes. The call that sets a price for machine 0 is sent with that key too, to see that it can list.
+
+<!-- listing-calls:start -->
+| Call | What for |
+| --- | --- |
+| `PUT /api/v0/machines/create_asks/` | Make this machine's listing, or give it new values |
+<!-- listing-calls:end -->
+
+**The last two are writes that are meant to find nothing to change.** Vast does not show what a key may do, but it says so when it refuses. So the coordinator sends each of these once when it starts, and does not send it again until the next start. A run of `setup`, or of `check` with answers or a key that setup wrote, sends each once as well. There is one exception. If Vast answers that the request came too soon (429), it did not look at it, and hostmux sends it again after the wait that Vast names, four times in all at the most:
 
 1. `PUT /api/v0/machines/0/minbid/` is the call that sets a price, for machine 0, which Vast does not have. Its body is `{}`, so it names no price either. A key without `machine_write` is refused for that reason (401), and that is the answer hostmux wants. Vast tells a key that has it that there is no such machine (422).
 2. `DELETE /api/v0/instances/0/` destroys instance 0, which does not exist either. A key with `instance_write` is told so (404), and one without it is refused (401). The call is left out if the first answer already rules the key out.
@@ -73,7 +82,7 @@ hostmux connects to Vast directly. It cannot use a proxy, so a host that reaches
 
 ## What it can cost you
 
-Read these before you share a machine that is listed on Vast. Setup shows them, and asks for a yes to each once it can connect Vast. [Risks](../risks.md) has their ids.
+Read these before you share a machine that is listed on Vast. Setup shows them, and asks for a yes to each that has an id. [Risks](../risks.md) has their ids.
 
 - **Verification.** Vast says: ["Dedicated machines only. Any personal workload, such as mining, gaming, running your own jobs, or using the machine as a desktop, will automatically fail verification."](https://docs.vast.ai/host/verification-stages) Another marketplace's renter may count as that. hostmux does not hide them from Vast.
 - **Reliability.** Vast lowers a machine's score [when "there is a client instance that does not want to start"](https://docs.vast.ai/host/hosting-overview).
@@ -98,10 +107,10 @@ Read these before you share a machine that is listed on Vast. Setup shows them, 
 
 ## The settings
 
-Setup will write these. They are here so that you can read them. Vast is an entry of `watched` in `/etc/hostmux/coordinator.json`:
+Setup writes these. They are here so that you can read them. Vast is an entry of `watched` in `/etc/hostmux/coordinator.json`:
 
 ```json
 { "marketplace": "vast", "machine": 1234, "key_file": "/etc/hostmux/vast.key" }
 ```
 
-`machine` is Vast's number for this machine. **Check it.** With the number of another machine of your account, hostmux would block GPUs there and watch the wrong renters. It says so when the GPU counts differ, or when a block's container has not come to this machine after five minutes, but by then it has rented on the other one. While a container is missing, no new hold is granted, and the renters are still watched. After you correct the number, blocks may be left on the other machine. hostmux does not remove them, because they are not on this one. The service's log says so: in Vast's console, under **Instances**, destroy those whose label is `hostmux-` and the old number. `key_file` is the absolute path of the file with the key, and that file holds nothing else. If you put the key itself there by mistake, hostmux does not start, and does not repeat what is there. It also names only the field, and not the path, if `state_directory` or `socket` cannot be used.
+`machine` is Vast's number for this machine. Setup reads it from the file in which Vast's software keeps it, and asks you if there is none. **Check it if you give it yourself.** With the number of another machine of your account, hostmux would block GPUs there and watch the wrong renters. It says so when the GPU counts differ, or when a block's container has not come to this machine after five minutes, but by then it has rented on the other one. While a container is missing, no new hold is granted, and the renters are still watched. After you correct the number, blocks may be left on the other machine. hostmux does not remove them, because they are not on this one. The service's log says so: in Vast's console, under **Instances**, destroy those whose label is `hostmux-` and the old number. `key_file` is the absolute path of the file with the key, and that file holds nothing else. If you put the key itself there by mistake, hostmux does not start, and does not repeat what is there. It also names only the field, and not the path, if `state_directory` or `socket` cannot be used.

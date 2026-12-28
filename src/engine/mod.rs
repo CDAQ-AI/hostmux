@@ -18,6 +18,7 @@ use serde::Serialize;
 
 use self::change::{Before, Change, Keys, NAME, Undone, start_again, stays_up};
 use self::host::{Act, HostError, Look};
+use self::listing::{Market, NotMade};
 use self::record::{Listing, Record, Row, State};
 use crate::clock::Clock;
 use crate::service::SETTINGS;
@@ -36,10 +37,11 @@ pub enum Phase {
     Connect,
     /// The coordinator's settings, which name the keys.
     Settings,
-    /// Listings.
-    List,
     /// The coordinator.
     Start,
+    /// Listings. They come last, so that nobody rents a machine that is not
+    /// protected yet, and one that is refused leaves the machine set up.
+    List,
     /// The proof that it works.
     Verify,
 }
@@ -189,6 +191,8 @@ pub struct Hands<'a> {
     pub clock: &'a dyn Clock,
     /// The keys of this run.
     pub keys: &'a Keys,
+    /// Who makes the listings.
+    pub market: &'a dyn Market,
     /// Tells the host how far it is.
     pub tell: &'a mut dyn FnMut(&str),
 }
@@ -209,7 +213,11 @@ pub fn apply(
     listings: &[Listing],
     hands: &mut Hands<'_>,
 ) -> Result<(), Stop> {
-    let Hands { act, clock, .. } = *hands;
+    let Hands {
+        act, clock, market, ..
+    } = *hands;
+    // An uninstall that was stopped may have looked at them. It looks anew.
+    record.elsewhere = None;
     for planned in &plan.steps {
         let step = steps.iter().find(|step| step.id == planned.id);
         let step = step.ok_or_else(|| Stop::Changed(planned.id.clone()))?;
@@ -242,7 +250,24 @@ pub fn apply(
             if change.is_looked_at(before) {
                 (hands.tell)(LOOKING);
             }
-            result = change.make(act, clock, hands.keys);
+            result = match change {
+                Change::Listing(offer) => match market.list(offer, hands.keys, act.as_look()) {
+                    Ok(notes) => {
+                        notes.iter().for_each(|note| (hands.tell)(note));
+                        Ok(())
+                    }
+                    Err(NotMade::Refused(why)) => {
+                        // It is not there, so there is nothing to take back. What an
+                        // earlier run may have left there stays on record.
+                        begun.pop();
+                        record.changes.clone_from(&earlier);
+                        save(act, record, None)?;
+                        Err(HostError(why))
+                    }
+                    Err(NotMade::Unclear(why)) => Err(HostError(why)),
+                },
+                _ => change.make(act, clock, hands.keys),
+            };
             if result.is_err() {
                 break;
             }
@@ -299,7 +324,15 @@ pub fn apply(
         mark(record, &step.id, State::Done);
     }
     for listing in listings {
-        record.add_listing(listing);
+        // One that is as the host wants it, and that no change here made, was there.
+        let mut own = steps
+            .iter()
+            .filter(|step| step.listing.as_ref() == Some(listing));
+        let is_made = own.any(|step| record.changes.iter().any(|row| row.step == step.id));
+        record.add_listing(&Listing {
+            created: listing.created && is_made,
+            ..listing.clone()
+        });
     }
     save(act, record, None)
 }
@@ -387,7 +420,11 @@ fn take_back(
         let earlier = rows.find(|it| it.step == step && it.change.is_in_place_of(change));
         let place = row.change.place();
         if let Some(why) = &row.cannot_be_undone {
-            left.push(format!("{place}, perhaps half done: {why}"));
+            let how = match row.is_listing() {
+                true => "which may be there",
+                false => "perhaps half done",
+            };
+            left.push(format!("{place}, {how}: {why}"));
             continue;
         }
         let undone = match row.change.replaced() {
@@ -436,6 +473,9 @@ fn take_back(
 /// Whether the machine may be taken out of use now.
 pub type MayStop<'a> = &'a dyn Fn(&dyn Look) -> Result<(), String>;
 
+/// What stays on the marketplaces, for the host.
+pub type Elsewhere<'a> = &'a dyn Fn(&dyn Look) -> Vec<String>;
+
 /// Why an uninstall stopped.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UninstallStop {
@@ -455,7 +495,9 @@ pub enum UninstallStop {
 /// and why.
 ///
 /// `may_stop` is asked again once the service has stopped, because someone can
-/// get a GPU until then.
+/// get a GPU until then. `elsewhere` is asked once, after the service has stopped,
+/// which can then make nothing new, and before the keys go that it takes to look. Its
+/// answer is written down before anything else is undone.
 ///
 /// # Errors
 ///
@@ -463,6 +505,7 @@ pub enum UninstallStop {
 pub fn undo(
     record: &mut Record,
     may_stop: MayStop<'_>,
+    elsewhere: Elsewhere<'_>,
     hands: &mut Hands<'_>,
 ) -> Result<Vec<String>, UninstallStop> {
     let Hands { act, clock, .. } = *hands;
@@ -474,8 +517,19 @@ pub fn undo(
             place: place.clone(),
             why: error.0,
         };
+        if record.elsewhere.is_none() && !matches!(row.change, Change::Service { .. }) {
+            (hands.tell)("Looking whether anything of hostmux stays on a marketplace");
+            let found = elsewhere(act.as_look());
+            // Now, too: whoever stops the run may never see its end.
+            found.iter().for_each(|text| (hands.tell)(text));
+            record.elsewhere = Some(found);
+            record.save(act).map_err(failed)?;
+        }
         if let Some(why) = &row.cannot_be_undone {
-            left.push(format!("{place}, which cannot be undone: {why}"));
+            // The host is told of the listings that are there by themselves.
+            if !(row.is_listing() && row.state == State::Done) {
+                left.push(format!("{place}, which cannot be undone: {why}"));
+            }
             record.changes.remove(at);
             record.save(act).map_err(failed)?;
             continue;
@@ -505,6 +559,7 @@ pub fn undo(
     if record.changes.is_empty() && !record.is_empty() {
         // The host was told of the listings. Nothing else is in it.
         record.listings.clear();
+        record.elsewhere = None;
         record.save(act).map_err(|error| UninstallStop::Failed {
             place: record::FILE.to_owned(),
             why: error.0,

@@ -7,6 +7,7 @@ use std::{collections::BTreeSet, fs::Permissions};
 use nix::unistd::{getegid, geteuid};
 use serde_json::{Value, json};
 
+use super::change::Keys;
 use super::entry::{Standing, Without, put_in, runtimes, standing, take_out};
 use super::host::{About, Act, FileAt, Found, HostError, Look, Reload, Service};
 use super::record::Record;
@@ -15,7 +16,7 @@ use super::simulated::{DOCKER, Item, SimulatedHost};
 use super::{Plan, Probe};
 use crate::machine::{Exec, Gpu, MachineError};
 use crate::recipe::machine::Machine;
-use crate::recipe::{Choices, Recipe};
+use crate::recipe::{At, Choices, Recipe};
 use crate::temp::TempDir;
 
 const NAME: &str = "nvidia-stock";
@@ -432,7 +433,13 @@ fn a_stock_layout_on_disk_is_read_like_the_simulated_machine() {
             ..Machine::default()
         };
         let plan = Plan::build(
-            &machine.steps(&Choices::default()),
+            &machine.steps(
+                &Choices::default(),
+                At {
+                    look,
+                    keys: &Keys::new(),
+                },
+            ),
             look,
             &Record::default(),
         );

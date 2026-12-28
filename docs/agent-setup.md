@@ -82,7 +82,7 @@ Needs `check` to be `available`.
 
 `hostmux check --json` prints the same for a program: `status` is `ready`, `needs_attention` or `failed`, as the exit status says (`0`, `4` or `1`). `marketplaces[]` has each one's `state`, `keys`, `commitments` and `risks`, and `connects`, which says whether this build can connect it. `steps[]` has the plan: each step's `state` is `satisfied`, `needed`, `blocked` or `unknown`. If there is no plan, `problem` says why, and `status` is `not_in_this_build` for the exit status `3`.
 
-**If `connects` is `false` for a marketplace that the owner wants, tell them before you go on.** Setup then prepares the machine and does nothing for that marketplace: no GPU is shared there. No build can connect one yet.
+**If `connects` is `false` for a marketplace that the owner wants, tell them before you go on.** Setup then prepares the machine and does nothing for that marketplace: no GPU is shared there. No build can connect CDAQ yet, and only one made with `--features vast` can connect Vast. `lists` says whether this build can make a listing there. If it is `false`, setup shows the owner the values and where to enter them.
 
 Show the owner the result. If `check` reports a condition that blocks setup, stop there and report it.
 
@@ -91,8 +91,8 @@ Show the owner the result. If `check` reports a condition that blocks setup, sto
 Ask the owner, one question at a time, and write down exactly what they say:
 
 1. **Which marketplaces.** Offer the list as `check` printed it. Do not reorder it and do not recommend one. A marketplace shown as coming soon or as unable to share a machine cannot be chosen. CDAQ is first and marked at first because it is hostmux's sponsor. Tell the owner that, and choose nothing because it is marked.
-2. **For each chosen marketplace, the listing:** keep the listing that exists, have hostmux create one, or list it themselves later.
-3. **The price,** if hostmux is to create a listing: one on-demand price per GPU-hour. hostmux suggests none, and neither do you.
+2. **For each chosen marketplace, the listing:** `keep` the one that exists, `create` one, `change` the one that exists to new values, or list it themselves `later`. Never write `change` unless the owner said that their existing listing is to change. [Listing](listing.md) says what each one does.
+3. **The price,** if hostmux is to create or change a listing: one on-demand price per GPU-hour. hostmux suggests none, and neither do you.
 4. **Any commitment a marketplace asks for,** such as an end date or a minimum bid. hostmux explains each one. Read the owner that explanation.
 5. **The priority setting.** The default is that a running renter always keeps the GPU. The other choice lets an on-demand renter take a GPU from an interruptible renter on another marketplace. Read the owner what `check` says it risks before they choose.
 6. **Whether to rehearse** at the end of setup: hostmux takes one free GPU, confirms it left each marketplace's offers, releases it and confirms it came back.
@@ -115,6 +115,8 @@ hostmux can take the owner's decisions from an answers file, so that a run asks 
 
 If the plan is another one than the owner saw, hostmux changes nothing, prints the new plan with its digest and exits with `4`. If something changes while it works, it stops before the step in question and prints the new plan with its digest. In both cases go back to step 3 of this list: the owner's yes was to the old one. If no digest is printed, something is in the way: show the owner what it says (rule 7).
 
+**A listing is sent once.** If setup says that it is not clear whether a listing was made, do not run it again by yourself. Have the owner look in the marketplace's console first.
+
 If a step fails, hostmux stops and says what was done and what was not. Show the owner the output, and first of all if it says that the coordinator does not stay up. What is left to do is another plan if the steps before it were done, so continue with step 2 of this list and not with the old digest.
 
 Once a run has succeeded, the same command exits with `4` and `Nothing is missing`. That is no failure, and nothing has to be done.
@@ -123,9 +125,9 @@ Once a run has succeeded, the same command exits with `4` and `Nothing is missin
 
 ## Step 6: check the result and report
 
-Needs `status` and `verify` to be `available`.
+Needs `verify` to be `available`. `status` may not be yet: then leave it out and say so.
 
-- `hostmux verify` asks each marketplace whether the machine can be rented there now and, if not, what it is waiting on and whose move it is.
+- `sudo hostmux verify` asks each marketplace whether the machine can be rented there now and, if not, what it is waiting on and whose move it is. With `--json`, each of `marketplaces[]` has its `state` and `waits[]`, with `what` and `who`. `4` means that something is waited for, `1` that it cannot be told, and `3` that this build cannot ask one of them.
 - `hostmux status` shows each marketplace's state, who holds each GPU, and anything that needs repair.
 
 Report to the owner, in plain words:
@@ -152,6 +154,6 @@ Each of these builds a plan first. Rules 2 and 3 apply to every one.
 | Move to a newer release | `hostmux upgrade` |
 | Stop using hostmux | `hostmux uninstall` |
 
-Before `sudo hostmux uninstall --yes`, run `sudo hostmux uninstall --dry-run`, show the owner what it prints, and get their yes. It has no digest: if something else changes the machine in between, show it again.
+Before `sudo hostmux uninstall --yes`, run `sudo hostmux uninstall --dry-run`, show the owner what it prints, and get their yes. If it exits with `4` and says that hostmux is uninstalled, something on a marketplace is left: show the owner the list, which names each block and where to destroy it. Do not destroy one for them. The command has no digest: if something else changes the machine in between, show it again.
 
 hostmux never updates itself and never repairs by itself. Do not schedule either without the owner asking for it.

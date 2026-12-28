@@ -7,11 +7,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use hostmux::commands::{COMMANDS, SERVICE, Status, find};
+use hostmux::engine::change::Keys;
 use hostmux::engine::record;
+use hostmux::engine::simulated::SimulatedHost;
 use hostmux::local::OPERATIONS;
 use hostmux::recipe::list::{Entry, State};
 use hostmux::recipe::machine::Machine;
-use hostmux::recipe::{Choices, Kit, Recipe};
+use hostmux::recipe::{At, Choices, Kit, Recipe};
 use hostmux::service;
 use hostmux::setup::answers;
 
@@ -301,18 +303,87 @@ fn the_page_on_vast_says_what_the_adapter_does() {
     assert!(page.contains(&key), "the page does not show the key {key}");
 }
 
-/// No command connects a marketplace, and no document may promise it.
+/// The page on listing has every value that is sent, and the calls of the build that
+/// lists.
+#[cfg(feature = "vast-listing")]
+#[test]
+fn the_pages_say_what_a_listing_is_made_of() {
+    use hostmux::adapter::vast::LISTING_CALLS;
+    use hostmux::recipe::vast::VastRecipe;
+    use hostmux::recipe::{Choice, ListingChoice};
+    let page = read("docs/marketplaces/vast.md");
+    let (_, table) = page
+        .split_once("<!-- listing-calls:start -->")
+        .expect("the start");
+    let (table, _) = table
+        .split_once("<!-- listing-calls:end -->")
+        .expect("the end");
+    let rows: Vec<&str> = table
+        .lines()
+        .filter(|line| line.starts_with("| `"))
+        .collect();
+    let expected: Vec<String> = LISTING_CALLS
+        .iter()
+        .map(|(method, path, purpose)| format!("| `{method} {path}` | {purpose} |"))
+        .collect();
+    assert_eq!(rows, expected);
+
+    let commitments = [("end_date", "2999-01-01"), ("minimum_bid", "0.1")];
+    let choice = Choice {
+        listing: Some(ListingChoice::Create),
+        commitments: commitments
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .into(),
+        ..Choice::default()
+    };
+    let choices = Choices {
+        chosen: [("vast".to_owned(), choice)].into(),
+        prices: [("Simulated GPU".to_owned(), "0.42".to_owned())].into(),
+        ..Choices::default()
+    };
+    let recipe = VastRecipe::of_this_build();
+    let terms = recipe
+        .terms(&choices, &SimulatedHost::ready())
+        .expect("the values");
+    let page = read("docs/listing.md");
+    for term in terms {
+        let is_theirs = term.from == "you";
+        let named = match is_theirs {
+            true => format!("`{}` |", term.field),
+            false => format!("`{}` = {}", term.field, term.value),
+        };
+        assert!(page.contains(&named), "{named}");
+        if let Some((_, link)) = term.from.split_once("(https") {
+            let link = format!("https{}", link.trim_end_matches(')'));
+            assert!(page.contains(&link), "{link}");
+        }
+    }
+}
+
+/// What a document promises to connect is what a build can connect.
 #[test]
 fn the_documents_say_which_marketplaces_can_be_connected() {
     let kit = Kit::of_this_build();
-    let connects = kit.has_recipe("vast") || kit.has_recipe("cdaq");
+    assert_eq!(kit.has_recipe("vast"), cfg!(feature = "vast"));
+    let lists = kit.recipe("vast").is_some_and(|it| it.can_list());
+    assert_eq!(lists, cfg!(feature = "vast-listing"));
+    let connects = kit.has_recipe("cdaq");
     for (page, says) in [
-        ("README.md", "nothing sets Vast up, or CDAQ"),
-        ("docs/setup.md", "It cannot connect a marketplace yet"),
-        ("docs/agent-setup.md", "No build can connect one yet"),
-        ("docs/marketplaces/vast.md", "no command sets Vast up"),
+        ("README.md", "Nothing sets CDAQ up yet"),
+        ("docs/setup.md", "No build can connect CDAQ yet"),
+        ("docs/agent-setup.md", "No build can connect CDAQ yet"),
     ] {
         assert_eq!(!connects, read(page).contains(says), "{page}");
+    }
+    // Until somebody has seen it work there.
+    for page in ["README.md", "docs/setup.md", "docs/listing.md"] {
+        assert!(read(page).contains("not against Vast itself"), "{page}");
+    }
+    for page in ["README.md", "docs/setup.md", "docs/marketplaces/vast.md"] {
+        assert!(
+            read(page).contains("--features vast,vast-listing"),
+            "{page}"
+        );
     }
 }
 
@@ -454,7 +525,7 @@ fn the_examples_of_answers_are_read_by_setup() {
         .expect("an example");
     let help = find("setup").expect("setup").details;
     let (_, rest) = help.split_once("needed:\n\n").expect("the example");
-    let (in_help, _) = rest.split_once("\n\nThis build").expect("its end");
+    let (in_help, _) = rest.split_once("\n\n`machine`").expect("its end");
     // Every build reads both, once it knows Vast.
     let marketplaces = Kit::of_this_build().marketplaces;
     let ready = marketplaces.into_iter().map(|entry| Entry {
@@ -482,7 +553,13 @@ fn the_page_on_setup_has_every_step_and_the_record() {
         ..Machine::default()
     };
     let page = read("docs/setup.md");
-    for step in machine.steps(&Choices::default()) {
+    let host = SimulatedHost::ready();
+    let keys = Keys::new();
+    let at = At {
+        look: &host,
+        keys: &keys,
+    };
+    for step in machine.steps(&Choices::default(), at) {
         assert!(page.contains(&format!("`{}`", step.id)), "{}", step.id);
     }
     for page in ["docs/setup.md", "docs/uninstall.md", "docs/how-it-works.md"] {

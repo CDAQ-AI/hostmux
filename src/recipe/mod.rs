@@ -9,6 +9,8 @@ pub mod list;
 pub mod machine;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "vast")]
+pub mod vast;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,7 +19,10 @@ use serde_json::Value;
 
 use self::list::{Entry, Risk, State};
 use self::machine::Machine;
-use crate::engine::record::Listing;
+use crate::engine::change::Keys;
+use crate::engine::host::Look;
+use crate::engine::listing::{Market, NotMade, Offer, Term};
+use crate::engine::record::{Listing, Record};
 use crate::engine::{Phase, Step};
 
 /// What happens when an on-demand renter wants a GPU that an interruptible
@@ -38,10 +43,20 @@ pub enum Priority {
 pub enum ListingChoice {
     /// hostmux makes one.
     Create,
+    /// The one that is there gets new values. This is the yes that names it.
+    Change,
     /// The one that is there stays as it is.
     Keep,
     /// The host makes one later.
     Later,
+}
+
+impl ListingChoice {
+    /// Whether the host gives values for it.
+    #[must_use]
+    pub const fn has_values(self) -> bool {
+        matches!(self, Self::Create | Self::Change)
+    }
 }
 
 /// Where a key is read from.
@@ -65,6 +80,8 @@ impl std::fmt::Debug for KeySource {
 pub struct Choice {
     /// Its listing.
     pub listing: Option<ListingChoice>,
+    /// The marketplace's number for this machine, if the host gave it.
+    pub machine: Option<u64>,
     /// What the host commits to, by name.
     pub commitments: BTreeMap<String, String>,
     /// Where its keys are, by name.
@@ -99,6 +116,74 @@ pub enum Setting {
     Cooperating(Value),
 }
 
+/// What a recipe has at hand when it makes its steps.
+#[derive(Clone, Copy)]
+pub struct At<'a> {
+    /// The machine, to read.
+    pub look: &'a dyn Look,
+    /// The keys that the host gave to this run.
+    pub keys: &'a Keys,
+}
+
+/// A listing that is there, in one sentence for the host, or `None`.
+pub type Existing = Result<Option<String>, String>;
+
+/// How a marketplace stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Standing {
+    /// A renter can rent the machine, or someone has every GPU of it.
+    Ready,
+    /// Something has to happen first.
+    NeedsAttention,
+    /// It cannot be told.
+    Failed,
+    /// This build cannot ask.
+    NotInThisBuild,
+}
+
+/// Something that a machine waits for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Wait {
+    /// What.
+    pub what: String,
+    /// Whose move it is: `you`, or the marketplace's title.
+    pub who: String,
+}
+
+/// Whether a renter of a marketplace can rent this machine now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Answer {
+    /// The marketplace's short name.
+    pub name: String,
+    /// The name that people know.
+    pub title: String,
+    /// The answer.
+    pub state: Standing,
+    /// The answer in a sentence.
+    pub says: String,
+    /// Whether the machine is listed. `None` if it cannot be told.
+    pub listed: Option<bool>,
+    /// The listing's values, as the marketplace shows them.
+    pub terms: Vec<Term>,
+    /// What it waits for, if it does.
+    pub waits: Vec<Wait>,
+    /// What else the host may want to know.
+    pub notes: Vec<String>,
+}
+
+/// The values that a host enters by hand, for a build that lists nowhere.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ByHand {
+    /// The marketplace, as people know it.
+    pub marketplace: String,
+    /// Where they are entered.
+    #[serde(rename = "where")]
+    pub place: String,
+    /// The values.
+    pub terms: Vec<Term>,
+}
+
 /// The knowledge of one marketplace, or of the machine.
 pub trait Recipe: Send + Sync {
     /// The marketplace's name. `None` for the machine.
@@ -106,10 +191,69 @@ pub trait Recipe: Send + Sync {
 
     /// Its steps, with the host's choices filled in. Making them reads and
     /// changes nothing: their probes do the reading.
-    fn steps(&self, choices: &Choices) -> Vec<Step>;
+    fn steps(&self, choices: &Choices, at: At<'_>) -> Vec<Step>;
 
     /// What it adds to the coordinator's settings.
-    fn setting(&self, choices: &Choices) -> Option<Setting>;
+    fn setting(&self, choices: &Choices, at: At<'_>) -> Option<Setting>;
+
+    /// The steps of a marketplace that is not chosen: what is in the way of doing
+    /// without it.
+    fn steps_without(&self) -> Vec<Step> {
+        Vec::new()
+    }
+
+    /// A key that it needs to make the plan, and that is not at hand. One that only
+    /// the plan's own changes need is read later.
+    fn wants(&self, _: &Choice, _: &Record, _: At<'_>) -> Option<&'static str> {
+        None
+    }
+
+    /// Whether the host has to say which machine this is.
+    fn asks_for_number(&self, _: &dyn Look) -> bool {
+        false
+    }
+
+    /// The listing that is there. `None` if this marketplace cannot be asked before
+    /// the plan.
+    fn existing(&self, _: &Choice, _: At<'_>) -> Option<Existing> {
+        None
+    }
+
+    /// Whether this build makes listings there.
+    fn can_list(&self) -> bool {
+        true
+    }
+
+    /// Every value of the listing that the choices describe, or why there is none.
+    ///
+    /// # Errors
+    ///
+    /// Says what is in the way.
+    fn terms(&self, _: &Choices, _: &dyn Look) -> Result<Vec<Term>, String> {
+        Ok(Vec::new())
+    }
+
+    /// Makes a listing. See [`Market::list`].
+    ///
+    /// # Errors
+    ///
+    /// Says whether it can be there all the same.
+    fn list(&self, _: &Offer, _: At<'_>) -> Result<Vec<String>, NotMade> {
+        Err(NotMade::Refused("this build makes no listing".to_owned()))
+    }
+
+    /// Whether a renter can rent this machine there now. `setting` is its entry in
+    /// the coordinator's settings. It changes nothing.
+    fn verify(&self, _setting: &Value, _: &dyn Look) -> Option<Answer> {
+        None
+    }
+
+    /// What hostmux made there that stays when it goes, for the host. `is_after` says
+    /// that the coordinator has stopped, so that whatever it did last is waited for.
+    /// It changes nothing.
+    fn leftover(&self, _setting: &Value, _: &dyn Look, _is_after: bool) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// What a build of hostmux can set up.
@@ -137,8 +281,7 @@ impl Kit {
         Self::new(
             list.expect("the list is read by a test"),
             is_in_this_build,
-            // Vast's and CDAQ's own recipes are not built yet.
-            Vec::new(),
+            recipes(),
         )
     }
 
@@ -177,7 +320,9 @@ impl Kit {
         self.recipe(name).is_some()
     }
 
-    fn recipe(&self, name: &str) -> Option<&dyn Recipe> {
+    /// A marketplace's recipe, if this build has it.
+    #[must_use]
+    pub fn recipe(&self, name: &str) -> Option<&dyn Recipe> {
         let mut recipes = self.recipes.iter();
         recipes
             .find(|recipe| recipe.marketplace() == Some(name))
@@ -198,11 +343,11 @@ impl Kit {
     /// Every step for these choices: the machine's own, and then each
     /// marketplace's. Nothing is planned for one that this build cannot connect.
     #[must_use]
-    pub fn steps(&self, choices: &Choices) -> Vec<Step> {
+    pub fn steps(&self, choices: &Choices, at: At<'_>) -> Vec<Step> {
         let connected: Vec<_> = self.connected(choices).collect();
         let settings = connected
             .iter()
-            .filter_map(|(_, recipe, _)| recipe.setting(choices));
+            .filter_map(|(_, recipe, _)| recipe.setting(choices, at));
         let machine = Machine {
             needs_runtime: connected.iter().any(|(entry, ..)| entry.needs_runtime),
             ports: connected
@@ -214,15 +359,39 @@ impl Kit {
                 .collect(),
             settings: settings.collect(),
         };
-        let mut steps = machine.steps(choices);
+        let mut steps = machine.steps(choices, at);
+        for entry in &self.marketplaces {
+            if !choices.chosen.contains_key(&entry.name) {
+                let recipe = self.recipe(&entry.name);
+                steps.extend(recipe.into_iter().flat_map(Recipe::steps_without));
+            }
+        }
         for (entry, recipe, choice) in connected {
-            let made = listing(entry, choice).filter(|listing| listing.created);
-            steps.extend(recipe.steps(choices).into_iter().map(|step| Step {
+            let made = listing(entry, recipe, choice).filter(|listing| listing.created);
+            steps.extend(recipe.steps(choices, at).into_iter().map(|step| Step {
                 listing: made.clone().filter(|_| step.phase == Phase::List),
                 ..step
             }));
         }
         steps
+    }
+
+    /// The listings that the host makes by hand, because this build makes none
+    /// there. One whose values cannot be told is a step that is blocked.
+    #[must_use]
+    pub fn by_hand(&self, choices: &Choices, look: &dyn Look) -> Vec<ByHand> {
+        let connected = self.connected(choices).filter(|(_, recipe, choice)| {
+            choice.listing.is_some_and(ListingChoice::has_values) && !recipe.can_list()
+        });
+        connected
+            .filter_map(|(entry, recipe, _)| {
+                Some(ByHand {
+                    marketplace: entry.title.clone(),
+                    place: entry.ends_at.clone(),
+                    terms: recipe.terms(choices, look).ok()?,
+                })
+            })
+            .collect()
     }
 
     /// The risks that these choices bring, each of which the host accepts by
@@ -243,15 +412,33 @@ impl Kit {
     pub fn listings(&self, choices: &Choices) -> Vec<Listing> {
         let connected = self.connected(choices);
         connected
-            .filter_map(|(entry, _, choice)| listing(entry, choice))
+            .filter_map(|(entry, recipe, choice)| listing(entry, recipe, choice))
             .collect()
     }
 }
 
+impl Market for Kit {
+    fn list(&self, offer: &Offer, keys: &Keys, look: &dyn Look) -> Result<Vec<String>, NotMade> {
+        match self.recipe(&offer.marketplace) {
+            Some(recipe) => recipe.list(offer, At { look, keys }),
+            None => Err(NotMade::Refused("this build does not know it".to_owned())),
+        }
+    }
+}
+
+/// The recipes of this build. CDAQ's is not built yet.
+fn recipes() -> Vec<Box<dyn Recipe>> {
+    vec![
+        #[cfg(feature = "vast")]
+        Box::new(vast::VastRecipe::of_this_build()),
+    ]
+}
+
 /// The listing that a choice makes or keeps.
-fn listing(entry: &Entry, choice: &Choice) -> Option<Listing> {
+fn listing(entry: &Entry, recipe: &dyn Recipe, choice: &Choice) -> Option<Listing> {
     let created = match choice.listing? {
-        ListingChoice::Create => true,
+        listing if listing.has_values() && !recipe.can_list() => return None,
+        ListingChoice::Create | ListingChoice::Change => true,
         ListingChoice::Keep => false,
         ListingChoice::Later => return None,
     };

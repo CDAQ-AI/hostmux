@@ -119,7 +119,8 @@ fn dispatch(args: &[String], session: &mut Session<'_>) -> io::Result<Exit> {
         }
         ("check", args) => setup::check(args, &Kit::of_this_build(), session),
         ("setup", args) => setup::setup(args, &Kit::of_this_build(), session),
-        ("uninstall", args) => setup::uninstall(args, session),
+        ("verify", args) => setup::verify(args, &Kit::of_this_build(), session),
+        ("uninstall", args) => setup::uninstall(args, &Kit::of_this_build(), session),
         (name, _) => match find(name) {
             Some(command) => not_built(err, command),
             None => unknown(err),

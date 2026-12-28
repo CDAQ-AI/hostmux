@@ -187,6 +187,49 @@ enum Fault {
     NotBuilt(String),
 }
 
+/// One marketplace in the settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Named {
+    /// Its short name.
+    pub name: String,
+    /// The coordinator watches it, and blocks GPUs on it.
+    pub is_watched: bool,
+    /// Its entry, as it is there.
+    pub entry: Value,
+}
+
+/// The marketplaces that some settings name.
+///
+/// # Errors
+///
+/// Says what is wrong with the settings, and not what they hold.
+pub fn entries(settings: &[u8]) -> Result<Vec<Named>, String> {
+    let settings: Value = serde_json::from_slice(settings)
+        .map_err(|error| format!("they are damaged, at line {}", error.line()))?;
+    let mut entries = Vec::new();
+    for list in ["cooperating", "watched"] {
+        for entry in settings
+            .get(list)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let name = entry
+                .as_str()
+                .or_else(|| entry.get("marketplace")?.as_str());
+            // It may be anything, a key included.
+            let name = name.filter(|name| Marketplace::try_from(*name).is_ok());
+            let name = name.ok_or_else(|| format!("an entry of `{list}` names no marketplace"))?;
+            entries.push(Named {
+                name: name.to_owned(),
+                is_watched: list == "watched",
+                entry: entry.clone(),
+            });
+        }
+    }
+    Ok(entries)
+}
+
 /// Whether the service would start with these settings, for the tests of what
 /// writes them.
 #[cfg(test)]

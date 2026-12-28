@@ -254,15 +254,14 @@ fn a_step_that_fails_is_undone_and_the_ones_before_it_stay() {
     failed.says("does not stay up");
     failed.says("What it had done of that step was undone");
     failed.says("Run `hostmux setup` again to go on, or `hostmux uninstall` to undo it all");
-    failed.says(
-        "machine-runtime, machine-user, machine-service, alpha-key, machine-settings, alpha-listing",
-    );
+    failed.says("machine-runtime, machine-user, machine-service, alpha-key, machine-settings");
     assert!(!failed.text().contains("ran before this"));
     let service = host.content().services["hostmux"];
     assert!(!service.is_enabled && !service.is_active);
-    assert_eq!(record(&host).changes.len(), 7);
-    // The listing was made before the step that failed, so it is known.
-    assert_eq!(record(&host).listings.len(), 1);
+    assert_eq!(record(&host).changes.len(), 6);
+    // Nobody is invited to a machine that is not protected.
+    assert_eq!(record(&host).listings.len(), 0);
+    assert_eq!(host.text(support::LISTING), None);
 
     host.set_crashes(false);
     set_up(&host, &kit);
@@ -941,33 +940,6 @@ fn new_answers_replace_the_settings() {
     }
 }
 
-fn hold(host: &SimulatedHost) {
-    let book = json!({
-        "format": 1,
-        "sharing": { "state": "not_yet_proven", "since": null },
-        "counts": {},
-        "holds": [{
-            "id": "0123456789abcdef",
-            "marketplace": "alpha",
-            "reference": "r",
-            "gpus": ["GPU-00000000"],
-            "disk_gb": 0,
-            "class": "on_demand",
-            "kind": "renter",
-            "phase": "granted",
-            "since": "2027-01-01T00:00:00Z",
-        }],
-        "rentals": [],
-    });
-    host.change(|content| {
-        let directory = Item::Directory(0o750, 997, 997);
-        content
-            .items
-            .insert("/var/lib/hostmux".to_owned(), directory);
-    });
-    host.put("/var/lib/hostmux/holds.json", &book.to_string());
-}
-
 /// E1 to E3.
 #[test]
 fn an_uninstall_refuses_while_a_marketplace_has_a_gpu() {
@@ -1455,8 +1427,8 @@ fn a_listing_that_is_kept_is_named_at_the_end_and_never_ended() {
     assert!(record(&host).is_empty());
 }
 
-/// The product's own kit, in every build: CDAQ and Vast, and no way to connect
-/// either yet.
+/// The product's own kit, in every build: CDAQ, which it cannot connect yet, and
+/// Vast, if it has the adapter.
 #[test]
 fn the_products_own_list_and_plan() {
     let kit = Kit::of_this_build();
@@ -1466,7 +1438,7 @@ fn the_products_own_list_and_plan() {
     assert_eq!(run.exit, Exit::Ok, "{}", run.text());
     run.says("1. [x] CDAQ, hostmux's sponsor. This build cannot connect it yet");
     if cfg!(feature = "vast") {
-        run.says("2. [ ] Vast. This build cannot connect it yet");
+        run.says("2. [ ] Vast risk vast-dedicated-machines");
     } else {
         run.says("2. [ ] Vast. Vast is coming soon and cannot be chosen yet");
     }

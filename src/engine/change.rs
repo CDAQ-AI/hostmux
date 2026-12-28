@@ -14,6 +14,7 @@ use super::entry::{self, Entry, Standing, Without};
 use super::host::{
     Act, FileAt, Found, Group, HostError, Kind, Look, Reload, Service, User, group, user,
 };
+use super::listing::Offer;
 use crate::clock::Clock;
 use crate::secret::Secret;
 use crate::service::STATE_DIRECTORY;
@@ -110,6 +111,8 @@ pub enum Change {
         /// It ran before.
         was_active: bool,
     },
+    /// A listing on a marketplace. It is made through [`super::listing::Market`].
+    Listing(Offer),
 }
 
 /// How a change's place stood before a run made the change.
@@ -170,13 +173,18 @@ impl Change {
                     "{writes}. {reads}If the coordinator runs, it starts again and keeps every hold"
                 )
             }
-            Self::Key { path, owner, .. } => {
-                format!("writes the key to {path}, which only {owner} can read")
-            }
+            Self::Key { path, owner, .. } => format!(
+                "writes the key to {path}, which only {owner} can read. If the coordinator runs, \
+                 it starts again and keeps every hold"
+            ),
             Self::User { name, .. } => format!("makes the system user {name}, who cannot log in"),
             Self::Service { name, .. } => {
                 format!("starts the service {name}, now and with the machine")
             }
+            Self::Listing(offer) => format!(
+                "sends {} these values for machine {}, once",
+                offer.title, offer.machine
+            ),
         }
     }
 
@@ -190,6 +198,7 @@ impl Change {
             }
             Self::User { name, .. } => format!("the user {name}"),
             Self::Service { name, .. } => format!("the service {name}"),
+            Self::Listing(offer) => format!("the listing on {}", offer.title),
         }
     }
 
@@ -214,15 +223,18 @@ impl Change {
             Self::Key { path, owner, .. } => is_own_path(path) && is_whose(owner),
             Self::User { name, home, .. } => name == NAME && home == STATE_DIRECTORY,
             Self::Service { name, .. } => name == NAME,
+            // Undoing one does nothing.
+            Self::Listing(_) => true,
         }
     }
 
     /// Whether its row in the record is for this change too: it is the same one,
-    /// or it is the file that this one replaces.
+    /// or it is the file or the listing that this one replaces.
     #[must_use]
     pub fn is_in_place_of(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::File { path: one, .. }, Self::File { path: two, .. }) => one == two,
+            (Self::Listing(one), Self::Listing(two)) => one.marketplace == two.marketplace,
             _ => self == other,
         }
     }
@@ -298,12 +310,17 @@ impl Change {
                 service = look.service(NAME)?;
                 matches!(look.find(path)?, Found::File(file) if file.bytes == text.as_bytes())
             }
-            Self::Directory { path, .. } | Self::Key { path, .. } => look.about(path)?.is_some(),
+            Self::Directory { path, .. } => look.about(path)?.is_some(),
+            Self::Key { path, .. } => {
+                service = look.service(NAME)?;
+                look.about(path)?.is_some()
+            }
             Self::User { name, .. } => user(look, name)?.is_some(),
             Self::Service { name, .. } => {
                 service = look.service(name)?;
                 false
             }
+            Self::Listing(_) => false,
         };
         Ok(Before { is_there, service })
     }
@@ -312,7 +329,7 @@ impl Change {
     pub(super) const fn is_looked_at(&self, before: Before) -> bool {
         match self {
             Self::Service { .. } => true,
-            Self::File { .. } => before.was_up(),
+            Self::File { .. } | Self::Key { .. } => before.was_up(),
             _ => false,
         }
     }
@@ -383,9 +400,16 @@ impl Change {
                     gid,
                 };
                 match act.find(path)? {
-                    Found::Nothing => act.write(path, &new),
-                    Found::File(file) if file == new => Ok(()),
-                    _ => Err(HostError(format!("{path} is there already"))),
+                    Found::Nothing => act.write(path, &new)?,
+                    Found::File(file) if file == new => {}
+                    _ => return Err(HostError(format!("{path} is there already"))),
+                }
+                // The coordinator reads its keys when it starts.
+                let was_up = act.service(NAME)?.is_active;
+                read_again(act, Reload::Coordinator)?;
+                match was_up {
+                    true => stays_up(act.as_look(), clock, NAME),
+                    false => Ok(()),
                 }
             }
             Self::User {
@@ -411,6 +435,7 @@ impl Change {
                 act.run(name, true)?;
                 stays_up(act.as_look(), clock, name)
             }
+            Self::Listing(_) => Err(HostError("a marketplace makes a listing".to_owned())),
         }
     }
 
@@ -529,6 +554,7 @@ impl Change {
                 };
                 go_back(act, name, was).map(|()| Undone::Yes)
             }
+            Self::Listing(_) => Ok(Undone::Left("hostmux ends no listing".to_owned())),
         }
     }
 }

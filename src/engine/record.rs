@@ -44,13 +44,21 @@ pub struct Row {
     pub cannot_be_undone: Option<String>,
 }
 
+impl Row {
+    /// Whether it is a listing.
+    #[must_use]
+    pub const fn is_listing(&self) -> bool {
+        matches!(self.change, Change::Listing(_))
+    }
+}
+
 /// A listing on a marketplace. hostmux never ends one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Listing {
     /// The marketplace, as people know it.
     pub marketplace: String,
-    /// hostmux made it. Otherwise it was there and was kept.
+    /// hostmux gave it its values. Otherwise it was there and was kept.
     pub created: bool,
     /// Where the host ends it.
     pub ends_at: String,
@@ -92,6 +100,10 @@ pub struct Record {
     pub changes: Vec<Row>,
     /// The listings that setup made or kept.
     pub listings: Vec<Listing>,
+    /// What an uninstall found on the marketplaces that stays there. `None` until
+    /// one has looked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elsewhere: Option<Vec<String>>,
 }
 
 impl Default for Record {
@@ -101,6 +113,7 @@ impl Default for Record {
             hostmux: VERSION.to_owned(),
             changes: Vec::new(),
             listings: Vec::new(),
+            elsewhere: None,
         }
     }
 }

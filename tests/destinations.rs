@@ -15,6 +15,8 @@ use hostmux::adapter::DESTINATIONS;
 const PRINTED: &[(&str, &str)] = &[
     ("src/lib.rs", "://github.com"),
     ("src/lib.rs", "://www.cdaq.ai"),
+    ("src/recipe/vast.rs", "://cloud.vast.ai"),
+    ("src/recipe/vast.rs", "://docs.vast.ai"),
 ];
 
 /// Names that are written like a host and are none.
@@ -22,8 +24,10 @@ const NAMES: &[(&str, &str)] = &[
     // Versions of Ubuntu.
     ("src/recipe/machine.rs", "22.04"),
     ("src/recipe/machine.rs", "24.04"),
-    // A price in an example.
+    // Prices in an example, and a default of Vast's.
     ("src/commands/mod.rs", "0.42"),
+    ("src/commands/mod.rs", "0.10"),
+    ("src/recipe/vast.rs", "0.4"),
     // Runtimes of Docker's own.
     ("src/recipe/machine.rs", "io.containerd"),
     ("src/engine/simulated.rs", "io.containerd.runc.v2"),
@@ -197,6 +201,45 @@ fn the_code_reaches_only_the_marketplaces_its_adapters_name() {
         let mut clients = CLIENTS.iter().map(|(_, what)| *what);
         assert!(clients.any(|what| what == format!("://{host}")), "{host}");
     }
+}
+
+/// A marketplace's recipe reaches that marketplace alone: it names no other one, no
+/// address but its own, and no adapter but its own.
+#[test]
+fn a_recipe_reaches_only_its_own_marketplace() {
+    let recipes = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/recipe");
+    let names = ["vast", "cdaq"];
+    let mut count = 0;
+    for name in names {
+        let Ok(text) = fs::read_to_string(recipes.join(format!("{name}.rs"))) else {
+            continue;
+        };
+        count += 1;
+        let own = format!("{name}.ai");
+        for reaches in found(&text) {
+            let is_link = reaches.starts_with("://");
+            assert!(!is_link || reaches.ends_with(&own), "{name}: {reaches}");
+            assert!(
+                !CONNECTIONS.contains(&reaches.as_str()),
+                "{name}: {reaches}"
+            );
+        }
+        let lower = text.to_lowercase();
+        for other in names.iter().filter(|other| **other != name) {
+            assert!(!lower.contains(other), "{name} names {other}");
+        }
+        for part in text.split("adapter::").skip(1) {
+            assert!(
+                part.starts_with(name) || part.starts_with("AdapterError"),
+                "{name}: {part:.40}"
+            );
+        }
+    }
+    let known = fs::read_dir(&recipes).expect("the recipes");
+    let known = known.map(|it| it.expect("a file").file_name().into_string().expect("text"));
+    let shared = ["list.rs", "machine.rs", "mod.rs", "tests.rs"];
+    let own = known.filter(|name| !shared.contains(&name.as_str()));
+    assert_eq!(own.count(), count, "a recipe that is not looked at here");
 }
 
 #[test]
