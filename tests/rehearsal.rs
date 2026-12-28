@@ -325,20 +325,20 @@ fn none_is_made_unasked_or_without_a_free_gpu() {
 #[test]
 fn a_failed_one_refuses_holds_until_one_passes() {
     let scene = Scene::ready();
-    scene.vast.fault(|faults| faults.create_status = Some(400));
+    scene.vast.fault(|faults| faults.ignores_blocks = true);
     let run = scene.run(REHEARSE);
     assert_eq!(run.exit, Exit::Attention, "{}", run.text());
     run.says("THE REHEARSAL FAILED");
     run.says("the coordinator refuses every marketplace's agent a GPU");
     assert_eq!(scene.proof(), Proof::Failed);
-    scene.is_clear("no block could be made");
+    scene.is_clear("a block that does nothing");
     let run = scene.run(&["verify"]);
     assert_eq!(run.exit, Exit::Attention, "{}", run.text());
     run.says("No marketplace's agent gets a GPU until one passes");
 
     // One that cannot tell leaves it so.
     scene.vast.fault(|faults| {
-        faults.create_status = None;
+        faults.ignores_blocks = false;
         faults.hides_offers = true;
     });
     let run = scene.run(REHEARSE);
@@ -456,7 +456,7 @@ fn setup_rehearses_once_and_only_if_it_is_asked_to() {
 
     // One that fails is told, and what was set up stays.
     let scene = Scene::new("rehearse: true\n");
-    scene.vast.fault(|faults| faults.create_status = Some(400));
+    scene.vast.fault(|faults| faults.ignores_blocks = true);
     let run = scene.run(support::SETUP);
     assert_eq!(run.exit, Exit::Attention, "{}", run.text());
     run.says("THE REHEARSAL FAILED");
@@ -524,10 +524,18 @@ fn what_stands_in_the_way_is_named() {
     let least = |scene: &Scene| scene.vast.fault(|faults| faults.least_offer = 2);
     let nothing = |scene: &Scene| scene.vast.fault(|faults| faults.hides_offers = true);
     let hold = |scene: &Scene| scene.before("GET /v1/gpus", 1, |ask| drop(takes(ask, 1)));
+    let count = |scene: &Scene| {
+        let fewer = Some(json!({ "num_gpus": 1 }));
+        scene.vast.fault(|faults| faults.machine = fewer);
+    };
     type Prepare<'a> = &'a dyn Fn(&Scene);
-    let cases: [(Prepare<'_>, &str); 4] = [
+    let cases: [(Prepare<'_>, &str); 5] = [
         (&own, "an instance of your own on Vast is on this machine"),
         (&least, "Vast offers no single GPU"),
+        (
+            &count,
+            "Vast counts 1 GPUs on this machine, and the driver here 2",
+        ),
         (
             &nothing,
             "Vast lists this machine and offers nothing of it now",
@@ -596,9 +604,10 @@ fn a_return_that_cannot_be_told_changes_nothing() {
     for (fault, has_failed) in faults.into_iter().zip([false, true]) {
         let scene = Scene::ready();
         if has_failed {
-            scene.vast.fault(|faults| faults.create_status = Some(400));
+            scene.vast.fault(|faults| faults.ignores_blocks = true);
             scene.run(REHEARSE);
-            scene.vast.fault(|faults| faults.create_status = None);
+            scene.vast.fault(|faults| faults.ignores_blocks = false);
+            assert_eq!(scene.proof(), Proof::Failed);
         }
         let before = scene.book().sharing;
         let vast = scene.vast.machine();
@@ -875,7 +884,7 @@ fn the_end_of_one_that_was_cut_off_proves_nothing() {
     assert_eq!(scene.book().holds.len(), 1);
     // This one ends it, and finds that no GPU is free.
     let vast = scene.vast.machine();
-    scene.before("GET /v1/status", 1, move |_| {
+    scene.before("GET /v1/status", 2, move |_| {
         for slot in [0, 1] {
             vast.rent(slot, Class::OnDemand).expect("a renter");
         }
@@ -923,4 +932,199 @@ fn what_the_coordinator_saw_by_itself_is_told() {
     let run = scene.run(REHEARSE);
     assert_eq!(scene.proof(), Proof::Failed, "{}", run.text());
     run.says("THE REHEARSAL FAILED: the coordinator saw a block that did not work");
+}
+
+/// A renter takes GPUs at the moment of the hold, and Vast shows them a little later. The
+/// block could not be made for that reason, and is not said to do nothing.
+#[test]
+fn a_renter_who_is_shown_late_is_no_failure() {
+    for slots in [&[1][..], &[0], &[0, 1]] {
+        for lag in [0, 2, 4, 6, 8, 10, 12, 14] {
+            let when = format!("{slots:?}, {lag} s late");
+            let scene = Scene::ready();
+            let lag = Duration::from_secs(lag);
+            scene.vast.fault(|faults| faults.rent_lag = lag);
+            let vast = scene.vast.machine();
+            scene.before("POST /v1/holds", 1, move |_| {
+                let next = vast.clone();
+                vast.after_instances(move |_| {
+                    next.rent_all(slots, Class::OnDemand).expect("a renter");
+                });
+            });
+            let run = scene.run(REHEARSE);
+            assert_eq!(scene.proof(), Proof::NotYetProven, "{when}: {}", run.text());
+            assert!(!run.text().contains("FAILED"), "{when}: {}", run.text());
+        }
+    }
+}
+
+/// A block that cannot be made is told, with what to do, and nothing is written: each hold
+/// needs its blocks, so none is granted on such a marketplace.
+#[test]
+fn a_block_that_cannot_be_made_is_told_and_writes_nothing() {
+    let scene = Scene::ready();
+    scene.vast.fault(|faults| faults.create_status = Some(400));
+    let run = scene.run(REHEARSE);
+    assert_eq!(run.exit, Exit::Failed, "{}", run.text());
+    run.says("How the rehearsal went cannot be told: the coordinator could not block the GPU");
+    run.says("If it stays so, no marketplace's agent gets a GPU");
+    assert_eq!(scene.proof(), Proof::NotYetProven);
+    scene.is_clear("no block could be made");
+}
+
+/// If Vast leaves out offers with less disk than a search asks for, a block that does nothing
+/// for the GPUs takes them away with its disk. So there has to be enough for both.
+#[test]
+fn an_offer_that_could_go_for_want_of_disk_proves_nothing() {
+    for (gpus, needed) in [(1, 20), (2, 40), (4, 110), (8, 370)] {
+        for is_cut in [false, true] {
+            for disk in [15, 25, 45, needed - 1, needed, 500] {
+                for ignores in [true, false] {
+                    let when = format!("{gpus} GPUs, {disk} GB, cut {is_cut}, dead {ignores}");
+                    let scene = Scene::ready_with(gpus);
+                    scene.vast.set_disk(f64::from(disk));
+                    scene.vast.fault(|faults| {
+                        faults.searches_by_disk = true;
+                        faults.offers_are_cut = is_cut;
+                        faults.ignores_blocks = ignores;
+                    });
+                    let run = scene.run(REHEARSE);
+                    let expected = match (disk < needed, ignores) {
+                        (true, _) => Proof::NotYetProven,
+                        (false, true) => Proof::Failed,
+                        (false, false) => Proof::Proven,
+                    };
+                    assert_eq!(scene.proof(), expected, "{when}: {}", run.text());
+                    if disk < needed {
+                        assert_eq!(run.exit, Exit::Attention, "{when}");
+                        run.says("The rehearsal is deferred");
+                        run.says(&format!("it has {disk} GB of disk left"));
+                        run.says(&format!("blocks and a search can need {needed} GB"));
+                        assert_eq!(scene.creates(), 0, "{when}");
+                    }
+                }
+            }
+        }
+    }
+
+    // Vast does not say how much there is.
+    let scene = Scene::ready();
+    scene
+        .vast
+        .fault(|faults| faults.offer = Some(json!({ "disk_space": null })));
+    let run = scene.run(REHEARSE);
+    assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+    run.says("it does not say how much disk it has left");
+    assert_eq!(scene.creates(), 0);
+}
+
+/// After a failure no hold is granted, and nothing else is said.
+#[test]
+fn without_a_free_gpu_it_says_what_becomes_of_holds() {
+    for has_failed in [false, true] {
+        let scene = Scene::ready();
+        scene
+            .vast
+            .fault(|faults| faults.ignores_blocks = has_failed);
+        if has_failed {
+            scene.run(REHEARSE);
+            assert_eq!(scene.proof(), Proof::Failed);
+            scene.vast.fault(|faults| faults.ignores_blocks = false);
+        }
+        for slot in [0, 1] {
+            scene.vast.rent(slot, Class::OnDemand).expect("a renter");
+        }
+        let run = scene.run(REHEARSE);
+        run.says("no GPU is free now");
+        let says = |words: &str| run.text().contains(words);
+        assert_eq!(says("Holds are granted all the same"), !has_failed);
+        assert_eq!(
+            says("Holds stay refused until a rehearsal passes"),
+            has_failed
+        );
+    }
+}
+
+/// The listing ends while an offer is waited for. Then there is nothing to wait for.
+#[test]
+fn a_listing_that_ends_while_it_waits_defers_it() {
+    let scene = Scene::ready();
+    scene.vast.fault(|faults| faults.hides_offers = true);
+    let vast = scene.vast.machine();
+    scene.before("GET /v1/gpus", 3, move |_| vast.list(false));
+    let begun = scene.clock.elapsed();
+    let run = scene.run(REHEARSE);
+    assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+    run.says("deferred: Vast does not list this machine any more");
+    let took = scene.clock.elapsed() - begun;
+    assert!(took < Duration::from_secs(60), "{took:?}");
+    assert_eq!(scene.creates(), 0);
+}
+
+/// Vast counts another number of GPUs than before. Then no sum of them tells who is on one,
+/// and a block that works is not said to have let somebody in.
+#[test]
+fn another_number_of_gpus_leaves_it_open() {
+    for (gpus, ignores) in [(1, false), (1, true), (3, false), (3, true)] {
+        let scene = Scene::ready();
+        scene.vast.fault(|faults| faults.ignores_blocks = ignores);
+        let vast = scene.vast.machine();
+        scene.vast.before_create(move |_| {
+            let next = vast.clone();
+            vast.after_offers(move |_| {
+                next.fault(|faults| faults.machine = Some(json!({ "num_gpus": gpus })));
+            });
+        });
+        let run = scene.run(REHEARSE);
+        assert_eq!(run.exit, Exit::Failed, "{gpus}: {}", run.text());
+        run.says("somebody came, went or changed meanwhile");
+        assert_eq!(scene.proof(), Proof::NotYetProven, "{gpus}");
+    }
+}
+
+/// The end of a hold that was left over can show the coordinator a failure. The host reads
+/// that, and not only that the hold has ended.
+#[test]
+fn what_the_end_of_one_that_was_cut_off_showed_is_told() {
+    let scene = Scene::ready();
+    scene.host.restart();
+    scene.host.set_fault(0, Fault::EndsAfter);
+    scene.run(REHEARSE);
+    scene.host.restart();
+    assert_eq!(scene.book().holds.len(), 1);
+    scene.vast.fault(|faults| faults.keeps_instances = true);
+    let run = scene.run(REHEARSE);
+    assert_eq!(scene.proof(), Proof::Failed);
+    run.says("The hold that it had left was ended");
+    run.says("sharing counts as failed, and holds are refused until a rehearsal passes");
+
+    // Nothing is said of a failure that was there before.
+    scene.vast.fault(|faults| faults.keeps_instances = false);
+    scene.host.set_fault(0, Fault::EndsAfter);
+    scene.run(REHEARSE);
+    scene.host.restart();
+    let run = scene.run(REHEARSE);
+    assert!(run.text().contains("was ended"), "{}", run.text());
+    assert!(!run.text().contains("sharing counts as failed"));
+}
+
+/// The answer to the request for the hold is lost, so the hold is ended. What the coordinator
+/// sees at that end is told as well.
+#[test]
+fn what_the_end_of_a_hold_showed_is_told_also_if_its_answer_was_lost() {
+    for keeps in [false, true] {
+        let scene = Scene::ready();
+        scene.vast.fault(|faults| faults.keeps_instances = keeps);
+        scene.host.restart();
+        scene.host.set_fault(0, Fault::FailsAfter);
+        let run = scene.run(REHEARSE);
+        run.says("Its hold, if any, was ended");
+        let (exit, proof) = match keeps {
+            true => (Exit::Attention, Proof::Failed),
+            false => (Exit::Failed, Proof::NotYetProven),
+        };
+        assert_eq!(run.exit, exit, "{}", run.text());
+        assert_eq!(scene.proof(), proof);
+        assert_eq!(run.text().contains("THE REHEARSAL FAILED"), keeps);
+    }
 }

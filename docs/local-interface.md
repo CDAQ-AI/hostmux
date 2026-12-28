@@ -89,7 +89,7 @@ Requests are strict: a field that the coordinator does not know is refused.
 
 ## What the host can do
 
-Root can do two things here that an agent cannot. It can reserve GPUs for one marketplace with a **standing** hold: that marketplace's agent then asks for a hold inside it for each renter, and nobody else can have those GPUs. And it can take a **rehearsal** hold, which tests that blocks work. Released with the outcome `passed` or `failed`, it says so. Whether what left the offers comes back shows only after the release, so the outcome of the last one can also be given then, by one more release of the same hold. Without an outcome, as after a test that was cut off or could not tell, it never shows that sharing works. The host's commands for both are [still being built](../README.md#status).
+Root can do two things here that an agent cannot. It can reserve GPUs for one marketplace with a **standing** hold: that marketplace's agent then asks for a hold inside it for each renter, and nobody else can have those GPUs. And it can take a **rehearsal** hold, which tests that blocks work. Released with the outcome `passed` or `failed`, it says so. Whether what left the offers comes back shows only after the release, so the outcome of the last one can also be given then, by one more release of the same hold. Without an outcome, as after a test that was cut off or could not tell, it never shows that sharing works. One that is refused shows nothing, also with `block_unconfirmed`. The host's commands for both are [still being built](../README.md#status).
 
 ## Trying it
 

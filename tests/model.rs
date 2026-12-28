@@ -213,7 +213,7 @@ fn release(stage: &Stage, coordinator: &Coordinator, id: &str, outcome: Option<O
         let mut gpus = hold.gpus.iter();
         let is_back = !stage.was_needed(&hold.gpus)
             && stage.has_all(&hold.gpus)
-            && !gpus.any(|gpu| stage.is_shown_wrong(gpu, false));
+            && !gpus.any(|gpu| stage.is_still_shown(gpu));
         // While others hold something, a marketplace may block too much, a GPU
         // that has gone is open for that reason, and a machine that is not on
         // the market shows nothing. Then only the host can say
@@ -240,7 +240,7 @@ fn release(stage: &Stage, coordinator: &Coordinator, id: &str, outcome: Option<O
         && stage.is_all_read()
         && !stage.was_needed(&hold.gpus)
         && stage.has_all(&hold.gpus)
-        && !gpus.any(|gpu| stage.is_shown_wrong(gpu, false))
+        && !gpus.any(|gpu| stage.is_still_shown(gpu))
         && after != Proof::Proven
     {
         stage.accuse("a release that shows that sharing works is not taken for proof".to_owned());
@@ -251,7 +251,7 @@ fn release(stage: &Stage, coordinator: &Coordinator, id: &str, outcome: Option<O
         let is_own = is_met
             || has_lost.is_some()
             || outcome == Some(Outcome::Failed)
-            || gpus.any(|gpu| stage.is_shown_wrong(gpu, false));
+            || gpus.any(|gpu| stage.is_still_shown(gpu));
         if !is_own {
             stage.accuse("sharing failed at a release that showed nothing wrong".to_owned());
         }
@@ -281,7 +281,7 @@ fn say(
         (true, Outcome::Passed) if before == after => false,
         (true, Outcome::Passed) => match after {
             Proof::Proven => !stage.is_all_read(),
-            _ => !gpus.any(|gpu| stage.is_shown_wrong(gpu, false)),
+            _ => !gpus.any(|gpu| stage.is_still_shown(gpu)),
         },
     };
     if is_wrong {
@@ -374,14 +374,11 @@ impl Play {
         let before = self.coordinator.view(&Caller::Host).status.sharing.state;
         let answer = self.coordinator.create_hold(&caller, request);
         let after = self.coordinator.view(&Caller::Host).status.sharing.state;
-        let mut gpus = request.gpus.iter();
-        // A release while this request waited is judged there.
-        if before != Proof::Failed
-            && after == Proof::Failed
-            && !stage.set_failed_at_release(false)
-            && !gpus.any(|gpu| stage.is_shown_wrong(gpu, true))
+        // A refusal shows nothing: who took the GPU may be shown later. A release while this
+        // request waited is judged there.
+        if before != Proof::Failed && after == Proof::Failed && !stage.set_failed_at_release(false)
         {
-            stage.accuse("sharing failed at a rehearsal that showed nothing wrong".to_owned());
+            stage.accuse("sharing failed at a request".to_owned());
         }
         match answer {
             Ok(hold) => {

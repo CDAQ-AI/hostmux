@@ -19,7 +19,7 @@ use crate::adapter::AdapterError;
 use crate::adapter::vast::Lister;
 use crate::adapter::vast::{
     Key, KeyReport, NAME, Others, PERMISSIONS, PROOFS, Pace, Parts, Shown, Vast, Verdict,
-    is_about_the_key,
+    disk_beside_blocks, is_about_the_key,
 };
 use crate::clock::{Clock, SystemClock, Timestamp};
 use crate::engine::change::{Change, NAME as USER};
@@ -325,6 +325,20 @@ fn shown_terms(shown: &Shown) -> Vec<Term> {
         })
     })
     .collect()
+}
+
+/// Why an offer could go for want of disk once blocks have so many GPUs, if it could.
+/// Whether Vast leaves such an offer out is not known.
+fn short_of_disk(left: Option<f64>, gpus: usize) -> Option<String> {
+    let needed = disk_beside_blocks(gpus);
+    let has = match left {
+        Some(left) if left >= needed as f64 => return None,
+        Some(left) => format!("it has {left} GB of disk left"),
+        None => "it does not say how much disk it has left".to_owned(),
+    };
+    Some(format!(
+        "{has}, and blocks and a search can need {needed} GB"
+    ))
 }
 
 /// A number as a person writes it.
@@ -1185,6 +1199,7 @@ impl Recipe for VastRecipe {
             let terms = (shown.price, shown.minimum_bid, shown.ends);
             let mut who = owned.who;
             who.push(format!("{terms:?}"));
+            let free = shown.gpus.saturating_sub(owned.rented);
             Ok(Offers {
                 is_listed: shown.is_listed,
                 gpus: shown.gpus,
@@ -1193,6 +1208,7 @@ impl Recipe for VastRecipe {
                 displaceable: owned.rented - owned.firm,
                 blocked: owned.blocked,
                 own: owned.own,
+                short_of: short_of_disk(owned.disk_left, free),
                 who,
             })
         };

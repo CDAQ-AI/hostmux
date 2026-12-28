@@ -184,6 +184,7 @@ pub(super) struct PricedOffer {
     pub(super) rentable: Option<bool>,
     /// What Vast asks a renter for it in an hour.
     pub(super) dph_base: Option<f64>,
+    pub(super) disk_space: Option<f64>,
 }
 
 #[derive(Deserialize)]

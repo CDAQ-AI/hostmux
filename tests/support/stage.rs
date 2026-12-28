@@ -772,18 +772,14 @@ impl Stage {
         std::mem::replace(&mut self.notes().failed_at_release, is_failed)
     }
 
-    /// Whether a marketplace that was read did not show the block of the GPU,
-    /// or still shows it.
-    pub fn is_shown_wrong(&self, gpu: &GpuId, is_wanted: bool) -> bool {
+    /// Whether a marketplace that was read still shows the block of the GPU, or has
+    /// nothing to give back.
+    pub fn is_still_shown(&self, gpu: &GpuId) -> bool {
         let notes = self.notes();
         let mut markets = notes.markets.iter();
         markets.any(|market| {
             let look = market.pass.look.as_ref();
-            look.is_some_and(|look| match look.is_off {
-                // It has nothing to block or to give back.
-                true => !is_wanted,
-                false => look.blocked.contains(gpu) != is_wanted,
-            })
+            look.is_some_and(|look| look.is_off || look.blocked.contains(gpu))
         })
     }
 

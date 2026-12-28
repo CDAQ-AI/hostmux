@@ -67,6 +67,8 @@ enum Event {
     /// The listing ends, so that nothing is offered any more, or is there again.
     Unlists,
     Lists,
+    /// The marketplace counts one GPU less.
+    Loses,
     /// The host has the marketplace offer no fewer GPUs than these. No list says so.
     Least(usize),
     /// Another marketplace takes a free GPU, or gives its GPU back.
@@ -119,6 +121,10 @@ struct Case {
     takes: u64,
     /// Every other look at the offers shows all GPUs.
     flaps: bool,
+    /// The block that is refused, counted from the rehearsal's hold on. Nothing is made then.
+    refuses: Option<usize>,
+    /// How long a search finds nothing at the start, in seconds.
+    hides: u64,
     /// The state before.
     proof: Proof,
     events: Vec<(Event, usize)>,
@@ -134,6 +140,7 @@ struct Taken {
     /// Since when a block has each.
     blocked: BTreeMap<usize, Duration>,
     is_unlisted: bool,
+    is_short: bool,
     least: usize,
 }
 
@@ -150,6 +157,15 @@ struct State {
     comers: usize,
     /// The rehearsal's block had a GPU that could be rented all the same.
     has_leaked: bool,
+    /// How many blocks were asked for since the rehearsal's hold, if there was one.
+    blocks: Option<usize>,
+    has_refused: bool,
+    /// From when on a search finds something.
+    shows_at: Duration,
+    /// The last look at the offers said that the machine is not listed, and a GPU was taken
+    /// after it.
+    is_unlisted: bool,
+    took_unlisted: bool,
     /// When each look began and ended that found something blocked from the start.
     looks: Vec<(Duration, Duration)>,
 }
@@ -278,6 +294,7 @@ impl Market {
             }),
             Event::Unlists => Box::new(|taken| taken.is_unlisted = true),
             Event::Lists => Box::new(|taken| taken.is_unlisted = false),
+            Event::Loses => Box::new(|taken| taken.is_short = true),
             Event::Least(least) => Box::new(move |taken| taken.least = least),
             Event::Takes | Event::GivesBack => return,
         };
@@ -301,7 +318,8 @@ impl Market {
         }
         let begun = self.clock.elapsed();
         let is_blocked = !self.state.lock().unwrap().now.blocked.is_empty();
-        let is_listed = !self.answers(List::Machine).0.is_unlisted;
+        let machine = self.answers(List::Machine).0;
+        let is_listed = !machine.is_unlisted;
         let instances = self.answers(List::Instances).0;
         let renters = self.answers(List::Renters).0.rented;
         // Whoever is there, each with a number, as the lists name them.
@@ -314,18 +332,26 @@ impl Market {
         if self.case.flaps && looks % 2 == 0 {
             offered = (1..=self.gpus.len()).collect();
         }
+        {
+            let mut state = self.state.lock().unwrap();
+            state.is_unlisted = !is_listed;
+            if self.clock.elapsed() < state.shows_at {
+                offered.clear();
+            }
+        }
         if is_blocked {
             let look = (begun, self.clock.elapsed());
             self.state.lock().unwrap().looks.push(look);
         }
         Offers {
             is_listed,
-            gpus: self.gpus.len(),
+            gpus: self.gpus.len() - usize::from(machine.is_short),
             offered,
             rented: count(Class::OnDemand),
             displaceable: count(Class::Interruptible),
             blocked: instances.blocked.len(),
             own: instances.own.len(),
+            short_of: None,
             who,
         }
     }
@@ -356,17 +382,20 @@ impl Adapter for Shared {
         let id = |slot: &usize| self.0.gpus[*slot].clone();
         self.0.step();
         let state = self.0.state.lock().unwrap();
+        // It knows which blocks it made, and who else is there only from the lists.
         let blocked = state.now.blocked.keys().map(id).collect();
         drop(state);
         self.0.step();
+        let is_unlisted = self.0.shown(List::Machine).0.is_unlisted;
+        let renters = self.0.shown(List::Renters).0.rented;
+        let rented = renters.iter();
         let state = self.0.state.lock().unwrap();
-        let rented = state.now.rented.iter();
         Ok(Observation {
             rentals: rented.map(|(slot, has)| (id(slot), has.0)).collect(),
             blocked,
             // A container of the host's own has it.
             busy: state.now.own.keys().map(id).collect(),
-            off_market: state.now.is_unlisted && state.now.rented.is_empty(),
+            off_market: is_unlisted && renters.is_empty(),
             ..Observation::default()
         })
     }
@@ -375,6 +404,13 @@ impl Adapter for Shared {
         self.0.step();
         if !block.gpus.is_empty() {
             let mut state = self.0.state.lock().unwrap();
+            if let Some(blocks) = &mut state.blocks {
+                *blocks += 1;
+                if self.0.case.refuses == Some(*blocks - 1) {
+                    state.has_refused = true;
+                    return Err(AdapterError::Failed("it makes no block".to_owned()));
+                }
+            }
             // It blocks every GPU that nobody has, as the whole machine is wanted.
             let now = self.0.clock.elapsed();
             self.0.change(&mut state, |taken| {
@@ -494,6 +530,8 @@ struct Shown {
     before: Sharing,
     after: Sharing,
     has_leaked: bool,
+    has_refused: bool,
+    took_unlisted: bool,
     looks: Vec<(Duration, Duration)>,
     text: String,
     steps: usize,
@@ -534,6 +572,11 @@ fn play(case: &Case) -> Shown {
             asked: 0,
             comers: 0,
             has_leaked: false,
+            blocks: None,
+            has_refused: false,
+            shows_at: Duration::ZERO,
+            is_unlisted: false,
+            took_unlisted: false,
             looks: Vec::new(),
         }),
     });
@@ -577,6 +620,7 @@ fn play(case: &Case) -> Shown {
         let mut state = market.state.lock().unwrap();
         (state.steps, state.asked, state.due) = (0, 0, case.events.clone());
         state.has_leaked = false;
+        state.shows_at = clock.elapsed() + Duration::from_secs(case.hides);
     }
     market
         .coordinator
@@ -620,7 +664,10 @@ fn play(case: &Case) -> Shown {
         }
         if path == "/v1/holds" {
             // What another one's block had says nothing of this one's.
-            asked.state.lock().unwrap().has_leaked = false;
+            let mut state = asked.state.lock().unwrap();
+            state.has_leaked = false;
+            state.blocks = Some(0);
+            state.took_unlisted |= state.is_unlisted;
         }
         let answer = answer(&theirs, path, body);
         if path == "/v1/holds" {
@@ -639,6 +686,8 @@ fn play(case: &Case) -> Shown {
         before,
         after: disk.book().sharing,
         has_leaked: state.has_leaked,
+        has_refused: state.has_refused,
+        took_unlisted: state.took_unlisted,
         looks: state.looks.clone(),
         text: run.text(),
         steps: state.steps,
@@ -698,11 +747,14 @@ fn fault(case: &Case, shown: &Shown) -> Option<String> {
         "failed, and the block works"
     } else if has_changed && is_open {
         "it could not be told, and something was written"
+    } else if shown.took_unlisted {
+        "a GPU was taken of a machine that is not listed"
     } else if !case.events.is_empty() || (is_open && is_slow(case)) {
         return None;
     } else {
         // With nobody who comes or goes it is known what has to come out.
         let expected = match (is_plain(case), works) {
+            _ if shown.has_refused => before,
             (true, true) => Proof::Proven,
             (true, false) => Proof::Failed,
             (false, _) => before,
@@ -754,6 +806,7 @@ fn whatever_happens_at_whatever_step_it_is_not_taken_for_the_block() {
         Event::HostComes,
         Event::HostGoes,
         Event::Unlists,
+        Event::Loses,
         Event::Least(2),
         Event::Least(4),
     ];
@@ -786,6 +839,8 @@ fn whatever_happens_at_whatever_step_it_is_not_taken_for_the_block() {
                         answer,
                         takes: 0,
                         flaps: false,
+                        refuses: None,
+                        hides: 0,
                         proof,
                         events: Vec::new(),
                     });
@@ -893,7 +948,7 @@ fn deal(seed: usize) -> Case {
         }
     }
     let lags = [0; 4].map(|_: u64| dice.one(&[0, 0, 3, 7, LAG]));
-    Case {
+    let mut case = Case {
         gpus,
         dead,
         cut: dice.one(&[Cut::Any, Cut::Powers, Cut::Neighbours]),
@@ -902,9 +957,23 @@ fn deal(seed: usize) -> Case {
         answer: dice.one(&[0, 0, 1, 2, 4, 8, 20]),
         takes: dice.one(&[0, 0, 0, 10, 40, 70]),
         flaps: false,
+        refuses: None,
+        hides: 0,
         proof: dice.one(&[Proof::NotYetProven, Proof::Failed, Proof::Proven]),
         events,
+    };
+    match dice.roll(8) {
+        0 => case.refuses = Some(dice.roll(3) / 2),
+        1 => {
+            // It waits for the offers, and the listing or a GPU can go and come meanwhile.
+            case.hides = dice.one(&[10, 30, 80]);
+            let gone = dice.one(&[Event::Unlists, Event::Unlists, Event::Loses]);
+            case.events.push((gone, dice.roll(80)));
+            case.events.push((Event::Lists, dice.roll(150)));
+        }
+        _ => {}
     }
+    case
 }
 
 /// How often a block that works is proven, by who was there at the start.
@@ -916,6 +985,8 @@ impl Tally {
         let has = |who| case.gpus.contains(&who);
         let start = if is_slow(case) {
             "whoever is there, and answers take 8 seconds or more each"
+        } else if shown.has_refused || case.hides > 0 {
+            "a block that is refused, or offers that are not there at first"
         } else if case.least > 1 {
             "no GPU offered by itself"
         } else if has(Has::Another) {
@@ -961,8 +1032,6 @@ fn however_much_happens_it_is_not_taken_for_the_block() {
     judge("up to three events", count, faults);
 }
 
-/// Offers that never say the same for long are no ground for anything, and are not
-/// looked at for ever.
 /// Marketplaces answer slowly, and time in which nobody looks shows nothing. So it counts
 /// from the end of the first look at what is gone to the start of the last one.
 #[test]
@@ -977,6 +1046,8 @@ fn what_is_gone_has_to_stay_so_between_two_looks() {
             answer,
             takes: 0,
             flaps: false,
+            refuses: None,
+            hides: 0,
             proof: Proof::NotYetProven,
             events: Vec::new(),
         };
@@ -989,6 +1060,68 @@ fn what_is_gone_has_to_stay_so_between_two_looks() {
     }
 }
 
+/// What a block has may leave the offers until 90 seconds after it. Whatever was read before
+/// that is no failure, however long the look took that read it.
+#[test]
+fn what_was_read_before_its_time_is_no_failure() {
+    for takes in [60, 75, 85, 89] {
+        for answer in 0..=25 {
+            let case = Case {
+                gpus: vec![Has::Nobody, Has::Nobody],
+                dead: BTreeSet::new(),
+                cut: Cut::Any,
+                least: 1,
+                lags: [0; 4],
+                answer,
+                takes,
+                flaps: false,
+                refuses: None,
+                hides: 0,
+                proof: Proof::NotYetProven,
+                events: Vec::new(),
+            };
+            let shown = play(&case);
+            assert_ne!(
+                shown.after.state,
+                Proof::Failed,
+                "{takes} {answer}: {}",
+                shown.text
+            );
+        }
+    }
+}
+
+/// A failure needs a look that began when the block had its time, also where the looks are so
+/// slow that few of them are made.
+#[test]
+fn a_failure_is_said_only_of_a_look_that_began_late_enough() {
+    for answer in 0..=25 {
+        let case = Case {
+            gpus: vec![Has::Nobody, Has::Nobody],
+            dead: [0, 1].into(),
+            cut: Cut::Any,
+            least: 1,
+            lags: [0; 4],
+            answer,
+            takes: 0,
+            flaps: false,
+            refuses: None,
+            hides: 0,
+            proof: Proof::NotYetProven,
+            events: Vec::new(),
+        };
+        let shown = play(&case);
+        assert_eq!(shown.after.state, Proof::Failed, "{answer}: {}", shown.text);
+        let (first, last) = (shown.looks.first(), shown.looks.last());
+        let (first, last) = (first.expect("a look"), last.expect("a look"));
+        // The first one begins two seconds after the hold.
+        let after = last.0.saturating_sub(first.0) + Duration::from_secs(2);
+        assert!(after >= Duration::from_secs(90), "{answer}: {after:?}");
+    }
+}
+
+/// Offers that never say the same for long are no ground for anything, and are not
+/// looked at for ever.
 #[test]
 fn offers_that_flap_decide_nothing() {
     for works in [true, false] {
@@ -1006,6 +1139,8 @@ fn offers_that_flap_decide_nothing() {
             takes: 0,
             // Whatever is blocked is offered again in every other look.
             flaps: works,
+            refuses: None,
+            hides: 0,
             proof: Proof::NotYetProven,
             events: Vec::new(),
         };

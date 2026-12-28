@@ -880,11 +880,11 @@ fn a_failed_rehearsal_refuses_holds_until_one_passes() {
     let earlier = coordinator
         .create_hold(&cdaq(), &world.request("earlier", &[1]))
         .expect("a hold");
-    world.markets[0].fault(|faults| faults.block_has_no_effect = true);
     let rehearsed = coordinator.create_hold(&Caller::Host, &world.rehearsal("r1", 0));
-    assert_eq!(refusal(rehearsed), Refusal::BlockUnconfirmed);
+    let id = rehearsed.expect("a rehearsal").id;
+    let released = coordinator.release_hold(&Caller::Host, &id, Some(Outcome::Failed));
+    released.expect("a release");
     assert_eq!(proof(&world), Proof::Failed);
-    world.markets[0].fault(|faults| *faults = Default::default());
 
     let coordinator = {
         drop(coordinator);
@@ -917,6 +917,39 @@ fn a_failed_rehearsal_refuses_holds_until_one_passes() {
     assert_eq!(proof(&world), Proof::Proven);
     let asked = coordinator.create_hold(&cdaq(), &world.request("a", &[0]));
     assert!(asked.is_ok());
+}
+
+/// A renter who took the GPU at the moment of the block may be shown only later, and until
+/// then it looks like a block that does nothing. So a refusal shows nothing.
+#[test]
+fn a_rehearsal_whose_block_is_not_made_shows_nothing() {
+    for (is_refused, before) in [
+        (false, Proof::NotYetProven),
+        (true, Proof::NotYetProven),
+        (false, Proof::Proven),
+        (false, Proof::Failed),
+    ] {
+        let world = World::new(1, &[Scope::Gpu]);
+        let coordinator = world.start();
+        let outcome = match before {
+            Proof::NotYetProven => None,
+            Proof::Proven => Some(Outcome::Passed),
+            Proof::Failed => Some(Outcome::Failed),
+        };
+        let hold = coordinator.create_hold(&Caller::Host, &world.rehearsal("first", 0));
+        let id = hold.expect("a rehearsal").id;
+        let released = coordinator.release_hold(&Caller::Host, &id, outcome);
+        released.expect("a release");
+        assert_eq!(proof(&world), before);
+        world.markets[0].fault(|faults| match is_refused {
+            true => faults.block = unreachable(),
+            false => faults.block_has_no_effect = true,
+        });
+        let asked = coordinator.create_hold(&Caller::Host, &world.rehearsal("r", 0));
+        assert_eq!(refusal(asked), Refusal::BlockUnconfirmed);
+        assert_eq!(proof(&world), before, "{is_refused}");
+        assert_eq!(world.disk.book().holds, []);
+    }
 }
 
 #[test]

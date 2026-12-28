@@ -284,6 +284,11 @@ pub struct Faults {
     pub offer: Option<Value>,
     /// A search finds nothing.
     pub hides_offers: bool,
+    /// A search leaves out offers with less disk than it asks for. Whether Vast does is not
+    /// known.
+    pub searches_by_disk: bool,
+    /// How long a renter who comes takes to show in the list of contracts.
+    pub rent_lag: Duration,
     /// What the host's own rentals have is offered all the same.
     pub ignores_blocks: bool,
     /// The same, for these GPUs alone.
@@ -345,6 +350,8 @@ impl Default for Faults {
             machine: None,
             offer: None,
             hides_offers: false,
+            searches_by_disk: false,
+            rent_lag: Duration::ZERO,
             ignores_blocks: false,
             ignores_slots: Vec::new(),
             slow_docker: Duration::ZERO,
@@ -1237,7 +1244,8 @@ impl Double {
         let ended = ended.filter(|ended| now < ended.at + faults.end_lag);
         let shown = state.rentals.iter().chain(ended.map(|ended| &ended.rental));
         for rental in shown {
-            if rental.machine != machine || rental.owner == Owner::Host {
+            let is_late = now < rental.since + faults.rent_lag;
+            if rental.machine != machine || rental.owner == Owner::Host || is_late {
                 continue;
             }
             let shows_pause = !rental.is_paused || now >= rental.since + faults.pause_lag;
@@ -1362,6 +1370,10 @@ impl Double {
         let sizes = (faults.least_offer..=on_offer)
             .filter(|gpus| !faults.offers_are_cut || gpus.is_power_of_two());
         let mut offers: Vec<Value> = sizes.map(|gpus| offer(gpus, true)).collect();
+        let wanted = body["allocated_storage"].as_f64().unwrap_or(0.0);
+        if faults.searches_by_disk {
+            offers.retain(|offer| offer["disk_space"].as_f64().is_none_or(|has| has >= wanted));
+        }
         if offers.is_empty() {
             offers.push(offer(host.gpus as usize, false));
         }

@@ -190,6 +190,9 @@ pub struct Offers {
     pub blocked: usize,
     /// How many the host's own instances have, but for those blocks.
     pub own: usize,
+    /// What an offer would lack once blocks are there, if a search asks for more than is
+    /// left then. It could leave the offers for that, also if the block does nothing.
+    pub short_of: Option<String>,
     /// Everybody who is there, and the listing's terms. It is only compared: if it is the
     /// same in two looks, nobody came, went or changed.
     pub who: Vec<String>,

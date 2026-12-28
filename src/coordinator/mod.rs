@@ -1044,7 +1044,7 @@ impl Coordinator {
                     return Ok(view);
                 }
                 Verdict::Refused(refusal) => {
-                    self.undo(&mut desk, &id, refusal, &seen);
+                    self.undo(&mut desk, &id, refusal);
                     return Err(refusal);
                 }
                 Verdict::Clear | Verdict::Waiting => {}
@@ -1332,12 +1332,12 @@ impl Coordinator {
     /// If the grant could not be written down, the disk may have it all the
     /// same, and a restart would then take the hold up. So its blocks stay
     /// until the disk is known not to have it.
-    fn undo(&self, desk: &mut Desk, id: &str, refusal: Refusal, seen: &Seen) {
-        self.drop_hold(desk, id, refusal, seen);
+    fn undo(&self, desk: &mut Desk, id: &str, refusal: Refusal) {
+        self.drop_hold(desk, id, refusal);
         self.settle(desk);
     }
 
-    fn drop_hold(&self, desk: &Desk, id: &str, refusal: Refusal, seen: &Seen) {
+    fn drop_hold(&self, desk: &Desk, id: &str, refusal: Refusal) {
         let mut state = self.state();
         let at = state.book.holds.iter().position(|hold| hold.id == id);
         if let Some(at) = at {
@@ -1351,16 +1351,9 @@ impl Coordinator {
                 return;
             }
             self.note_unshown(desk, &mut state, at, refusal);
-            let hold = state.book.holds.remove(at);
-            // A rehearsal answers for its own GPUs. One that was refused because
-            // of another block, or because a marketplace could not be read, has
-            // shown nothing.
-            let mut reports = seen.adapters.iter().flatten();
-            let block_failed = refusal == Refusal::BlockUnconfirmed
-                && reports.any(|seen| !hold.gpus.is_subset(&seen.blocked));
-            if hold.kind == Kind::Rehearsal && block_failed {
-                self.prove(&mut state, Proof::Failed);
-            }
+            // A rehearsal that is refused has shown nothing, also if its block was not made: a
+            // renter who took the GPU at that moment may be shown only later.
+            state.book.holds.remove(at);
             // The kept book still has the hold as pending if this fails, and a
             // pending hold is dropped at a start.
             let _ = self.save(&mut state);

@@ -461,7 +461,8 @@ components:
           default: false
           description: |
             The host only. Test that the GPUs can be blocked and freed. It is allowed while
-            sharing has failed, and its result sets the state of sharing.
+            sharing has failed, and its result sets the state of sharing. If it is refused,
+            it has no result, and the state stays what it was.
         marketplace:
           description: The host only, with `standing`.
           oneOf:

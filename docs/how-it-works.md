@@ -74,7 +74,7 @@ A machine is in one of three states:
 | --- | --- | --- |
 | Not yet proven | Nothing has shown it yet | Grants holds. Each one confirms its own blocks before it is granted. |
 | Proven | A rehearsal passed, its GPU's return included, or a hold was granted and released, stayed blocked everywhere else meanwhile and had no other renter seen on it | Grants holds. |
-| Failed | A rehearsal ran and a block did not take effect, was lost meanwhile, did not come off, or let a renter in | Refuses holds until a rehearsal passes, those that were already waiting for a renter to clear included. |
+| Failed | A rehearsal ran and a block did nothing, was lost meanwhile, did not come off, or let a renter in | Refuses holds until a rehearsal passes, those that were already waiting for a renter to clear included. |
 
 A **rehearsal** takes one free GPU, looks that each marketplace that hostmux watches offers nothing of the machine meanwhile, gives the GPU back, and looks that everything is offered again. It says how long each took. Nobody can rent that GPU meanwhile. A marketplace that can only be blocked on every free GPU at once, as Vast, rents out none of the machine's free GPUs meanwhile. That is some seconds, and can be some minutes. Only you can start one: `sudo hostmux verify --rehearse`, or `rehearse` in setup.
 
@@ -83,11 +83,11 @@ It ends in one of four ways:
 | It ends as | When | Sharing is then |
 | --- | --- | --- |
 | Passed | Each of those marketplaces offered something of the machine, nothing for more than 15 seconds while its block was there, and just the same as at first after that | Proven |
-| Failed | A marketplace shows the block and still offers GPUs after a minute and a half, or has an on-demand renter on a GPU that is blocked. Or the coordinator saw by itself that a block was not made, was lost or did not come off | Failed |
+| Failed | A marketplace shows the block and still offers GPUs after a minute and a half, or has an on-demand renter on a GPU that is blocked. Or the coordinator saw by itself that a block was lost or did not come off | Failed |
 | Deferred | It was not begun, because it could not tell anything now. It says what stands in the way | What it was |
 | Cannot be told | Anything else | What it was |
 
-**It needs a quiet moment.** What is offered also changes when a renter comes, goes or changes from one kind to the other, when another marketplace takes or returns a GPU, when you start or end something of your own there, and when you change the listing. If anything of that happens from the first look to the last, it cannot be told, even if the GPU was already seen to leave. Start it again later.
+**It needs a quiet moment.** What is offered also changes when a renter comes, goes or changes from one kind to the other, when another marketplace takes or returns a GPU, when you start or end something of your own there, when you change the listing, and when a marketplace counts another number of GPUs. If anything of that happens from the first look to the last, it cannot be told, even if the GPU was already seen to leave. Start it again later.
 
 **It is deferred** while one of these is so:
 
@@ -95,7 +95,9 @@ It ends in one of four ways:
 - another marketplace has a GPU or asks for one, because the free ones are blocked already then;
 - a marketplace has interruptible renters on the machine: Vast goes on offering their GPUs to on-demand renters, so it never offers nothing;
 - an instance of your own is there on Vast, because nothing can be blocked beside it;
-- a marketplace offers nothing of the machine, or offers no single GPU. If your listing's least is two, one GPU that a block left open would not show. With hostmux's own listing it is one.
+- a marketplace counts another number of GPUs than the machine has;
+- Vast has too little disk left on the machine. A search names 10 GB, and it is not known whether Vast leaves out an offer with less. If it does, a block that does nothing for the GPUs would take the offer away with its disk. So there has to be room for the blocks and for the search: 20 GB with one free GPU, 40 with two, 110 with four and 370 with eight;
+- a marketplace offers nothing of the machine, does not list it any more, or offers no single GPU. If your listing's least is two, one GPU that a block left open would not show. With hostmux's own listing it is one.
 
 On a machine that always has interruptible renters, a rehearsal therefore never passes. That stops no hold, as long as none has failed: each confirms its own blocks, and the first one that ends well proves sharing too. After a failure, holds stay refused until a rehearsal passes, so it has to wait for a moment without such renters.
 
@@ -103,7 +105,7 @@ On a machine that always has interruptible renters, a rehearsal therefore never 
 
 **If a rehearsal is cut off,** the GPU stays held, and blocked, until someone ends it, and so does every free GPU of the machine on a marketplace such as Vast. It says so before it takes the GPU. Run `sudo hostmux verify --rehearse` again: it ends what an earlier one left before it begins. `verify` and `uninstall` tell you if there is such a hold.
 
-A rehearsal answers for its own GPU alone. One that is refused because another GPU's block is missing, or whose end cannot be seen because a marketplace does not answer, shows nothing: the state stays what it was, and you start it again later. `verify --rehearse` tells the coordinator that one passed only after the GPU's return, and a tool of your own can do the same through the [local interface](local-interface.md#what-the-host-can-do). If it says that one failed, it has failed. A marketplace may block more than it is asked to while anything is blocked there. So if it still shows the GPU as blocked beside another hold or renter, the coordinator cannot tell whether it came back, and what it is told decides. The same goes for a GPU that must stay blocked there for someone else, one that has gone from the machine, and any GPU while the machine's GPUs cannot be read. If it is told nothing, it never counts as passed: that a block came and went is not that it did something. What hostmux saw go wrong by itself counts all the same.
+A rehearsal answers for its own GPU alone. One whose hold is refused shows nothing, also if that is because its block was not made: a renter can have taken the GPU at that moment, and a marketplace shows them some seconds later. Nor does one whose end cannot be seen because a marketplace does not answer. The state stays what it was, and you start it again later. If a marketplace never takes a block, every hold is refused, because each needs its own blocks. `verify --rehearse` tells the coordinator that one passed only after the GPU's return, and a tool of your own can do the same through the [local interface](local-interface.md#what-the-host-can-do). If it says that one failed, it has failed. A marketplace may block more than it is asked to while anything is blocked there. So if it still shows the GPU as blocked beside another hold or renter, the coordinator cannot tell whether it came back, and what it is told decides. The same goes for a GPU that must stay blocked there for someone else, one that has gone from the machine, and any GPU while the machine's GPUs cannot be read. If it is told nothing, it never counts as passed: that a block came and went is not that it did something. What hostmux saw go wrong by itself counts all the same.
 
 ## When something fails
 

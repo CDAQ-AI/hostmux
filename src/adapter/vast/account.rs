@@ -56,9 +56,23 @@ pub struct Owned {
     pub offer: Option<(usize, Option<f64>)>,
     /// How many GPUs each offer has that a renter can take now.
     pub sizes: BTreeSet<usize>,
+    /// The disk that each of those has at least, in GB. `None` if Vast does not say it of
+    /// every one.
+    pub disk_left: Option<f64>,
     /// Every contract of a renter's and every instance of the host's that is no block,
     /// with its state, to see that nobody came, went or changed between two looks.
     pub who: Vec<String>,
+}
+
+/// The disk that blocks of so many GPUs take at the most for a hold that needs none of its
+/// own, and what a search asks for besides, in GB.
+#[must_use]
+pub fn disk_beside_blocks(gpus: usize) -> u64 {
+    let gpus = gpus as u64;
+    // With one offer for each GPU, a block takes the least for itself and for every GPU that
+    // is left.
+    let blocks = gpus * (gpus + 1) / 2;
+    (blocks + 1) * LEAST_DISK_GB
 }
 
 impl Vast {
@@ -123,6 +137,8 @@ impl Vast {
                 && offer.num_gpus.unwrap_or_default() > 0
         });
         let sizes = here.clone().filter_map(|offer| offer.num_gpus).collect();
+        let spaces: Option<Vec<f64>> = here.clone().map(|offer| offer.disk_space).collect();
+        let disk_left = spaces.and_then(|spaces| spaces.into_iter().reduce(f64::min));
         let offer = here.max_by_key(|offer| offer.num_gpus);
         let rented = contracts.iter().filter(|contract| contract.is_here());
         let firm = rented.clone().filter(|it| !it.is_pausable());
@@ -147,6 +163,7 @@ impl Vast {
             firm: firm.map(|contract| contract.slots().len()).sum(),
             offer: offer.map(|offer| (offer.num_gpus.unwrap_or_default(), offer.dph_base)),
             sizes,
+            disk_left,
             who,
         })
     }
