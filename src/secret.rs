@@ -2,6 +2,18 @@
 
 use std::fmt;
 
+/// Keeps this process's memory out of a core dump from here on. A machine can be
+/// set to give every dump to a program of someone else's, whatever the limits are.
+///
+/// # Errors
+///
+/// Fails if the system refuses, which Linux never does.
+pub fn keep_out_of_dumps() -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    nix::sys::prctl::set_dumpable(false)?;
+    Ok(())
+}
+
 /// More than any key is long.
 pub const LONGEST: usize = 4096;
 
@@ -34,5 +46,18 @@ impl Secret {
     /// What goes into the key's file.
     pub(crate) fn line(&self) -> Vec<u8> {
         format!("{}\n", self.0).into_bytes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Secret;
+
+    #[test]
+    fn a_secret_is_not_in_what_is_printed_for_a_developer() {
+        let secret = Secret::new("planted-key-0123").expect("a key");
+        assert!(!format!("{secret:?} {secret:#?}").contains("planted"));
+        let error = Secret::new("planted key").expect_err("two words");
+        assert!(!error.contains("planted"));
     }
 }

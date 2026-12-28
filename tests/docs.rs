@@ -316,6 +316,74 @@ fn the_documents_say_which_marketplaces_can_be_connected() {
     }
 }
 
+/// What the sponsor gets is in the list, and the documents say all of it.
+#[test]
+fn the_documents_say_what_sets_the_sponsor_apart() {
+    let list = Kit::of_this_build().marketplaces;
+    let first = &list[0];
+    assert!(first.name == "cdaq" && first.is_preselected && first.label.is_some());
+    assert!(
+        list[1..]
+            .iter()
+            .all(|it| !it.is_preselected && it.label.is_none())
+    );
+    for page in ["README.md", "docs/how-it-works.md"] {
+        let page = read(page);
+        let mut lines = page
+            .lines()
+            .filter(|line| line.contains("no other advantage"));
+        let line = lines.next().expect("a line on the sponsor");
+        for part in ["CDAQ is first", "labelled as the", "marked at first"] {
+            assert!(line.contains(part), "{part}: {line}");
+        }
+    }
+    assert!(
+        read("docs/agent-setup.md").contains("marked at first because it is hostmux's sponsor")
+    );
+}
+
+/// The way that an agent is told to take applies the plan that its owner saw.
+#[test]
+fn the_documents_say_how_a_yes_is_to_one_plan() {
+    let apply = "sudo hostmux setup --answers <file> --yes --plan <digest>";
+    let dry_run = "sudo hostmux setup --answers <file> --dry-run";
+    for page in ["docs/agent-setup.md", "docs/setup.md"] {
+        let page = read(page);
+        assert!(page.contains(apply) && page.contains(dry_run));
+        for part in page.split("hostmux setup --answers <file> --yes").skip(1) {
+            assert!(part.starts_with(" --plan <digest>"), "{part:.60}");
+        }
+        assert!(!page.contains("\nhostmux setup") && !page.contains("`hostmux setup --answers"));
+    }
+    let help = find("setup").expect("setup").details;
+    assert!(help.contains("--plan <digest>") && help.contains("as it is at that moment"));
+    assert!(read("docs/setup.md").contains("accepts the plan as it is at that moment"));
+}
+
+/// The host is told that the service's user is as good as root, and that no rule of
+/// a marketplace's is claimed to allow something that nobody asked it.
+#[test]
+fn the_documents_hide_no_power_and_claim_no_permission() {
+    for page in ["docs/setup.md", "docs/how-it-works.md"] {
+        let page = read(page);
+        let mut lines = page
+            .lines()
+            .filter(|line| line.contains("the group `docker`"));
+        assert!(
+            lines.any(|line| line.contains("what root can") || line.contains("can do what root"))
+        );
+    }
+    for page in [
+        "docs/risks.md",
+        "marketplaces.yaml",
+        "docs/marketplaces/vast.md",
+    ] {
+        assert!(!read(page).contains("own rule"), "{page}");
+    }
+    let page = read("docs/uninstall.md");
+    assert!(page.contains("whose number is free") && page.contains("only watches"));
+}
+
 #[test]
 fn the_page_on_risks_has_every_risk_as_setup_shows_it() {
     let page = read("docs/risks.md");

@@ -8,6 +8,9 @@ use std::fmt;
 
 use crate::machine::Gpu;
 
+/// The longest file that setup reads.
+pub const LONGEST: u64 = 1024 * 1024;
+
 /// The machine could not be read or changed. The text is for the host. It says
 /// what was tried and never what a file holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,6 +63,37 @@ pub enum Found {
     Other,
 }
 
+/// What kind of thing is at a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A plain file.
+    File,
+    /// A directory.
+    Directory,
+    /// A link, a device or anything else.
+    Other,
+}
+
+/// What is at a path, without what it holds. A program can be far larger than
+/// any file that setup reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct About {
+    /// What it is.
+    pub kind: Kind,
+    /// Who may do what with it, without the kind of file.
+    pub mode: u32,
+    /// Its owner.
+    pub uid: u32,
+}
+
+impl About {
+    /// Whether root alone can change it.
+    #[must_use]
+    pub const fn is_roots_alone(&self) -> bool {
+        self.uid == 0 && self.mode & 0o022 == 0
+    }
+}
+
 /// A service of the system, as systemd shows it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Service {
@@ -69,6 +103,9 @@ pub struct Service {
     pub is_enabled: bool,
     /// It runs.
     pub is_active: bool,
+    /// It does not run now, and systemd is starting or stopping it, or will
+    /// start it again.
+    pub is_changing: bool,
 }
 
 /// Something that has to read its files again.
@@ -94,6 +131,13 @@ pub trait Look: Send + Sync {
     ///
     /// Fails if it cannot be told, for want of a right for example.
     fn find(&self, path: &str) -> Result<Found, HostError>;
+
+    /// What is at a path, without reading it. `None` if nothing is.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it cannot be told, for want of a right for example.
+    fn about(&self, path: &str) -> Result<Option<About>, HostError>;
 
     /// The free space, in bytes, where `path` is or would be made.
     ///
@@ -153,7 +197,16 @@ pub trait Act: Look {
     /// The file is then the old one or the new one.
     fn write(&self, path: &str, file: &FileAt) -> Result<(), HostError>;
 
-    /// Removes a file. One that is not there is no error.
+    /// Removes what a write that was stopped left beside a file, and not the
+    /// file.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it may still be there.
+    fn clear_beside(&self, path: &str) -> Result<(), HostError>;
+
+    /// Removes a file, and what a write that was stopped left beside it. One
+    /// that is not there is no error.
     ///
     /// # Errors
     ///
@@ -181,7 +234,16 @@ pub trait Act: Look {
     /// The user may have been made in part.
     fn add_user(&self, name: &str, home: &str, joins_group: bool) -> Result<(), HostError>;
 
-    /// Removes a user, and leaves its files.
+    /// Takes a user out of its own group, which it leaves for `nogroup`. A group
+    /// goes with the user of its name otherwise, whoever made it.
+    ///
+    /// # Errors
+    ///
+    /// It may have been done.
+    fn leave_group(&self, name: &str) -> Result<(), HostError>;
+
+    /// Removes a user, and leaves its files. A group of its name goes with it if
+    /// it is the user's own and nobody else is in it.
     ///
     /// # Errors
     ///
@@ -232,6 +294,8 @@ pub struct User {
     pub uid: u32,
     /// Its group's number.
     pub gid: u32,
+    /// Its home.
+    pub home: String,
     /// What starts when it logs in.
     pub shell: String,
 }
@@ -268,6 +332,7 @@ pub fn user(look: &dyn Look, name: &str) -> Result<Option<User>, HostError> {
         Some(User {
             uid: row.get(2)?.parse().ok()?,
             gid: row.get(3)?.parse().ok()?,
+            home: (*row.get(5)?).to_owned(),
             shell: (*row.get(6)?).to_owned(),
         })
     };

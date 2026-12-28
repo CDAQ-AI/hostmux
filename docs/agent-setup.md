@@ -50,7 +50,7 @@ Every command exits with one of these:
 | `0` | It did what was asked. | Continue. |
 | `1` | It ran and failed. | Show the owner the error. Do not retry a command that changes something without asking. |
 | `2` | The arguments were not understood. | Read `hostmux help <command>` and correct the call. |
-| `3` | This build cannot do that. Nothing was changed. | Stop and tell the owner (rule 6). |
+| `3` | This build cannot do that, or was made without something that was chosen. Nothing was changed. | Stop and tell the owner (rule 6). |
 | `4` | Something has to be put right or decided first. The output says what, and what was changed if anything was. | Show the owner the output and let them decide. Do not work around it (rule 7). |
 
 If hostmux is not installed, do Step 2 first.
@@ -80,7 +80,7 @@ Needs `check` to be `available`.
 
 `hostmux check` reads the machine and prints what it found: the operating system, Docker, the NVIDIA driver, the GPUs, which marketplace software is installed, which marketplaces can share this machine, what setup would change and what each choice risks. It changes nothing. Run it with `sudo`, so that it can read everything.
 
-`hostmux check --json` prints the same for a program: `status` is `ready`, `needs_attention` or `failed`, as the exit status says (`0`, `4` or `1`). `marketplaces[]` has each one's `state`, `keys`, `commitments` and `risks`, and `connects`, which says whether this build can connect it. `steps[]` has the plan: each step's `state` is `satisfied`, `needed`, `blocked` or `unknown`.
+`hostmux check --json` prints the same for a program: `status` is `ready`, `needs_attention` or `failed`, as the exit status says (`0`, `4` or `1`). `marketplaces[]` has each one's `state`, `keys`, `commitments` and `risks`, and `connects`, which says whether this build can connect it. `steps[]` has the plan: each step's `state` is `satisfied`, `needed`, `blocked` or `unknown`. If there is no plan, `problem` says why, and `status` is `not_in_this_build` for the exit status `3`.
 
 **If `connects` is `false` for a marketplace that the owner wants, tell them before you go on.** Setup then prepares the machine and does nothing for that marketplace: no GPU is shared there. No build can connect one yet.
 
@@ -90,14 +90,14 @@ Show the owner the result. If `check` reports a condition that blocks setup, sto
 
 Ask the owner, one question at a time, and write down exactly what they say:
 
-1. **Which marketplaces.** Offer the list as `check` printed it. Do not reorder it and do not recommend one. A marketplace shown as coming soon or as unable to share a machine cannot be chosen.
+1. **Which marketplaces.** Offer the list as `check` printed it. Do not reorder it and do not recommend one. A marketplace shown as coming soon or as unable to share a machine cannot be chosen. CDAQ is first and marked at first because it is hostmux's sponsor. Tell the owner that, and choose nothing because it is marked.
 2. **For each chosen marketplace, the listing:** keep the listing that exists, have hostmux create one, or list it themselves later.
 3. **The price,** if hostmux is to create a listing: one on-demand price per GPU-hour. hostmux suggests none, and neither do you.
 4. **Any commitment a marketplace asks for,** such as an end date or a minimum bid. hostmux explains each one. Read the owner that explanation.
 5. **The priority setting.** The default is that a running renter always keeps the GPU. The other choice lets an on-demand renter take a GPU from an interruptible renter on another marketplace. Read the owner what `check` says it risks before they choose.
 6. **Whether to rehearse** at the end of setup: hostmux takes one free GPU, confirms it left each marketplace's offers, releases it and confirms it came back.
 
-Then tell the owner which keys the chosen marketplaces need, with the exact permissions in `marketplaces[].keys` of `hostmux check --json`, and where hostmux will read each one (rule 1).
+Then, only for a chosen marketplace whose `connects` is `true`, tell the owner which keys it needs, with the exact permissions in `marketplaces[].keys` of `hostmux check --json`, and where hostmux will read each one (rule 1). Ask for no key for the others: hostmux would not use it.
 
 ## Step 5: plan, confirm, apply
 
@@ -105,13 +105,15 @@ Needs `setup` to be `available`.
 
 hostmux can take the owner's decisions from an answers file, so that a run asks nothing. The file holds no secret: it names the file or environment variable each key is read from. `hostmux help setup` gives the file's format, and [Setup](setup.md#answers-from-a-file) explains each field: `format`, `marketplaces`, `prices`, `priority`, `rehearse`, `installer_may_report`, `look_for_newer_version` and `accept_risks`. Whether CDAQ's installer may report its steps, and whether `status` may look for a newer version, are the owner's decisions too.
 
-1. Write the answers file from the owner's decisions and show it to them.
-2. Build the plan without applying it: `hostmux setup --answers <file> --dry-run`.
-3. Show the owner the whole plan, and each risk by id (rules 2 and 3).
-4. Add to the answers file only the risks the owner accepted, by id. A run that meets a risk the file does not name stops before it changes anything.
-5. Apply it: `sudo hostmux setup --answers <file> --yes`.
+1. Write the answers file from the owner's decisions and show it to them. Nobody but its owner may be able to write it: `chmod 600 <file>`.
+2. Build the plan without applying it: `sudo hostmux setup --answers <file> --dry-run`. It ends with `The digest of this plan:` and 64 digits (`digest` with `--json`). It exits with `4` as long as the file does not accept every risk, and prints the digest all the same.
+3. Show the owner the whole plan with its digest, and each risk by id (rules 2 and 3).
+4. Add to the answers file only the risks the owner accepted, by id, and change nothing else in it. That leaves the digest as it is. A run that meets a risk the file does not name stops before it changes anything.
+5. Once the owner said yes to the plan, apply that plan: `sudo hostmux setup --answers <file> --yes --plan <digest>`, with the digest of the plan that they saw.
 
-If the machine changed between the plan and the apply, hostmux stops and prints a new plan. Go back to step 3 of this list with the new plan. If a step fails, hostmux stops, says what was done and what was not, and can be continued by running `setup` again. Show the owner the output before continuing.
+**Never leave `--plan` out.** Without it, `--yes` accepts whatever the plan is at that moment, which the owner may not have seen.
+
+If anything changed since the owner saw the plan, hostmux changes nothing, prints the new plan with its digest and exits with `4`. If something changes while it works, it stops before the step in question and prints the new plan. In both cases go back to step 3 of this list: the owner's yes was to the old one. If a step fails, hostmux stops, says what was done and what was not, and can be continued by running `setup` again. Show the owner the output before continuing.
 
 ## Step 6: check the result and report
 

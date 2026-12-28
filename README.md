@@ -161,7 +161,7 @@ The coordinator is a service, not a command for you to run. The system runs it a
 
 [CDAQ](https://www.cdaq.ai) builds hostmux and pays for its development. CDAQ runs a GPU marketplace, and its interest is plain: hostmux makes it safe for a host who already sells elsewhere to sell on CDAQ too.
 
-CDAQ is first in the list of marketplaces that setup shows, and it is labelled as the tool's sponsor. That is the whole of its advantage. The tool shares GPUs first come, first served, works without a CDAQ account, and is licensed so that nobody, CDAQ included, can close it.
+CDAQ is first in the list of marketplaces that setup shows, it is labelled as the tool's sponsor, and it is marked at first: setup chooses it unless you unmark it. It has no other advantage. The tool shares GPUs first come, first served, works without a CDAQ account, and is licensed so that nobody, CDAQ included, can close it.
 
 If you host GPUs, [cdaq.ai/host](https://www.cdaq.ai/host) says what selling on CDAQ looks like.
 

@@ -3,6 +3,8 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, IsTerminal, Read};
 use std::os::fd::AsFd;
+use std::panic;
+use std::sync::{Mutex, Once, PoisonError};
 
 use nix::sys::termios::{self, LocalFlags, SetArg, SpecialCharacterIndices, Termios};
 
@@ -59,27 +61,48 @@ impl Person for Terminal {
     }
 }
 
-/// Puts a terminal back as it was.
-struct Restore<'a> {
-    terminal: &'a File,
-    before: Termios,
-}
+/// The terminal that does not show what is typed now, and how it was before.
+static SILENT: Mutex<Option<(File, Termios)>> = Mutex::new(None);
 
-impl Drop for Restore<'_> {
-    fn drop(&mut self) {
+/// Puts the terminal back as it was, if one is silent.
+fn put_back() {
+    let silent = SILENT.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some((terminal, before)) = silent {
         // What was typed and not read is dropped, so that no rest of a key
         // reaches the shell.
-        let _ = termios::tcsetattr(self.terminal.as_fd(), SetArg::TCSAFLUSH, &self.before);
+        let _ = termios::tcsetattr(terminal.as_fd(), SetArg::TCSAFLUSH, &before);
     }
+}
+
+/// Puts the terminal back when the question ends.
+pub(super) struct Restore;
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        put_back();
+    }
+}
+
+/// Notes how a terminal is, so that it is put back whatever ends the question.
+pub(super) fn remember(terminal: &File, before: Termios) -> io::Result<Restore> {
+    // In a release a panic ends the process at once, and nothing is dropped.
+    static HOOK: Once = Once::new();
+    HOOK.call_once(|| {
+        let usual = panic::take_hook();
+        panic::set_hook(Box::new(move |what| {
+            put_back();
+            usual(what);
+        }));
+    });
+    let terminal = terminal.try_clone()?;
+    *SILENT.lock().unwrap_or_else(PoisonError::into_inner) = Some((terminal, before));
+    Ok(Restore)
 }
 
 /// Reads a line from a terminal that does not show it.
 pub(super) fn ask_unseen(terminal: &File) -> io::Result<Option<String>> {
     let before = termios::tcgetattr(terminal.as_fd())?;
-    let restore = Restore {
-        terminal,
-        before: before.clone(),
-    };
+    let _restore = remember(terminal, before.clone())?;
     let mut silent = before;
     // Ctrl-C arrives as a character, so that the terminal is put back first.
     silent.local_flags &=
@@ -87,7 +110,7 @@ pub(super) fn ask_unseen(terminal: &File) -> io::Result<Option<String>> {
     silent.control_chars[SpecialCharacterIndices::VMIN as usize] = 1;
     silent.control_chars[SpecialCharacterIndices::VTIME as usize] = 0;
     termios::tcsetattr(terminal.as_fd(), SetArg::TCSAFLUSH, &silent)?;
-    read_unseen(&mut &*restore.terminal)
+    read_unseen(&mut &*terminal)
 }
 
 /// Reads up to Return, and minds the keys that a terminal minds otherwise.

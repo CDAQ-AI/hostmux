@@ -24,7 +24,7 @@ use crate::machine::Gpu;
 use crate::recipe::list::{Entry, Kind, State};
 use crate::recipe::machine::{self, NAME};
 use crate::recipe::{Choice, Choices, Kit, ListingChoice, Priority};
-use crate::secret::Secret;
+use crate::secret::{Secret, keep_out_of_dumps};
 use crate::service;
 use crate::{FIRST_SCREEN_CREDIT, VERSION};
 
@@ -41,6 +41,8 @@ pub trait Hosts {
 #[derive(Debug, Default)]
 struct Options {
     answers: Option<String>,
+    /// The digest of the plan that the host agreed to.
+    plan: Option<String>,
     yes: bool,
     dry_run: bool,
     json: bool,
@@ -59,6 +61,17 @@ fn options(args: &[&str], known: &[&str]) -> Option<Options> {
             "--answers" => {
                 let file = args.next().filter(|file| !file.starts_with('-'))?;
                 if options.answers.replace((*file).to_owned()).is_some() {
+                    return None;
+                }
+                continue;
+            }
+            "--plan" => {
+                let is_digest = |text: &str| {
+                    text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+                };
+                let digest = args.next().filter(|digest| is_digest(digest))?;
+                let digest = digest.to_ascii_lowercase();
+                if options.plan.replace(digest).is_some() {
                     return None;
                 }
                 continue;
@@ -103,7 +116,21 @@ fn read_answers(look: &dyn Look, kit: &Kit, path: &str) -> Result<Choices, Strin
     let failed = |why: String| format!("the answers file: {why}");
     let path = absolute(path).map_err(|error| failed(error.to_string()))?;
     let bytes = match look.find(&path) {
-        Ok(Found::File(file)) => file.bytes,
+        Ok(Found::File(file)) if file.mode & 0o022 != 0 => {
+            // They would say what root does here.
+            let why = "others can write it. Run `chmod go-w` on it, and look what is in it";
+            return Err(failed(why.to_owned()));
+        }
+        Ok(Found::File(file)) => {
+            // `sudo` says who called it.
+            let caller = look.variable("SUDO_UID").and_then(|uid| uid.parse().ok());
+            if look.is_root() && file.uid != 0 && Some(file.uid) != caller {
+                let why = "it belongs to another user, who can change it. Run `chown root` on it, \
+                           and look what is in it";
+                return Err(failed(why.to_owned()));
+            }
+            file.bytes
+        }
         Ok(Found::Nothing) => return Err(failed("it is not there".to_owned())),
         Ok(_) => return Err(failed("it is no plain file".to_owned())),
         Err(error) => return Err(failed(error.0)),
@@ -116,7 +143,7 @@ fn read_answers(look: &dyn Look, kit: &Kit, path: &str) -> Result<Choices, Strin
 /// told.
 fn is_installed(look: &dyn Look, entry: &Entry) -> Option<bool> {
     let path = entry.found_by.as_ref()?;
-    look.find(path).ok().map(|found| found != Found::Nothing)
+    look.about(path).ok().map(|found| found.is_some())
 }
 
 /// The marketplaces that are chosen unless the host says otherwise.
@@ -139,12 +166,15 @@ struct Survey {
     choices: Choices,
     gpus: Result<Vec<Gpu>, HostError>,
     record: Result<Record, RecordError>,
+    is_root: bool,
     /// Empty if there is no record to plan with.
     plan: Plan,
     /// The risks that are not accepted yet.
     open_risks: Vec<String>,
     /// The answers came from a file, so nobody is asked for a risk.
     is_from_file: bool,
+    /// The digest of what the host is shown, if there is a plan from a file.
+    digest: Option<String>,
 }
 
 fn survey(look: &dyn Look, kit: &Kit, choices: Choices, is_from_file: bool) -> Survey {
@@ -156,14 +186,23 @@ fn survey(look: &dyn Look, kit: &Kit, choices: Choices, is_from_file: bool) -> S
     let known = record.clone().unwrap_or_default();
     let accepted = |id: &String| choices.accepted_risks.contains(id);
     let risks = kit.risks(&choices).into_iter().map(|risk| risk.id.clone());
-    Survey {
+    let mut survey = Survey {
+        is_root: look.is_root(),
         open_risks: risks.filter(|id| !accepted(id)).collect(),
         gpus: look.gpus(),
         plan: Plan::build(&steps, look, &known),
         record,
         choices,
         is_from_file,
+        digest: None,
+    };
+    let can_be_done =
+        survey.record.is_ok() && !survey.plan.is_blocked() && !survey.plan.is_unknown();
+    if is_from_file && can_be_done {
+        // What is written to memory is never lost.
+        survey.digest = show::digest(kit, &survey).ok();
     }
+    survey
 }
 
 /// How a machine stands.
@@ -173,6 +212,7 @@ enum Standing {
     Ready,
     NeedsAttention,
     Failed,
+    NotInThisBuild,
 }
 
 impl Survey {
@@ -193,6 +233,14 @@ impl Survey {
         self.is_from_file && !self.open_risks.is_empty()
     }
 
+    /// Whether an earlier run was stopped in one of these steps. A step that is not
+    /// planned any more is not gone on with: its changes wait for an uninstall.
+    fn goes_on(&self, record: &Record) -> bool {
+        let is_planned = |row: &record::Row| self.plan.steps.iter().any(|it| it.id == row.step);
+        let mut rows = record.changes.iter();
+        rows.any(|row| row.state == record::State::Started && is_planned(row))
+    }
+
     /// Whether there is anything to do, on the machine or in the record.
     fn has_work(&self, kit: &Kit) -> bool {
         let Ok(record) = &self.record else {
@@ -200,10 +248,7 @@ impl Survey {
         };
         let listings = kit.listings(&self.choices);
         self.plan.missing().next().is_some()
-            || record
-                .changes
-                .iter()
-                .any(|row| row.state == record::State::Started)
+            || self.goes_on(record)
             || !listings.iter().all(|it| record.has_listing(it))
     }
 }
@@ -213,20 +258,35 @@ const fn exit_of(standing: Standing) -> Exit {
         Standing::Ready => Exit::Ok,
         Standing::NeedsAttention => Exit::Attention,
         Standing::Failed => Exit::Failed,
+        Standing::NotInThisBuild => Exit::NotBuilt,
     }
 }
 
-/// Refuses choices that this build cannot carry out.
-fn not_in_this_build(kit: &Kit, choices: &Choices, err: &mut dyn Write) -> io::Result<bool> {
+/// Which choice this build was made without, if there is one.
+fn not_in_this_build(kit: &Kit, choices: &Choices) -> Option<String> {
     if choices.priority == Priority::OnDemandFirst && !kit.can_displace {
-        writeln!(
-            err,
-            "hostmux: this build has no option to displace a renter, so `priority` can only be \
-             never_displace. Nothing was changed."
-        )?;
-        return Ok(true);
+        let why = "this build has no option to displace a renter, so `priority` can only be \
+                   never_displace";
+        return Some(why.to_owned());
     }
-    Ok(false)
+    let mut chosen = choices.chosen.keys();
+    let entry = kit.entry(chosen.find(|name| kit.left_out.contains(*name))?)?;
+    Some(cannot_choose(entry))
+}
+
+/// Ends a run that has no plan, with the reason, and with a document for a program
+/// if that was asked for.
+fn stopped(
+    session: &mut Session<'_>,
+    is_json: bool,
+    standing: Standing,
+    why: &str,
+) -> io::Result<Exit> {
+    if is_json {
+        show::json_problem(session.out, standing, why)?;
+    }
+    writeln!(session.err, "hostmux: {why}. Nothing was changed.")?;
+    Ok(exit_of(standing))
 }
 
 /// `hostmux check`: shows what is there and what setup would do. It changes
@@ -245,11 +305,11 @@ pub fn check(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result<
         None => preselected(&*look, kit),
         Some(path) => match read_answers(&*look, kit, path) {
             Ok(choices) => choices,
-            Err(why) => return failed(session, &why),
+            Err(why) => return stopped(session, options.json, Standing::Failed, &why),
         },
     };
-    if not_in_this_build(kit, &choices, session.err)? {
-        return Ok(Exit::NotBuilt);
+    if let Some(why) = not_in_this_build(kit, &choices) {
+        return stopped(session, options.json, Standing::NotInThisBuild, &why);
     }
     let survey = survey(&*look, kit, choices, options.answers.is_some());
     let standing = survey.standing();
@@ -263,12 +323,6 @@ pub fn check(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result<
     show::plan(session.out, kit, &survey)?;
     if survey.lacks_risks() {
         show::open_risks(session.out, kit, &survey)?;
-    }
-    if standing == Standing::Failed && !look.is_root() {
-        writeln!(
-            session.out,
-            "Only root can read all of it. Run this with `sudo`."
-        )?;
     }
     if standing == Standing::Ready && survey.has_work(kit) {
         writeln!(
@@ -320,7 +374,7 @@ fn says_yes(session: &mut Session<'_>, question: &str) -> io::Result<bool> {
 ///
 /// Fails if the output cannot be written or the terminal cannot be read.
 pub fn setup(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result<Exit> {
-    let known = ["--answers", "--yes", "--dry-run", "--json"];
+    let known = ["--answers", "--yes", "--plan", "--dry-run", "--json"];
     let Some(options) = options(args, &known) else {
         return usage(session, "setup");
     };
@@ -328,6 +382,8 @@ pub fn setup(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result<
     // between, make no sense.
     if (options.yes && options.answers.is_none())
         || (options.json && !(options.dry_run && options.answers.is_some()))
+        // Someone at the terminal says yes to the plan that is there.
+        || (options.plan.is_some() && (options.dry_run || !options.yes))
     {
         return usage(session, "setup");
     }
@@ -386,11 +442,14 @@ fn plan(
         }
         Some(path) => match read_answers(look, kit, path) {
             Ok(choices) => choices,
-            Err(why) => return Ok(Err(failed(session, &why)?)),
+            Err(why) => {
+                return Ok(Err(stopped(session, options.json, Standing::Failed, &why)?));
+            }
         },
     };
-    if not_in_this_build(kit, &choices, session.err)? {
-        return Ok(Err(Exit::NotBuilt));
+    if let Some(why) = not_in_this_build(kit, &choices) {
+        let standing = Standing::NotInThisBuild;
+        return Ok(Err(stopped(session, options.json, standing, &why)?));
     }
     let survey = survey(look, kit, choices, options.answers.is_some());
     let gpus = survey.gpus.as_deref().unwrap_or_default();
@@ -398,7 +457,8 @@ fn plan(
     if !missing.is_empty() {
         let missing = missing.join(", ");
         let why = format!("the answers file does not say {missing}");
-        return Ok(Err(attention(session, &why)?));
+        let standing = Standing::NeedsAttention;
+        return Ok(Err(stopped(session, options.json, standing, &why)?));
     }
     let standing = survey.standing();
     if options.json {
@@ -408,6 +468,9 @@ fn plan(
             show::machine(session.out, &survey)?;
         }
         show::plan(session.out, kit, &survey)?;
+        if let Some(digest) = &survey.digest {
+            writeln!(session.out, "The digest of this plan: {digest}")?;
+        }
         if survey.lacks_risks() {
             show::open_risks(session.out, kit, &survey)?;
             writeln!(session.out, "Nothing was changed.")?;
@@ -588,6 +651,7 @@ fn read_keys(
     session: &mut Session<'_>,
 ) -> io::Result<Result<Keys, String>> {
     let mut keys = Keys::new();
+    let mut is_guarded = false;
     for (_, change) in survey.plan.missing() {
         let Change::Key {
             marketplace, key, ..
@@ -595,6 +659,9 @@ fn read_keys(
         else {
             continue;
         };
+        if !std::mem::replace(&mut is_guarded, true) {
+            keep_out_of_dumps()?;
+        }
         let entry = kit.entry(marketplace);
         let title = entry.map_or(marketplace.as_str(), |entry| entry.title.as_str());
         let named = entry.and_then(|entry| entry.keys.iter().find(|it| it.name == *key));
@@ -641,6 +708,11 @@ fn change_machine(
     let Ok(before) = &survey.record else {
         return Ok(Exit::Failed);
     };
+    if options.plan.is_some() && options.plan != survey.digest {
+        let why = "this is not the plan that `--plan` names. The machine, the answers or hostmux \
+                   changed since. The plan as it is now is above, with its own digest";
+        return attention(session, why);
+    }
     if !survey.has_work(kit) {
         show::unconnected(session.out, kit, &survey.choices)?;
         return Ok(Exit::Ok);
@@ -771,8 +843,18 @@ fn nobody_holds(look: &dyn Look) -> Result<(), String> {
     };
     let what = "holds.json in the coordinator's directory";
     let book = match look.find(&format!("{directory}/{}", book::FILE)) {
-        // The coordinator writes a hold down before it blocks for it.
-        Ok(Found::Nothing) => return Ok(()),
+        // The coordinator writes its file when it starts, before it answers anyone.
+        Ok(Found::Nothing) => {
+            return match look.service(NAME) {
+                Ok(service) if service.is_active => Err(unknown(
+                    what,
+                    "the coordinator runs, and the file is not there. If nobody can have a GPU \
+                     through it, stop it with `systemctl stop hostmux` and run this again",
+                )),
+                Ok(_) => Ok(()),
+                Err(error) => Err(unknown(what, &error.0)),
+            };
+        }
         Ok(Found::File(file)) => book::read_book(&file.bytes).map_err(|why| unknown(what, &why))?,
         Ok(_) => return Err(unknown(what, "it is no plain file")),
         Err(error) => return Err(unknown(what, &error.0)),
@@ -855,7 +937,8 @@ pub fn uninstall(args: &[&str], session: &mut Session<'_>) -> io::Result<Exit> {
     });
     match result {
         Ok(left) => {
-            let traces = machine::traces(act.as_look());
+            let mut traces = machine::traces(act.as_look());
+            traces.extend(machine::remembered(act.as_look()));
             show::left(session.out, &left, &traces, &before.listings)?;
             if record.changes.is_empty() {
                 writeln!(session.out, "hostmux is uninstalled.")?;
@@ -914,6 +997,8 @@ fn plan_uninstall(look: &dyn Look, session: &mut Session<'_>) -> io::Result<Resu
         let own = |trace: &String| trace.starts_with(service::STATE_DIRECTORY);
         if traces.iter().all(own) {
             writeln!(session.out, "There is nothing to undo.")?;
+            let remembered = machine::remembered(look).into_iter();
+            let traces: Vec<String> = traces.into_iter().chain(remembered).collect();
             show::left(session.out, &[], &traces, &[])?;
             return Ok(Err(Exit::Ok));
         }

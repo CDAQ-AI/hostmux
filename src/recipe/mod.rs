@@ -1,8 +1,9 @@
 //! What hostmux knows of each marketplace and of the machine itself, as recipes:
 //! lists of steps behind one interface.
 //!
-//! No recipe is treated differently from another. The order of the list is all
-//! that sets one apart.
+//! No recipe is treated differently from another. What sets CDAQ, the sponsor,
+//! apart is in the list and not in the code: it is first, it is labelled, and it is
+//! marked at first until the host unmarks it.
 
 pub mod list;
 pub mod machine;
@@ -122,6 +123,9 @@ pub struct Kit {
     pub recipes: Vec<Box<dyn Recipe>>,
     /// Whether this build can displace a renter.
     pub can_displace: bool,
+    /// The marketplaces that could be chosen if this build was not made without
+    /// them.
+    pub left_out: BTreeSet<String>,
 }
 
 impl Kit {
@@ -148,8 +152,10 @@ impl Kit {
         is_in_build: fn(&str) -> bool,
         recipes: Vec<Box<dyn Recipe>>,
     ) -> Self {
+        let mut left_out = BTreeSet::new();
         for entry in &mut marketplaces {
             if entry.state == State::Ready && !is_in_build(&entry.name) {
+                left_out.insert(entry.name.clone());
                 entry.state = State::ComingSoon;
                 entry.reason = Some("this build was made without it".to_owned());
             }
@@ -158,6 +164,7 @@ impl Kit {
             marketplaces,
             recipes,
             can_displace: cfg!(feature = "priority"),
+            left_out,
         }
     }
 
@@ -201,7 +208,13 @@ impl Kit {
             .filter_map(|(_, recipe, _)| recipe.setting(choices));
         let machine = Machine {
             needs_runtime: connected.iter().any(|(entry, ..)| entry.needs_runtime),
-            ports: connected.iter().flat_map(|it| it.0.ports.clone()).collect(),
+            ports: connected
+                .iter()
+                .flat_map(|(entry, ..)| {
+                    let software = &entry.found_by;
+                    entry.ports.iter().map(|port| (*port, software.clone()))
+                })
+                .collect(),
             settings: settings.collect(),
         };
         let mut steps = machine.steps(choices);

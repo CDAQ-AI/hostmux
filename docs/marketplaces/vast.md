@@ -28,7 +28,7 @@ A block is an instance in your Vast account with the label `hostmux-` and your m
 
 - It never lists, unlists or prices a machine, and grants nothing with a key that could.
 - It never touches an instance without its label, or another machine of your account. It destroys only what Vast lists on this machine with that label at that moment. A number in hostmux's own file is not enough.
-- It never displaces an on-demand renter. It displaces an interruptible one only if you turn on [that priority](../how-it-works.md#priority-between-renters), and only through Vast's own rule that an on-demand rental pauses an interruptible one.
+- It never displaces an on-demand renter. It displaces an interruptible one only if you turn on [that priority](../how-it-works.md#priority-between-renters), and only by an on-demand rental of your own, which makes Vast pause the interruptible one.
 - It never makes an interruptible bid, and never rents a machine that is not yours.
 
 These are all the calls it makes. A test compares this table with the code. Another one looks for addresses in all of the source, and fails if one is written anywhere but in the file that makes these requests and in the list of the marketplaces that hostmux can reach. That catches a slip, and not someone who hides an address on purpose.

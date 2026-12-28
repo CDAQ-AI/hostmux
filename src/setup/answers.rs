@@ -53,7 +53,8 @@ pub fn read(text: &str, kit: &Kit) -> Result<Choices, Wrong> {
                 names.join(", ")
             ))
         })?;
-        if entry.state != State::Ready {
+        // One that this build was made without is refused with what else it lacks.
+        if entry.state != State::Ready && !kit.left_out.contains(name) {
             return Err(node.wrong(cannot_choose(entry)));
         }
         choices.chosen.insert(name.clone(), choice(entry, node)?);

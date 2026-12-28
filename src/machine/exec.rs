@@ -14,6 +14,13 @@ const LONGEST_OUTPUT: u64 = 8 * 1024 * 1024;
 /// How long a command may take.
 pub const COMMAND_LIMIT: Duration = Duration::from_secs(10);
 
+/// Where setup looks for the system's programs. It is not the caller's own list:
+/// `sudo` can be told to keep that, and root would run what is found there.
+pub const PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin";
+/// The home that setup's commands get. There is none, so no file of a person's
+/// tells them what to do: `docker` runs programs that it finds in one.
+const HOME: &str = "/nonexistent";
+
 /// Runs a command of the machine.
 pub trait Exec: Send + Sync {
     /// Runs `program` and returns what it wrote to its output.
@@ -33,8 +40,8 @@ pub trait Exec: Send + Sync {
 #[derive(Clone, Debug)]
 pub struct SystemExec {
     limit: Duration,
-    /// Commands get none of this process's environment but these variables.
-    keeps: Option<&'static [&'static str]>,
+    /// Commands get nothing of this process's environment.
+    is_bare: bool,
     /// The programs that were given up on and have not ended.
     stuck: Arc<Mutex<Vec<String>>>,
 }
@@ -51,17 +58,17 @@ impl SystemExec {
     pub fn new(limit: Duration) -> Self {
         Self {
             limit,
-            keeps: None,
+            is_bare: false,
             stuck: Arc::default(),
         }
     }
 
-    /// Gives a command no more of this process's environment than where programs
-    /// are and whose they are. A key in a variable then stays here, and no
-    /// variable can point `docker` at another machine.
+    /// Gives a command nothing of this process's environment, and values of its own
+    /// for where programs are and for the home. A key in a variable then stays
+    /// here, and no variable can point `docker` at another machine.
     #[must_use]
     pub fn with_bare_environment(mut self) -> Self {
-        self.keeps = Some(&["PATH", "HOME"]);
+        self.is_bare = true;
         self
     }
 }
@@ -92,12 +99,8 @@ impl Exec for SystemExec {
             return Err(failed("has not ended since an earlier call".to_owned()));
         }
         let mut command = Command::new(program);
-        if let Some(keeps) = self.keeps {
-            command.env_clear();
-            let kept = keeps
-                .iter()
-                .filter_map(|name| Some((name, std::env::var_os(name)?)));
-            command.envs(kept);
+        if self.is_bare {
+            command.env_clear().env("PATH", PATH).env("HOME", HOME);
         }
         command
             .args(args)

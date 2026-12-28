@@ -78,7 +78,14 @@ fn a_machine_under_a_directory_gets_no_command_of_the_real_one() {
         .collect();
     let names: Vec<&str> = users.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["src/engine/tests.rs"]);
-    assert!(!users[0].1.contains(&real));
+    // No test at all names what runs the real one's commands, but the one that
+    // tests it, which runs a shell.
+    let is_test = |name: &str| name.starts_with("tests/") || name.ends_with("tests.rs");
+    let naming = code.iter().filter(|(_, text)| text.contains(&real));
+    let naming: Vec<&str> = naming.map(|(name, _)| name.as_str()).collect();
+    let tests: Vec<&&str> = naming.iter().filter(|name| is_test(name)).collect();
+    assert_eq!(tests, [&"src/machine/tests.rs"]);
+    assert!(naming.len() > 3, "{naming:?}");
 }
 
 /// The manifest may not switch the assertions off for the builds that tests use.

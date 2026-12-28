@@ -1,36 +1,27 @@
 //! The machine's own recipe: what has to be there, what lets marketplaces share
 //! it, and the coordinator.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
 use super::{Choices, Recipe, Setting};
-use crate::engine::change::{Change, configuration, fits};
+use crate::engine::change::{Change, DOCKER_DIRECTORY, configuration, fits};
+pub use crate::engine::change::{DOCKER, NAME, RUNTIME, RUNTIME_PROGRAM, SETTINGS_DIRECTORY, UNIT};
 use crate::engine::entry::{self, Standing};
-use crate::engine::host::{Found, Look, Reload, group, user};
+use crate::engine::host::{Found, Kind, Look, Reload, group, user};
 use crate::engine::record::{Record, State};
 use crate::engine::{Phase, Probe, Step};
 use crate::service;
 
-/// Docker's configuration.
-pub const DOCKER: &str = "/etc/docker/daemon.json";
-/// The name that NVIDIA's own runtime gets, beside the name `nvidia`, which
-/// another marketplace's software may have taken for its own.
-pub const RUNTIME: &str = "nvidia-stock";
-/// NVIDIA's own runtime.
-pub const RUNTIME_PROGRAM: &str = "/usr/bin/nvidia-container-runtime";
-/// The user, group and service of the coordinator.
-pub const NAME: &str = "hostmux";
-/// The directory of the settings and the keys.
-pub const SETTINGS_DIRECTORY: &str = "/etc/hostmux";
-/// systemd's file for the service.
-pub const UNIT: &str = "/etc/systemd/system/hostmux.service";
 /// The program that the service starts.
 pub const PROGRAM: &str = "/usr/local/bin/hostmux";
 
 /// What that file holds.
 const UNIT_TEXT: &str = include_str!("../../packaging/hostmux.service");
+/// The directories that the program is in. Whoever can change one of them can put
+/// another program in its place.
+const ABOVE_PROGRAM: &[&str] = &["/", "/usr", "/usr/local", "/usr/local/bin"];
 /// The versions of Ubuntu that hostmux is meant for.
 const SYSTEMS: &[&str] = &["22.04", "24.04"];
 /// The free space it wants for its records, in bytes. A full disk stops every
@@ -42,8 +33,9 @@ const FREE: u64 = 1 << 30;
 pub struct Machine {
     /// A chosen marketplace's agent starts containers with NVIDIA's own runtime.
     pub needs_runtime: bool,
-    /// The TCP ports that the chosen marketplaces need.
-    pub ports: BTreeSet<u16>,
+    /// The TCP ports that the chosen marketplaces need, each with the path that is
+    /// there once the marketplace's software is installed.
+    pub ports: BTreeMap<u16, Option<String>>,
     /// What the chosen marketplaces add to the settings.
     pub settings: Vec<Setting>,
 }
@@ -125,7 +117,9 @@ impl Recipe for Machine {
             step(
                 "machine-service",
                 Phase::Coexist,
-                "Install the coordinator's settings and its service",
+                "Install the coordinator's settings and its service. It runs as the user hostmux \
+                 in the group docker, through which it reads the containers. Whoever is in that \
+                 group can do on this machine what root can",
                 move |look, record| files(look, record, &settings),
             ),
             step(
@@ -162,10 +156,16 @@ fn settings_text(choices: &Choices, settings: &[Setting]) -> String {
 }
 
 fn system(look: &dyn Look) -> Probe {
-    let text = match look.find("/etc/os-release") {
+    // On a stock machine the first one is a link to the second one, and hostmux
+    // follows no link.
+    let found = match look.find("/etc/os-release") {
+        Ok(Found::Other | Found::Nothing) => look.find("/usr/lib/os-release"),
+        found => found,
+    };
+    let text = match found {
         Ok(Found::File(file)) => String::from_utf8_lossy(&file.bytes).into_owned(),
         Ok(_) => return Probe::Blocked("hostmux needs Ubuntu 22.04 or 24.04".to_owned()),
-        Err(error) => return Probe::Unknown(format!("/etc/os-release: {error}")),
+        Err(error) => return Probe::Unknown(format!("the system's os-release: {error}")),
     };
     let value = |name: &str| {
         let mut fields = text.lines().filter_map(|line| line.split_once('='));
@@ -195,7 +195,9 @@ fn driver(look: &dyn Look) -> Probe {
 
 fn docker(look: &dyn Look) -> Probe {
     if !look.has_command("docker") {
-        return Probe::Blocked("Docker is not installed. Install it first".to_owned());
+        return Probe::Blocked(
+            "Docker is not installed. Install it first, and not as a snap".to_owned(),
+        );
     }
     match look.service("docker") {
         Err(error) => return Probe::Unknown(format!("Docker's service: {error}")),
@@ -258,7 +260,7 @@ fn listening(look: &dyn Look) -> Result<BTreeSet<u16>, String> {
     Ok(ports)
 }
 
-fn free_ports(look: &dyn Look, needed: &BTreeSet<u16>) -> Probe {
+fn free_ports(look: &dyn Look, needed: &BTreeMap<u16, Option<String>>) -> Probe {
     if needed.is_empty() {
         return Probe::Satisfied;
     }
@@ -266,7 +268,16 @@ fn free_ports(look: &dyn Look, needed: &BTreeSet<u16>) -> Probe {
         Ok(taken) => taken,
         Err(why) => return Probe::Unknown(format!("which ports are free: {why}")),
     };
-    let taken: Vec<String> = needed.intersection(&taken).map(u16::to_string).collect();
+    let mut others = Vec::new();
+    for (port, software) in needed.iter().filter(|(port, _)| taken.contains(port)) {
+        // Once the marketplace's own software is there, it is what listens.
+        match software.as_ref().map(|path| look.about(path)).transpose() {
+            Ok(Some(Some(_))) => {}
+            Ok(_) => others.push(port.to_string()),
+            Err(error) => return Probe::Unknown(format!("whose the port {port} is: {error}")),
+        }
+    }
+    let taken = others;
     match taken.is_empty() {
         true => Probe::Satisfied,
         false => Probe::Blocked(format!(
@@ -281,12 +292,25 @@ fn program(look: &dyn Look) -> Probe {
         "Put it there with `install -o root -g root -m 755 <this program> {PROGRAM}` and run it \
          from there"
     );
-    match look.find(PROGRAM) {
+    for path in ABOVE_PROGRAM {
+        match look.about(path) {
+            Err(error) => return Probe::Unknown(format!("{path}: {error}")),
+            Ok(Some(it)) if it.kind == Kind::Directory && it.is_roots_alone() => {}
+            Ok(None) => return Probe::Blocked(format!("this program is not at {PROGRAM}. {fix}")),
+            Ok(Some(_)) => {
+                return Probe::Blocked(format!(
+                    "others than root can change what is in {path}, and so replace {PROGRAM}. Make \
+                     it a directory that belongs to root and that nobody else can write"
+                ));
+            }
+        }
+    }
+    match look.about(PROGRAM) {
         Err(error) => Probe::Unknown(format!("{PROGRAM}: {error}")),
-        Ok(Found::File(file)) if file.uid != 0 || file.mode & 0o022 != 0 => {
+        Ok(Some(it)) if it.kind == Kind::File && !it.is_roots_alone() => {
             Probe::Blocked(format!("others than root can change {PROGRAM}. {fix}"))
         }
-        Ok(Found::File(file)) if file.mode & 0o111 == 0o111 => {
+        Ok(Some(it)) if it.kind == Kind::File && it.mode & 0o111 == 0o111 => {
             match look.is_this_program(PROGRAM) {
                 Ok(true) => Probe::Satisfied,
                 Ok(false) => {
@@ -306,8 +330,8 @@ fn is_dockers_own(runtime: &str) -> bool {
 
 fn runtime(look: &dyn Look, record: &Record) -> Probe {
     let blocked = |why: String| Probe::Blocked(format!("{DOCKER}: {why}. It was not touched"));
-    match look.find(RUNTIME_PROGRAM) {
-        Ok(Found::File(file)) if file.mode & 0o111 != 0 => {}
+    match look.about(RUNTIME_PROGRAM) {
+        Ok(Some(it)) if it.kind == Kind::File && it.mode & 0o111 != 0 => {}
         Ok(_) => {
             return Probe::Blocked(format!(
                 "NVIDIA's container toolkit is not installed: there is no program \
@@ -316,7 +340,7 @@ fn runtime(look: &dyn Look, record: &Record) -> Probe {
         }
         Err(error) => return Probe::Unknown(format!("{RUNTIME_PROGRAM}: {error}")),
     }
-    let has_directory = match look.find("/etc/docker") {
+    let has_directory = match look.find(DOCKER_DIRECTORY) {
         Ok(Found::Directory { .. }) => true,
         Ok(Found::Nothing) => false,
         Ok(_) => return Probe::Blocked("/etc/docker is no directory".to_owned()),
@@ -353,14 +377,15 @@ fn runtime(look: &dyn Look, record: &Record) -> Probe {
             )),
         },
         Ok(Standing::Absent) => {
-            // Docker refuses to start if both its arguments and its
-            // configuration name runtimes.
-            let is_elsewhere = |name: &&String| !is_dockers_own(name) && !named.contains(name);
+            // Docker drops the runtimes of its arguments when it reads a file again
+            // that names some. Ours can be left in its memory from an earlier setup.
+            let is_elsewhere =
+                |name: &&String| !is_dockers_own(name) && *name != RUNTIME && !named.contains(name);
             if has.iter().any(|name| is_elsewhere(&name)) {
                 return Probe::Blocked(format!(
                     "Docker has runtimes that are not in {DOCKER}, so they may come from its \
-                     arguments. Docker would not start again if both named some. Move them into \
-                     the file first"
+                     arguments. Docker would drop them when it reads the file again. Move them \
+                     into the file first"
                 ));
             }
             match entry::put_in(text, RUNTIME, RUNTIME_PROGRAM) {
@@ -369,7 +394,7 @@ fn runtime(look: &dyn Look, record: &Record) -> Probe {
                     let mut changes = Vec::new();
                     if !has_directory {
                         changes.push(Change::Directory {
-                            path: "/etc/docker".to_owned(),
+                            path: DOCKER_DIRECTORY.to_owned(),
                             mode: 0o755,
                             owner: "root".to_owned(),
                         });
@@ -469,7 +494,13 @@ fn files(look: &dyn Look, record: &Record, settings: &str) -> Probe {
             mode: 0o755,
             owner: "root".to_owned(),
         }),
-        Ok(Found::Directory { mode, uid: 0, .. }) if mode & 0o022 == 0 => {}
+        Ok(Found::Directory { mode, uid: 0, .. }) if mode & 0o022 == 0 && mode & 0o001 != 0 => {}
+        Ok(Found::Directory { mode, uid: 0, .. }) if mode & 0o022 == 0 => {
+            return Probe::Blocked(format!(
+                "{SETTINGS_DIRECTORY} is there, and the coordinator's user cannot enter it. If it \
+                 may, run `chmod 755 {SETTINGS_DIRECTORY}`"
+            ));
+        }
         Ok(_) => {
             return Probe::Blocked(format!(
                 "{SETTINGS_DIRECTORY} is there, and is no directory that root alone can change"
@@ -521,6 +552,24 @@ fn running(look: &dyn Look, record: &Record) -> Probe {
     }
 }
 
+/// What Docker still knows of hostmux although no file names it, for the host. It
+/// is not on the disk, and nothing has to be done about it.
+#[must_use]
+pub fn remembered(look: &dyn Look) -> Option<String> {
+    let has = |runtimes: BTreeSet<String>| runtimes.contains(RUNTIME);
+    let is_named = |text: &str| {
+        entry::runtimes(Some(text)).is_ok_and(|names| names.iter().any(|name| name == RUNTIME))
+    };
+    let now = configuration(look, DOCKER).ok()?;
+    if !look.docker_runtimes().is_ok_and(has) || now.is_some_and(|(text, _)| is_named(&text)) {
+        return None;
+    }
+    Some(format!(
+        "Docker still knows the runtime {RUNTIME}, which no file names any more. Nothing uses it, \
+         and Docker forgets it when it starts the next time"
+    ))
+}
+
 /// What of hostmux is on the machine, whoever put it there, and how to remove
 /// each by hand. Nothing is changed.
 #[must_use]
@@ -529,7 +578,7 @@ pub fn traces(look: &dyn Look) -> Vec<String> {
     let mut unread = |what: &str, why: &dyn std::fmt::Display| {
         found.push(format!("{what} could not be looked at: {why}"));
     };
-    let is_there = |path: &str| look.find(path).map(|found| found != Found::Nothing);
+    let is_there = |path: &str| look.about(path).map(|found| found.is_some());
     let mut paths = Vec::new();
     for (path, how) in [
         (

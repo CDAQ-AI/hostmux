@@ -152,6 +152,11 @@ fn read(text: &str) -> Result<Configuration<'_>, String> {
     Ok(Configuration { text, data, table })
 }
 
+/// Whether a configuration names runtimes at all, be it none.
+pub(super) fn has_table(text: &str) -> bool {
+    read(text).is_ok_and(|configuration| configuration.table.is_some())
+}
+
 /// The names of the runtimes in a configuration.
 ///
 /// # Errors
@@ -254,6 +259,13 @@ pub fn take_out(text: &str, entry: &Entry) -> Result<Without, String> {
         Standing::Absent => return Ok(Without::Same),
         Standing::Different => return Err("the entry was changed since".to_owned()),
         Standing::There => {}
+    }
+    if configuration.data["default-runtime"] == json!(entry.name) {
+        return Err(format!(
+            "its `default-runtime` names {}, and Docker refuses the file if that is not there. \
+             Name another one first",
+            entry.name
+        ));
     }
     let mut expected = configuration.data.clone();
     let mut is_empty = false;

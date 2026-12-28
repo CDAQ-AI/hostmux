@@ -98,7 +98,7 @@ fn dispatch(args: &[String], session: &mut Session<'_>) -> io::Result<Exit> {
                 write_command_help(out, command)?;
                 Ok(Exit::Ok)
             }
-            None => unknown(err, name),
+            None => unknown(err),
         },
         ("-V" | "--version", []) => {
             writeln!(out, "hostmux {VERSION}")?;
@@ -122,7 +122,7 @@ fn dispatch(args: &[String], session: &mut Session<'_>) -> io::Result<Exit> {
         ("uninstall", args) => setup::uninstall(args, session),
         (name, _) => match find(name) {
             Some(command) => not_built(err, command),
-            None => unknown(err, name),
+            None => unknown(err),
         },
     }
 }
@@ -136,8 +136,9 @@ fn serve(err: &mut dyn Write, settings: &str) -> io::Result<Exit> {
     })
 }
 
-fn unknown(err: &mut dyn Write, name: &str) -> io::Result<Exit> {
-    writeln!(err, "hostmux: `{name}` is not a hostmux command.")?;
+/// What was typed is not repeated: it may be a key.
+fn unknown(err: &mut dyn Write) -> io::Result<Exit> {
+    writeln!(err, "hostmux: this is not a hostmux command.")?;
     writeln!(err, "Run `hostmux help` for the list of commands.")?;
     Ok(Exit::Usage)
 }

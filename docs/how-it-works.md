@@ -110,13 +110,14 @@ Each marketplace, and the machine itself, has a **recipe**: a list of steps. A s
 
 `check` builds the plan and stops. `setup` builds it, asks, and applies it. `repair` re-applies recorded steps that no longer hold. `uninstall` runs the recorded steps' reverts in reverse order.
 
-- **Only what was shown is applied.** Each step is probed again just before it runs. If the machine has changed, the run stops and shows the new plan.
+- **Only what was shown is applied.** Each step is probed again just before it runs. If the machine has changed, the run stops and shows the new plan. A dry run prints a digest of the plan, and `setup --plan <digest>` does that plan and no other.
 - **Every applied step is recorded** before the next one starts, with enough to undo it.
+- **A step that fails is taken back,** to how the machine was before that run. What an earlier run had set up stays.
 - **A run can be continued.** Each change is written down before it is made. After a failure or a reboot, running `setup` again picks up where it stopped.
 - **A file that setup did not write is never replaced.** In Docker's configuration, one entry is added as text and the rest is left as it is.
 - **What cannot be read is not guessed.** The step says so, and nothing is changed.
 - **A step that cannot be undone says so in the plan.**
-- **No marketplace gets a special case.** CDAQ's recipe is one recipe among the others. Its only privilege is first place in the list.
+- **No marketplace gets a special case.** CDAQ's recipe is one recipe among the others. In the list, CDAQ is first, labelled as the sponsor, and marked at first until you unmark it. It has no other advantage.
 
 ## Keys
 
@@ -136,7 +137,7 @@ The record of setup's changes is apart from them, in `/var/lib/hostmux-setup/cha
 ## How it is built
 
 - **Rust, kept small.** One static binary, synchronous code, few dependencies, each one justified. Their source is in `vendor/`, so everything a release contains can be read in one place.
-- **The coordinator is a service,** `hostmux run`, which the system starts and starts again if it stops. It runs as a user of its own. Its settings are in `/etc/hostmux/coordinator.json`, which setup writes.
+- **The coordinator is a service,** `hostmux run`, which the system starts and starts again if it stops. It runs as a user of its own, `hostmux`, who cannot log in. That user is in the group `docker`, because Docker is how the coordinator sees containers, and whoever is in that group can do on the machine what root can. So a fault in the coordinator is as serious as one in a program of root's. Its settings are in `/etc/hostmux/coordinator.json`, which setup writes.
 - **The web page is served by the tool itself,** from the machine's loopback address, with the pages rendered on the server and no build step for the front end.
 - **Everything is tested without hardware.** Each adapter has a double that plays its marketplace's API, and a simulated machine plays Docker and the GPUs, so the whole hold-and-release cycle runs in CI. Real machines are used to measure a marketplace before its adapter is written, and to check a release.
 - **A marketplace can be left out.** The adapter for [Vast](marketplaces/vast.md) and the network client it uses are in a build only if they are asked for. Without them, hostmux has no code that opens a network connection.

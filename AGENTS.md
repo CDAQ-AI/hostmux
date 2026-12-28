@@ -24,7 +24,7 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 | `src/engine/` | Setup's engine: steps, the plan, every change and its undo, the record, and a simulated machine for tests. `change.rs` is the one place that changes a machine. | A marketplace's name. A probe that is given more than `Look` |
 | `src/recipe/` | The machine's own steps, and what a marketplace's recipe is. Reads `marketplaces.yaml`. | Anything that changes the machine |
 | `src/setup/` | What `check`, `setup` and `uninstall` ask, show and do, and the answers file | A key in any message |
-| `src/yaml/`, `src/secret.rs` | Reading YAML with its lines, and a key that cannot be printed | |
+| `src/yaml/`, `src/secret.rs`, `src/digest.rs` | Reading YAML with its lines, a key that cannot be printed, and SHA-256 for the digest of a plan | |
 | `marketplaces.yaml` | The list that setup shows, with each risk. `docs/risks.md` has the same text. | A marketplace that may not be named yet |
 | `src/local/` | The local interface's server | Decisions about holds |
 | `src/file.rs` | Writing a file that has to survive a loss of power | |

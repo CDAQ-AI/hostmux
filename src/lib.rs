@@ -11,6 +11,7 @@ pub mod cli;
 pub mod clock;
 pub mod commands;
 pub mod coordinator;
+mod digest;
 pub mod engine;
 mod file;
 pub mod local;

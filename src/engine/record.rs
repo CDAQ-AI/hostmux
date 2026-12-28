@@ -261,5 +261,9 @@ fn parse(bytes: &[u8]) -> Result<Record, String> {
             versioned.format
         ));
     }
-    serde_json::from_slice(bytes).map_err(damaged)
+    let record: Record = serde_json::from_slice(bytes).map_err(damaged)?;
+    match record.changes.iter().all(|row| row.change.is_hostmuxs()) {
+        true => Ok(record),
+        false => Err("it names something that setup never changes".to_owned()),
+    }
 }

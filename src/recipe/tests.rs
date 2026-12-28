@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::list::{State, read};
 use super::machine::{Machine, PROGRAM};
@@ -72,7 +72,7 @@ fn probe(host: &SimulatedHost, machine: &Machine, id: &str) -> Probe {
 #[test]
 fn a_port_that_is_taken_is_named_and_an_unread_one_is_not_free() {
     let machine = Machine {
-        ports: BTreeSet::from([22, 8443]),
+        ports: BTreeMap::from([(23, None), (8443, Some("/var/lib/its-software".to_owned()))]),
         ..Machine::default()
     };
     let head = "  sl  local_address rem_address   st tx_queue rx_queue\n";
@@ -81,6 +81,9 @@ fn a_port_that_is_taken_is_named_and_an_unread_one_is_not_free() {
     };
     let host = SimulatedHost::ready();
     let table = "/proc/net/tcp";
+    // On an ordinary machine SSH alone listens.
+    assert_eq!(probe(&host, &machine, "machine-ports"), Probe::Satisfied);
+    host.change(|content| drop(content.items.remove(table)));
     assert!(matches!(
         probe(&host, &machine, "machine-ports"),
         Probe::Unknown(_)
@@ -96,6 +99,14 @@ fn a_port_that_is_taken_is_named_and_an_unread_one_is_not_free() {
         panic!("it is taken");
     };
     assert!(why.contains("the TCP port 8443"), "{why}");
+    // Setup is run again, and the marketplace's own software has it by now.
+    host.put("/var/lib/its-software", "");
+    assert_eq!(probe(&host, &machine, "machine-ports"), Probe::Satisfied);
+    host.put(table, &format!("{head}{}", row("0017", "0A")));
+    let Probe::Blocked(why) = probe(&host, &machine, "machine-ports") else {
+        panic!("someone else has it");
+    };
+    assert!(why.contains("the TCP port 23."), "{why}");
     host.put(table, &format!("{head}   0: what is this\n"));
     assert!(matches!(
         probe(&host, &machine, "machine-ports"),

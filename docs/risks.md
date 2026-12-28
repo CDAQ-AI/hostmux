@@ -30,6 +30,6 @@ Source: <https://docs.vast.ai/host/hosting-overview>
 
 Only with the priority `on_demand_first`.
 
-With this priority, hostmux pauses an interruptible renter on Vast when an on-demand renter of another marketplace wants the GPU. Vast's own rule allows an on-demand rental to do that. The renter's work stops until the GPU is free again, and Vast may count an instance that does not start again against the machine.
+With this priority, hostmux makes an on-demand rental of your own machine on Vast when an on-demand renter of another marketplace wants a GPU that an interruptible renter on Vast has. Vast pauses an interruptible renter when an on-demand rental takes their GPU. Their work stops until the GPU is free again, and Vast may count an instance that does not start again against the machine. Whether Vast's rules allow such a rental for this purpose, hostmux does not know.
 
 Source: <https://docs.vast.ai/host/hosting-overview>

@@ -1,13 +1,15 @@
 //! What setup prints. Nothing here is given a key.
 
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 
 use serde::Serialize;
 
 use super::{Standing, Survey, answers, is_installed};
 use crate::VERSION;
+use crate::digest::sha256;
 use crate::engine::host::Look;
-use crate::engine::record::{self, Listing, Record};
+use crate::engine::record::{self, Listing, Record, RecordError};
 use crate::engine::{Phase, Plan, Probe, Stop};
 use crate::recipe::list::{Commitment, Named, Risk, State};
 use crate::recipe::{Choices, Kit};
@@ -98,8 +100,13 @@ pub(super) fn marketplaces(
 
 pub(super) fn plan(out: &mut dyn Write, kit: &Kit, survey: &Survey) -> io::Result<()> {
     writeln!(out)?;
+    let only_root = "Only root can read all of it. Run this with `sudo`.";
     if let Err(error) = &survey.record {
-        return wrapped(out, "", &error.to_string());
+        wrapped(out, "", &error.to_string())?;
+        return match (error, survey.is_root) {
+            (RecordError::Unknown(_), false) => writeln!(out, "{only_root}"),
+            _ => Ok(()),
+        };
     }
     let plan = &survey.plan;
     let stands_in_the_way = plan.is_blocked() || plan.is_unknown();
@@ -115,11 +122,13 @@ pub(super) fn plan(out: &mut dyn Write, kit: &Kit, survey: &Survey) -> io::Resul
                 Probe::Satisfied | Probe::Needed(_) => {}
             }
         }
+        if plan.is_unknown() && !survey.is_root {
+            writeln!(out, "{only_root}")?;
+        }
         return writeln!(out, "Nothing was changed.");
     }
     if let Ok(record) = &survey.record {
-        let is_open = |row: &&record::Row| row.state == record::State::Started;
-        if record.changes.iter().any(|row| is_open(&row)) {
+        if survey.goes_on(record) {
             wrapped(
                 out,
                 "",
@@ -330,6 +339,8 @@ struct Document<'a> {
     plan: &'a Plan,
     risks: Vec<Accepted<'a>>,
     listings: Vec<Listing>,
+    /// What `--plan` takes. Only for a plan from a file of answers.
+    digest: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -401,6 +412,46 @@ pub(super) fn json(
         plan: &survey.plan,
         risks: risks.collect(),
         listings: kit.listings(&survey.choices),
+        digest: survey.digest.as_deref(),
     };
     writeln!(out, "{}", serde_json::to_string(&document)?)
+}
+
+/// The document of a run that stopped before there was a plan. It has every field
+/// that the other one has.
+pub(super) fn json_problem(out: &mut dyn Write, standing: Standing, why: &str) -> io::Result<()> {
+    let document = Document {
+        format: 1,
+        hostmux: VERSION,
+        status: standing,
+        problem: Some(why.to_owned()),
+        gpus: Vec::new(),
+        marketplaces: Vec::new(),
+        plan: &Plan { steps: Vec::new() },
+        risks: Vec::new(),
+        listings: Vec::new(),
+        digest: None,
+    };
+    writeln!(out, "{}", serde_json::to_string(&document)?)
+}
+
+/// The digest of everything that a host is shown and agrees to: the machine, the
+/// steps with their changes, the risks with their texts, and the answers. Which
+/// risks are accepted is not in it, so that it stays the same when they are.
+pub(super) fn digest(kit: &Kit, survey: &Survey) -> io::Result<String> {
+    let mut shown = Vec::new();
+    writeln!(shown, "hostmux {VERSION}")?;
+    machine(&mut shown, survey)?;
+    plan(&mut shown, kit, survey)?;
+    for risk in kit.risks(&survey.choices) {
+        self::risk(&mut shown, risk)?;
+    }
+    serde_json::to_writer(&mut shown, &survey.plan)?;
+    // Where a key is read from is left out: it may be a key in the wrong place.
+    let answers = Choices {
+        accepted_risks: BTreeSet::new(),
+        ..survey.choices.clone()
+    };
+    write!(shown, "{answers:?}")?;
+    Ok(sha256(&shown))
 }

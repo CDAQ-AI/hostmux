@@ -76,13 +76,19 @@ Exit status:
 const SETUP: &str = "\
 Options:
   --answers <file>  Take every answer from this file and ask none of the questions
-  --yes             Say yes to the plan. Only with --answers
+  --yes             Say yes to the plan as it is at that moment. Only with --answers
+  --plan <digest>   With --yes: only to the plan with this digest, which the dry run
+                    prints. If the plan is another one by now, it is shown and nothing
+                    is changed
   --dry-run         Show the plan and stop
   --json            Print the plan for a program. Only with --answers and --dry-run
 
-It needs root, except with --dry-run. It asks which marketplaces, shows the plan,
-asks for a typed yes to each risk and to the plan, and then does it. A run that was
-stopped goes on when you run it again.
+It needs root. With --dry-run it runs without, and then it may not be able to read
+everything. It asks which marketplaces, shows the plan, asks for a typed yes to each
+risk and to the plan, and then does it. A run that was stopped goes on when you run
+it again.
+
+The answers file may belong to root or to you, and nobody else may be able to write it.
 
 A key is never an option. Setup asks for it without showing it, or reads it from the
 file or variable that the answers file names.

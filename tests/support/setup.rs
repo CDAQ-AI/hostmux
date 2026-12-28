@@ -69,7 +69,7 @@ accept_risks: [alpha-reliability]
 /// The key that no test may find anywhere but in its own file.
 pub const KEY: &str = "planted-key-0123456789";
 pub const KEY_FILE: &str = "/etc/hostmux/alpha.key";
-pub const LISTING: &str = "/etc/alpha-listing";
+pub const LISTING: &str = "/etc/hostmux-alpha";
 
 /// A marketplace's recipe that writes its key and makes a listing.
 pub struct Alpha {
@@ -166,6 +166,8 @@ pub struct Typist {
     pub is_there: bool,
     pub lines: VecDeque<String>,
     pub unseen: VecDeque<String>,
+    /// What happens while they read the last question.
+    pub meanwhile: Option<Box<dyn FnOnce()>>,
 }
 
 impl Person for Typist {
@@ -174,7 +176,13 @@ impl Person for Typist {
     }
 
     fn ask(&mut self) -> io::Result<Option<String>> {
-        Ok(self.lines.pop_front())
+        let line = self.lines.pop_front();
+        if self.lines.is_empty() {
+            if let Some(happens) = self.meanwhile.take() {
+                happens();
+            }
+        }
+        Ok(line)
     }
 
     fn ask_unseen(&mut self) -> io::Result<Option<String>> {
@@ -280,6 +288,7 @@ pub fn run_typing(host: &SimulatedHost, kit: &Kit, args: &[&str], lines: &[&str]
         is_there: true,
         lines: lines.iter().map(|line| (*line).to_owned()).collect(),
         unseen: [KEY.to_owned()].into(),
+        meanwhile: None,
     };
     run_as(host, kit, args, person, true)
 }
@@ -304,7 +313,19 @@ pub fn record(host: &SimulatedHost) -> Record {
 pub fn apart_from_record(host: &SimulatedHost) -> Content {
     let mut content = host.content();
     content.items.remove(FILE);
+    // One that was being written when a run was stopped. The next one replaces it.
+    content.items.remove(&format!("{FILE}.hostmux-new"));
     content.items.remove(DIRECTORY);
+    content
+}
+
+pub const BOOK: &str = "/var/lib/hostmux/holds.json";
+
+/// The machine without the coordinator's own records, which an uninstall leaves.
+pub fn apart_from_state(host: &SimulatedHost) -> Content {
+    let mut content = host.content();
+    content.items.remove(BOOK);
+    content.items.remove("/var/lib/hostmux");
     content
 }
 

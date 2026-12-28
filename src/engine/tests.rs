@@ -1,15 +1,21 @@
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::Path;
 use std::sync::Mutex;
+use std::{collections::BTreeSet, fs::Permissions};
 
 use nix::unistd::{getegid, geteuid};
 use serde_json::{Value, json};
 
 use super::entry::{Standing, Without, put_in, runtimes, standing, take_out};
-use super::host::{Act, FileAt, Found, Look, Reload};
-use super::rooted::Rooted;
-use super::simulated::DOCKER;
-use crate::machine::{Exec, MachineError};
+use super::host::{About, Act, FileAt, Found, HostError, Look, Reload, Service};
+use super::record::Record;
+use super::rooted::{Rooted, is_still_at};
+use super::simulated::{DOCKER, Item, SimulatedHost};
+use super::{Plan, Probe};
+use crate::machine::{Exec, Gpu, MachineError};
+use crate::recipe::machine::Machine;
+use crate::recipe::{Choices, Recipe};
 use crate::temp::TempDir;
 
 const NAME: &str = "nvidia-stock";
@@ -122,7 +128,11 @@ impl Exec for Notes {
         let command = format!("{program} {}", args.join(" "));
         let answer = match args {
             ["show", "gone", ..] => "LoadState=not-found\nUnitFileState=\nActiveState=inactive\n",
+            ["show", "again", ..] => {
+                "LoadState=loaded\nUnitFileState=enabled\nActiveState=activating\n"
+            }
             ["show", ..] => "LoadState=loaded\nUnitFileState=enabled\nActiveState=active\n",
+            ["--query-gpu=index,uuid,name", ..] => "0, GPU-00000000, A model\n",
             ["--context", ..] => "{\"runc\":{\"path\":\"runc\"},\"nvidia\":{\"path\":\"x\"}}\n",
             _ => "",
         };
@@ -160,6 +170,10 @@ fn files_are_put_in_place_as_a_whole_and_links_are_not_followed() {
 
     // What a stopped run left beside it is no obstacle, and neither is it kept.
     let beside = directory.path().join("etc/x.hostmux-new");
+    fs::write(&beside, "half").expect("a file");
+    host.clear_beside("/etc/x").expect("cleared");
+    host.clear_beside("/etc/x").expect("no error");
+    assert!(!beside.exists());
     fs::write(&beside, "half").expect("a file");
     for (text, mode) in [("one", 0o600), ("two", 0o640)] {
         host.write("/etc/x", &file(text, mode)).expect("written");
@@ -200,8 +214,15 @@ fn no_path_leads_out_of_the_machine_or_into_a_message() {
         assert!(host.write(path, &file("", 0o600)).is_err(), "{path}");
         assert!(host.remove_file(path).is_err(), "{path}");
     }
-    let root = std::path::Path::new("/");
-    assert!(Rooted::under(root, &notes, &notes).is_err());
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let temporary = std::env::temp_dir();
+    for real in ["/", "/usr", "/etc"]
+        .map(Path::new)
+        .iter()
+        .chain(&[source, &temporary])
+    {
+        assert!(Rooted::under(real, &notes, &notes).is_err(), "{real:?}");
+    }
     let up = directory.path().join("../".repeat(30));
     assert!(Rooted::under(&up, &notes, &notes).is_err());
 }
@@ -218,6 +239,16 @@ fn only_one_run_has_the_lock() {
     drop(first);
     assert!(host.lock("/state").expect("no error").is_some());
     assert!(host.lock("/gone").is_err());
+
+    // A run opened the directory, and the one before it took it away and made
+    // room for a third. The lock on what is gone would keep nobody out.
+    let state = directory.path().join("state");
+    let open = fs::File::open(&state).expect("a directory");
+    assert!(is_still_at(&open, &state).expect("it is there"));
+    fs::remove_dir(&state).expect("removed");
+    assert!(!is_still_at(&open, &state).expect("it is gone"));
+    fs::create_dir(&state).expect("a directory");
+    assert!(!is_still_at(&open, &state).expect("it is another"));
 }
 
 #[test]
@@ -229,6 +260,8 @@ fn the_commands_are_these_and_no_shell() {
     assert!(service.is_known && service.is_enabled && service.is_active);
     let gone = host.service("gone").expect("a service");
     assert!(!gone.is_known && !gone.is_enabled && !gone.is_active);
+    let again = host.service("again").expect("a service");
+    assert!(again.is_changing && !again.is_active && !service.is_changing && !gone.is_changing);
     let runtimes = host.docker_runtimes().expect("runtimes");
     assert_eq!(runtimes.into_iter().collect::<Vec<_>>(), ["nvidia", "runc"]);
     assert_eq!(
@@ -236,6 +269,7 @@ fn the_commands_are_these_and_no_shell() {
         [
             "systemctl show hostmux --property=LoadState,UnitFileState,ActiveState",
             "systemctl show gone --property=LoadState,UnitFileState,ActiveState",
+            "systemctl show again --property=LoadState,UnitFileState,ActiveState",
             "docker --context default info --format {{json .Runtimes}}",
         ]
     );
@@ -244,6 +278,7 @@ fn the_commands_are_these_and_no_shell() {
 
     host.add_user("u", "/home/u", false).expect("done");
     host.add_user("u", "/home/u", true).expect("done");
+    host.leave_group("u").expect("done");
     host.remove_user("u").expect("done");
     host.remove_group("u").expect("done");
     host.enable("s", true).expect("done");
@@ -259,6 +294,7 @@ fn the_commands_are_these_and_no_shell() {
         [
             &format!("{user} --user-group u"),
             &format!("{user} --gid u u"),
+            "usermod --gid nogroup u",
             "userdel u",
             "groupdel u",
             "systemctl enable s",
@@ -289,4 +325,192 @@ fn a_program_is_compared_whole() {
     assert_eq!(host.is_this_program("/p"), Ok(false));
     assert!(host.is_this_program("/gone").is_err());
     assert!(host.free_space("/not/there/yet").expect("a number") > 0);
+}
+
+/// A machine under a directory whose files count as root's: a test is not root.
+struct AsRoots<'a>(Rooted<&'a Notes>);
+
+impl Look for AsRoots<'_> {
+    fn is_root(&self) -> bool {
+        true
+    }
+
+    fn find(&self, path: &str) -> Result<Found, HostError> {
+        Ok(match self.0.find(path)? {
+            Found::File(file) => Found::File(FileAt {
+                uid: 0,
+                gid: 0,
+                ..file
+            }),
+            Found::Directory { mode, .. } => Found::Directory {
+                mode,
+                uid: 0,
+                gid: 0,
+            },
+            found => found,
+        })
+    }
+
+    fn about(&self, path: &str) -> Result<Option<About>, HostError> {
+        let about = self.0.about(path)?;
+        Ok(about.map(|about| About { uid: 0, ..about }))
+    }
+
+    fn free_space(&self, path: &str) -> Result<u64, HostError> {
+        self.0.free_space(path).map(|_| 1 << 40)
+    }
+
+    fn is_this_program(&self, path: &str) -> Result<bool, HostError> {
+        self.0.is_this_program(path)
+    }
+
+    fn variable(&self, _: &str) -> Option<String> {
+        None
+    }
+
+    fn has_command(&self, name: &str) -> bool {
+        self.0.has_command(name)
+    }
+
+    fn gpus(&self) -> Result<Vec<Gpu>, HostError> {
+        self.0.gpus()
+    }
+
+    fn docker_runtimes(&self) -> Result<BTreeSet<String>, HostError> {
+        self.0.docker_runtimes()
+    }
+
+    fn service(&self, name: &str) -> Result<Service, HostError> {
+        // Before setup, systemd knows Docker and not hostmux.
+        self.0.service(if name == "docker" { name } else { "gone" })
+    }
+}
+
+/// Files as a stock Ubuntu has them, by `ls -l` on one: `/etc/os-release` is a
+/// link, and a program is larger than any file that setup reads.
+fn lay_out(root: &Path) {
+    let simulated = SimulatedHost::ready().content();
+    for (path, item) in &simulated.items {
+        let at = root.join(path.trim_start_matches('/'));
+        let mode = match item {
+            Item::Directory(mode, ..) => {
+                fs::create_dir_all(&at).expect("a directory");
+                *mode
+            }
+            Item::File(file) => {
+                fs::write(&at, &file.bytes).expect("a file");
+                file.mode
+            }
+            Item::Program { mode, .. } => {
+                fs::copy(std::env::current_exe().expect("this program"), &at).expect("a copy");
+                assert!(fs::metadata(&at).expect("a copy").len() > super::host::LONGEST);
+                *mode
+            }
+            Item::Link => {
+                assert_eq!(path, "/etc/os-release");
+                symlink("../usr/lib/os-release", &at).expect("a link");
+                continue;
+            }
+        };
+        fs::set_permissions(&at, Permissions::from_mode(mode)).expect("rights");
+    }
+    for command in ["docker", "nvidia-smi", "systemctl"] {
+        fs::write(root.join("usr/bin").join(command), "").expect("a command");
+    }
+}
+
+/// The probes find the same on real files as on the simulated machine.
+#[test]
+fn a_stock_layout_on_disk_is_read_like_the_simulated_machine() {
+    let found = |look: &dyn Look| -> Vec<(String, &'static str)> {
+        let machine = Machine {
+            needs_runtime: true,
+            ports: [(23, None)].into(),
+            ..Machine::default()
+        };
+        let plan = Plan::build(
+            &machine.steps(&Choices::default()),
+            look,
+            &Record::default(),
+        );
+        let state = |probe: &Probe| match probe {
+            Probe::Satisfied => "satisfied",
+            Probe::Needed(_) => "needed",
+            Probe::Blocked(_) => "blocked",
+            Probe::Unknown(why) => panic!("{why}"),
+        };
+        let steps = plan.steps.iter();
+        steps
+            .map(|step| (step.id.clone(), state(&step.probe)))
+            .collect()
+    };
+    type OnDisk = fn(&Path);
+    type Simulated = fn(&SimulatedHost);
+    let cases: [(&str, OnDisk, Simulated, &[&str]); 4] = [
+        ("as it comes", |_| {}, |_| {}, &[]),
+        (
+            "others can put another program there",
+            |root| {
+                fs::set_permissions(root.join("usr/local/bin"), Permissions::from_mode(0o777))
+                    .expect("rights");
+            },
+            |host| {
+                host.change(|content| {
+                    let open = Item::Directory(0o777, 0, 0);
+                    content.items.insert("/usr/local/bin".to_owned(), open);
+                });
+            },
+            &["machine-program"],
+        ),
+        (
+            "the settings' directory is closed",
+            |root| {
+                fs::create_dir(root.join("etc/hostmux")).expect("a directory");
+                fs::set_permissions(root.join("etc/hostmux"), Permissions::from_mode(0o700))
+                    .expect("rights");
+            },
+            |host| {
+                host.change(|content| {
+                    let closed = Item::Directory(0o700, 0, 0);
+                    content.items.insert("/etc/hostmux".to_owned(), closed);
+                });
+            },
+            &["machine-service"],
+        ),
+        (
+            "Docker's configuration and the system's name are links",
+            |root| {
+                for path in ["etc/docker/daemon.json", "usr/lib/os-release"] {
+                    fs::remove_file(root.join(path)).expect("removed");
+                    symlink("/nonexistent", root.join(path)).expect("a link");
+                }
+            },
+            |host| {
+                host.change(|content| {
+                    for path in ["/etc/docker/daemon.json", "/usr/lib/os-release"] {
+                        content.items.insert(path.to_owned(), Item::Link);
+                    }
+                });
+            },
+            &["machine-system", "machine-runtime"],
+        ),
+    ];
+    for (what, on_disk, simulated, blocked) in cases {
+        let directory = TempDir::new();
+        lay_out(directory.path());
+        on_disk(directory.path());
+        let notes = Notes::default();
+        let real = Rooted::under(directory.path(), &notes, &notes).expect("a machine");
+        let host = SimulatedHost::ready();
+        simulated(&host);
+        let steps = found(&AsRoots(real));
+        assert_eq!(steps, found(&host), "{what}");
+        let is_blocked = |step: &&(String, &str)| step.1 == "blocked";
+        let ids: Vec<&str> = steps
+            .iter()
+            .filter(is_blocked)
+            .map(|it| it.0.as_str())
+            .collect();
+        assert_eq!(ids, blocked, "{what}");
+    }
 }

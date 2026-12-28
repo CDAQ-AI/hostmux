@@ -135,8 +135,12 @@ fn an_unknown_command_is_a_usage_error() {
         assert!(run.out.is_empty());
         assert!(run.err.contains("is not a hostmux command"), "{}", run.err);
     }
-    let run = hostmux(&["help", "instal"]);
-    assert_eq!(run.exit, Exit::Usage);
+    // It may be a key.
+    for args in [&["planted-key"][..], &["help", "planted-key"]] {
+        let run = hostmux(args);
+        assert_eq!(run.exit, Exit::Usage);
+        assert!(!run.err.contains("planted-key"), "{}", run.err);
+    }
 }
 
 #[test]
@@ -266,7 +270,10 @@ fn the_commands_of_setup_are_reached_with_their_options() {
 fn help_names_every_option_of_a_command() {
     for (name, options) in [
         ("check", &["--answers", "--json", "--dry-run"][..]),
-        ("setup", &["--answers", "--yes", "--dry-run", "--json"]),
+        (
+            "setup",
+            &["--answers", "--yes", "--plan", "--dry-run", "--json"],
+        ),
         ("uninstall", &["--yes", "--dry-run"]),
     ] {
         let help = hostmux(&["help", name]).out;

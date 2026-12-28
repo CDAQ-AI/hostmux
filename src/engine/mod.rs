@@ -15,7 +15,7 @@ mod tests;
 
 use serde::Serialize;
 
-use self::change::{Change, Keys, Undone};
+use self::change::{Before, Change, Keys, Undone};
 use self::host::{Act, HostError, Look};
 use self::record::{Listing, Record, Row, State};
 use crate::clock::Clock;
@@ -211,11 +211,18 @@ pub fn apply(
             continue;
         };
         (hands.tell)(&planned.says);
-        let mut begun = 0;
+        let earlier = record.changes.clone();
+        let mut begun = Vec::new();
         let mut result = Ok(());
         for change in changes {
+            match change.before(act.as_look()) {
+                Ok(before) => begun.push((change, before)),
+                Err(error) => {
+                    result = Err(error);
+                    break;
+                }
+            }
             begin(act, clock, record, planned, change)?;
-            begun += 1;
             result = change.make(act, clock, hands.keys);
             if result.is_err() {
                 break;
@@ -234,11 +241,23 @@ pub fn apply(
             }
         });
         if let Err(error) = result {
-            mark(record, &planned.id, State::Started);
+            // What this run did not come to is as far as it was.
+            for row in record
+                .changes
+                .iter_mut()
+                .filter(|row| row.step == planned.id)
+            {
+                let is_begun = begun.iter().any(|(change, _)| **change == row.change);
+                let before = earlier.iter().find(|it| it.change == row.change);
+                row.state = match before {
+                    Some(before) if !is_begun => before.state,
+                    _ => State::Started,
+                };
+            }
             return Err(Stop::Failed {
                 step: planned.id.clone(),
                 why: error.0,
-                left: take_back(act, record, &planned.id, &changes[..begun]),
+                left: take_back(act, clock, record, &planned.id, &begun, &earlier),
             });
         }
         if let Some(listing) = &step.listing {
@@ -302,15 +321,25 @@ fn save(act: &dyn Act, record: &Record, made: Option<&str>) -> Result<(), Stop> 
     })
 }
 
-/// Undoes the changes of a step that failed. Returns what is left, and why. That
-/// stays in the record.
-fn take_back(act: &dyn Act, record: &mut Record, step: &str, begun: &[Change]) -> Vec<String> {
+/// Undoes what this run did for a step that failed, so that the machine and the
+/// record are as they were before it: `earlier` has the changes that were on record
+/// then. Returns what is left, and why. That stays in the record.
+fn take_back(
+    act: &dyn Act,
+    clock: &dyn Clock,
+    record: &mut Record,
+    step: &str,
+    begun: &[(&Change, Before)],
+    earlier: &[Row],
+) -> Vec<String> {
     let mut left = Vec::new();
-    for change in begun.iter().rev() {
+    for (change, before) in begun.iter().rev() {
         let Some(at) = place_of(record, step, change) else {
             continue;
         };
-        let row = &record.changes[at];
+        let row = record.changes[at].clone();
+        let mut rows = earlier.iter();
+        let earlier = rows.find(|it| it.step == step && it.change.is_in_place_of(change));
         let place = row.change.place();
         if let Some(why) = &row.cannot_be_undone {
             left.push(format!("{place}, perhaps half done: {why}"));
@@ -318,23 +347,29 @@ fn take_back(act: &dyn Act, record: &mut Record, step: &str, begun: &[Change]) -
         }
         let undone = match row.change.replaced() {
             // What setup had there before is still wanted.
-            Some(old) => old.write_own(act).map(|()| Some(old.settled())),
-            None => row.change.undo(act).map(|undone| match undone {
-                Undone::Yes => None,
-                Undone::Left(why) => {
-                    left.push(format!("{place}: {why}"));
-                    Some(row.change.clone())
-                }
+            Some(old) => old.write_own(act, clock).map(|()| {
+                Some(Row {
+                    change: old.settled(),
+                    state: State::Done,
+                    ..earlier.unwrap_or(&row).clone()
+                })
             }),
+            None => {
+                let undone = change.take_back(act, clock, before, earlier.is_some());
+                undone.map(|undone| match undone {
+                    Undone::Yes => earlier.cloned(),
+                    Undone::Left(why) => {
+                        left.push(format!("{place}: {why}"));
+                        Some(row.clone())
+                    }
+                })
+            }
         };
         match undone {
-            Ok(Some(there)) if there == row.change => {}
+            Ok(Some(there)) if there == row => {}
             Ok(there) => {
                 match there {
-                    Some(old) => {
-                        record.changes[at].change = old;
-                        record.changes[at].state = State::Done;
-                    }
+                    Some(there) => record.changes[at] = there,
                     None => drop(record.changes.remove(at)),
                 }
                 if let Err(error) = record.save(act) {
@@ -401,7 +436,7 @@ pub fn undo(
             continue;
         }
         (hands.tell)(&format!("Undoing {place}"));
-        let undone = row.change.undo(act).map_err(failed)?;
+        let undone = row.change.undo(act, clock).map_err(failed)?;
         if matches!(row.change, Change::Service { .. }) {
             if let Err(why) = may_stop(act.as_look()) {
                 let again = row.change.make(act, clock, hands.keys);

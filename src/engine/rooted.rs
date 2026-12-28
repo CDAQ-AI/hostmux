@@ -14,16 +14,14 @@ use nix::fcntl::{Flock, FlockArg, OFlag};
 use nix::sys::statvfs::statvfs;
 use serde_json::Value;
 
-use super::host::{Act, FileAt, Found, HostError, Look, Reload, Service};
+use super::change::SHELL;
+use super::host::{About, Act, FileAt, Found, HostError, Kind, LONGEST, Look, Reload, Service};
 use crate::file::flush;
-use crate::machine::{Exec, Gpu, Machine, RealMachine, SystemExec};
+use crate::machine::{Exec, Gpu, Machine, PATH, RealMachine, SystemExec};
 
 /// How long a command that changes the machine may take. systemd itself gives a
 /// service 90 seconds to stop.
 const CHANGE_LIMIT: Duration = Duration::from_secs(120);
-
-/// The longest file that setup reads.
-const LONGEST: u64 = 1024 * 1024;
 
 /// A machine whose files are under one directory, and whose commands are run by
 /// `look` if they only read and by `act` if they change something.
@@ -64,10 +62,14 @@ impl<E: Exec> Rooted<E> {
     ///
     /// # Errors
     ///
-    /// Fails if that is this machine itself.
+    /// Fails unless it is below the directory for temporary files.
     pub fn under(directory: &Path, look: E, act: E) -> Result<Self, HostError> {
-        let root = fs::canonicalize(directory).map_err(|error| HostError(error.to_string()))?;
-        if root.parent().is_none() {
+        let real =
+            |path: &Path| fs::canonicalize(path).map_err(|error| HostError(error.to_string()));
+        let (root, temporary) = (real(directory)?, real(&std::env::temp_dir())?);
+        // The variable that names that directory can name any.
+        let is_safe = temporary.parent().is_some() && root.starts_with(&temporary);
+        if !is_safe || root == temporary {
             return Err(HostError("that is this machine and no test's".to_owned()));
         }
         Ok(Self { root, look, act })
@@ -108,6 +110,17 @@ fn remove(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Err(error) if !is_missing(&error) => Err(error),
         _ => Ok(()),
+    }
+}
+
+/// Whether an open directory is still the one at a path. A run that ends takes the
+/// record's directory away, and a lock on one that is gone keeps nobody out.
+pub(super) fn is_still_at(open: &File, path: &Path) -> io::Result<bool> {
+    let open = open.metadata()?;
+    match fs::symlink_metadata(path) {
+        Ok(there) => Ok((there.dev(), there.ino()) == (open.dev(), open.ino())),
+        Err(error) if is_missing(&error) => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
@@ -183,6 +196,28 @@ impl<E: Exec> Look for Rooted<E> {
         }))
     }
 
+    fn about(&self, path: &str) -> Result<Option<About>, HostError> {
+        let at = match path {
+            "/" => self.root.clone(),
+            _ => self.at(path)?,
+        };
+        let about = match fs::symlink_metadata(&at) {
+            Ok(about) => about,
+            Err(error) if is_missing(&error) => return Ok(None),
+            Err(error) => return Err(HostError(format!("it cannot be looked at: {error}"))),
+        };
+        let kind = match (about.is_file(), about.is_dir()) {
+            (true, _) => Kind::File,
+            (_, true) => Kind::Directory,
+            _ => Kind::Other,
+        };
+        Ok(Some(About {
+            kind,
+            mode: about.mode() & 0o7777,
+            uid: about.uid(),
+        }))
+    }
+
     fn free_space(&self, path: &str) -> Result<u64, HostError> {
         let at = self.at(path)?;
         let there = at.ancestors().find(|at| at.exists());
@@ -204,8 +239,9 @@ impl<E: Exec> Look for Rooted<E> {
     }
 
     fn has_command(&self, name: &str) -> bool {
-        let paths = std::env::var_os("PATH").unwrap_or_default();
-        std::env::split_paths(&paths).any(|path| path.join(name).is_file())
+        PATH.split(':')
+            .filter_map(|directory| self.at(&format!("{directory}/{name}")).ok())
+            .any(|at| at.is_file())
     }
 
     fn gpus(&self) -> Result<Vec<Gpu>, HostError> {
@@ -238,10 +274,12 @@ impl<E: Exec> Look for Rooted<E> {
                 .map(|(_, value)| value)
                 .ok_or_else(|| HostError(format!("systemctl show did not tell {field}")))
         };
+        let state = value("ActiveState")?;
         Ok(Service {
             is_known: value("LoadState")? != "not-found",
             is_enabled: value("UnitFileState")? == "enabled",
-            is_active: value("ActiveState")? == "active",
+            is_active: state == "active",
+            is_changing: !matches!(state, "active" | "inactive" | "failed"),
         })
     }
 }
@@ -294,6 +332,11 @@ impl<E: Exec> Act for Rooted<E> {
         written.map_err(|error| HostError(format!("{path} cannot be written: {error}")))
     }
 
+    fn clear_beside(&self, path: &str) -> Result<(), HostError> {
+        let gone = self.at_io(path).and_then(|at| remove(&beside(&at)));
+        gone.map_err(|error| HostError(format!("the copy beside {path} cannot go: {error}")))
+    }
+
     fn remove_file(&self, path: &str) -> Result<(), HostError> {
         let gone = self.at_io(path).and_then(|at| {
             remove(&beside(&at))?;
@@ -330,13 +373,17 @@ impl<E: Exec> Act for Rooted<E> {
 
     fn add_user(&self, name: &str, home: &str, joins_group: bool) -> Result<(), HostError> {
         let mut args = vec!["--system", "--no-create-home", "--home-dir", home];
-        args.extend(["--shell", "/usr/sbin/nologin"]);
+        args.extend(["--shell", SHELL]);
         match joins_group {
             true => args.extend(["--gid", name]),
             false => args.push("--user-group"),
         }
         args.push(name);
         self.change("useradd", &args)
+    }
+
+    fn leave_group(&self, name: &str) -> Result<(), HostError> {
+        self.change("usermod", &["--gid", "nogroup", name])
     }
 
     fn remove_user(&self, name: &str) -> Result<(), HostError> {
@@ -369,8 +416,11 @@ impl<E: Exec> Act for Rooted<E> {
 
     fn lock(&self, directory: &str) -> Result<Option<Box<dyn Send>>, HostError> {
         let failed = |error: io::Error| HostError(format!("{directory} cannot be locked: {error}"));
-        let open = File::open(self.at(directory)?).map_err(failed)?;
+        let at = self.at(directory)?;
+        let open = File::open(&at).map_err(failed)?;
         match Flock::lock(open, FlockArg::LockExclusiveNonblock) {
+            // Another run ended just now, and took the directory with it.
+            Ok(lock) if !is_still_at(&lock, &at).map_err(failed)? => Ok(None),
             Ok(lock) => Ok(Some(Box::new(lock))),
             Err((_, Errno::EWOULDBLOCK)) => Ok(None),
             Err((_, error)) => Err(failed(error.into())),

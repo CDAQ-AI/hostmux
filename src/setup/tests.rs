@@ -1,10 +1,10 @@
 use std::fs::File;
 
 use nix::pty::openpty;
-use nix::sys::termios::{LocalFlags, tcgetattr};
+use nix::sys::termios::{LocalFlags, SetArg, tcgetattr, tcsetattr};
 
 use super::answers::{date, price};
-use super::person::{ask_unseen, read_line, read_unseen};
+use super::person::{ask_unseen, read_line, read_unseen, remember};
 use super::{absolute, options};
 
 #[test]
@@ -61,10 +61,9 @@ fn an_unseen_line_minds_the_keys_of_a_terminal() {
 fn the_terminal_is_put_back() {
     let pair = openpty(None, None).expect("a terminal of the test's own");
     let (mut master, slave) = (File::from(pair.master), File::from(pair.slave));
-    let shows = |file: &File| {
-        let flags = tcgetattr(file).expect("its settings").local_flags;
-        flags.contains(LocalFlags::ECHO | LocalFlags::ICANON | LocalFlags::ISIG)
-    };
+    let usual = LocalFlags::ECHO | LocalFlags::ICANON | LocalFlags::ISIG;
+    let flags = |file: &File| tcgetattr(file).expect("its settings").local_flags & usual;
+    let shows = |file: &File| flags(file) == usual;
     assert!(shows(&slave));
     for (typed, expected) in [
         (&b"secret-key\r"[..], Some("secret-key")),
@@ -76,12 +75,27 @@ fn the_terminal_is_put_back() {
             while shows(&slave) {
                 std::thread::yield_now();
             }
+            // Not one of the three is left on. The first would show the key.
+            let left = flags(&slave);
             std::io::Write::write_all(&mut master, typed).expect("typed");
-            asked.join().expect("no panic").expect("a line")
+            let line = asked.join().expect("no panic").expect("a line");
+            assert_eq!(left, LocalFlags::empty());
+            line
         });
         assert_eq!(seen.as_deref(), expected);
         assert!(shows(&slave));
     }
+
+    // In a release a panic drops nothing, so it is not by the drop that the
+    // terminal is put back here.
+    let before = tcgetattr(&slave).expect("its settings");
+    std::mem::forget(remember(&slave, before.clone()).expect("noted"));
+    let mut silent = before;
+    silent.local_flags -= usual;
+    tcsetattr(&slave, SetArg::TCSANOW, &silent).expect("silent");
+    assert!(!shows(&slave));
+    let panicked = std::panic::catch_unwind(|| panic!("as the test wants"));
+    assert!(panicked.is_err() && shows(&slave));
 }
 
 #[test]
@@ -90,6 +104,15 @@ fn an_option_is_known_and_given_once() {
     assert!(options(&[], &known).is_some());
     let both = options(&["--yes", "--answers", "f"], &known).expect("options");
     assert!(both.yes && both.answers.as_deref() == Some("f"));
+    let digest = "0123456789abcdef".repeat(4);
+    let agreed = options(&["--plan", &digest], &["--plan"]).expect("options");
+    assert_eq!(agreed.plan.as_deref(), Some(digest.as_str()));
+    for wrong in [&digest[1..], "planted-key", "--yes"] {
+        assert!(
+            options(&["--plan", wrong], &["--plan"]).is_none(),
+            "{wrong}"
+        );
+    }
     for args in [
         &["--yes", "--yes"][..],
         &["--dry-run"],
