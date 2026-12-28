@@ -11,7 +11,7 @@ use serde_json::Value;
 const READ_LIMIT: Duration = Duration::from_secs(20);
 /// How long an answer to a hold or a release may take: the coordinator asks each
 /// marketplace, and may wait for it.
-const CHANGE_LIMIT: Duration = Duration::from_secs(600);
+pub(crate) const CHANGE_LIMIT: Duration = Duration::from_secs(600);
 /// The most that is read of an answer.
 const LONGEST_ANSWER: u64 = 4 * 1024 * 1024;
 

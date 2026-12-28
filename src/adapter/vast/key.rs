@@ -104,11 +104,6 @@ impl Key {
             text = text.replace(key, "<key>");
         }
         // Some characters turn the text after them round, or cannot be seen.
-        let is_unseen = |c| matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
-        let printable = text.chars().map(|c| match c.is_control() || is_unseen(c) {
-            true => ' ',
-            false => c,
-        });
-        printable.take(200).collect()
+        crate::text::printable(&text).chars().take(200).collect()
     }
 }

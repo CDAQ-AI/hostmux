@@ -24,24 +24,31 @@ use std::sync::{Arc, Mutex};
 
 use hostmux::Exit;
 use hostmux::adapter::vast::{Key, Pace, Parts, Vast};
-use hostmux::clock::ManualClock;
+use hostmux::clock::{Clock, ManualClock};
 use hostmux::coordinator::book::{Book, Kind, Proof, Storage, read_book};
 use hostmux::coordinator::{self, Caller, Coordinator, Priority, TICK};
 use hostmux::engine::simulated::{Fault, Item, SimulatedHost};
 use hostmux::local::{self, Limits, Server as Door, client};
+use hostmux::machine::Gpu;
 use hostmux::names::Class;
 use hostmux::recipe::vast::{NUMBER_FILE, VastRecipe};
 use hostmux::recipe::{Kit, list};
 use serde_json::{Value, json};
 use support::{Run, Typist, UNINSTALL, run_at};
 use temp::TempDir;
-use vastdouble::{KEY, MACHINE, SETUP_KEY, Server};
+use vastdouble::{Double, KEY, MACHINE, SETUP_KEY, Server};
 use world::{Heard, name};
 
 const HOLDS: &str = "/var/lib/hostmux/holds.json";
 const REHEARSE: &[&str] = &["verify", "--rehearse"];
 /// The two calls that change something: one that takes a GPU, one that returns it.
 const CALLS: usize = 2;
+
+/// Asks the coordinator, as the host.
+type Ask<'a> = &'a dyn Fn(&str, &str, Option<&Value>) -> (u16, Value);
+type Step = Box<dyn FnOnce(Ask<'_>) + Send>;
+/// How a request ends, how many of them are left until then, and what happens.
+type Due = (&'static str, usize, Step);
 
 /// The coordinator's file, on the machine that setup sees.
 struct Kept(SimulatedHost);
@@ -59,17 +66,29 @@ struct Scene {
     vast: Server,
     clock: Arc<ManualClock>,
     directory: TempDir,
+    /// What happens right before the n-th request that ends with these words.
+    before: Arc<Mutex<Vec<Due>>>,
 }
 
 impl Scene {
     /// Vast lists the machine, and nothing of hostmux's is there yet.
     fn new(answers: &str) -> Self {
+        Self::of(2, answers)
+    }
+
+    fn of(gpus: u32, answers: &str) -> Self {
         let clock = Arc::new(ManualClock::default());
-        let vast = Server::start(2, clock.clone());
+        let vast = Server::start(gpus, clock.clone());
         vast.list_with(json!({
             "price_gpu": 0.5, "price_min_bid": 0.2, "end_date": 1_790_000_000
         }));
         let host = SimulatedHost::ready();
+        let gpu = |index| Gpu {
+            id: Double::gpu(index),
+            index,
+            name: "Simulated GPU".to_owned(),
+        };
+        host.set_gpus((0..gpus).map(gpu).collect());
         host.change(|content| {
             let directory = Item::Directory(0o755, 0, 0);
             let path = "/var/lib/vastai_kaalia".to_owned();
@@ -96,6 +115,7 @@ impl Scene {
             vast,
             clock,
             directory: TempDir::new(),
+            before: Arc::default(),
         };
         scene.starts();
         scene
@@ -103,7 +123,11 @@ impl Scene {
 
     /// A machine that is set up, with its coordinator.
     fn ready() -> Self {
-        let scene = Self::new("");
+        Self::ready_with(2)
+    }
+
+    fn ready_with(gpus: u32) -> Self {
+        let scene = Self::of(gpus, "");
         let run = scene.run(support::SETUP);
         assert_eq!(run.exit, Exit::Ok, "{}", run.text());
         scene
@@ -117,6 +141,7 @@ impl Scene {
         let slot = Mutex::new(None::<Arc<Coordinator>>);
         let host = self.host.clone();
         let clock = self.clock.clone();
+        let before = self.before.clone();
         self.host
             .set_coordinator(Some(Arc::new(move |method, path, body| {
                 let mut there = slot.lock().unwrap();
@@ -134,9 +159,36 @@ impl Scene {
                 }
                 // It looks by itself now and then.
                 clock.advance(TICK);
-                there.as_ref().expect("it is there").tick();
+                let coordinator = there.as_ref().expect("it is there");
+                coordinator.tick();
+                let request = format!("{method} {path}");
+                let mut due = Vec::new();
+                before.lock().unwrap().retain_mut(|(words, left, step)| {
+                    *left -= usize::from(request.ends_with(*words));
+                    let is_due = *left == 0;
+                    if is_due {
+                        due.push(std::mem::replace(step, Box::new(|_| {})));
+                    }
+                    !is_due
+                });
+                for step in due {
+                    step(&|method, path, body| {
+                        client::ask(&socket, method, path, body).expect("an answer")
+                    });
+                    clock.advance(TICK);
+                    coordinator.tick();
+                }
                 client::ask(&socket, method, path, body)
             })));
+    }
+
+    /// Has something happen right before the n-th request from now on that ends with
+    /// these words.
+    fn before(&self, words: &'static str, nth: usize, step: impl FnOnce(Ask<'_>) + Send + 'static) {
+        self.before
+            .lock()
+            .unwrap()
+            .push((words, nth, Box::new(step)));
     }
 
     fn parts(&self) -> coordinator::Parts {
@@ -152,7 +204,7 @@ impl Scene {
         coordinator::Parts {
             machine: self.vast.machine(),
             adapters: vec![Arc::new(vast.expect("an adapter"))],
-            cooperating: vec![name("cdaq")],
+            cooperating: vec![name("another")],
             clock: self.clock.clone(),
             storage: Box::new(Kept(self.host.clone())),
             alerts: Arc::new(Heard::default()),
@@ -210,7 +262,9 @@ fn a_gpu_is_seen_to_leave_and_to_come_back() {
     // The way out is said before anything is taken.
     let text = run.text();
     let at = |what: &str| text.find(what).unwrap_or_else(|| panic!("{what}: {text}"));
-    assert!(at("If this is cut off before then") < at("The coordinator holds the GPU"));
+    assert!(
+        at("If this is cut off before the GPU is given back") < at("The coordinator holds the GPU")
+    );
     assert!(at("has left Vast's offers, after") < at("is back in Vast's offers, after"));
     run.says("The rehearsal passed");
     run.says("Sharing: shown to work, at ");
@@ -227,7 +281,9 @@ fn a_gpu_is_seen_to_leave_and_to_come_back() {
     assert!(seen["gone_after_s"].is_u64() && seen["back_after_s"].is_u64());
     assert_eq!(answer["sharing"]["state"], "proven");
     assert_eq!(answer["rehearsal_left_a_hold"], false);
-    assert!(run.err.contains("If this is cut off before then"));
+    let told: Vec<&str> = run.err.split_whitespace().collect();
+    let told = told.join(" ");
+    assert!(told.contains("If this is cut off before the GPU is given back"));
 }
 
 /// Without a wish for one, there is none, and without a free GPU none either.
@@ -399,4 +455,177 @@ fn setup_rehearses_once_and_only_if_it_is_asked_to() {
     let run = scene.run(support::SETUP);
     assert_eq!(run.exit, Exit::Attention, "{}", run.text());
     run.says("THE REHEARSAL FAILED");
+}
+
+/// Another marketplace's hold on a GPU.
+fn takes(ask: Ask<'_>, slot: u32) -> String {
+    let hold = json!({
+        "gpus": [Double::gpu(slot)], "disk_gb": 0, "ref": "beside", "class": "on_demand",
+        "standing": true, "marketplace": "another",
+    });
+    let (status, hold) = ask("POST", "/v1/holds", Some(&hold));
+    assert_eq!(status, 201, "{hold}");
+    hold["id"].as_str().expect("a hold").to_owned()
+}
+
+fn gives_back(ask: Ask<'_>, id: &str) {
+    let path = format!("/v1/holds/{id}/release");
+    let (status, answer) = ask("POST", &path, Some(&json!({})));
+    assert_eq!(status, 200, "{answer}");
+}
+
+/// Has Vast go on offering what it says is blocked.
+fn offers_all_the_same(vast: &Double) {
+    vast.fault(|faults| faults.offer = Some(json!({ "rentable": true })));
+}
+
+/// Vast's largest offer has the GPUs of interruptible renters in it, because an
+/// on-demand renter would get them.
+#[test]
+fn an_interruptible_renter_on_another_gpu_is_no_failure() {
+    let scene = Scene::ready();
+    let renter = scene.vast.rent(0, Class::Interruptible).expect("a renter");
+    let run = scene.run(REHEARSE);
+    assert_eq!(run.exit, Exit::Ok, "{}", run.text());
+    assert_eq!(scene.proof(), Proof::Proven);
+    assert!(scene.vast.is_running(renter));
+    scene.is_clear("beside an interruptible renter");
+
+    // One who leaves while the GPU is taken.
+    let scene = Scene::ready();
+    let renter = scene.vast.rent(0, Class::Interruptible).expect("a renter");
+    scene.vast.before_create(move |vast| vast.end(renter));
+    let run = scene.run(REHEARSE);
+    assert_eq!(run.exit, Exit::Ok, "{}", run.text());
+    assert_eq!(scene.proof(), Proof::Proven);
+
+    // Beside a hold every free GPU is blocked already. What Vast still offers is the
+    // renter's GPU, and that does not leave.
+    let scene = Scene::ready_with(3);
+    scene.vast.rent(1, Class::Interruptible).expect("a renter");
+    scene.before("GET /v1/status", 1, |ask| drop(takes(ask, 0)));
+    let run = scene.run(REHEARSE);
+    assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+    run.says("The rehearsal is deferred");
+    run.says("offers none of its free GPUs now");
+    assert_eq!(scene.proof(), Proof::NotYetProven);
+}
+
+/// Who comes or goes between two looks changes what Vast offers, and says nothing of
+/// the block.
+#[test]
+fn a_hold_that_comes_or_goes_meanwhile_is_no_failure() {
+    // It comes after the offers were read and before a GPU is chosen, so more stays
+    // blocked in the end than there was at first.
+    let scene = Scene::ready();
+    scene.before("GET /v1/gpus", 3, |ask| drop(takes(ask, 0)));
+    let run = scene.run(REHEARSE);
+    assert_eq!(run.exit, Exit::Failed, "{}", run.text());
+    run.says("a renter came or went meanwhile, so whether the GPU came back");
+    assert_ne!(scene.proof(), Proof::Failed);
+    let kinds: Vec<Kind> = scene.book().holds.iter().map(|hold| hold.kind).collect();
+    assert_eq!(kinds, [Kind::Standing], "the rehearsal's own was released");
+
+    // It comes, and what is offered is not as it should be. It can be why.
+    let scene = Scene::ready();
+    let vast = scene.vast.machine();
+    scene.before("POST /v1/holds", 1, move |ask| {
+        takes(ask, 1);
+        offers_all_the_same(&vast);
+    });
+    let run = scene.run(REHEARSE);
+    assert_eq!(run.exit, Exit::Failed, "{}", run.text());
+    run.says("a renter came or went meanwhile, so whether the GPU left");
+    assert_ne!(scene.proof(), Proof::Failed);
+    let kinds: Vec<Kind> = scene.book().holds.iter().map(|hold| hold.kind).collect();
+    assert_eq!(kinds, [Kind::Standing], "the rehearsal's own was released");
+}
+
+/// The one thing that a rehearsal is there to find: a block that Vast shows, and
+/// offers behind it.
+#[test]
+fn a_gpu_that_is_blocked_and_still_offered_is_a_failure() {
+    let scene = Scene::ready();
+    let vast = scene.vast.machine();
+    scene.before("POST /v1/holds", 1, move |_| offers_all_the_same(&vast));
+    let run = scene.run(REHEARSE);
+    assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+    run.says("THE REHEARSAL FAILED: the GPU was held, and Vast still offered it");
+    run.says("the coordinator refuses every marketplace's agent a GPU");
+    assert_eq!(scene.proof(), Proof::Failed);
+    scene.is_clear("it was given back");
+}
+
+/// Someone else ends the hold before the rehearsal says that it failed. Then the
+/// coordinator knows nothing of it, and the host is not told that it does.
+#[test]
+fn a_failure_that_the_coordinator_did_not_take_down_is_said_as_that() {
+    let scene = Scene::ready();
+    let vast = scene.vast.machine();
+    scene.before("POST /v1/holds", 1, move |_| offers_all_the_same(&vast));
+    let vast = scene.vast.machine();
+    scene.before("/release", 1, move |ask| {
+        // It sees the GPU come back, so by itself it notes no failure.
+        vast.fault(|faults| faults.offer = None);
+        let (_, answer) = ask("GET", "/v1/gpus", None);
+        let holds = answer["gpus"].as_array().expect("the GPUs").iter();
+        for hold in holds.flat_map(|gpu| gpu["holds"].as_array().expect("holds")) {
+            gives_back(ask, hold["id"].as_str().expect("a hold"));
+        }
+    });
+    let run = scene.run(REHEARSE);
+    assert_ne!(scene.proof(), Proof::Failed);
+    assert_eq!(run.exit, Exit::Failed, "{}", run.text());
+    run.says("The coordinator did not take that down, and goes on granting holds");
+    assert!(!run.text().contains("From now on the coordinator refuses"));
+}
+
+/// The GPU does not come back, and the hold that is made to say so cannot be released.
+#[test]
+fn a_second_hold_that_stays_is_named_with_the_way_out() {
+    let scene = Scene::ready();
+    let vast = scene.vast.machine();
+    scene.before("/release", 1, move |_| {
+        vast.fault(|faults| faults.hides_offers = true);
+    });
+    let vast = scene.vast.machine();
+    scene.before("POST /v1/holds", 2, move |_| {
+        vast.fault(|faults| faults.hides_offers = false);
+    });
+    scene.host.restart();
+    // The third and the fourth call are the second hold and its release.
+    scene.host.set_fault(CALLS + 1, Fault::EndsBefore);
+    let run = scene.run(REHEARSE);
+    scene.host.restart();
+    assert_eq!(scene.book().holds.len(), 1, "{}", run.text());
+    assert_eq!(run.exit, Exit::Failed, "{}", run.text());
+    run.says("THE GPU IS STILL HELD");
+    run.says("sudo hostmux verify --rehearse");
+}
+
+/// Each try of a release can take ten minutes, so the host reads that it is tried again.
+#[test]
+fn a_release_that_is_tried_again_says_so() {
+    let scene = Scene::ready();
+    scene.host.restart();
+    scene.host.set_fault(1, Fault::FailsBefore);
+    let run = scene.run(REHEARSE);
+    scene.host.restart();
+    assert_eq!(run.exit, Exit::Ok, "{}", run.text());
+    run.says("Asking again, as try 2 of 3. The answer can take 10 minutes");
+    scene.is_clear("the second try");
+}
+
+/// With renters on every GPU there is nothing to wait for.
+#[test]
+fn without_a_free_gpu_it_says_so_at_once() {
+    let scene = Scene::ready();
+    for slot in [0, 1] {
+        scene.vast.rent(slot, Class::OnDemand).expect("a renter");
+    }
+    let begun = scene.clock.elapsed();
+    let run = scene.run(REHEARSE);
+    run.says("The rehearsal is deferred: no GPU is free now");
+    let took = scene.clock.elapsed() - begun;
+    assert!(took < std::time::Duration::from_secs(60), "{took:?}");
 }

@@ -1185,7 +1185,8 @@ impl Recipe for VastRecipe {
                 is_listed: shown.is_listed,
                 gpus: shown.gpus,
                 offered: owned.offer.map_or(0, |offer| offer.0),
-                rented: owned.rented,
+                rented: owned.firm,
+                displaceable: owned.rented - owned.firm,
                 blocked: owned.blocked,
             })
         };

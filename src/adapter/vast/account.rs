@@ -47,6 +47,8 @@ pub struct Owned {
     pub own: usize,
     /// How many GPUs renters have.
     pub rented: usize,
+    /// How many of them are those of renters whom an on-demand renter cannot displace.
+    pub firm: usize,
     /// The largest offer that a renter can take now: its GPUs, and what Vast asks
     /// for it in an hour.
     pub offer: Option<(usize, Option<f64>)>,
@@ -115,6 +117,7 @@ impl Vast {
         });
         let offer = here.max_by_key(|offer| offer.num_gpus);
         let rented = contracts.iter().filter(|contract| contract.is_here());
+        let firm = rented.clone().filter(|it| !it.is_interruptible());
         let others = own.others.values().filter(|it| !it.has_stopped());
         let others = others.map(|it| it.num_gpus.unwrap_or(usize::MAX));
         Ok(Owned {
@@ -123,6 +126,7 @@ impl Vast {
             blocks: own.blocks.into_keys().collect(),
             others: own.others.into_keys().collect(),
             rented: rented.map(|contract| contract.slots().len()).sum(),
+            firm: firm.map(|contract| contract.slots().len()).sum(),
             offer: offer.map(|offer| (offer.num_gpus.unwrap_or_default(), offer.dph_base)),
         })
     }

@@ -144,7 +144,7 @@ The guide is [docs/agent-setup.md](docs/agent-setup.md). It tells the agent what
 | `help` | Show help for hostmux or for one command | No | Yes |
 <!-- commands:end -->
 
-`verify --rehearse` is the exception: it takes one free GPU, shows that sharing works, and gives the GPU back.
+`verify --rehearse` is the exception: it takes one free GPU, shows that sharing works, and gives the GPU back. Nobody can rent that GPU meanwhile, and on Vast none of the machine's free GPUs, because Vast can only be blocked on all of them at once.
 
 A test keeps this table equal to what the tool itself reports, so it cannot drift.
 

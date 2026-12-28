@@ -16,9 +16,10 @@ use crate::clock::Clock;
 use crate::coordinator::book::Proof;
 use crate::engine::host::{Act, Found, Look};
 use crate::engine::record;
-use crate::local::client::Silence;
+use crate::local::client::{CHANGE_LIMIT, Silence};
 use crate::recipe::{Kit, Offers, Recipe};
 use crate::service::{self, Named};
+use crate::text::printable;
 
 /// The hold's reference, always the same. Asked for twice, it is one hold.
 const REFERENCE: &str = "hostmux-rehearsal";
@@ -31,6 +32,10 @@ const POLL: Duration = Duration::from_secs(2);
 const TRIES: u32 = 3;
 /// How a host ends a hold that a rehearsal left.
 pub(super) const WAY_OUT: &str = "Run `sudo hostmux verify --rehearse`: it ends that hold first";
+/// What nobody can rent while a rehearsal has its GPU. It has no full stop.
+pub(super) const MEANWHILE: &str = "Nobody can rent that GPU meanwhile. A marketplace that can \
+                                    only be blocked on every free GPU at once, as Vast, rents out \
+                                    none of the machine's free GPUs meanwhile";
 
 /// How a rehearsal ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -118,7 +123,30 @@ fn seconds(time: Duration) -> u64 {
 
 fn words(answer: &Value) -> String {
     let said = answer["error"]["message"].as_str();
-    said.unwrap_or("it did not say why").to_owned()
+    printable(said.unwrap_or("it did not say why"))
+}
+
+/// Said when the hold could not be released.
+fn still_held(why: &str) -> String {
+    format!(
+        "THE GPU IS STILL HELD, because the hold could not be released: {why}. {MEANWHILE}. \
+         {WAY_OUT}. If the coordinator does not run, start it first, with `systemctl start \
+         hostmux`"
+    )
+}
+
+/// Who has each GPU, but for this hold: what the marketplaces offer changes with it.
+/// Someone who came in the place of another one is not the same.
+fn holders(gpus: &[Value], but: Option<&str>) -> Vec<Value> {
+    let gpus = gpus.iter().map(|gpu| {
+        let holds = gpu["holds"].as_array().into_iter().flatten();
+        let holds: Vec<&Value> = holds.map(|hold| &hold["id"]).collect();
+        match but {
+            Some(but) if holds == [but] => json!([gpu["id"], [], null, null]),
+            _ => json!([gpu["id"], holds, gpu["holder"], gpu["since"]]),
+        }
+    });
+    gpus.collect()
 }
 
 impl Stage<'_> {
@@ -159,11 +187,18 @@ impl Stage<'_> {
     }
 
     /// Releases a hold, and asks again if that is not clear.
-    fn release(&self, id: &str, outcome: Option<&str>) -> Result<(), String> {
+    fn release(&mut self, id: &str, outcome: Option<&str>) -> Result<(), String> {
         let path = format!("/v1/holds/{id}/release");
         let mut why = String::new();
         for attempt in 0..TRIES {
             if attempt > 0 {
+                // One try can take as long as the coordinator may take for a change.
+                (self.tell)(&format!(
+                    "The hold is not released yet: {why}. Asking again, as try {} of {TRIES}. The \
+                     answer can take {} minutes",
+                    attempt + 1,
+                    CHANGE_LIMIT.as_secs() / 60
+                ));
                 self.clock.sleep(POLL);
             }
             let body = json!({ "outcome": outcome });
@@ -211,13 +246,16 @@ impl Stage<'_> {
             Err(Silence::NotAsked(why)) => return stop(End::Unclear, why),
             Err(Silence::Unclear(why)) => {
                 // It may have been granted.
+                (self.tell)(&format!(
+                    "Whether the GPU was taken is not clear: {why}. Ending the hold, if it is there"
+                ));
                 return match self.end_left_over() {
                     Ok(_) => stop(End::Unclear, format!("{why}. Its hold, if any, was ended")),
                     Err(also) => stop(
                         End::Unclear,
                         format!(
                             "{why}. Whether its hold is there cannot be told either: {also}. The GPU \
-                             may stay blocked. {WAY_OUT}"
+                             may stay blocked. {MEANWHILE}. {WAY_OUT}"
                         ),
                     ),
                 };
@@ -279,6 +317,13 @@ impl Stage<'_> {
             }
         }
     }
+}
+
+/// Whether a GPU can be seen to leave the offers: there is one that is not blocked
+/// already. What is offered of a machine with blocks can be the GPUs of renters who
+/// would make way, and those stay on offer.
+const fn can_leave(now: &Offers) -> bool {
+    now.offered > 0 && (now.blocked == 0 || now.offered > now.displaceable)
 }
 
 /// The GPU has gone: hostmux blocks one more, and no offer is so large that it could
@@ -374,6 +419,18 @@ fn run(
         ));
     }
 
+    // Who has a GPU is read before what is offered. Whoever comes or goes after that is
+    // seen, and is not taken for a block that does not work.
+    let mut gpus = stage.gpus().map_err(unclear)?;
+    let is_free = |gpu: &Value| gpu["state"] == "free";
+    let none_free = || {
+        let why = "no GPU is free now. Holds are granted all the same, and each confirms its own \
+                   blocks. Run `sudo hostmux verify --rehearse` when one is free";
+        stop(End::Deferred, why)
+    };
+    if !gpus.iter().any(is_free) {
+        return none_free();
+    }
     let mut watched = Vec::new();
     for entry in entries.iter().filter(|entry| entry.is_watched) {
         let title = kit.entry(&entry.name);
@@ -408,24 +465,32 @@ fn run(
     // A listing that is new shows its offers a little later. Where there is no offer,
     // none can be seen to go.
     let begun = clock.elapsed();
-    for it in &mut watched {
-        while it.before.offered == 0 {
-            if clock.elapsed() + POLL >= begun + LATE {
-                let why = format!(
-                    "{} lists this machine and offers none of its GPUs now, so nothing can be seen \
-                     to leave its offers. Run `sudo hostmux verify --rehearse` when it does",
-                    it.title
-                );
-                return stop(End::Deferred, why);
-            }
-            clock.sleep(POLL);
+    while let Some(it) = watched.iter().find(|it| !can_leave(&it.before)) {
+        if clock.elapsed() + POLL >= begun + LATE {
+            let why = format!(
+                "{} lists this machine and offers none of its free GPUs now, so nothing can be seen \
+                 to leave its offers. Run `sudo hostmux verify --rehearse` when it does",
+                it.title
+            );
+            return stop(End::Deferred, why);
+        }
+        clock.sleep(POLL);
+        gpus = stage.gpus().map_err(unclear)?;
+        if !gpus.iter().any(is_free) {
+            return none_free();
+        }
+        for it in &mut watched {
             match it.recipe.offers(it.setting, act.as_look()) {
                 Some(Ok(now)) => it.before = now,
                 Some(Err(why)) => return stop(End::Unclear, format!("{}: {why}", it.title)),
-                None => break,
+                None => {
+                    let why = format!("{} does not say what it offers any more", it.title);
+                    return stop(End::Unclear, why);
+                }
             }
         }
     }
+    let had = holders(&gpus, None);
     if watched.is_empty() {
         let why = "no marketplace that hostmux blocks GPUs on lists this machine, so there is \
                    nothing to show yet";
@@ -435,30 +500,27 @@ fn run(
     // One that nobody has may still be in use for some seconds: what an earlier hold or
     // renter left on it has to end.
     let begun = clock.elapsed();
-    let (gpu, gpus) = loop {
+    let gpu = loop {
         let gpus = stage.gpus().map_err(unclear)?;
-        let nobodys = |gpu: &&Value| gpu["state"] == "free";
-        let free = gpus.iter().filter(nobodys);
+        let mut free = gpus.iter().filter(|gpu| is_free(gpu));
         if let Some(gpu) = free.clone().find(|gpu| gpu["available"] == true) {
-            break (gpu.clone(), gpus);
+            break gpu.clone();
         }
-        if free.count() == 0 || clock.elapsed() + POLL >= begun + LATE {
-            let why = "no GPU is free now. Holds are granted all the same, and each confirms its \
-                       own blocks. Run `sudo hostmux verify --rehearse` when one is free";
-            return stop(End::Deferred, why);
+        if free.next().is_none() || clock.elapsed() + POLL >= begun + LATE {
+            return none_free();
         }
         clock.sleep(POLL);
     };
-    let is_held = |gpu: &Value| gpu["state"] != "free";
-    let held = gpus.iter().filter(|gpu| is_held(gpu)).count();
     let id = gpu["id"].as_str().unwrap_or_default();
     (stage.tell)(&format!(
-        "Taking GPU {} ({}) for the rehearsal. Nobody can rent it until it is given back. If this \
-         is cut off before then, the GPU stays blocked. {WAY_OUT}",
+        "Taking GPU {} ({}) for the rehearsal. {MEANWHILE}. If this is cut off before the GPU is \
+         given back, all of that stays so. {WAY_OUT}",
         gpu["index"],
-        gpu["name"]
-            .as_str()
-            .unwrap_or("of a model that is not known")
+        printable(
+            gpu["name"]
+                .as_str()
+                .unwrap_or("of a model that is not known")
+        )
     ));
     let begun = clock.elapsed();
     let hold = stage.take(id)?;
@@ -476,12 +538,27 @@ fn run(
             ));
         }
     }
+    // Somebody who came or went since the first look changes what is offered.
+    let has_changed = |stage: &Stage<'_>, but| match stage.gpus() {
+        Ok(gpus) if holders(&gpus, but) == had => None,
+        Ok(_) => Some("a renter came or went meanwhile".to_owned()),
+        Err(why) => Some(format!("who has a GPU now cannot be told: {why}")),
+    };
     let (outcome, trouble) = match gone {
         Waited::Yes => (Some("passed"), None),
-        Waited::No(title) => {
-            let why = format!("the GPU was held, and {title} still offered it");
-            (Some("failed"), Some((End::Failed, why)))
-        }
+        Waited::No(title) => match has_changed(&stage, Some(&hold)) {
+            None => {
+                let why = format!("the GPU was held, and {title} still offered it");
+                (Some("failed"), Some((End::Failed, why)))
+            }
+            Some(changed) => {
+                let why = format!(
+                    "{changed}, so whether the GPU left {title}'s offers cannot be told. Run it \
+                         again later"
+                );
+                (None, Some((End::Unclear, why)))
+            }
+        },
         Waited::Unread(why) => {
             let why = format!("whether the GPU left the offers cannot be told: {why}");
             (None, Some((End::Unclear, why)))
@@ -490,19 +567,28 @@ fn run(
     let begun = clock.elapsed();
     if let Err(why) = stage.release(&hold, outcome) {
         let first = trouble.map(|it| format!("{}. ", it.1)).unwrap_or_default();
-        return stop(
-            End::Unclear,
-            format!(
-                "{first}THE GPU IS STILL HELD, because the hold could not be released: {why}. Nobody \
-                 can rent it until it is. {WAY_OUT}. If the coordinator does not run, start it \
-                 first, with `systemctl start hostmux`"
-            ),
-        );
+        return stop(End::Unclear, format!("{first}{}", still_held(&why)));
     }
     let took = seconds(clock.elapsed().saturating_sub(begun));
     if let Some(stopped) = trouble {
         (stage.tell)("The GPU was given back");
-        return Err(stopped);
+        let (End::Failed, why) = stopped else {
+            return Err(stopped);
+        };
+        // If someone else ended the hold first, the coordinator learned nothing of this.
+        return match stage.sharing() {
+            Ok((Proof::Failed, _)) => stop(End::Failed, why),
+            Ok(_) => stop(
+                End::Unclear,
+                format!(
+                    "{why}. The coordinator did not take that down, and goes on granting holds"
+                ),
+            ),
+            Err(also) => stop(
+                End::Unclear,
+                format!("{why}. Whether the coordinator took that down cannot be told: {also}"),
+            ),
+        };
     }
 
     let back = stage.wait(&watched, is_back, |at, after| {
@@ -524,22 +610,17 @@ fn run(
             return stop(End::Unclear, why);
         }
         Waited::No(title) => {
-            // Someone who came meanwhile needs blocks too.
-            let now = stage.gpus().map_err(unclear)?;
-            if now.iter().filter(|gpu| is_held(gpu)).count() > held {
-                let why = "a renter took a GPU meanwhile, so whether this one came back cannot be \
-                           told. Run it again later";
+            if let Some(changed) = has_changed(&stage, None) {
+                let why = format!(
+                    "{changed}, so whether the GPU came back to {title}'s offers cannot be told. Run \
+                     it again later"
+                );
                 return stop(End::Unclear, why);
             }
             let why = format!("the GPU was given back, and {title} does not offer it again");
             return match stage.fail(id) {
                 Ok(()) => stop(End::Failed, why),
-                Err(also) => stop(
-                    End::Unclear,
-                    format!(
-                        "{why}. The coordinator could not be told, and still grants holds: {also}"
-                    ),
-                ),
+                Err(also) => stop(End::Unclear, format!("{why}. {also}")),
             };
         }
     }
@@ -567,20 +648,58 @@ fn run(
 
 impl Stage<'_> {
     /// Has the coordinator know that a GPU did not come back. It takes the word of a
-    /// rehearsal alone, so it is one more, on the same GPU.
+    /// rehearsal alone, so it is one more, on the same GPU. The error is a sentence of its
+    /// own.
     fn fail(&mut self, gpu: &str) -> Result<(), String> {
-        if self.sharing()?.0 == Proof::Failed {
+        let untold =
+            |why| format!("The coordinator could not be told, and may go on granting holds: {why}");
+        if self.sharing().map_err(untold)?.0 == Proof::Failed {
             return Ok(());
         }
+        (self.tell)("The GPU did not come back. Taking it once more, to have that written down");
         match self.take(gpu) {
-            Ok(hold) => self.release(&hold, Some("failed"))?,
+            Ok(hold) => self
+                .release(&hold, Some("failed"))
+                .map_err(|why| still_held(&why))?,
             // A block that cannot be made is a failure too, and it is noted.
             Err((End::Failed, _)) => {}
-            Err((_, why)) => return Err(why),
+            Err((_, why)) => return Err(untold(why)),
         }
-        match self.sharing()?.0 {
+        match self.sharing().map_err(untold)?.0 {
             Proof::Failed => Ok(()),
-            _ => Err("it did not take it down".to_owned()),
+            _ => Err(untold("it did not take it down".to_owned())),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_the_coordinator_says_is_made_fit_to_be_shown() {
+        let answer = json!({ "error": { "message": "held\u{1b}[2J\u{202e}by\u{61c}it" } });
+        assert_eq!(words(&answer), "held [2J by it");
+    }
+
+    #[test]
+    fn one_who_comes_in_the_place_of_another_is_a_change() {
+        let gpu = |id: &str, holder: Value, since: &str, holds: &[&str]| {
+            let holds: Vec<Value> = holds.iter().map(|id| json!({ "id": id })).collect();
+            json!({ "id": id, "holder": holder, "since": since, "holds": holds })
+        };
+        let free = json!({ "id": "A", "holder": null, "since": null, "holds": [] });
+        let beside = |hold| gpu("B", json!("one"), "2030-01-01T00:00:00Z", &[hold]);
+        let renter = |since| gpu("B", json!("one"), since, &[]);
+        let before = holders(&[free.clone(), beside("h1")], None);
+        // Its own hold is no change while it is there.
+        let own = gpu("A", json!("hostmux"), "2030-01-01T00:01:00Z", &["own"]);
+        let now = [own, beside("h1")];
+        assert_eq!(holders(&now, Some("own")), before);
+        assert_ne!(holders(&now, None), before);
+        assert_ne!(holders(&[free.clone(), beside("h2")], None), before);
+        let before = holders(&[free.clone(), renter("2030-01-01T00:00:00Z")], None);
+        let now = [free, renter("2030-01-01T00:02:00Z")];
+        assert_ne!(holders(&now, None), before);
     }
 }

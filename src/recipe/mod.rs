@@ -182,8 +182,11 @@ pub struct Offers {
     pub gpus: usize,
     /// How many of them a renter there could take in one go now.
     pub offered: usize,
-    /// How many of them renters there have.
+    /// How many of them have a renter there whom the one who takes the offer cannot
+    /// displace. The others' are part of what is offered.
     pub rented: usize,
+    /// How many of them have a renter there who would make way for that one.
+    pub displaceable: usize,
     /// How many of them hostmux blocks.
     pub blocked: usize,
 }

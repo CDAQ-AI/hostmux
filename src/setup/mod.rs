@@ -513,8 +513,7 @@ fn plan(
 /// What a rehearsal is, before the host says whether there is one.
 const REHEARSAL: &str = "At the end, show that sharing works? hostmux takes one free GPU, looks \
                          that it leaves the offers of each marketplace that it watches, gives it \
-                         back, and looks that it returns. Nobody can rent that GPU meanwhile, which \
-                         is some seconds and can be a few minutes.";
+                         back, and looks that it returns.";
 
 /// Said when the person gave up.
 const LEFT: &str = "setup was left";
@@ -564,7 +563,12 @@ fn ask(
         choices.priority = priority;
     }
     if kit.watches(&choices, At { look, keys }) {
-        let question = format!("{REHEARSAL} `yes`, or `no` (press Enter)?");
+        let question = format!(
+            "{REHEARSAL} {}. That is some seconds, and can be some minutes. If it is cut off, all of \
+             that stays so until `sudo hostmux verify --rehearse` ends it. `yes`, or `no` (press \
+             Enter)?",
+            rehearsal::MEANWHILE
+        );
         let rehearse = ask_until(session, &question, "yes or no", |text| match text {
             "yes" => Some(true),
             "" | "no" => Some(false),
@@ -1175,7 +1179,8 @@ fn nobody_holds(look: &dyn Look) -> Result<(), String> {
     let mut kinds = book.holds.iter().map(|hold| hold.kind);
     let way_out = match kinds.any(|kind| kind == book::Kind::Rehearsal) {
         true => format!(
-            " If no rehearsal runs, one was cut off. {}.",
+            " If no rehearsal runs, one was cut off. {}. {}.",
+            rehearsal::MEANWHILE,
             rehearsal::WAY_OUT
         ),
         false => String::new(),

@@ -5,7 +5,7 @@ use std::io::{self, Write};
 
 use serde::Serialize;
 
-use super::rehearsal::{End, Rehearsal, WAY_OUT, rehearse};
+use super::rehearsal::{End, MEANWHILE, Rehearsal, WAY_OUT, rehearse};
 use super::{Options, book_of, exit_of, options, show, to_change, usage};
 use crate::VERSION;
 use crate::cli::{Exit, Session};
@@ -152,8 +152,8 @@ pub fn verify(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result
     }
     if is_left == Some(true) {
         let text = format!(
-            "hostmux: a rehearsal that was cut off, or that runs now, holds a GPU, which nobody can \
-             rent meanwhile. If none runs: {WAY_OUT}."
+            "hostmux: a rehearsal that was cut off, or that runs now, holds a GPU. {MEANWHILE}. If \
+             none runs: {WAY_OUT}."
         );
         show::wrapped(session.err, "", &text)?;
     }
