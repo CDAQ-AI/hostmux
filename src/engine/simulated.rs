@@ -75,6 +75,9 @@ pub struct Content {
     pub default_runtime: Option<String>,
     /// The services.
     pub services: BTreeMap<String, Service>,
+    /// Docker's containers, running or not, each with the runtime that it was made
+    /// with. No reload touches one.
+    pub containers: BTreeMap<String, String>,
 }
 
 type Meanwhile = Box<dyn FnOnce(&mut Content) + Send>;
@@ -631,6 +634,14 @@ impl Look for SimulatedHost {
             } => Ok(inner.content.runtimes.clone()),
             _ => Err("docker does not run".to_owned()),
         })
+    }
+
+    fn containers_of(&self, runtime: &str) -> Result<BTreeSet<String>, HostError> {
+        self.docker_runtimes()?;
+        let inner = self.inner();
+        let containers = inner.content.containers.iter();
+        let of = containers.filter(|(_, with)| *with == runtime);
+        Ok(of.map(|(name, _)| name.clone()).collect())
     }
 
     fn service(&self, name: &str) -> Result<Service, HostError> {

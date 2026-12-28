@@ -820,9 +820,13 @@ fn what_is_not_setups_own_is_left() {
     };
     set_docker(&host, false);
     host.restart();
-    assert_eq!(run(&host, &kit, UNINSTALL).exit, Exit::Ok);
+    // Whether a container needs the runtime cannot be told then, so it waits.
+    let left = run(&host, &kit, UNINSTALL);
+    assert_eq!(left.exit, Exit::Attention, "{}", left.text());
+    left.says("whether a container needs it cannot be told");
     assert!(!host.calls().contains(&"reload Docker".to_owned()));
     set_docker(&host, true);
+    assert_eq!(run(&host, &kit, UNINSTALL).exit, Exit::Ok);
     assert_eq!(apart_from_state(&host).items, before.items);
 
     // C9: another tool wrote the file anew, with an entry of its own.
@@ -1932,6 +1936,36 @@ fn a_key_is_there_as_long_as_the_settings_name_it() {
     refused.says("The service was started again");
     assert!(host.content().services["hostmux"].is_active);
     check(&host, "refused");
+}
+
+/// The runtime comes and goes under containers that run: none is touched, and one that
+/// was made with it can still be started again.
+#[test]
+fn a_runtime_stays_as_long_as_a_container_was_made_with_it() {
+    let kit = kit(false);
+    let host = support::host();
+    let of = |name: &str, runtime: &str| (name.to_owned(), runtime.to_owned());
+    let others = [of("theirs", "nvidia"), of("plain", "runc")];
+    host.change(|content| content.containers.extend(others.clone()));
+    set_up(&host, &kit);
+    assert_eq!(host.content().containers, others.clone().into());
+
+    // One that has stopped counts too.
+    host.change(|content| content.containers.extend([of("renter", "nvidia-stock")]));
+    let configuration = host.text(CONFIGURATION);
+    let left = run(&host, &kit, UNINSTALL);
+    assert_eq!(left.exit, Exit::Attention, "{}", left.text());
+    left.says("these were made with this one: renter.");
+    assert_eq!(host.text(CONFIGURATION), configuration);
+    assert!(host.content().runtimes.contains("nvidia-stock"));
+    assert_eq!(host.content().containers.len(), 3);
+    // Everything else has gone, and what is left is on record.
+    assert_eq!(record(&host).changes.len(), 1);
+
+    host.change(|content| drop(content.containers.remove("renter")));
+    let undone = run(&host, &kit, UNINSTALL);
+    assert_eq!(undone.exit, Exit::Ok, "{}", undone.text());
+    assert_eq!(host.text(CONFIGURATION).as_deref(), Some(DOCKER));
 }
 
 /// Docker keeps the runtimes that it has when its file names none any more.

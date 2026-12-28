@@ -134,6 +134,8 @@ impl Exec for Notes {
             }
             ["show", ..] => "LoadState=loaded\nUnitFileState=enabled\nActiveState=active\n",
             ["--query-gpu=index,uuid,name", ..] => "0, GPU-00000000, A model\n",
+            ["--context", _, "ps", ..] => "c1\nc2\nc3\n",
+            ["--context", _, "inspect", ..] => "nvidia /one\nrunc /two\nnvidia /three\n",
             ["--context", ..] => "{\"runc\":{\"path\":\"runc\"},\"nvidia\":{\"path\":\"x\"}}\n",
             _ => "",
         };
@@ -268,6 +270,8 @@ fn the_commands_are_these_and_no_shell() {
     assert!(again.is_changing && !again.is_active && !service.is_changing && !gone.is_changing);
     let runtimes = host.docker_runtimes().expect("runtimes");
     assert_eq!(runtimes.into_iter().collect::<Vec<_>>(), ["nvidia", "runc"]);
+    let made_with = host.containers_of("nvidia").expect("containers");
+    assert_eq!(made_with.into_iter().collect::<Vec<_>>(), ["one", "three"]);
     assert_eq!(
         look.all(),
         [
@@ -275,6 +279,9 @@ fn the_commands_are_these_and_no_shell() {
             "systemctl show gone --property=LoadState,UnitFileState,ActiveState",
             "systemctl show again --property=LoadState,UnitFileState,ActiveState",
             "docker --context default info --format {{json .Runtimes}}",
+            "docker --context default ps --all --quiet --no-trunc",
+            "docker --context default inspect --type container --format {{.HostConfig.Runtime}} \
+             {{.Name}} c1 c2 c3",
         ]
     );
     // Reading never uses the commands that change something.
@@ -382,6 +389,10 @@ impl Look for AsRoots<'_> {
 
     fn docker_runtimes(&self) -> Result<BTreeSet<String>, HostError> {
         self.0.docker_runtimes()
+    }
+
+    fn containers_of(&self, runtime: &str) -> Result<BTreeSet<String>, HostError> {
+        self.0.containers_of(runtime)
     }
 
     fn service(&self, name: &str) -> Result<Service, HostError> {

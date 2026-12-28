@@ -173,6 +173,14 @@ pub trait Look: Send + Sync {
     /// Fails if Docker does not answer.
     fn docker_runtimes(&self) -> Result<BTreeSet<String>, HostError>;
 
+    /// The names of the containers, running or not, that were made with a runtime.
+    /// Docker starts none of them again once it no longer has that runtime.
+    ///
+    /// # Errors
+    ///
+    /// Fails if Docker does not answer.
+    fn containers_of(&self, runtime: &str) -> Result<BTreeSet<String>, HostError>;
+
     /// A service.
     ///
     /// # Errors

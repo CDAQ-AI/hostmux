@@ -348,6 +348,8 @@ impl Change {
                 Ok(Undone::Yes)
             }
             _ if before.is_there => Ok(Undone::Yes),
+            // It was put in a moment ago, so no container was made with it.
+            Self::Runtime { path, entry } => remove_runtime(act, clock, path, entry),
             _ => self.undo(act, clock),
         }
     }
@@ -458,7 +460,13 @@ impl Change {
     /// It may still be there, in part or whole.
     pub fn undo(&self, act: &dyn Act, clock: &dyn Clock) -> Result<Undone, HostError> {
         match self {
-            Self::Runtime { path, entry } => remove_runtime(act, clock, path, entry),
+            Self::Runtime { path, entry } => match still_needed(act.as_look(), path, entry)? {
+                Some(why) => {
+                    act.clear_beside(path)?;
+                    Ok(Undone::Left(why))
+                }
+                None => remove_runtime(act, clock, path, entry),
+            },
             Self::Directory { path, .. } => Ok(match act.find(path)? {
                 Found::Nothing => Undone::Yes,
                 Found::Directory { .. } if act.remove_directory(path)? => Undone::Yes,
@@ -733,6 +741,38 @@ fn add_runtime(
              something in the file, `journalctl -u docker` says what",
             entry.name
         ))
+    }))
+}
+
+/// Why Docker has to keep a runtime. It looks a container's runtime up by its name
+/// each time it starts it, so one that was made with a runtime that is gone never
+/// starts again, and that may be a renter's.
+fn still_needed(look: &dyn Look, path: &str, entry: &Entry) -> Result<Option<String>, HostError> {
+    let is_there = configuration(look, path).is_ok_and(|now| {
+        let text = now.as_ref().map(|now| now.0.as_str());
+        entry::standing(text, &entry.name, &entry.program) == Ok(Standing::There)
+    });
+    let docker = look.service("docker")?;
+    if !is_there {
+        return Ok(None);
+    }
+    if !docker.is_known {
+        return Ok(None);
+    }
+    if !docker.is_active {
+        return Ok(Some(
+            "Docker does not run, so whether a container needs it cannot be told. Start Docker, \
+             with `systemctl start docker`"
+                .to_owned(),
+        ));
+    }
+    let containers: Vec<String> = look.containers_of(&entry.name)?.into_iter().collect();
+    Ok((!containers.is_empty()).then(|| {
+        format!(
+            "Docker cannot start a container again without the runtime it was made with, and these \
+             were made with this one: {}. Once nobody needs them, remove them, with `docker rm`",
+            containers.join(", ")
+        )
     }))
 }
 
