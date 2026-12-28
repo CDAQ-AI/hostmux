@@ -113,7 +113,7 @@ Each marketplace, and the machine itself, has a **recipe**: a list of steps. A s
 - **Only what was shown is applied.** Each step is probed again just before it runs. If the machine has changed, the run stops and shows the new plan. A dry run prints a digest of the plan, and `setup --plan <digest>` does that plan and no other.
 - **Every applied step is recorded** before the next one starts, with enough to undo it.
 - **A step that fails is taken back,** to how the machine was before that run. What an earlier run had set up stays. If the coordinator ran before and does not run any more, the output says so.
-- **A key is there before the settings that name it,** and goes after them, so that the coordinator can start again at any moment.
+- **A key is there before the settings that name it,** and goes after them, so that the coordinator can start again at any moment. Settings that you edited are the exception at an uninstall: they stay, the key goes, and the service has stopped by then.
 - **A run can be continued.** Each change is written down before it is made. After a failure or a reboot, running `setup` again picks up where it stopped.
 - **A file that setup did not write is never replaced.** In Docker's configuration, one entry is added as text and the rest is left as it is.
 - **What cannot be read is not guessed.** The step says so, and nothing is changed.

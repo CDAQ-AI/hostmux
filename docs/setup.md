@@ -58,7 +58,7 @@ Setup never replaces a file that it did not write, or that someone changed since
 ## When a run stops
 
 - **A step failed.** What this run had done of the step is undone, and what could not be undone is named. What an earlier run had set up stays as it was: a repair that fails does not switch the coordinator off. If the coordinator ran before and does not stay up with the old files either, setup says so: put that right first, because no new rental is blocked elsewhere meanwhile. The steps before it stay, and are on record. Put right what the output says, and run `hostmux setup` again to go on, or `hostmux uninstall` to go back.
-- **The machine changed after you saw the plan.** Each step looks again just before its turn. If something else is needed than the plan says, the run stops there and shows the new plan, with its digest if the answers came from a file.
+- **The machine changed after you saw the plan.** Each step looks again just before its turn. If something else is needed than the plan says, the run stops there and shows the new plan, with its digest if the answers came from a file and nothing is in the way.
 - **The run was interrupted,** by Ctrl-C or a loss of power for example. Run `hostmux setup` again. It goes on where it stopped. If it was stopped in the moment in which it made the user, setup says that the user is not as it should be: run `hostmux uninstall` first, which knows about it.
 - **Another run is at work.** Only one can change the machine at a time.
 
