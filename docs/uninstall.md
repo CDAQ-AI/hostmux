@@ -9,9 +9,9 @@ The first shows what would be undone and stops. The second asks for a typed `yes
 
 ## What it does
 
-It undoes each change in `/var/lib/hostmux-setup/changes.json`, the newest first: it stops the service, removes the files that setup wrote, takes its entry out of Docker's configuration, and removes the user. Docker reads its configuration again for that: containers keep running, and whatever else was changed in the file since Docker last read it takes effect too. A file that was there before is as it was, byte for byte, unless someone else changed it since. Then only setup's own part is taken out.
+It undoes each change in `/var/lib/hostmux-setup/changes.json`, in the order that it shows: it stops the service first, and then removes the files that setup wrote, a key after the settings that name it, takes its entry out of Docker's configuration, and removes the user. Docker reads its configuration again for its part: containers keep running, and whatever else was changed in the file since Docker last read it takes effect too. A file that was there before is as it was, byte for byte, unless someone else changed it since. Then only setup's own part is taken out.
 
-**It refuses while a marketplace holds a GPU,** and says which one. It also refuses if it cannot read who holds one, or if the coordinator runs and its record of holds is not there. If someone gets a GPU just before the service stops, the service is started again.
+**It refuses while a marketplace holds a GPU,** and says which one. It also refuses if it cannot read who holds one, or if the coordinator runs, or is about to be started again, and its record of holds is not there. If someone gets a GPU just before the service stops, the service is started again.
 
 **It does not look at rentals between marketplaces that hostmux only watches.** A renter whom such a marketplace found is no hold, so `uninstall` does not refuse because of one. A block that hostmux made on another marketplace for that renter stays there afterwards, and you remove it yourself. This build connects no marketplace, so it has made none.
 

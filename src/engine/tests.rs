@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::entry::{Standing, Without, put_in, runtimes, standing, take_out};
 use super::host::{About, Act, FileAt, Found, HostError, Look, Reload, Service};
 use super::record::Record;
-use super::rooted::{Rooted, is_still_at};
+use super::rooted::{Rooted, is_still_at, lock_open};
 use super::simulated::{DOCKER, Item, SimulatedHost};
 use super::{Plan, Probe};
 use crate::machine::{Exec, Gpu, MachineError};
@@ -249,6 +249,9 @@ fn only_one_run_has_the_lock() {
     assert!(!is_still_at(&open, &state).expect("it is gone"));
     fs::create_dir(&state).expect("a directory");
     assert!(!is_still_at(&open, &state).expect("it is another"));
+    assert!(lock_open(open, &state).expect("no error").is_none());
+    let open = fs::File::open(&state).expect("a directory");
+    assert!(lock_open(open, &state).expect("no error").is_some());
 }
 
 #[test]

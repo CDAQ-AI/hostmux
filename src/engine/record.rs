@@ -87,7 +87,8 @@ pub struct Record {
     format: u32,
     /// The version of hostmux that wrote it last.
     hostmux: String,
-    /// Every change that was made and not undone, the oldest first.
+    /// Every change that was made and not undone, in the order in which one needs
+    /// the other. They are undone from the end.
     pub changes: Vec<Row>,
     /// The listings that setup made or kept.
     pub listings: Vec<Listing>,

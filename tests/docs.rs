@@ -360,6 +360,41 @@ fn the_documents_say_how_a_yes_is_to_one_plan() {
     assert!(read("docs/setup.md").contains("accepts the plan as it is at that moment"));
 }
 
+/// What a yes to a plan does not cover, what a failed step does not bring back, and
+/// whose words a risk is in.
+#[test]
+fn the_documents_promise_no_more_than_setup_does() {
+    for page in ["docs/setup.md", "docs/agent-setup.md"] {
+        let text = read(page);
+        for part in [
+            "The digest does not cover",
+            "where a key is read from",
+            "that Docker has not read yet",
+            "same version",
+        ] {
+            assert!(text.contains(part), "{page}: {part}");
+        }
+        assert!(!text.contains("If anything"), "{page}");
+    }
+    let setup = read("docs/setup.md");
+    for part in [
+        "keep a copy of the old program",
+        "setup refuses it until you run `chmod go-w <file>`",
+        "once it has succeeded",
+    ] {
+        assert!(setup.contains(part), "{part}");
+    }
+    let guide = read("docs/agent-setup.md");
+    let dry_run = guide.find("sudo hostmux uninstall --dry-run");
+    assert!(dry_run.is_some() && guide.contains("the same command exits with `4`"));
+    for page in ["README.md", "docs/agent-setup.md"] {
+        let text = read(page);
+        let mut lines = text.lines().filter(|line| line.contains("own words"));
+        assert!(lines.all(|line| line.contains("quotation marks")), "{page}");
+    }
+    assert!(!read("docs/local-interface.md").contains("will install"));
+}
+
 /// The host is told that the service's user is as good as root, and that no rule of
 /// a marketplace's is claimed to allow something that nobody asked it.
 #[test]

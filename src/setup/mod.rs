@@ -175,6 +175,8 @@ struct Survey {
     is_from_file: bool,
     /// The digest of what the host is shown, if there is a plan from a file.
     digest: Option<String>,
+    /// This run changed something before it stopped.
+    has_changed: bool,
 }
 
 fn survey(look: &dyn Look, kit: &Kit, choices: Choices, is_from_file: bool) -> Survey {
@@ -195,6 +197,7 @@ fn survey(look: &dyn Look, kit: &Kit, choices: Choices, is_from_file: bool) -> S
         choices,
         is_from_file,
         digest: None,
+        has_changed: false,
     };
     let can_be_done =
         survey.record.is_ok() && !survey.plan.is_blocked() && !survey.plan.is_unknown();
@@ -296,6 +299,8 @@ fn stopped(
 ///
 /// Fails if the output cannot be written.
 pub fn check(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result<Exit> {
+    // What it reads may hold a key, also in the wrong place.
+    keep_out_of_dumps()?;
     let known = ["--answers", "--json", "--dry-run"];
     let Some(options) = options(args, &known) else {
         return usage(session, "check");
@@ -374,6 +379,8 @@ fn says_yes(session: &mut Session<'_>, question: &str) -> io::Result<bool> {
 ///
 /// Fails if the output cannot be written or the terminal cannot be read.
 pub fn setup(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result<Exit> {
+    // What it reads may hold a key, also in the wrong place.
+    keep_out_of_dumps()?;
     let known = ["--answers", "--yes", "--plan", "--dry-run", "--json"];
     let Some(options) = options(args, &known) else {
         return usage(session, "setup");
@@ -651,7 +658,6 @@ fn read_keys(
     session: &mut Session<'_>,
 ) -> io::Result<Result<Keys, String>> {
     let mut keys = Keys::new();
-    let mut is_guarded = false;
     for (_, change) in survey.plan.missing() {
         let Change::Key {
             marketplace, key, ..
@@ -659,9 +665,6 @@ fn read_keys(
         else {
             continue;
         };
-        if !std::mem::replace(&mut is_guarded, true) {
-            keep_out_of_dumps()?;
-        }
         let entry = kit.entry(marketplace);
         let title = entry.map_or(marketplace.as_str(), |entry| entry.title.as_str());
         let named = entry.and_then(|entry| entry.keys.iter().find(|it| it.name == *key));
@@ -709,8 +712,8 @@ fn change_machine(
         return Ok(Exit::Failed);
     };
     if options.plan.is_some() && options.plan != survey.digest {
-        let why = "this is not the plan that `--plan` names. The machine, the answers or hostmux \
-                   changed since. The plan as it is now is above, with its own digest";
+        let why = "this is not the plan that `--plan` names. The plan changed since, or a run did \
+                   some or all of it. The plan as it is now is above, with its own digest";
         return attention(session, why);
     }
     if !survey.has_work(kit) {
@@ -778,14 +781,19 @@ fn change_machine(
             show::stop(session.err, &stop, &record)?;
             if let Stop::Changed(_) = stop {
                 writeln!(session.out, "This is the plan as it is now:")?;
-                let again = self::survey(
+                let mut again = self::survey(
                     act.as_look(),
                     kit,
                     survey.choices.clone(),
                     survey.is_from_file,
                 );
+                // The digest is made by now, and is the one of the next dry run.
+                again.has_changed = record != *before;
                 show::plan(session.out, kit, &again)?;
-                if record == *before {
+                if let Some(digest) = &again.digest {
+                    writeln!(session.out, "The digest of this plan: {digest}")?;
+                }
+                if !again.has_changed {
                     return Ok(Exit::Attention);
                 }
             }
@@ -846,10 +854,11 @@ fn nobody_holds(look: &dyn Look) -> Result<(), String> {
         // The coordinator writes its file when it starts, before it answers anyone.
         Ok(Found::Nothing) => {
             return match look.service(NAME) {
-                Ok(service) if service.is_active => Err(unknown(
+                Ok(service) if service.is_active || service.is_changing => Err(unknown(
                     what,
-                    "the coordinator runs, and the file is not there. If nobody can have a GPU \
-                     through it, stop it with `systemctl stop hostmux` and run this again",
+                    "the coordinator runs or is being started, and the file is not there. If nobody \
+                     can have a GPU through it, stop it with `systemctl stop hostmux` and run this \
+                     again",
                 )),
                 Ok(_) => Ok(()),
                 Err(error) => Err(unknown(what, &error.0)),

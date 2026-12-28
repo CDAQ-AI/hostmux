@@ -93,7 +93,7 @@ Root can do two things here that an agent cannot. It can reserve GPUs for one ma
 
 ## Trying it
 
-The service is `hostmux run`. A host never runs it by hand, and setup will install it, but you can to test an agent. Run it as your own user, not as root, and play the agent yourself. Put your own user id, which `id -u` prints, in a settings file:
+The service is `hostmux run`. A host never runs it by hand, and `hostmux setup` installs it, but you can to test an agent. Run it as your own user, not as root, and play the agent yourself. Put your own user id, which `id -u` prints, in a settings file:
 
 ```json
 {

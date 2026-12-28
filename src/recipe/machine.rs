@@ -117,10 +117,27 @@ impl Recipe for Machine {
             step(
                 "machine-service",
                 Phase::Coexist,
-                "Install the coordinator's settings and its service. It runs as the user hostmux \
-                 in the group docker, through which it reads the containers. Whoever is in that \
-                 group can do on this machine what root can",
-                move |look, record| files(look, record, &settings),
+                "Install the coordinator's service. It runs as the user hostmux in the group \
+                 docker, through which it reads the containers. Whoever is in that group can do on \
+                 this machine what root can",
+                service_files,
+            ),
+            // After the keys: a coordinator that starts again finds each file that
+            // its settings name.
+            step(
+                "machine-settings",
+                Phase::Settings,
+                "Write the coordinator's settings",
+                move |look, record| {
+                    let file = file(
+                        service::SETTINGS,
+                        &settings,
+                        0o640,
+                        NAME,
+                        Reload::Coordinator,
+                    );
+                    needed(own_file(look, record, &file).map(|it| it.into_iter().collect()))
+                },
             ),
             step(
                 "machine-coordinator",
@@ -485,7 +502,27 @@ fn own_file(look: &dyn Look, record: &Record, file: &Change) -> Result<Option<Ch
     )))
 }
 
-fn files(look: &dyn Look, record: &Record, settings: &str) -> Probe {
+fn file(path: &str, text: &str, mode: u32, group: &str, reload: Reload) -> Change {
+    Change::File {
+        path: path.to_owned(),
+        text: text.to_owned(),
+        mode,
+        group: group.to_owned(),
+        before: None,
+        reload,
+    }
+}
+
+fn needed(changes: Result<Vec<Change>, Probe>) -> Probe {
+    match changes {
+        Ok(changes) if changes.is_empty() => Probe::Satisfied,
+        Ok(changes) => Probe::Needed(changes),
+        Err(probe) => probe,
+    }
+}
+
+/// systemd's file, and the directory for the settings and the keys.
+fn service_files(look: &dyn Look, record: &Record) -> Probe {
     let mut changes = Vec::new();
     match look.find(SETTINGS_DIRECTORY) {
         Err(error) => return Probe::Unknown(format!("{SETTINGS_DIRECTORY}: {error}")),
@@ -507,34 +544,11 @@ fn files(look: &dyn Look, record: &Record, settings: &str) -> Probe {
             ));
         }
     }
-    let file = |path: &str, text: &str, mode, group: &str, reload| Change::File {
-        path: path.to_owned(),
-        text: text.to_owned(),
-        mode,
-        group: group.to_owned(),
-        before: None,
-        reload,
-    };
-    for file in [
-        file(UNIT, UNIT_TEXT, 0o644, "root", Reload::Systemd),
-        // After systemd knows the service, which reads them.
-        file(
-            service::SETTINGS,
-            settings,
-            0o640,
-            NAME,
-            Reload::Coordinator,
-        ),
-    ] {
-        match own_file(look, record, &file) {
-            Ok(change) => changes.extend(change),
-            Err(probe) => return probe,
-        }
-    }
-    match changes.is_empty() {
-        true => Probe::Satisfied,
-        false => Probe::Needed(changes),
-    }
+    let unit = file(UNIT, UNIT_TEXT, 0o644, "root", Reload::Systemd);
+    needed(own_file(look, record, &unit).map(|unit| {
+        changes.extend(unit);
+        changes
+    }))
 }
 
 fn running(look: &dyn Look, record: &Record) -> Probe {

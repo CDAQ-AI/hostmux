@@ -43,7 +43,7 @@ flowchart LR
 - **First come, first served.** No marketplace is preferred. By default a running renter keeps the GPU until they finish.
 - **If hostmux stops, nothing new starts.** Cooperating agents treat every GPU as taken. Running renters are not touched.
 
-Setup is plan, then apply. `hostmux setup` reads the machine, shows every step it would take and every risk in the marketplace's own words, and changes nothing until you type yes. Every change is recorded, and `hostmux uninstall` reverses them.
+Setup is plan, then apply. `hostmux setup` reads the machine, shows every step it would take and every risk, with the marketplace's own words in quotation marks, and changes nothing until you type yes. Every change is recorded, and `hostmux uninstall` reverses them.
 
 More in [How it works](docs/how-it-works.md).
 
@@ -74,7 +74,7 @@ More in [How it works](docs/how-it-works.md).
 
 A marketplace is named here once support for it is being built. To ask for one, open a [marketplace request](https://github.com/CDAQ-AI/hostmux/issues/new?template=marketplace.yml).
 
-Some marketplaces have rules about what else may run on a listed machine, and sharing may cost you standing there. hostmux does not hide anything from a marketplace or work around its checks. It shows you each risk in the marketplace's own words and asks for a typed yes for each one before it changes anything. The choice is yours.
+Some marketplaces have rules about what else may run on a listed machine, and sharing may cost you standing there. hostmux does not hide anything from a marketplace or work around its checks. It shows you each risk, with the marketplace's own words in quotation marks, and asks for a typed yes for each one before it changes anything. The choice is yours.
 
 hostmux is not affiliated with or endorsed by any marketplace other than CDAQ.
 

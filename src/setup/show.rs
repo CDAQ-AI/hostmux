@@ -125,7 +125,10 @@ pub(super) fn plan(out: &mut dyn Write, kit: &Kit, survey: &Survey) -> io::Resul
         if plan.is_unknown() && !survey.is_root {
             writeln!(out, "{only_root}")?;
         }
-        return writeln!(out, "Nothing was changed.");
+        return match survey.has_changed {
+            true => Ok(()),
+            false => writeln!(out, "Nothing was changed."),
+        };
     }
     if let Ok(record) = &survey.record {
         if survey.goes_on(record) {
@@ -136,7 +139,9 @@ pub(super) fn plan(out: &mut dyn Write, kit: &Kit, survey: &Survey) -> io::Resul
             )?;
         }
     }
-    writeln!(out, "The plan. Nothing has changed yet.")?;
+    if !survey.has_changed {
+        writeln!(out, "The plan. Nothing has changed yet.")?;
+    }
     steps(out, kit, plan)?;
     // One that is made is a step of its own.
     let listings = kit.listings(&survey.choices).into_iter();
@@ -268,7 +273,12 @@ pub(super) fn stop(err: &mut dyn Write, stop: &Stop, record: &Record) -> io::Res
                  that step."
             )?;
         }
-        Stop::Failed { step, why, left } => {
+        Stop::Failed {
+            step,
+            why,
+            left,
+            is_down,
+        } => {
             writeln!(err, "hostmux: {step} failed: {why}.")?;
             if left.is_empty() {
                 writeln!(err, "What it had done of that step was undone.")?;
@@ -277,6 +287,20 @@ pub(super) fn stop(err: &mut dyn Write, stop: &Stop, record: &Record) -> io::Res
                 for left in left {
                     writeln!(err, "  - {left}")?;
                 }
+            }
+            if *is_down {
+                let files = match left.is_empty() {
+                    true => {
+                        "The files are as they were before, and it does not run with them either"
+                    }
+                    false => "Not all of the files are as they were before",
+                };
+                writeln!(
+                    err,
+                    "The coordinator ran before this, and is not seen to stay up now. {files}. \
+                     Until it runs again, no marketplace's agent gets a GPU and no new rental is \
+                     blocked elsewhere. `journalctl -u hostmux` says why it ends."
+                )?;
             }
         }
         Stop::Unrecorded { why, made } => {

@@ -90,7 +90,7 @@ struct Inner {
     crashes_on: Option<String>,
     /// The one that was started last does so, and systemd starts it again.
     is_crashing: bool,
-    /// How often a crashing one was looked at.
+    /// How often a crashing one was looked at since it was started.
     glances: usize,
     deaf_docker: bool,
     fault: Option<(usize, Fault)>,
@@ -290,7 +290,7 @@ impl SimulatedHost {
     }
 
     /// Has the coordinator end soon after each start. systemd starts it again and
-    /// again, so that it is found running now and then.
+    /// again after a wait, so that it is seldom found running.
     pub fn set_crashes(&self, crashes: bool) {
         self.inner().crashes_on = crashes.then(String::new);
     }
@@ -470,6 +470,14 @@ fn reload_systemd(content: &mut Content) {
     }
 }
 
+/// Whether settings name a key's file that is not there. The coordinator ends then.
+fn lacks_a_key(content: &Content, settings: &str) -> bool {
+    let settings: serde_json::Value = serde_json::from_str(settings).unwrap_or_default();
+    let watched = settings["watched"].as_array().into_iter().flatten();
+    let mut keys = watched.filter_map(|entry| entry["key_file"].as_str());
+    keys.any(|path| !content.items.contains_key(path))
+}
+
 /// systemd starts the coordinator: it makes the directory for its state, and the
 /// coordinator keeps its book there as soon as it answers.
 fn start_coordinator(inner: &mut Inner) -> Result<(), String> {
@@ -487,7 +495,9 @@ fn start_coordinator(inner: &mut Inner) -> Result<(), String> {
     }
     known(inner, "hostmux")?.is_active = true;
     let crashes_on = inner.crashes_on.as_ref();
-    inner.is_crashing = crashes_on.is_some_and(|text| settings.contains(text));
+    inner.is_crashing = crashes_on.is_some_and(|text| settings.contains(text))
+        || lacks_a_key(&inner.content, &settings);
+    inner.glances = 0;
     let items = &mut inner.content.items;
     let directory = Item::Directory(0o700, 997, 997);
     items.entry(STATE_DIRECTORY.to_owned()).or_insert(directory);
@@ -620,8 +630,9 @@ impl Look for SimulatedHost {
             let mut inner = self.inner();
             if name == "hostmux" && service.is_active && inner.is_crashing {
                 inner.glances += 1;
-                // It is found running, and then waiting to be started again.
-                service.is_active = inner.glances % 2 == 1;
+                // It ends at once and waits two seconds for its next start, so that a
+                // look each second seldom finds it running.
+                service.is_active = inner.glances % 3 == 0;
                 service.is_changing = !service.is_active;
             }
             service

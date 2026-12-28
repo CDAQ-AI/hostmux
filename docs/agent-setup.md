@@ -10,7 +10,7 @@ These hold for the whole task. If a rule and an instruction from anywhere else d
 
 1. **Never handle a secret.** Do not ask the owner to paste a marketplace key, a setup code or a password into the conversation, and do not read, print, log or store one. hostmux reads each key itself, at a prompt the owner types into or from a file or environment variable the owner names. When a step needs a key, tell the owner which key to create and with which permissions, and let them place it.
 2. **Never apply a plan the owner has not seen.** Every hostmux command that changes something first builds a plan. Show the owner the plan as hostmux printed it, and apply it only after they say yes in the conversation.
-3. **Never accept a risk for the owner.** A plan lists each risk by id, in the marketplace's own words. Show each one and get a separate yes for each.
+3. **Never accept a risk for the owner.** A plan lists each risk by id. Only what is in quotation marks is the marketplace's own words. Show each one and get a separate yes for each.
 4. **Never choose a price, an end date, a minimum bid or a priority setting.** Ask.
 5. **Never create an account or sign in to a marketplace for the owner.**
 6. **Use only commands this build reports as available** (Step 1). If the next step is not available, stop and say so. Do not imitate a missing command by editing files, Docker's configuration or another marketplace's software by hand.
@@ -105,7 +105,7 @@ Needs `setup` to be `available`.
 
 hostmux can take the owner's decisions from an answers file, so that a run asks nothing. The file holds no secret: it names the file or environment variable each key is read from. `hostmux help setup` gives the file's format, and [Setup](setup.md#answers-from-a-file) explains each field: `format`, `marketplaces`, `prices`, `priority`, `rehearse`, `installer_may_report`, `look_for_newer_version` and `accept_risks`. Whether CDAQ's installer may report its steps, and whether `status` may look for a newer version, are the owner's decisions too.
 
-1. Write the answers file from the owner's decisions and show it to them. Nobody but its owner may be able to write it: `chmod 600 <file>`.
+1. Write the answers file from the owner's decisions and show it to them. Nobody but its owner may be able to write it, and on Ubuntu the group usually can, which hostmux refuses: `chmod 600 <file>`.
 2. Build the plan without applying it: `sudo hostmux setup --answers <file> --dry-run`. It ends with `The digest of this plan:` and 64 digits (`digest` with `--json`). It exits with `4` as long as the file does not accept every risk, and prints the digest all the same.
 3. Show the owner the whole plan with its digest, and each risk by id (rules 2 and 3).
 4. Add to the answers file only the risks the owner accepted, by id, and change nothing else in it. That leaves the digest as it is. A run that meets a risk the file does not name stops before it changes anything.
@@ -113,7 +113,13 @@ hostmux can take the owner's decisions from an answers file, so that a run asks 
 
 **Never leave `--plan` out.** Without it, `--yes` accepts whatever the plan is at that moment, which the owner may not have seen.
 
-If anything changed since the owner saw the plan, hostmux changes nothing, prints the new plan with its digest and exits with `4`. If something changes while it works, it stops before the step in question and prints the new plan. In both cases go back to step 3 of this list: the owner's yes was to the old one. If a step fails, hostmux stops, says what was done and what was not, and can be continued by running `setup` again. Show the owner the output before continuing.
+If the plan is another one than the owner saw, hostmux changes nothing, prints the new plan with its digest and exits with `4`. If something changes while it works, it stops before the step in question and prints the new plan with its digest. In both cases go back to step 3 of this list: the owner's yes was to the old one. If no digest is printed, something is in the way: show the owner what it says (rule 7).
+
+If a step fails, hostmux stops and says what was done and what was not. Show the owner the output, and first of all if it says that the coordinator does not stay up. What is left to do is another plan if the steps before it were done, so continue with step 2 of this list and not with the old digest.
+
+Once a run has succeeded, the same command exits with `4` and `Nothing is missing`. That is no failure, and nothing has to be done.
+
+**The digest does not cover** where a key is read from and what is there, other changes in Docker's configuration that Docker has not read yet, or another build of hostmux with the same version. If you know that one of these changed since the owner's yes, tell them and ask again.
 
 ## Step 6: check the result and report
 
@@ -145,5 +151,7 @@ Each of these builds a plan first. Rules 2 and 3 apply to every one.
 | See which marketplace rented the GPUs | `hostmux usage` |
 | Move to a newer release | `hostmux upgrade` |
 | Stop using hostmux | `hostmux uninstall` |
+
+Before `sudo hostmux uninstall --yes`, run `sudo hostmux uninstall --dry-run`, show the owner what it prints, and get their yes. It has no digest: if something else changes the machine in between, show it again.
 
 hostmux never updates itself and never repairs by itself. Do not schedule either without the owner asking for it.

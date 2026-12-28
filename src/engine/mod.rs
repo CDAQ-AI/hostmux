@@ -15,10 +15,11 @@ mod tests;
 
 use serde::Serialize;
 
-use self::change::{Before, Change, Keys, Undone};
+use self::change::{Before, Change, Keys, NAME, Undone, stays_up};
 use self::host::{Act, HostError, Look};
 use self::record::{Listing, Record, Row, State};
 use crate::clock::Clock;
+use crate::service::SETTINGS;
 
 /// When a step runs. They run in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -32,6 +33,8 @@ pub enum Phase {
     Coexist,
     /// Keys, and the marketplaces' agents.
     Connect,
+    /// The coordinator's settings, which name the keys.
+    Settings,
     /// Listings.
     List,
     /// The coordinator.
@@ -161,6 +164,8 @@ pub enum Stop {
         why: String,
         /// What of the step is still there, and why.
         left: Vec<String>,
+        /// The coordinator ran before the step, and is not seen to stay up now.
+        is_down: bool,
     },
     /// The record could not be written. What was not written down was not done,
     /// except perhaps the change that is named.
@@ -215,14 +220,17 @@ pub fn apply(
         let mut begun = Vec::new();
         let mut result = Ok(());
         for change in changes {
-            match change.before(act.as_look()) {
-                Ok(before) => begun.push((change, before)),
+            let before = match change.before(act.as_look()) {
+                Ok(before) => before,
                 Err(error) => {
                     result = Err(error);
                     break;
                 }
-            }
+            };
             begin(act, clock, record, planned, change)?;
+            // Someone can have made it while it was written down.
+            let before = change.before(act.as_look()).unwrap_or(before);
+            begun.push((change, before));
             result = change.make(act, clock, hands.keys);
             if result.is_err() {
                 break;
@@ -254,10 +262,14 @@ pub fn apply(
                     _ => State::Started,
                 };
             }
+            let left = take_back(act, clock, record, &planned.id, &begun, &earlier);
+            // It started again with a new file, and once more with the old one.
+            let was_up = begun.iter().any(|(_, before)| before.was_up());
             return Err(Stop::Failed {
                 step: planned.id.clone(),
                 why: error.0,
-                left: take_back(act, clock, record, &planned.id, &begun, &earlier),
+                left,
+                is_down: was_up && stays_up(act.as_look(), clock, NAME).is_err(),
             });
         }
         if let Some(listing) = &step.listing {
@@ -285,7 +297,9 @@ fn mark(record: &mut Record, step: &str, state: State) {
 }
 
 /// Writes a change down as started. One that is there already stays in its place
-/// among the others, and so does a file of hostmux's own that is replaced.
+/// among the others, and so does a file of hostmux's own that is replaced. A new
+/// one comes before the service, which an uninstall stops first, and a key before
+/// the settings that name it.
 fn begin(
     act: &dyn Act,
     clock: &dyn Clock,
@@ -304,7 +318,19 @@ fn begin(
     };
     match record.changes.iter().position(same) {
         Some(at) => record.changes[at] = row,
-        None => record.changes.push(row),
+        None => {
+            let is_key = matches!(change, Change::Key { .. });
+            let is_later = |row: &Row| match &row.change {
+                Change::File { path, .. } => is_key && path == SETTINGS,
+                other => matches!(other, Change::Service { .. }),
+            };
+            let at = match change {
+                Change::Service { .. } => None,
+                _ => record.changes.iter().position(is_later),
+            };
+            let at = at.unwrap_or(record.changes.len());
+            record.changes.insert(at, row);
+        }
     }
     save(act, record, None).inspect_err(|_| record.changes = before)
 }
@@ -347,7 +373,7 @@ fn take_back(
         }
         let undone = match row.change.replaced() {
             // What setup had there before is still wanted.
-            Some(old) => old.write_own(act, clock).map(|()| {
+            Some(old) => old.write_own(act).map(|()| {
                 Some(Row {
                     change: old.settled(),
                     state: State::Done,
@@ -355,7 +381,7 @@ fn take_back(
                 })
             }),
             None => {
-                let undone = change.take_back(act, clock, before, earlier.is_some());
+                let undone = change.take_back(act, clock, before);
                 undone.map(|undone| match undone {
                     Undone::Yes => earlier.cloned(),
                     Undone::Left(why) => {
@@ -406,7 +432,7 @@ pub enum UninstallStop {
     },
 }
 
-/// Undoes every change in the record, the newest first. Returns what is left,
+/// Undoes every change in the record, from its end. Returns what is left,
 /// and why.
 ///
 /// `may_stop` is asked again once the service has stopped, because someone can
@@ -457,7 +483,7 @@ pub fn undo(
             Undone::Left(why) => left.push(format!("{place}: {why}")),
         }
     }
-    if record.changes.is_empty() {
+    if record.changes.is_empty() && !record.is_empty() {
         // The host was told of the listings. Nothing else is in it.
         record.listings.clear();
         record.save(act).map_err(|error| UninstallStop::Failed {

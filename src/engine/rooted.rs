@@ -124,6 +124,17 @@ pub(super) fn is_still_at(open: &File, path: &Path) -> io::Result<bool> {
     }
 }
 
+/// Locks a directory that was opened at this path. `None` if another run has it.
+pub(super) fn lock_open(open: File, path: &Path) -> io::Result<Option<Flock<File>>> {
+    match Flock::lock(open, FlockArg::LockExclusiveNonblock) {
+        // Another run ended just now, and took the directory with it.
+        Ok(lock) if !is_still_at(&lock, path)? => Ok(None),
+        Ok(lock) => Ok(Some(lock)),
+        Err((_, Errno::EWOULDBLOCK)) => Ok(None),
+        Err((_, error)) => Err(error.into()),
+    }
+}
+
 /// A name in a directory reaches the disk with the directory.
 fn flush_parent(path: &Path) -> io::Result<()> {
     flush(&File::open(path.parent().unwrap_or(Path::new("/")))?)
@@ -415,15 +426,10 @@ impl<E: Exec> Act for Rooted<E> {
     }
 
     fn lock(&self, directory: &str) -> Result<Option<Box<dyn Send>>, HostError> {
-        let failed = |error: io::Error| HostError(format!("{directory} cannot be locked: {error}"));
         let at = self.at(directory)?;
-        let open = File::open(&at).map_err(failed)?;
-        match Flock::lock(open, FlockArg::LockExclusiveNonblock) {
-            // Another run ended just now, and took the directory with it.
-            Ok(lock) if !is_still_at(&lock, &at).map_err(failed)? => Ok(None),
-            Ok(lock) => Ok(Some(Box::new(lock))),
-            Err((_, Errno::EWOULDBLOCK)) => Ok(None),
-            Err((_, error)) => Err(failed(error.into())),
-        }
+        let lock = File::open(&at).and_then(|open| lock_open(open, &at));
+        let lock =
+            lock.map_err(|error| HostError(format!("{directory} cannot be locked: {error}")))?;
+        Ok(lock.map(|lock| Box::new(lock) as Box<dyn Send>))
     }
 }

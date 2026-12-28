@@ -78,8 +78,8 @@ Options:
   --answers <file>  Take every answer from this file and ask none of the questions
   --yes             Say yes to the plan as it is at that moment. Only with --answers
   --plan <digest>   With --yes: only to the plan with this digest, which the dry run
-                    prints. If the plan is another one by now, it is shown and nothing
-                    is changed
+                    prints. If the plan is another one by now, also because it was
+                    done already, it is shown and nothing is changed
   --dry-run         Show the plan and stop
   --json            Print the plan for a program. Only with --answers and --dry-run
 
@@ -119,7 +119,7 @@ Options:
   --dry-run  Show what would be undone and stop
 
 It needs root. It refuses while a marketplace holds a GPU. It undoes what setup
-recorded, the newest first, and says what is left. It never ends a listing: it says
+recorded, the service first, and says what is left. It never ends a listing: it says
 where you do.";
 
 /// Every command, in the order a host meets them.

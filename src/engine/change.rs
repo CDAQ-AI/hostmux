@@ -117,8 +117,15 @@ pub enum Change {
 pub(super) struct Before {
     /// It was there already.
     is_there: bool,
-    /// The service, for a change that starts one.
+    /// The service, for a change that starts it or has it start again.
     service: Service,
+}
+
+impl Before {
+    /// Whether the change can have taken down a service that ran.
+    pub(super) const fn was_up(&self) -> bool {
+        self.service.is_active
+    }
 }
 
 /// What became of a change that was to be undone.
@@ -251,8 +258,9 @@ impl Change {
         settled
     }
 
-    /// Writes a file of setup's own again.
-    pub(super) fn write_own(&self, act: &dyn Act, clock: &dyn Clock) -> Result<(), HostError> {
+    /// Writes a file of setup's own, and has what reads it start again. Whether that
+    /// stays up is not looked at.
+    pub(super) fn write_own(&self, act: &dyn Act) -> Result<(), HostError> {
         let Self::File {
             path,
             text,
@@ -274,7 +282,7 @@ impl Change {
             Found::Nothing if before.is_none() => act.write(path, &new)?,
             _ => return Err(HostError(format!("{path} is not as planned"))),
         }
-        read_again(act, clock, *reload)
+        read_again(act, *reload)
     }
 
     /// How its place stands now.
@@ -287,6 +295,7 @@ impl Change {
                 entry::standing(text, &entry.name, &entry.program) == Ok(Standing::There)
             }
             Self::File { path, text, .. } => {
+                service = look.service(NAME)?;
                 matches!(look.find(path)?, Found::File(file) if file.bytes == text.as_bytes())
             }
             Self::Directory { path, .. } | Self::Key { path, .. } => look.about(path)?.is_some(),
@@ -299,22 +308,20 @@ impl Change {
         Ok(Before { is_there, service })
     }
 
-    /// Takes back what a run did that made this change and failed. `is_recorded`
-    /// says that the change was in the record before that run. Then what was there
-    /// before the run stays: it is an earlier run's.
+    /// Takes back what a run did that made this change and failed. What was there
+    /// right before the change stays: it is an earlier run's, or someone else's.
     pub(super) fn take_back(
         &self,
         act: &dyn Act,
         clock: &dyn Clock,
         before: &Before,
-        is_recorded: bool,
     ) -> Result<Undone, HostError> {
         match self {
             Self::Service { name, .. } => {
                 go_back(act, name, before.service)?;
                 Ok(Undone::Yes)
             }
-            _ if before.is_there && is_recorded => Ok(Undone::Yes),
+            _ if before.is_there => Ok(Undone::Yes),
             _ => self.undo(act, clock),
         }
     }
@@ -339,7 +346,14 @@ impl Change {
                     _ => Err(HostError(format!("{path} is there and is not as planned"))),
                 }
             }
-            Self::File { .. } => self.write_own(act, clock),
+            Self::File { .. } => {
+                let was_up = act.service(NAME)?.is_active;
+                self.write_own(act)?;
+                match was_up {
+                    true => stays_up(act.as_look(), clock, NAME),
+                    false => Ok(()),
+                }
+            }
             Self::Key {
                 path,
                 marketplace,
@@ -541,7 +555,7 @@ fn go_back(act: &dyn Act, name: &str, was: Service) -> Result<(), HostError> {
 }
 
 /// Returns once a service was found running several times in a row.
-fn stays_up(look: &dyn Look, clock: &dyn Clock, name: &str) -> Result<(), HostError> {
+pub(super) fn stays_up(look: &dyn Look, clock: &dyn Clock, name: &str) -> Result<(), HostError> {
     let mut steady = 0;
     for _ in 0..LOOKS {
         clock.sleep(Duration::from_secs(1));
@@ -557,8 +571,8 @@ fn stays_up(look: &dyn Look, clock: &dyn Clock, name: &str) -> Result<(), HostEr
 }
 
 /// Has a new file of hostmux's own take effect: systemd reads its files, and a
-/// coordinator that runs starts again and has to stay up.
-fn read_again(act: &dyn Act, clock: &dyn Clock, what: Reload) -> Result<(), HostError> {
+/// coordinator that runs starts again.
+fn read_again(act: &dyn Act, what: Reload) -> Result<(), HostError> {
     let is = act.service(NAME)?;
     if what == Reload::Systemd {
         act.reload(Reload::Systemd)?;
@@ -566,10 +580,7 @@ fn read_again(act: &dyn Act, clock: &dyn Clock, what: Reload) -> Result<(), Host
     if is.is_active || is.is_changing {
         act.reload(Reload::Coordinator)?;
     }
-    match is.is_active {
-        true => stays_up(act.as_look(), clock, NAME),
-        false => Ok(()),
-    }
+    Ok(())
 }
 
 fn id_of(look: &dyn Look, name: &str) -> Result<u32, HostError> {

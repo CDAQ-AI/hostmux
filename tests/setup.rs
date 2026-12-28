@@ -7,6 +7,7 @@
 mod support;
 
 use hostmux::engine::change::Change;
+use hostmux::engine::host::{Act, Reload};
 use hostmux::engine::record::{DIRECTORY, FILE, State};
 use hostmux::engine::simulated::{DOCKER, Fault, Item, SimulatedHost};
 use hostmux::recipe::Kit;
@@ -81,8 +82,8 @@ fn a_whole_run_is_recorded_and_undone_byte_for_byte() {
             "the user hostmux",
             "/etc/hostmux",
             UNIT,
-            SETTINGS,
             KEY_FILE,
+            SETTINGS,
             LISTING,
             "the service hostmux",
         ]
@@ -253,7 +254,10 @@ fn a_step_that_fails_is_undone_and_the_ones_before_it_stay() {
     failed.says("does not stay up");
     failed.says("What it had done of that step was undone");
     failed.says("Run `hostmux setup` again to go on, or `hostmux uninstall` to undo it all");
-    failed.says("machine-runtime, machine-user, machine-service, alpha-key, alpha-listing");
+    failed.says(
+        "machine-runtime, machine-user, machine-service, alpha-key, machine-settings, alpha-listing",
+    );
+    assert!(!failed.text().contains("ran before this"));
     let service = host.content().services["hostmux"];
     assert!(!service.is_enabled && !service.is_active);
     assert_eq!(record(&host).changes.len(), 7);
@@ -374,7 +378,42 @@ fn a_machine_that_changed_since_the_plan_stops_the_run() {
     assert_eq!(stopped.exit, Exit::Failed, "{}", stopped.text());
     stopped.says("at machine-service");
     stopped.says("On this machine and in the record: machine-runtime, machine-user");
+    stopped.says("This machine cannot be set up as it is");
+    assert!(!stopped.text().contains("Nothing was changed"));
     assert_eq!(record(&host).changes.len(), 2);
+}
+
+/// A10: the plan that is shown then has the digest that the next run takes.
+#[test]
+fn a_run_that_stops_in_the_middle_shows_the_digest_of_what_is_left() {
+    let kit = kit(false);
+    let clean = host();
+    set_up(&clean, &kit);
+    let host = host();
+    host.before_call(call_of(&clean, "add the user hostmux"), |content| {
+        let directory = Item::Directory(0o755, 0, 0);
+        content.items.insert("/etc/hostmux".to_owned(), directory);
+    });
+    let stopped = run(&host, &kit, SETUP);
+    assert_eq!(stopped.exit, Exit::Failed, "{}", stopped.text());
+    stopped.says("at machine-service");
+    let (_, again) = stopped
+        .out
+        .split_once("This is the plan as it is now:")
+        .expect("a plan");
+    assert!(!again.contains("Nothing"), "{again}");
+    let (_, digest) = again
+        .split_once("The digest of this plan: ")
+        .expect("a digest");
+    let digest = digest.trim();
+    host.restart();
+    assert_eq!(digest_of(&run(&host, &kit, DRY_RUN)), digest);
+    let done = run(&host, &kit, &[SETUP, &["--plan", digest]].concat());
+    assert_eq!(done.exit, Exit::Ok, "{}", done.text());
+    // The same yes is not to a plan with nothing left to do.
+    let again = run(&host, &kit, &[SETUP, &["--plan", digest]].concat());
+    assert_eq!(again.exit, Exit::Attention);
+    again.says("a run did some or all of it");
 }
 
 /// A11.
@@ -418,9 +457,9 @@ fn without_a_record_nothing_is_guessed() {
     blocked.says("another key is there");
     assert_eq!(host.calls(), [""; 0]);
 
-    // An older copy, from before the last three changes.
+    // An older copy, from before the last four changes.
     let mut old: Value = serde_json::from_str(&kept).expect("JSON");
-    old["changes"].as_array_mut().expect("rows").truncate(5);
+    old["changes"].as_array_mut().expect("rows").truncate(4);
     host.change(|content| {
         let directory = Item::Directory(0o700, 0, 0);
         content.items.insert(DIRECTORY.to_owned(), directory);
@@ -1447,7 +1486,12 @@ fn the_products_own_list_and_plan() {
         .collect();
     assert_eq!(
         ids,
-        ["machine-user", "machine-service", "machine-coordinator"]
+        [
+            "machine-user",
+            "machine-service",
+            "machine-settings",
+            "machine-coordinator"
+        ]
     );
 
     // With CDAQ ticked and unticked, nothing of CDAQ's is there afterwards.
@@ -1583,6 +1627,15 @@ fn a_yes_to_a_plan_is_to_no_other() {
     let refused = apply(&host, &other, &digest);
     assert_eq!(refused.exit, Exit::Attention);
     assert_eq!(host.calls(), [""; 0]);
+
+    // Where a key is read from is no part of the plan, and neither is what kind of
+    // place it is.
+    let source = "variable: ALPHA_KEY";
+    for other in ["variable: OTHER_KEY", "file: /root/alpha-key"] {
+        host.put("/answers", &ANSWERS.replace(source, other));
+        assert_eq!(digest_of(&run(&host, &kit, DRY_RUN)), digest, "{other}");
+    }
+    host.put("/answers", ANSWERS);
 
     let done = apply(&host, &kit, &digest);
     assert_eq!(done.exit, Exit::Ok, "{}", done.text());
@@ -1722,6 +1775,7 @@ fn a_new_file_reaches_the_coordinator_or_is_taken_back() {
     assert_eq!(failed.exit, Exit::Failed, "{}", failed.text());
     failed.says("does not stay up");
     failed.says("What it had done of that step was undone");
+    assert!(!failed.text().contains("ran before this"));
     assert_eq!(host.text(SETTINGS), settings);
     assert_eq!(record(&host), before);
     // With the old ones it is up again.
@@ -1744,6 +1798,148 @@ fn a_new_file_reaches_the_coordinator_or_is_taken_back() {
     set_up(&host, &kit);
     assert_eq!(host.text(UNIT), Some(new));
     assert!(call_of(&host, "reload Systemd") < call_of(&host, "reload Coordinator"));
+}
+
+/// The old files are no help if the program itself does not run, and a hold can be
+/// live: the host is told that the coordinator is down.
+#[test]
+fn a_coordinator_that_is_down_after_a_failed_step_is_told() {
+    type Damage = fn(&SimulatedHost);
+    let damages: [(&str, Damage); 3] = [
+        ("new settings", |host| {
+            let other = ANSWERS.replace("accept_risks: [", "accept_risks: [alpha-paused, ");
+            host.put("/answers", &(other + "priority: on_demand_first\n"));
+        }),
+        ("a new unit", |host| {
+            edit(host, UNIT, "RestartSec=2", "RestartSec=9");
+            edit(host, FILE, "RestartSec=2", "RestartSec=9");
+            host.change(|content| {
+                if let Some(Item::File(file)) = content.items.get_mut(FILE) {
+                    file.mode = 0o600;
+                }
+            });
+        }),
+        ("no settings", |host| {
+            host.change(|content| drop(content.items.remove(SETTINGS)));
+        }),
+    ];
+    let kit = kit(false);
+    for (what, damage) in damages {
+        let host = host();
+        set_up(&host, &kit);
+        hold(&host);
+        damage(&host);
+        let (files, before) = ([UNIT, SETTINGS].map(|path| host.text(path)), record(&host));
+        host.set_crashes(true);
+        let failed = run(&host, &kit, SETUP);
+        assert_eq!(failed.exit, Exit::Failed, "{what}: {}", failed.text());
+        failed.says("does not stay up");
+        failed.says("The coordinator ran before this, and is not seen to stay up now");
+        failed.says("The files are as they were before, and it does not run with them either");
+        assert!(!failed.text().contains("This of it is still there"));
+        assert_eq!(
+            [UNIT, SETTINGS].map(|path| host.text(path)),
+            files,
+            "{what}"
+        );
+        assert_eq!(record(&host), before, "{what}");
+        // The program is put right, and systemd starts it the next time.
+        host.set_crashes(false);
+        host.restart();
+        host.reload(Reload::Coordinator).expect("it starts");
+        host.restart();
+        set_up(&host, &kit);
+        assert!(host.content().services["hostmux"].is_active, "{what}");
+    }
+}
+
+/// A marketplace with a key is added to a coordinator that runs and has a hold.
+/// Wherever a run stops, on the way there, back, or at the uninstall, no settings
+/// name a key that is not there, and a coordinator that starts again runs.
+#[test]
+fn a_key_is_there_as_long_as_the_settings_name_it() {
+    let kit = kit(false);
+    let added = || {
+        let host = host();
+        host.put("/answers", "format: 1\nmarketplaces:\n");
+        set_up(&host, &kit);
+        host.put("/answers", ANSWERS);
+        host.restart();
+        host
+    };
+    let check = |host: &SimulatedHost, when: &str| {
+        let names_it = host
+            .text(SETTINGS)
+            .is_some_and(|text| text.contains(KEY_FILE));
+        let is_there = host.content().items.contains_key(KEY_FILE);
+        assert!(is_there || !names_it, "{when}");
+    };
+    let before = host().content();
+    let clean = added();
+    hold(&clean);
+    set_up(&clean, &kit);
+    for (call, name) in clean.calls().iter().enumerate() {
+        for fault in FAULTS {
+            let when = format!("{fault:?} at {call}, {name}");
+            let host = added();
+            hold(&host);
+            host.set_fault(call, fault);
+            let stopped = run(&host, &kit, SETUP);
+            assert_eq!(stopped.exit, Exit::Failed, "{when}");
+            assert!(!stopped.text().contains("ran before this") || host.has_ended());
+            assert!(host.content().services["hostmux"].is_active, "{when}");
+            check(&host, &when);
+            host.restart();
+            set_up(&host, &kit);
+            check(&host, &when);
+        }
+    }
+    // The settings do not suit the coordinator: it goes on with the old ones.
+    let host = added();
+    hold(&host);
+    host.set_crashes_on(KEY_FILE);
+    let failed = run(&host, &kit, SETUP);
+    assert_eq!(failed.exit, Exit::Failed, "{}", failed.text());
+    failed.says("machine-settings failed");
+    assert!(!failed.text().contains("ran before this"));
+    assert!(host.content().services["hostmux"].is_active);
+    assert!(!host.text(SETTINGS).expect("settings").contains(KEY_FILE));
+
+    let clean = added();
+    set_up(&clean, &kit);
+    clean.restart();
+    assert_eq!(run(&clean, &kit, UNINSTALL).exit, Exit::Ok);
+    assert_same(&apart_from_state(&clean), &before, "uninstalled");
+    let calls = clean.calls();
+    assert_eq!(calls[0], "stop hostmux");
+    for (call, name) in calls.iter().enumerate() {
+        for fault in FAULTS {
+            let when = format!("uninstall, {fault:?} at {call}, {name}");
+            let host = added();
+            set_up(&host, &kit);
+            host.set_fault(call, fault);
+            assert_ne!(run(&host, &kit, UNINSTALL).exit, Exit::Ok, "{when}");
+            check(&host, &when);
+            host.restart();
+            assert_eq!(run(&host, &kit, UNINSTALL).exit, Exit::Ok, "{when}");
+            assert_same(&apart_from_state(&host), &before, &when);
+        }
+    }
+    // Someone gets a GPU right before the service stops: it runs again.
+    let host = added();
+    set_up(&host, &kit);
+    let twin = support::host();
+    hold(&twin);
+    let book = twin.content().items[BOOK].clone();
+    host.restart();
+    host.before_call(0, move |content| {
+        content.items.insert(BOOK.to_owned(), book);
+    });
+    let refused = run(&host, &kit, UNINSTALL);
+    assert_eq!(refused.exit, Exit::Attention, "{}", refused.text());
+    refused.says("The service was started again");
+    assert!(host.content().services["hostmux"].is_active);
+    check(&host, "refused");
 }
 
 /// Docker keeps the runtimes that it has when its file names none any more.
@@ -1903,11 +2099,36 @@ fn a_running_coordinator_without_its_book_cannot_be_told() {
     assert_eq!(refused.exit, Exit::Attention, "{}", refused.text());
     refused.says("Whether someone has a GPU cannot be told");
     assert_eq!(host.calls(), [""; 0]);
-    host.change(|content| {
-        let service = content.services.get_mut("hostmux").expect("the service");
-        service.is_active = false;
-    });
+    let set = |is_changing: bool| {
+        host.change(|content| {
+            let service = content.services.get_mut("hostmux").expect("the service");
+            (service.is_active, service.is_changing) = (false, is_changing);
+        });
+    };
+    // systemd is about to start it.
+    set(true);
+    let refused = run(&host, &kit, UNINSTALL);
+    assert_eq!(refused.exit, Exit::Attention, "{}", refused.text());
+    refused.says("stop it with `systemctl stop hostmux`");
+    assert_eq!(host.calls(), [""; 0]);
+    set(false);
     assert_eq!(run(&host, &kit, UNINSTALL).exit, Exit::Ok);
+}
+
+/// The record goes once, with the last change.
+#[test]
+fn the_record_is_removed_once() {
+    let kit = kit(false);
+    let host = host();
+    host.put("/answers", "format: 1\nmarketplaces:\n");
+    set_up(&host, &kit);
+    host.restart();
+    assert_eq!(run(&host, &kit, UNINSTALL).exit, Exit::Ok);
+    let calls = host.calls();
+    for path in [FILE, DIRECTORY] {
+        let call = format!("remove {path}");
+        assert_eq!(calls.iter().filter(|it| **it == call).count(), 1, "{path}");
+    }
 }
 
 /// Someone gets a GPU while the question is on the screen: the service is not
@@ -1977,6 +2198,31 @@ fn a_file_that_came_since_the_last_look_is_not_replaced() {
     assert_eq!(host.text(SETTINGS), clean.text(UNIT));
 }
 
+/// Someone puts a key there after the last look, and it looks as setup's own would.
+/// The step fails, and what it takes back is not theirs.
+#[test]
+fn what_someone_made_during_a_failed_step_is_theirs() {
+    let kit = kit(false);
+    let clean = host();
+    set_up(&clean, &kit);
+    let host = host();
+    // The call before it writes it down.
+    let call = call_of(&clean, &format!("write {KEY_FILE}")) - 1;
+    let mut theirs = clean.content().items[KEY_FILE].clone();
+    if let Item::File(file) = &mut theirs {
+        file.bytes = b"theirs".to_vec();
+    }
+    host.before_call(call, move |content| {
+        content.items.insert(KEY_FILE.to_owned(), theirs);
+    });
+    let failed = run(&host, &kit, SETUP);
+    assert_eq!(failed.exit, Exit::Failed, "{}", failed.text());
+    failed.says("/etc/hostmux/alpha.key is there already");
+    assert_eq!(host.text(KEY_FILE).as_deref(), Some("theirs"));
+    let rows = record(&host).changes;
+    assert!(rows.iter().all(|row| row.change.place() != KEY_FILE));
+}
+
 /// Whoever can write the answers says what root does.
 #[test]
 fn answers_that_someone_else_can_change_are_refused() {
@@ -2012,9 +2258,20 @@ fn answers_that_someone_else_can_change_are_refused() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_run_that_was_given_a_key_leaves_no_core_dump() {
+    use nix::sys::prctl::{get_dumpable, set_dumpable};
     let run = run_typing(&host(), &kit(false), &["setup"], TYPED);
     assert_eq!(run.exit, Exit::Ok);
-    assert!(!nix::sys::prctl::get_dumpable().expect("the system tells"));
+    assert!(!get_dumpable().expect("the system tells"));
+    // Nor does one that only read the answers: a key can be there by mistake.
+    let host = host();
+    host.put("/answers", KEY);
+    // The other tests of this process set it too, so one try can miss a fault.
+    for command in ["check", "setup"].repeat(200) {
+        set_dumpable(true).expect("the system does it");
+        let args = [command, "--answers", "/answers", "--dry-run"];
+        assert_eq!(support::run(&host, &kit(false), &args).exit, Exit::Failed);
+        assert!(!get_dumpable().expect("the system tells"), "{command}");
+    }
 }
 
 /// A program that asked for JSON gets it for a failure too, with every field.
