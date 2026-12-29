@@ -2,7 +2,7 @@
 
 How setup handles your listing on a marketplace, what it sends, and what `hostmux verify` tells you afterwards. Today that is [Vast](marketplaces/vast.md) alone.
 
-**This was tested against a double of Vast, not against Vast itself.** Look at the listing in Vast's console after hostmux made one.
+**Making and changing a listing was tested against a double of Vast, not against Vast itself.** On one real host, `verify` of an earlier build ran against Vast itself, for a machine that was not listed. Look at the listing in Vast's console after hostmux made one.
 
 ## Your choices
 
