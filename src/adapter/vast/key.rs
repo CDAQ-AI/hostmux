@@ -115,7 +115,6 @@ impl Key {
         for key in keys {
             text = text.replace(key, "<key>");
         }
-        // Some characters turn the text after them round, or cannot be seen.
-        crate::text::printable(&text).chars().take(200).collect()
+        crate::web::printable(&text).chars().take(200).collect()
     }
 }

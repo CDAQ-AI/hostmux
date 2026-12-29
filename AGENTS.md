@@ -23,6 +23,8 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 | `src/machine/` | Reading the GPUs and containers, and a simulated machine for tests | Anything that changes the machine |
 | `src/engine/` | Setup's engine: steps, the plan, every change and its undo, the record, and a simulated machine for tests. `change.rs` is the one place that changes a machine. | A marketplace's name. A probe that is given more than `Look` |
 | `src/recipe/` | The machine's own steps, what a marketplace's recipe is, and Vast's. Reads `marketplaces.yaml`. | Anything that changes the machine. A marketplace's name or address in another one's recipe |
+| `src/release/` | A release's version, its signed list, how one is fetched, and how its program is run from memory | A decision about the machine. A key that is not in `packaging/release-keys.pem` |
+| `src/web.rs` | The HTTPS client that each marketplace's own client is made from | An address |
 | `src/setup/` | What each of the host's commands, from `check` to `uninstall`, asks, shows and does, and the answers file | A key in any message |
 | `src/yaml/`, `src/secret.rs`, `src/digest.rs`, `src/text.rs` | Reading YAML with its lines, a key that cannot be printed, SHA-256 for the digest of a plan, and text from outside made fit to be shown | |
 | `marketplaces.yaml` | The list that setup shows, with each risk. `docs/risks.md` has the same text. | A marketplace that may not be named yet |
@@ -30,12 +32,15 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 | `src/file.rs` | Writing a file that has to survive a loss of power | |
 | `src/service/` | The service's settings and start, and the host's own command for alerts | |
 | `api/local/` | The local interface's document, under its own Apache-2.0 licence | |
-| `packaging/` | The systemd unit that setup installs | |
+| `packaging/` | The systemd unit that setup installs, and the public keys of the releases | A private key |
+| `install.sh` | The installer of a release. `tests/install.rs` runs it | A way to install a file that is not signed |
 | `vendor/` | The dependencies' source, made by `make vendor` | Any edit by hand |
 | `vendor-stubs/` | An empty stand-in for a large crate that only Windows builds need | Code |
 | `src/<module>/tests.rs` | Unit tests, beside the module they test | Tests that run the binary |
 | `tests/` | Tests of the built binary and guards over the documents | Unit tests |
 | `tools/vastdouble/` | A double of Vast's API, which the tests include | A real machine's or account's numbers |
+| `tools/releasedouble/` | A double of the page with the releases, and a throwaway key made with `openssl` | A key that is kept |
+| `tools/hangup.rs` | How the doubles end a connection, so that the tests do not use up a computer's ports | |
 | `docs/` | What a host, an agent or a contributor reads | Design drafts, run notes, screenshots |
 | `assets/` | The graphics the README shows | Anything a build needs |
 | `scripts/ci/` | Checks that CI runs on a pull request | |

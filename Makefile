@@ -3,13 +3,14 @@
 MSRV := $(shell sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml).0
 
 # The option to displace a renter can be left out of a build, and so can the
-# adapter for Vast, and from that the call that lists. Clippy, which also compiles,
-# sees all four builds. Every test runs in the smallest and in the largest, and in
-# the other two those that such a build changes. The one with the adapter alone is
-# the one that must list nothing.
+# adapter for Vast, from that the call that lists, and `upgrade`. Clippy, which also
+# compiles, sees all five builds. Every test runs in the smallest and in the largest, and in
+# the others those that such a build changes. The one with the adapter alone is the one that
+# must list nothing.
 PRIORITY := --features priority
 VAST := --features vast
-FULL := --features priority,vast,vast-listing
+UPGRADE := --features upgrade
+FULL := --features priority,vast,vast-listing,upgrade
 
 # Cargo builds from vendor/ and not from the registry (.cargo/config.toml), so
 # whatever has to see the registry runs from outside the repository, with the
@@ -32,10 +33,12 @@ check: ## Format check, lint and test, as CI does
 	cargo clippy --workspace --all-targets --locked -- -D warnings
 	cargo clippy --workspace --all-targets --locked $(PRIORITY) -- -D warnings
 	cargo clippy --workspace --all-targets --locked $(VAST) -- -D warnings
+	cargo clippy --workspace --all-targets --locked $(UPGRADE) -- -D warnings
 	cargo clippy --workspace --all-targets --locked $(FULL) -- -D warnings
 	cargo test --workspace --locked
 	cargo test --workspace --locked $(PRIORITY)
 	cargo test --locked $(VAST) --lib --bins --test adapters --test service --test vast --test vast_model --test setup_vast --test one --test rehearsal --test rehearsal_cases --test docs
+	cargo test --locked $(UPGRADE) --lib --bins --test install --test docs --test destinations
 	cargo test --workspace --locked $(FULL)
 
 fmt: ## Format the code
@@ -45,12 +48,14 @@ lint: ## Clippy with warnings as errors
 	cargo clippy --workspace --all-targets --locked -- -D warnings
 	cargo clippy --workspace --all-targets --locked $(PRIORITY) -- -D warnings
 	cargo clippy --workspace --all-targets --locked $(VAST) -- -D warnings
+	cargo clippy --workspace --all-targets --locked $(UPGRADE) -- -D warnings
 	cargo clippy --workspace --all-targets --locked $(FULL) -- -D warnings
 
 test: ## Run every test
 	cargo test --workspace --locked
 	cargo test --workspace --locked $(PRIORITY)
 	cargo test --locked $(VAST) --lib --bins --test adapters --test service --test vast --test vast_model --test setup_vast --test one --test rehearsal --test rehearsal_cases --test docs
+	cargo test --locked $(UPGRADE) --lib --bins --test install --test docs --test destinations
 	cargo test --workspace --locked $(FULL)
 
 model: ## Play many random histories (HISTORIES=<number>), or one again with all that happens (SEED=<number>)
@@ -66,6 +71,7 @@ msrv: ## Test on the oldest supported Rust (rustup toolchain install $(MSRV))
 	cargo +$(MSRV) test --workspace --locked
 	cargo +$(MSRV) test --workspace --locked $(PRIORITY)
 	cargo +$(MSRV) test --locked $(VAST) --lib --bins --test adapters --test service --test vast --test setup_vast --test one --test rehearsal --test rehearsal_cases --test docs
+	cargo +$(MSRV) test --locked $(UPGRADE) --lib --bins --test install --test docs --test destinations
 	cargo +$(MSRV) test --workspace --locked $(FULL)
 
 # Without the registry's index, cargo-deny only warns that it cannot tell which

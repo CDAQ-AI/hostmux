@@ -1034,12 +1034,13 @@ fn no_call_is_made_but_those_in_the_table() {
             ("agent.put(&url)", 1),
             ("agent.delete(&url)", 1),
             ("(&url)", 4),
-            ("Agent::config_builder", 1),
+            ("Agent::config_builder", 0),
+            ("crate::web::agent(", 1),
             ("&url)", 4),
             ("prepared!(", 4),
             (".send(&body)", 3),
             (".call()", 1),
-            ("https:", 2),
+            ("https:", 1),
         ] {
             assert_eq!(
                 count(word),

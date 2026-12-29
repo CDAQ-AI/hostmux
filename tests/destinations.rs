@@ -24,6 +24,8 @@ const NAMES: &[(&str, &str)] = &[
     // Versions of Ubuntu.
     ("src/recipe/machine.rs", "22.04"),
     ("src/recipe/machine.rs", "24.04"),
+    // The signature of a release's list.
+    ("src/release/mod.rs", "SHA256SUMS.sig"),
     // Prices in an example, and a default of Vast's.
     ("src/commands/mod.rs", "0.42"),
     ("src/commands/mod.rs", "0.10"),
@@ -50,9 +52,17 @@ const CONNECTIONS: &[&str] = &[
 /// The client that one adapter is allowed, in that file alone, and the only
 /// places that name its marketplace's address: the client and the list of all.
 const CLIENTS: &[(&str, &str)] = &[
+    // The settings that every connection has. It names no address.
+    ("src/web.rs", "ureq"),
     ("src/adapter/vast/client.rs", "ureq"),
     ("src/adapter/vast/client.rs", "://console.vast.ai"),
     ("src/adapter/mod.rs", "console.vast.ai"),
+    // The project's own releases. The first is asked, and sends whoever asks on to one of the
+    // others.
+    ("src/release/client.rs", "ureq"),
+    ("src/release/mod.rs", "://github.com"),
+    ("src/release/mod.rs", "release-assets.githubusercontent.com"),
+    ("src/release/mod.rs", "objects.githubusercontent.com"),
 ];
 
 /// The text of every string in some code. A quotation mark in a comment, in a

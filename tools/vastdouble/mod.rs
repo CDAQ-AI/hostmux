@@ -29,6 +29,13 @@
 //! What Vast documents and nobody saw yet is played both ways: how it refuses a
 //! listing, and whether it extends renters' contracts.
 
+#[allow(
+    clippy::duplicate_mod,
+    reason = "a test can include more than one double"
+)]
+#[path = "../hangup.rs"]
+mod hangup;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -472,10 +479,11 @@ impl Server {
             let (double, is_over) = (double.clone(), is_over.clone());
             spawn(move || {
                 for stream in listener.incoming() {
+                    let Ok(stream) = stream else { continue };
                     if is_over.load(Ordering::SeqCst) {
+                        hangup::after_a_knock(stream);
                         break;
                     }
-                    let Ok(stream) = stream else { continue };
                     // A connection serves many requests, or random histories
                     // would use up the computer's ports. Its thread ends when
                     // the client goes, which is the client's own affair.
@@ -958,6 +966,7 @@ impl Double {
     fn serve(&self, reader: &mut BufReader<TcpStream>) -> std::io::Result<bool> {
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 {
+            hangup::after_the_client(reader.get_mut());
             return Ok(false);
         }
         let mut words = line.split_whitespace();

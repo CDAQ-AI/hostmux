@@ -14,11 +14,14 @@ publish = false
 # renter on another marketplace. A build without it cannot displace anyone.
 priority = []
 # The adapter for Vast, and the HTTPS client that it needs. A build without it
-# holds no code that can open a network connection.
+# and without `upgrade` holds no code that can open a network connection.
 vast = ["dep:rustls", "dep:ureq"]
 # Setup makes and changes the listing on Vast. A build without it holds no call that
 # lists or prices, and shows the values for the host to enter.
 vast-listing = ["vast"]
+# `hostmux upgrade` fetches a release from the project's page and checks it. A build without
+# it has to be replaced by hand.
+upgrade = ["dep:rustls", "dep:ureq"]
 
 [dependencies]
 nix = { version = "0.32.0", default-features = false, features = ["fs", "process", "signal", "socket", "term", "user"] }
