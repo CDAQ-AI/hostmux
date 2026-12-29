@@ -1094,6 +1094,40 @@ fn risks_that_the_installer_cannot_tell_are_not_called_new() {
     assert_eq!(world.installed(), world.old);
 }
 
+/// `install.sh` takes no yes and no answers file. So without a terminal it is told what does, and
+/// that works as it is named.
+#[test]
+fn without_a_terminal_the_installer_names_a_way_that_works() {
+    for is_set_up in [true, false] {
+        let world = World::set_up();
+        if !is_set_up {
+            support_empty_book(&world.host);
+            let undone = world.again_with(&["uninstall", "--yes"]);
+            assert_eq!(undone.exit, Exit::Ok, "{}", undone.text());
+            world.host.restart();
+        }
+        let over = world.host.digest(PROGRAM).expect("it is there");
+        let over = over.expect("it is there");
+        let args = ["upgrade", "--take-over", "1.0.0", "--over", &over];
+        let new = world.host.as_build(NEW);
+        let ran = run(&new, &world.kit("1.1.0"), &args);
+        assert_eq!(ran.exit, Exit::Attention, "{}", ran.text());
+        assert_eq!(world.installed(), world.old);
+        let mut way = vec!["upgrade", "--to", "1.1.0", "--yes"];
+        match is_set_up {
+            true => {
+                ran.says("name each in `accept_risks`");
+                ran.says("`sudo hostmux upgrade --to 1.1.0 --yes --answers <file>`");
+                way.extend(["--answers", "/answers"]);
+            }
+            false => ran.says("or run `sudo hostmux upgrade --to 1.1.0 --yes`"),
+        }
+        let done = world.again_with(&way);
+        assert_eq!(done.exit, Exit::Ok, "{}", done.text());
+        assert_eq!(world.installed(), NEW);
+    }
+}
+
 /// The new hostmux names a risk that the old one did not.
 #[test]
 fn a_new_risk_is_not_accepted_by_a_yes_to_the_plan() {

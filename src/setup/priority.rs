@@ -98,7 +98,7 @@ pub fn set(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result<Ex
     let risks = risks(kit, &planned.choices);
     let not_accepted = match &options.answers {
         Some(file) => lacks(look, kit, file, &risks, session)?,
-        None => refuses(&risks, session)?,
+        None => refuses(&risks, None, session)?,
     };
     if let Some(exit) = not_accepted {
         return Ok(exit);
@@ -199,8 +199,13 @@ pub(super) fn by_hand(kit: &Kit, record: &Record, plan: &Plan, whole: &Choices) 
     ))
 }
 
-/// Asks for a yes to each risk, and says why nothing is done without one.
-pub(super) fn refuses(risks: &[&Risk], session: &mut Session<'_>) -> io::Result<Option<Exit>> {
+/// Asks for a yes to each risk, and says why nothing is done without one. `with` says it for a
+/// program that takes no answers file.
+pub(super) fn refuses(
+    risks: &[&Risk],
+    with: Option<&str>,
+    session: &mut Session<'_>,
+) -> io::Result<Option<Exit>> {
     for risk in risks {
         writeln!(session.out)?;
         show::risk(session.out, risk)?;
@@ -213,7 +218,7 @@ pub(super) fn refuses(risks: &[&Risk], session: &mut Session<'_>) -> io::Result<
     }
     let why = "nobody is at a terminal to accept these risks, and `--yes` does not. An answers file \
                that names each in `accept_risks` does, with `--answers <file>`";
-    attention(session, why).map(Some)
+    attention(session, with.unwrap_or(why)).map(Some)
 }
 
 /// Says which risks an answers file does not accept, if there is one. Nothing else of the file

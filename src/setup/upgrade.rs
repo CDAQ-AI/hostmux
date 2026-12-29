@@ -192,6 +192,28 @@ fn fetch(
     Ok(place.program(&release).map(Some))
 }
 
+/// Whether `install.sh` started this without a terminal. It takes no option that says yes, so what
+/// is advised otherwise does not work with it.
+fn nobody_at_the_installer(options: &Options, session: &mut Session<'_>) -> bool {
+    options.over.is_some() && options.knows.is_none() && !session.person.is_there()
+}
+
+/// Why nothing is done, if nobody says yes to the plan.
+fn has_no_yes_to(
+    to: Version,
+    options: &Options,
+    session: &mut Session<'_>,
+) -> io::Result<Option<Exit>> {
+    if !options.yes && nobody_at_the_installer(options, session) {
+        let why = format!(
+            "nobody is at a terminal to say yes to the plan. Run it again at one, or run `sudo \
+             hostmux upgrade --to {to} --yes`"
+        );
+        return attention(session, &why).map(Some);
+    }
+    has_no_yes(options, session)
+}
+
 /// Runs the checked program, which does the rest.
 fn hand_over(
     program: &[u8],
@@ -665,7 +687,7 @@ fn go_on(options: &Options, kit: &Kit, session: &mut Session<'_>) -> io::Result<
         Err(exit) => return Ok(Next::End(exit)),
     };
     let act = &*act;
-    if let Some(exit) = has_no_yes(options, session)? {
+    if let Some(exit) = has_no_yes_to(version_of(kit), options, session)? {
         return Ok(Next::End(exit));
     }
     let _lock = match lock_as_seen(act, &before, session)? {
@@ -1070,14 +1092,23 @@ fn take_over(
         writeln!(session.out, "This was a dry run. Nothing was changed.")?;
         return Ok(Exit::Ok);
     };
+    let with = format!(
+        "nobody is at a terminal to accept these risks. Run it again at one. Or have an answers \
+         file name each in `accept_risks`, and run `sudo hostmux upgrade --to {to} --yes --answers \
+         <file>`"
+    );
     let not_accepted = match &options.answers {
         Some(file) => lacks(look, kit, file, &risks, session)?,
-        None => refuses(&risks, session)?,
+        None => refuses(
+            &risks,
+            nobody_at_the_installer(options, session).then_some(&*with),
+            session,
+        )?,
     };
     if let Some(exit) = not_accepted {
         return Ok(exit);
     }
-    if let Some(exit) = has_no_yes(options, session)? {
+    if let Some(exit) = has_no_yes_to(version_of(kit), options, session)? {
         return Ok(exit);
     }
 

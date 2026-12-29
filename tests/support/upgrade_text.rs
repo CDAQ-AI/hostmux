@@ -744,6 +744,17 @@ const MORE: &[(&str, Check)] = &[
          file that names each in `accept_risks` does, with `--answers <file>`.",
         NO_CALL,
     ),
+    (
+        "hostmux: nobody is at a terminal to accept these risks. Run it again at one. Or have an \
+         answers file name each in `accept_risks`, and run `sudo hostmux upgrade --to {v} --yes \
+         --answers <file>`.",
+        NO_CALL,
+    ),
+    (
+        "hostmux: nobody is at a terminal to say yes to the plan. Run it again at one, or run `sudo \
+         hostmux upgrade --to {v} --yes`.",
+        NO_CALL,
+    ),
     // A fetch.
     (
         "hostmux: {e} cannot be fetched from {e}. A login page of this network or a proxy can be \
