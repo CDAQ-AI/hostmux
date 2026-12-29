@@ -18,7 +18,7 @@ They were tested on a simulated machine and against a double of Vast, not on a r
 
 - **It changes no listing that is there.** `keep` leaves it, `create` makes one where there is none, and for new values there is `hostmux list`.
 - **While another marketplace's renter has a GPU, it makes no listing.** Answer `later`, and make the listing with `hostmux list` once they have gone.
-- The priority between renters stays the one that you have.
+- The priority between renters stays the one that you have. [`hostmux set priority`](priority-and-reserve.md) changes it.
 - A run that was stopped goes on when you run it again.
 - If a `remove` of the same marketplace did not come to its end, or you took it out of the settings yourself, and this is another machine there, `add` and `setup` refuse. Run `hostmux remove` first, because blocks may be left under the old number.
 

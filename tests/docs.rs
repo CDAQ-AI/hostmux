@@ -504,6 +504,29 @@ fn the_documents_say_how_one_marketplace_comes_and_goes() {
     assert!(risk.expect("the risk").contains("the owner alone runs it"));
 }
 
+/// `set priority` is told of in the same way everywhere. No option says yes to a risk.
+#[test]
+fn the_documents_say_who_comes_first() {
+    let page = read("docs/priority-and-reserve.md");
+    let guide = read("docs/agent-setup.md");
+    let help = find("set").expect("a command").details;
+    assert!(help.contains("Usage: hostmux set priority <never_displace|on_demand_first>"));
+    let options = help.lines().filter_map(|line| line.trim().split_once(' '));
+    for (option, _) in options.filter(|(option, _)| option.starts_with("--")) {
+        assert!(page.contains(option), "{option}");
+    }
+    for exit in ["0", "1", "3", "4"] {
+        assert!(help.contains(&format!("\n  {exit}  ")), "{exit}");
+        assert!(page.contains(&format!("| `{exit}` |")), "{exit}");
+    }
+    for text in [&page, &guide] {
+        assert!(text.contains("sudo hostmux set priority"));
+        assert!(text.contains("--answers <file> --yes"));
+        assert!(text.contains("accept_risks"));
+    }
+    assert!(help.contains("It accepts no risk") && guide.contains("`--yes` alone accepts no risk"));
+}
+
 /// What a yes to a plan does not cover, what a failed step does not bring back, and
 /// whose words a risk is in.
 #[test]

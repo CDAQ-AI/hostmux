@@ -124,7 +124,7 @@ accept_risks:            # each by its id
 | `format` | Always `1` |
 | `marketplaces` | Each one that you choose, with its [listing](listing.md), what you commit to, the values under [`advanced`](listing.md#simple-or-advanced) if you want others than the usual ones, and where its keys are. With `listing: keep` neither `commitments` nor `advanced` may be there, because the listing stays as it is. `machine` is the marketplace's number for this machine, only for when setup says that it cannot find it |
 | `prices` | Your price for one on-demand GPU-hour, for each model. Needed only if hostmux makes or changes a listing. It suggests none |
-| `priority` | Whether an on-demand renter may take a GPU from another marketplace's interruptible renter. The default is `never_displace`. A build can lack the other one |
+| `priority` | Whether an on-demand renter may take a GPU from another marketplace's interruptible renter. The default is `never_displace`. A build can lack the other one. [`hostmux set priority`](priority-and-reserve.md) changes it later |
 | `rehearse` | Whether setup shows at its end that sharing works, by a [rehearsal](how-it-works.md#whether-sharing-works-here). Not again on a machine on which one has passed. After a hold that ended well it is still offered |
 | `installer_may_report` | Whether CDAQ's installer may report its steps to CDAQ |
 | `look_for_newer_version` | Whether `status` may look for a newer version |

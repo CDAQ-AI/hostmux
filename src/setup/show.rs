@@ -7,6 +7,7 @@ use serde::Serialize;
 
 use super::{Standing, Survey, answers, is_installed};
 use crate::VERSION;
+use crate::cli::Exit;
 use crate::digest::sha256;
 use crate::engine::change::Change;
 use crate::engine::host::Look;
@@ -295,9 +296,15 @@ pub(super) fn risk(out: &mut dyn Write, risk: &Risk) -> io::Result<()> {
 }
 
 pub(super) fn open_risks(out: &mut dyn Write, kit: &Kit, survey: &Survey) -> io::Result<()> {
+    let mut risks = kit.risks(&survey.choices);
+    risks.retain(|it| survey.open_risks.contains(&it.id));
+    not_accepted(out, &risks)
+}
+
+/// Shows the risks that an answers file leaves out.
+pub(super) fn not_accepted(out: &mut dyn Write, risks: &[&Risk]) -> io::Result<()> {
     writeln!(out, "The answers file does not accept these risks:")?;
-    let risks = kit.risks(&survey.choices);
-    for risk in risks.iter().filter(|it| survey.open_risks.contains(&it.id)) {
+    for risk in risks {
         writeln!(out)?;
         self::risk(out, risk)?;
     }
@@ -307,6 +314,20 @@ pub(super) fn open_risks(out: &mut dyn Write, kit: &Kit, survey: &Survey) -> io:
         "",
         "If you accept them, add each id to `accept_risks` in the file and run this again.",
     )
+}
+
+/// Shows what is in the way of a plan that cannot be done, and how the command ends then.
+pub(super) fn in_the_way(out: &mut dyn Write, plan: &Plan, what: &str) -> io::Result<Option<Exit>> {
+    if !plan.is_blocked() && !plan.is_unknown() {
+        return Ok(None);
+    }
+    wrapped(out, "", what)?;
+    troubles(out, plan.steps.iter())?;
+    writeln!(out, "Nothing was changed.")?;
+    Ok(Some(match plan.is_blocked() {
+        true => Exit::Attention,
+        false => Exit::Failed,
+    }))
 }
 
 /// Says for which chosen marketplaces nothing was done.

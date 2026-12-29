@@ -124,6 +124,7 @@ fn dispatch(args: &[String], session: &mut Session<'_>) -> io::Result<Exit> {
         ("list", args) => setup::list(args, &Kit::of_this_build(), session),
         ("add", args) => setup::add(args, &Kit::of_this_build(), session),
         ("remove", args) => setup::remove(args, &Kit::of_this_build(), session),
+        ("set", args) => setup::set(args, &Kit::of_this_build(), session),
         ("status", args) => setup::status(args, &Kit::of_this_build(), session),
         ("repair", args) => setup::repair(args, &Kit::of_this_build(), session),
         ("release", args) => setup::release(args, &Kit::of_this_build(), session),

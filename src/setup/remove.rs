@@ -342,18 +342,9 @@ fn plan(
     if !plan.is_blocked() && !plan.is_unknown() {
         plan.hold_back(look, &|look, changes| kit.comes_up(look, changes));
     }
-    if plan.is_blocked() || plan.is_unknown() {
-        let is_blocked = plan.is_blocked();
-        writeln!(
-            session.out,
-            "{title} cannot be removed as the machine is now:"
-        )?;
-        show::troubles(session.out, plan.steps.iter())?;
-        writeln!(session.out, "Nothing was changed.")?;
-        return Ok(Err(match is_blocked {
-            true => Exit::Attention,
-            false => Exit::Failed,
-        }));
+    let what = format!("{title} cannot be removed as the machine is now:");
+    if let Some(exit) = show::in_the_way(session.out, &plan, &what)? {
+        return Ok(Err(exit));
     }
     let asked = Asked {
         entry,

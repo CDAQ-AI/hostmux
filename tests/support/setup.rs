@@ -308,6 +308,7 @@ pub fn run_by(
         "list" => setup::list(&args[1..], kit, &mut session),
         "add" => setup::add(&args[1..], kit, &mut session),
         "remove" => setup::remove(&args[1..], kit, &mut session),
+        "set" => setup::set(&args[1..], kit, &mut session),
         "uninstall" => setup::uninstall(&args[1..], kit, &mut session),
         "verify" => setup::verify(&args[1..], kit, &mut session),
         "status" => setup::status(&args[1..], kit, &mut session),

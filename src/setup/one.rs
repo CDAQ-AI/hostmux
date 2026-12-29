@@ -52,6 +52,22 @@ pub(super) type Refusal = (Standing, String);
 ///
 /// Says why they cannot be told, or that this build cannot go on with one of them.
 pub(super) fn present(kit: &Kit, look: &dyn Look) -> Result<Choices, Refusal> {
+    let present = connected_now(kit, look)?;
+    if present.priority == Priority::OnDemandFirst && !kit.can_displace {
+        let why = "the coordinator's priority is on_demand_first, and this build of hostmux has no \
+                   option to displace a renter. Use the one that this machine was set up with, or \
+                   go back to the default with `hostmux set priority never_displace`";
+        return Err((Standing::NotInThisBuild, why.to_owned()));
+    }
+    Ok(present)
+}
+
+/// The same for whoever writes another priority, so the one that is there can be any.
+///
+/// # Errors
+///
+/// As [`present`].
+pub(super) fn connected_now(kit: &Kit, look: &dyn Look) -> Result<Choices, Refusal> {
     let bytes = own_settings(look)?;
     let wrong = |why: String| {
         let why = format!("{}: {why}", service::SETTINGS);
@@ -61,13 +77,7 @@ pub(super) fn present(kit: &Kit, look: &dyn Look) -> Result<Choices, Refusal> {
         .map_err(|error| wrong(format!("they are damaged, at line {}", error.line())))?;
     let priority = match settings.get("priority").map(Value::as_str) {
         None | Some(Some("never_displace")) => Priority::NeverDisplace,
-        Some(Some("on_demand_first")) if kit.can_displace => Priority::OnDemandFirst,
-        Some(Some("on_demand_first")) => {
-            let why = "the coordinator's priority is on_demand_first, and this build of hostmux has \
-                       no option to displace a renter. Use the one that this machine was set up \
-                       with";
-            return Err((Standing::NotInThisBuild, why.to_owned()));
-        }
+        Some(Some("on_demand_first")) => Priority::OnDemandFirst,
         Some(_) => return Err(wrong("`priority` is not one that hostmux knows".to_owned())),
     };
     let mut present = Choices {

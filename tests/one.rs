@@ -1495,6 +1495,42 @@ fn what_the_coordinator_goes_by_is_what_is_there_after_two_cuts() {
     }
 }
 
+/// A change of the priority between a run that was stopped and the one that goes on with it
+/// loses nothing of what the first one had begun.
+#[test]
+fn a_priority_that_is_set_in_between_leaves_a_stopped_run_to_go_on() {
+    let set = &["set", "priority", "never_displace", "--yes"];
+    for (has_vast, args) in [(true, REMOVE), (false, ADD)] {
+        let ready = || {
+            let scene = Scene::with(true, has_vast);
+            scene.answer(None, Some("later"));
+            scene
+        };
+        let clean = ready();
+        clean.is(args, Exit::Ok);
+        let after = apart_from_record(&clean.host);
+        for (at, call) in clean.host.calls().iter().enumerate() {
+            for fault in FAULTS {
+                let when = format!("{args:?}, {fault:?} at {at}, {call}");
+                let scene = ready();
+                scene.host.set_fault(at, fault);
+                scene.run(args);
+                scene.host.restart();
+                let is_watched = scene.is_watched();
+                let run = scene.run(set);
+                assert_eq!(run.exit, Exit::Ok, "{when}: {}", run.text());
+                assert_eq!(scene.is_watched(), is_watched, "{when}");
+                let in_use = scene.host.settings_in_use();
+                assert_eq!(in_use, scene.host.text(SETTINGS), "{when}");
+                is_ended(&scene.run(args), &when);
+                assert_same(&apart_from_record(&scene.host), &after, &when);
+                assert!(is_all_done(&record(&scene.host)), "{when}");
+                assert!(is_up(&scene.host) && starts(&scene.host) == 0, "{when}");
+            }
+        }
+    }
+}
+
 /// Settings that may not have been read are read only by a coordinator that runs and that would
 /// come up again.
 #[test]

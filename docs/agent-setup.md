@@ -155,12 +155,14 @@ Each of these builds a plan first. Rules 2 and 3 apply to every one.
 | Add a marketplace | `sudo hostmux add <marketplace>` |
 | Stop with one marketplace | `sudo hostmux remove <marketplace>` |
 | Keep some GPUs for one marketplace | `hostmux reserve` |
-| Change the priority setting | `hostmux set priority` |
+| Change the priority setting | `sudo hostmux set priority <never_displace\|on_demand_first>` |
 | See which marketplace rented the GPUs | `hostmux usage` |
 | Move to a newer release | `hostmux upgrade` |
 | Stop using hostmux | `hostmux uninstall` |
 
 To add a marketplace or to change a listing, go through step 4 for that marketplace alone and write an answers file as in step 5. Then use step 5's way with the other command: `sudo hostmux add <marketplace> --answers <file> --dry-run`, the owner's yes, and `sudo hostmux add <marketplace> --answers <file> --yes --plan <digest>`, or the same with `list`. The digest is that command's own. `add` never changes a listing that is there. `list` needs `create` or `change` in the file, and `change` only if the owner said so. Set it to `keep` afterwards, as in step 5. [Adding and removing a marketplace](add-and-remove.md) explains all three commands.
+
+To change the priority, run `sudo hostmux set priority <setting> --dry-run` and show the owner what it prints, with each risk (rule 2). Put the ids that they accept into `accept_risks` of the answers file, get their yes to the plan, and run `sudo hostmux set priority <setting> --answers <file> --yes`. `--yes` alone accepts no risk. It has no digest. Write the same into `priority` of the answers file, because a later `setup` goes by that. [Who comes first](priority-and-reserve.md) explains it.
 
 To stop with one, run `sudo hostmux remove <marketplace> --dry-run`, show the owner what it prints, and get their yes before `sudo hostmux remove <marketplace> --yes`. It has no digest. It refuses with `4` while the marketplace lists the machine or has a renter here and another marketplace stays connected: **the owner ends the listing, you do not**, and it is run again once the renters have gone. If it says that nobody can tell who is there, going on risks a double booking, so the owner alone runs it, at a terminal of their own, and types the second yes. If it ends with `4` and says that the marketplace is removed, show the owner what is left. If it ends with `1` and says that the key stays, a block may still be there: show the owner why, and run it again once they agree.
 

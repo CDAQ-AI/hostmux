@@ -1,10 +1,11 @@
-//! `check`, `setup`, `list`, `add`, `remove`, `status`, `repair`, `verify`, `release` and
-//! `uninstall`: what each asks, shows and does.
+//! `check`, `setup`, `list`, `add`, `remove`, `set`, `reserve`, `status`, `repair`, `verify`,
+//! `release` and `uninstall`: what each asks, shows and does.
 
 pub mod answers;
 mod lost;
 mod one;
 pub mod person;
+mod priority;
 mod rehearsal;
 mod release;
 mod remove;
@@ -24,6 +25,7 @@ use serde_json::Value;
 
 use self::answers::{cannot_choose, date, missing, price};
 use self::one::Task;
+pub use self::priority::set;
 pub use self::release::release;
 pub use self::remove::remove;
 pub use self::repair::repair;

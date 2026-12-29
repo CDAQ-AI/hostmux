@@ -220,7 +220,7 @@ connected stay as they are. A run that was stopped goes on when you run it again
 
 The file is the one that setup takes. Only that marketplace's part, `prices`,
 `accept_risks`, `rehearse` and `installer_may_report` are used. The priority stays the
-one that you have.
+one that you have: `hostmux set priority` changes it.
 
 It needs root, and a coordinator that runs: it does not start one that is stopped. The
 coordinator starts again with its new settings, which keeps every hold.
@@ -262,6 +262,34 @@ Exit status:
      that needs you is left
   1  Failed: it stopped on the way, or something could not be read
   3  This build cannot connect that marketplace";
+
+const SET: &str = "\
+Usage: hostmux set priority <never_displace|on_demand_first> [options]
+
+Options:
+  --answers <file>  Take the risks that you accept from this file's `accept_risks`.
+                    Nothing else of the file is used
+  --yes             Say yes to the plan as it is at that moment. It accepts no risk
+  --dry-run         Show the plan and stop
+
+With never_displace, the default, a renter keeps their GPU until they finish. With
+on_demand_first, an on-demand renter of one marketplace may take a GPU from an
+interruptible renter of another one.
+
+It shows what is set and what would be. on_demand_first has risks on the marketplaces that
+are connected, and each needs a yes of its own: typed, or in the file. To go back to the
+default always works.
+
+It applies to new requests only, and ends no rental. The coordinator starts again to read
+it, which keeps every hold. One that is stopped is not started. A `hostmux setup` that you
+run later writes the priority of its own answers.
+
+Exit status:
+  0  It is set
+  4  Needs attention: a risk was not accepted, there was no yes, something has to be put
+     right first, or it is set and the coordinator does not run
+  1  Failed: it stopped on the way, or something could not be read
+  3  This build cannot displace a renter";
 
 const RELEASE: &str = "\
 Usage: hostmux release <hold>
@@ -372,7 +400,12 @@ pub const COMMANDS: &[Command] = &[
         ADD,
     ),
     available("remove", "Stop sharing with one marketplace", true, REMOVE),
-    planned("set", "Change the priority between kinds of renter", true),
+    available(
+        "set",
+        "Change the priority between kinds of renter",
+        true,
+        SET,
+    ),
     planned("reserve", "Keep some GPUs for one marketplace", true),
     planned(
         "usage",
