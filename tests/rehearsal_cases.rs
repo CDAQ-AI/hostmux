@@ -596,6 +596,7 @@ fn play(case: &Case) -> Shown {
         storage: Box::new(SharedDisk(disk.clone())),
         alerts: Arc::new(Heard::default()),
         priority: Priority::NeverDisplace,
+        checks: Vec::new(),
     };
     let coordinator = Arc::new(Coordinator::start(parts, disk.book()));
     // Holds that were there before the last rehearsal failed stay.

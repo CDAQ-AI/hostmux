@@ -238,8 +238,24 @@ fn a_recipe_reaches_only_its_own_marketplace() {
     let known = fs::read_dir(&recipes).expect("the recipes");
     let known = known.map(|it| it.expect("a file").file_name().into_string().expect("text"));
     let shared = ["list.rs", "machine.rs", "mod.rs", "tests.rs"];
-    let own = known.filter(|name| !shared.contains(&name.as_str()));
+    let own = known.filter(|name| name.ends_with(".rs") && !shared.contains(&name.as_str()));
     assert_eq!(own.count(), count, "a recipe that is not looked at here");
+}
+
+/// The coordinator and its adapters know no recipe: what setup may ask of a marketplace is
+/// out of their reach.
+#[test]
+fn only_setup_knows_the_recipes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    for part in ["coordinator", "adapter", "local", "service", "machine"] {
+        code_under(&root.join(part), &mut files);
+    }
+    assert!(files.len() > 10);
+    for file in files {
+        let text = fs::read_to_string(&file).expect("readable code");
+        assert!(!text.contains("crate::recipe"), "{}", file.display());
+    }
 }
 
 #[test]

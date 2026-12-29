@@ -40,6 +40,7 @@ pub const OPERATIONS: &[(&str, &str, &str)] = &[
     ("POST", "/v1/holds", "createHold"),
     ("POST", "/v1/holds/{id}/release", "releaseHold"),
     ("GET", "/v1/events", "streamEvents"),
+    ("GET", "/v1/report", "getReport"),
 ];
 
 /// How much one caller can take of the coordinator.
@@ -192,9 +193,14 @@ impl Server {
         let reply = match (request.method.as_str(), request.path.as_str(), release) {
             ("GET", "/v1/status", _) => Ok(ok(200, &self.coordinator.view(caller).status)),
             ("GET", "/v1/gpus", _) => self.gpus(caller),
+            ("GET", "/v1/report", _) => match caller {
+                Caller::Host => Ok(ok(200, &self.coordinator.report())),
+                Caller::Marketplace(_) => Err(refused(Refusal::Forbidden)),
+            },
             ("POST", "/v1/holds", _) => self.create(stream, caller, &request.body),
             ("POST", _, Some(id)) => self.release(caller, id, &request.body),
-            (_, "/v1/status" | "/v1/gpus" | "/v1/holds" | "/v1/events", _) | (_, _, Some(_)) => {
+            (_, "/v1/status" | "/v1/gpus" | "/v1/holds" | "/v1/events" | "/v1/report", _)
+            | (_, _, Some(_)) => {
                 let message = "this path does not take that method";
                 Err((405, problem("method_not_allowed", message)))
             }
@@ -360,6 +366,7 @@ fn refused(refusal: Refusal) -> (u16, Vec<u8>) {
         Refusal::InProgress => (409, "in_progress"),
         Refusal::UnknownHold => (404, "unknown_hold"),
         Refusal::NotARehearsal => (400, "bad_request"),
+        Refusal::NeedsRepair => (503, "repair_needed"),
         Refusal::MarketplaceUnavailable => (503, "marketplace_unavailable"),
         Refusal::MachineUnreadable => (503, "machine_unreadable"),
         Refusal::StorageFailed => (500, "storage_failed"),

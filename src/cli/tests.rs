@@ -1,9 +1,12 @@
 use std::io::{self, Write};
+use std::sync::Arc;
 
-use super::{Exit, Session, run};
+use super::{Exit, Session, known, run};
 use crate::commands::{COMMANDS, Status};
+use crate::coordinator::drift::Finding;
 use crate::engine::host::{Act, Look};
 use crate::engine::simulated::SimulatedHost;
+use crate::recipe::Kit;
 use crate::setup::Hosts;
 use crate::setup::person::Person;
 use crate::{CREDIT, VERSION};
@@ -288,4 +291,26 @@ fn help_names_every_option_of_a_command() {
             "{help}"
         );
     }
+}
+
+/// The service looks at the machine for every step that this build can apply.
+#[test]
+fn the_service_knows_every_step_that_setup_names_to_it() {
+    let host = SimulatedHost::ready();
+    let look: Arc<dyn Look> = Arc::new(host);
+    let kit = Kit::of_this_build();
+    for (_, kept) in kit.kept() {
+        let known = known(&kit, &look, kept.step).expect("a step of this build's");
+        assert_eq!(
+            (known.says.as_str(), known.fix.as_str()),
+            (kept.says, kept.fix)
+        );
+        // Nothing was set up here.
+        assert!(
+            matches!((known.probe)(), Finding::Drifted(_)),
+            "{}",
+            kept.step
+        );
+    }
+    assert!(known(&kit, &look, "machine-other").is_none());
 }

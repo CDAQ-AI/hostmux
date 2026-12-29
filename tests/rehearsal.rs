@@ -211,6 +211,7 @@ impl Scene {
             storage: Box::new(Kept(self.host.clone())),
             alerts: Arc::new(Heard::default()),
             priority: Priority::NeverDisplace,
+            checks: Vec::new(),
         }
     }
 
@@ -321,7 +322,7 @@ fn none_is_made_unasked_or_without_a_free_gpu() {
     assert_eq!(scene.creates(), 1);
 }
 
-/// Q-132: a failed one refuses holds until one passes, and none refuses nothing.
+/// A failed one refuses holds until one passes, and none refuses nothing.
 #[test]
 fn a_failed_one_refuses_holds_until_one_passes() {
     let scene = Scene::ready();

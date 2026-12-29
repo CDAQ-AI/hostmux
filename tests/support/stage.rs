@@ -14,10 +14,14 @@
 //!   GPUs, or its disk, since the last unblock that may have given them back;
 //! - it takes sharing for proven, or for failed, and nothing showed that;
 //! - it tells the host something twice, or something that is not so, or does
-//!   not tell of a block that stays missing or for which it refused a request.
+//!   not tell of a block that stays missing or for which it refused a request;
+//! - it grants a hold that depends on a step of setup that is known not to hold, refuses
+//!   one for a step that does not concern it, forgets such a step at a restart, or takes a
+//!   look that could not tell for a yes or a no.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -25,11 +29,13 @@ use hostmux::adapter::fake::FakeAdapter;
 use hostmux::adapter::{Adapter, AdapterError, Block, Observation, Scope};
 use hostmux::clock::{Clock, ManualClock, Timestamp};
 use hostmux::coordinator::book::{Book, Hold, Kind, Phase, Storage};
+use hostmux::coordinator::drift::{Check, Finding, SURE};
 use hostmux::coordinator::view::HoldView;
 use hostmux::coordinator::{Alert, Alerts, Coordinator, Parts, Priority, Refusal, TICK};
 use hostmux::machine::simulated::SimulatedMachine;
 use hostmux::machine::{Inventory, Machine, MachineError, Reading};
 use hostmux::names::{Class, GpuId, Marketplace};
+use hostmux::service::alerts::Teller;
 
 pub type Gpus = BTreeSet<GpuId>;
 
@@ -187,8 +193,29 @@ struct Market {
     is_told: bool,
 }
 
+/// The steps of setup, each with the marketplace that needs it.
+pub const STEPS: [(&str, &str); 3] = [
+    ("step-a", "cdaq"),
+    ("step-b", "second"),
+    ("step-c", "watched-1"),
+];
+
+/// One step of setup, as the observer knows it.
+#[derive(Default)]
+struct Kept {
+    /// What a look at it finds.
+    is_gone: bool,
+    is_unclear: bool,
+    /// What the looks that could tell said, since one last said that it holds.
+    wrong_since: Option<Duration>,
+    /// Two looks far enough apart said that it does not hold.
+    is_known: bool,
+    is_told: bool,
+}
+
 #[derive(Default)]
 struct Notes {
+    kept: [Kept; STEPS.len()],
     dice: Option<Dice>,
     markets: Vec<Market>,
     /// The holds that callers were given.
@@ -235,6 +262,8 @@ struct Notes {
     /// The displacements asked for in this step, and why one was wrong.
     displaced: Gpus,
     suspect: Option<String>,
+    /// What keeps each command that hangs from ending.
+    hanging: Vec<Sender<()>>,
     history: Vec<String>,
     faults: Vec<String>,
 }
@@ -245,6 +274,8 @@ pub struct Stage {
     pub markets: Vec<FakeAdapter>,
     pub gpus: Vec<GpuId>,
     notes: Mutex<Notes>,
+    /// In some histories the host has a command for alerts, and it never ends.
+    hangs: Mutex<bool>,
 }
 
 fn list(gpus: &Gpus) -> String {
@@ -285,6 +316,7 @@ impl Stage {
             markets: markets.collect(),
             gpus,
             notes: Mutex::new(notes),
+            hangs: Mutex::default(),
         }
     }
 
@@ -340,7 +372,33 @@ impl Stage {
             notes.machine_told = false;
             notes.double_told.clear();
             notes.gone_told.clear();
+            let is_saved = notes.save_failed.is_none();
+            let mut has_forgotten = false;
+            for (kept, (step, _)) in notes.kept.iter_mut().zip(STEPS) {
+                let is_written = book.drifted.contains_key(step);
+                has_forgotten |= is_saved && kept.is_known != is_written;
+                kept.is_known = is_written;
+                kept.is_told = false;
+                kept.wrong_since = None;
+            }
+            if has_forgotten {
+                notes.accuse("a restart does not know what drifted".to_owned());
+            }
             book
+        };
+        let alerts: Arc<dyn Alerts> = match *self.hangs.lock().unwrap() {
+            false => Arc::new(On(self.clone())),
+            true => {
+                let (keep, waits) = channel::<()>();
+                // It ends when the history does.
+                self.notes().hanging.push(keep);
+                let runs = move |_: &_| {
+                    let _ = waits.recv();
+                    Ok(())
+                };
+                let teller = Teller::with(Box::new(runs), 2, |_| {}).expect("a thread");
+                Arc::new(Both(On(self.clone()), teller))
+            }
         };
         let adapters = 0..self.markets.len();
         let name = |name| Marketplace::try_from(name).expect("a name");
@@ -352,10 +410,110 @@ impl Stage {
             cooperating: vec![name("cdaq"), name("second")],
             clock: Arc::new(On(self.clone())),
             storage: Box::new(On(self.clone())),
-            alerts: Arc::new(On(self.clone())),
+            alerts,
             priority,
+            checks: self.checks(),
         };
         Arc::new(Coordinator::start(parts, book))
+    }
+
+    /// From the next start on, the host's command for alerts never ends.
+    pub fn set_hanging(&self) {
+        *self.hangs.lock().unwrap() = true;
+    }
+
+    fn checks(self: &Arc<Self>) -> Vec<Check> {
+        let checks = STEPS.iter().enumerate().map(|(index, (step, serves))| {
+            let stage = Arc::downgrade(self);
+            Check {
+                step: (*step).to_owned(),
+                says: "A step".to_owned(),
+                serves: [Marketplace::try_from(*serves).expect("a name")].into(),
+                fix: "hostmux repair".to_owned(),
+                probe: Box::new(move || match stage.upgrade() {
+                    Some(stage) => stage.look_at_step(index),
+                    None => Finding::Holds,
+                }),
+            }
+        });
+        checks.collect()
+    }
+
+    /// One look of the coordinator's at a step, and what is to be made of it.
+    fn look_at_step(&self, index: usize) -> Finding {
+        let now = self.clock.elapsed();
+        let mut notes = self.notes();
+        let kept = &mut notes.kept[index];
+        if kept.is_unclear {
+            return Finding::Unclear("it cannot be read".to_owned());
+        }
+        if !kept.is_gone {
+            kept.wrong_since = None;
+            return Finding::Holds;
+        }
+        let since = *kept.wrong_since.get_or_insert(now);
+        kept.is_known |= now >= since + SURE;
+        Finding::Drifted("it is gone".to_owned())
+    }
+
+    /// Something undoes a step, or puts it right, or it cannot be looked at.
+    pub fn change_step(&self, index: usize, is_gone: bool, is_unclear: bool) {
+        let mut notes = self.notes();
+        let kept = &mut notes.kept[index];
+        (kept.is_gone, kept.is_unclear) = (is_gone, is_unclear);
+        let step = STEPS[index].0;
+        notes
+            .history
+            .push(format!("  {step}: gone {is_gone}, unclear {is_unclear}"));
+    }
+
+    /// Judges what the coordinator made of the looks.
+    pub fn judge_steps(&self, coordinator: &Coordinator) {
+        let report = coordinator.report();
+        let mut notes = self.notes();
+        let mut faults = Vec::new();
+        for (kept, (step, _)) in notes.kept.iter_mut().zip(STEPS) {
+            let is_shown = report.repairs.iter().any(|it| it.step == step);
+            if !kept.is_gone && !kept.is_unclear {
+                kept.is_known = false;
+            }
+            if is_shown != kept.is_known {
+                faults.push(format!(
+                    "a step is taken wrongly: {step}, drifted {is_shown}"
+                ));
+            }
+            // One that cannot be looked at since a restart is told of once it can.
+            if kept.is_known && !kept.is_told && !kept.is_unclear {
+                faults.push(format!("the host is not told of a step: {step}"));
+            }
+            if !kept.is_known && kept.is_told {
+                faults.push(format!("the host is not told that a step holds: {step}"));
+            }
+            let is_unclear = report.unclear.iter().any(|it| it.step == step);
+            if is_unclear != kept.is_unclear {
+                faults.push(format!("a step is wrongly called unclear: {step}"));
+            }
+        }
+        for fault in faults {
+            notes.accuse(fault);
+        }
+    }
+
+    /// Judges the answer to a request of this holder's. A rehearsal has none.
+    pub fn judge_repair(&self, holder: Option<&Marketplace>, refusal: Option<Refusal>) {
+        let mut notes = self.notes();
+        let steps = notes.kept.iter().zip(STEPS);
+        let mut stops = steps.filter(|(kept, (_, serves))| {
+            let is_watched = serves.starts_with("watched");
+            kept.is_known && (is_watched || holder.is_some_and(|it| it.as_str() == *serves))
+        });
+        let is_stopped = stops.next().is_some();
+        if refusal.is_none() && is_stopped {
+            notes.accuse("a hold is granted that depends on a step that is gone".to_owned());
+        }
+        if refusal == Some(Refusal::NeedsRepair) && !is_stopped {
+            notes.accuse("a hold is refused for a step that it does not need".to_owned());
+        }
     }
 
     pub fn write(&self, line: String) {
@@ -1271,6 +1429,16 @@ impl Storage for On {
     }
 }
 
+/// The observer, and a command of the host's.
+struct Both(On, Teller);
+
+impl Alerts for Both {
+    fn raise(&self, alert: &Alert) {
+        self.0.raise(alert);
+        self.1.raise(alert);
+    }
+}
+
 impl Alerts for On {
     fn raise(&self, alert: &Alert) {
         let stage = &self.0;
@@ -1371,6 +1539,23 @@ impl Alerts for On {
             Alert::Unwatched(_) => Some("not so"),
             // The fakes have nothing to say.
             Alert::Notice { .. } => Some("not so"),
+            Alert::RepairNeeded { step, .. } => {
+                let index = STEPS.iter().position(|(name, _)| name == step);
+                let kept = &mut notes.kept[index.expect("a step")];
+                let is_twice = std::mem::replace(&mut kept.is_told, true);
+                match (is_twice, kept.is_known) {
+                    (true, _) => Some("told twice"),
+                    (_, false) => Some("not so"),
+                    _ => None,
+                }
+            }
+            Alert::Repaired { step, .. } => {
+                let index = STEPS.iter().position(|(name, _)| name == step);
+                let kept = &mut notes.kept[index.expect("a step")];
+                kept.is_told = false;
+                let was_known = std::mem::replace(&mut kept.is_known, false);
+                (!was_known || kept.is_gone || kept.is_unclear).then_some("not so")
+            }
         };
         if let Some(fault) = fault {
             let kind = format!("{alert:?}");

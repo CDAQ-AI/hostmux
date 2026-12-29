@@ -1508,6 +1508,7 @@ fn the_products_own_list_and_plan() {
                 "priority": "never_displace",
                 "cooperating": [],
                 "watched": [],
+                "checks": [{ "step": "machine-user" }, { "step": "machine-service" }],
             })
         );
         for (path, item) in &host.content().items {

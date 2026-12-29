@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
-use super::{At, Choices, Recipe, Setting};
+use super::{At, Choices, Kept, REPAIR, Recipe, Setting};
 use crate::engine::change::{Change, DOCKER_DIRECTORY, configuration, fits};
 pub use crate::engine::change::{DOCKER, NAME, RUNTIME, RUNTIME_PROGRAM, SETTINGS_DIRECTORY, UNIT};
 use crate::engine::entry::{self, Standing};
@@ -13,7 +13,7 @@ use crate::engine::host::{Found, Kind, Look, Reload, group, user};
 use crate::engine::record::{Record, State};
 use crate::engine::{Phase, Probe, Step};
 use crate::machine::PATH;
-use crate::service;
+use crate::service::{self, CheckSetting};
 
 /// The program that the service starts.
 pub const PROGRAM: &str = "/usr/local/bin/hostmux";
@@ -34,13 +34,73 @@ const FREE: u64 = 1 << 30;
 /// The machine's recipe, for one run.
 #[derive(Clone, Debug, Default)]
 pub struct Machine {
-    /// A chosen marketplace's agent starts containers with NVIDIA's own runtime.
-    pub needs_runtime: bool,
+    /// The chosen marketplaces whose agent starts containers with NVIDIA's own runtime.
+    pub need_runtime: Vec<String>,
     /// The TCP ports that the chosen marketplaces need, each with the path that is
     /// there once the marketplace's software is installed.
     pub ports: BTreeMap<u16, Option<String>>,
     /// What the chosen marketplaces add to the settings.
     pub settings: Vec<Setting>,
+    /// The steps that the coordinator looks at again.
+    pub checks: Vec<CheckSetting>,
+}
+
+const RUNTIME_STEP: &str = "machine-runtime";
+const USER_STEP: &str = "machine-user";
+
+/// The machine's own steps of [`Phase::Coexist`].
+#[must_use]
+pub fn kept() -> Vec<Kept> {
+    let kept = |step, says, probe| Kept {
+        step,
+        phase: Phase::Coexist,
+        says,
+        fix: REPAIR,
+        is_to_start: step == USER_STEP,
+        probe,
+    };
+    vec![
+        kept(
+            RUNTIME_STEP,
+            "Give NVIDIA's own runtime a second name in Docker, so that a marketplace's agent can \
+             use it beside another marketplace's software",
+            runtime,
+        ),
+        kept(
+            USER_STEP,
+            "Make the system user hostmux, which the coordinator runs as",
+            |look, _| the_user(look),
+        ),
+        kept(
+            "machine-service",
+            "Install the coordinator's service. It runs as the user hostmux in the group docker, \
+             through which it reads the containers. Whoever is in that group can do on this \
+             machine what root can",
+            service_files,
+        ),
+    ]
+}
+
+impl Machine {
+    /// Its own steps that these choices need.
+    fn needed(&self) -> impl Iterator<Item = Kept> {
+        let needs_runtime = !self.need_runtime.is_empty();
+        let kept = kept().into_iter();
+        kept.filter(move |kept| kept.step != RUNTIME_STEP || needs_runtime)
+    }
+
+    /// The same for the coordinator, each with the marketplaces that need it. None are
+    /// named for one that every marketplace needs.
+    pub(super) fn checks(&self) -> Vec<CheckSetting> {
+        let checks = self.needed().map(|kept| CheckSetting {
+            step: kept.step.to_owned(),
+            marketplaces: match kept.step {
+                RUNTIME_STEP => self.need_runtime.clone(),
+                _ => Vec::new(),
+            },
+        });
+        checks.collect()
+    }
 }
 
 fn step(
@@ -71,7 +131,7 @@ impl Recipe for Machine {
             step(id, Phase::PreFlight, says, move |look, _| probe(look))
         };
         let ports = self.ports.clone();
-        let settings = settings_text(choices, &self.settings);
+        let settings = settings_text(choices, &self.settings, &self.checks);
         let mut steps = vec![
             condition(
                 "machine-system",
@@ -101,30 +161,8 @@ impl Recipe for Machine {
                 program,
             ),
         ];
-        if self.needs_runtime {
-            steps.push(step(
-                "machine-runtime",
-                Phase::Coexist,
-                "Give NVIDIA's own runtime a second name in Docker, so that a marketplace's agent \
-                 can use it beside another marketplace's software",
-                runtime,
-            ));
-        }
+        steps.extend(self.needed().map(|kept| kept.as_step(None)));
         steps.extend([
-            step(
-                "machine-user",
-                Phase::Coexist,
-                "Make the system user hostmux, which the coordinator runs as",
-                |look, _| the_user(look),
-            ),
-            step(
-                "machine-service",
-                Phase::Coexist,
-                "Install the coordinator's service. It runs as the user hostmux in the group \
-                 docker, through which it reads the containers. Whoever is in that group can do on \
-                 this machine what root can",
-                service_files,
-            ),
             // After the keys: a coordinator that starts again finds each file that
             // its settings name.
             step(
@@ -158,7 +196,7 @@ impl Recipe for Machine {
 }
 
 /// The coordinator's settings for these choices.
-fn settings_text(choices: &Choices, settings: &[Setting]) -> String {
+fn settings_text(choices: &Choices, settings: &[Setting], checks: &[CheckSetting]) -> String {
     let (mut watched, mut cooperating) = (Vec::new(), Vec::new());
     for setting in settings {
         match setting {
@@ -171,6 +209,7 @@ fn settings_text(choices: &Choices, settings: &[Setting]) -> String {
         "priority": choices.priority,
         "cooperating": cooperating,
         "watched": watched,
+        "checks": checks,
     });
     format!("{settings:#}\n")
 }

@@ -213,111 +213,11 @@ pub fn apply(
     listings: &[Listing],
     hands: &mut Hands<'_>,
 ) -> Result<(), Stop> {
-    let Hands {
-        act, clock, market, ..
-    } = *hands;
+    let act = hands.act;
     // An uninstall that was stopped may have looked at them. It looks anew.
     record.elsewhere = None;
     for planned in &plan.steps {
-        let step = steps.iter().find(|step| step.id == planned.id);
-        let step = step.ok_or_else(|| Stop::Changed(planned.id.clone()))?;
-        match (step.probe)(act.as_look(), record) {
-            now if now == planned.probe => {}
-            // A step before it did it too: a coordinator that kept ending runs once
-            // its settings are new.
-            Probe::Satisfied if matches!(planned.probe, Probe::Needed(_)) => continue,
-            _ => return Err(Stop::Changed(planned.id.clone())),
-        }
-        let Probe::Needed(changes) = &planned.probe else {
-            continue;
-        };
-        (hands.tell)(&planned.says);
-        let earlier = record.changes.clone();
-        let mut begun = Vec::new();
-        let mut result = Ok(());
-        for change in changes {
-            let before = match change.before(act.as_look()) {
-                Ok(before) => before,
-                Err(error) => {
-                    result = Err(error);
-                    break;
-                }
-            };
-            begin(act, clock, record, planned, change)?;
-            // Someone can have made it while it was written down.
-            let before = change.before(act.as_look()).unwrap_or(before);
-            begun.push((change, before));
-            if change.is_looked_at(before) {
-                (hands.tell)(LOOKING);
-            }
-            result = match change {
-                Change::Listing(offer) => match market.list(offer, hands.keys, act.as_look()) {
-                    Ok(notes) => {
-                        notes.iter().for_each(|note| (hands.tell)(note));
-                        Ok(())
-                    }
-                    Err(NotMade::Refused(why)) => {
-                        // It is not there, so there is nothing to take back. What an
-                        // earlier run may have left there stays on record.
-                        begun.pop();
-                        record.changes.clone_from(&earlier);
-                        save(act, record, None)?;
-                        Err(HostError(why))
-                    }
-                    Err(NotMade::Unclear(why)) => Err(HostError(why)),
-                },
-                _ => change.make(act, clock, hands.keys),
-            };
-            if result.is_err() {
-                break;
-            }
-        }
-        // That the changes were made does not say that the step is satisfied.
-        // What an earlier run left as started is there too if it is.
-        let result = result.and_then(|()| {
-            mark(record, &planned.id, State::Done);
-            match (step.probe)(act.as_look(), record) {
-                Probe::Satisfied => Ok(()),
-                Probe::Needed(_) => Err(HostError(
-                    "everything was done, and the machine does not show it".to_owned(),
-                )),
-                Probe::Blocked(why) | Probe::Unknown(why) => Err(HostError(why)),
-            }
-        });
-        if let Err(error) = result {
-            // What this run did not come to is as far as it was.
-            for row in record
-                .changes
-                .iter_mut()
-                .filter(|row| row.step == planned.id)
-            {
-                let is_begun = begun.iter().any(|(change, _)| **change == row.change);
-                let before = earlier.iter().find(|it| it.change == row.change);
-                row.state = match before {
-                    Some(before) if !is_begun => before.state,
-                    _ => State::Started,
-                };
-            }
-            let left = take_back(act, clock, record, &planned.id, &begun, &earlier);
-            // It started again with a new file, and once more with the old one.
-            let was_up = begun.iter().any(|(_, before)| before.was_up());
-            let is_down = was_up && {
-                (hands.tell)(LOOKING);
-                start_again(act, NAME);
-                stays_up(act.as_look(), clock, NAME).is_err()
-            };
-            return Err(Stop::Failed {
-                step: planned.id.clone(),
-                why: error.0,
-                left,
-                is_down,
-            });
-        }
-        if let Some(listing) = &step.listing {
-            // With the step, so that a later one that fails does not lose it.
-            record.add_listing(listing);
-        }
-        save(act, record, Some(&planned.says))?;
+        one(steps, planned, record, hands)?;
     }
     // Every step of the plan was found satisfied.
     for step in &plan.steps {
@@ -335,6 +235,118 @@ pub fn apply(
         });
     }
     save(act, record, None)
+}
+
+/// Does one step of the plan.
+fn one(
+    steps: &[Step],
+    planned: &Planned,
+    record: &mut Record,
+    hands: &mut Hands<'_>,
+) -> Result<(), Stop> {
+    let Hands {
+        act, clock, market, ..
+    } = *hands;
+    let step = steps.iter().find(|step| step.id == planned.id);
+    let step = step.ok_or_else(|| Stop::Changed(planned.id.clone()))?;
+    match (step.probe)(act.as_look(), record) {
+        now if now == planned.probe => {}
+        // A step before it did it too: a coordinator that kept ending runs once
+        // its settings are new.
+        Probe::Satisfied if matches!(planned.probe, Probe::Needed(_)) => return Ok(()),
+        _ => return Err(Stop::Changed(planned.id.clone())),
+    }
+    let Probe::Needed(changes) = &planned.probe else {
+        return Ok(());
+    };
+    (hands.tell)(&planned.says);
+    let earlier = record.changes.clone();
+    let mut begun = Vec::new();
+    let mut result = Ok(());
+    for change in changes {
+        let before = match change.before(act.as_look()) {
+            Ok(before) => before,
+            Err(error) => {
+                result = Err(error);
+                break;
+            }
+        };
+        begin(act, clock, record, planned, change)?;
+        // Someone can have made it while it was written down.
+        let before = change.before(act.as_look()).unwrap_or(before);
+        begun.push((change, before));
+        if change.is_looked_at(before) {
+            (hands.tell)(LOOKING);
+        }
+        result = match change {
+            Change::Listing(offer) => match market.list(offer, hands.keys, act.as_look()) {
+                Ok(notes) => {
+                    notes.iter().for_each(|note| (hands.tell)(note));
+                    Ok(())
+                }
+                Err(NotMade::Refused(why)) => {
+                    // It is not there, so there is nothing to take back. What an
+                    // earlier run may have left there stays on record.
+                    begun.pop();
+                    record.changes.clone_from(&earlier);
+                    save(act, record, None)?;
+                    Err(HostError(why))
+                }
+                Err(NotMade::Unclear(why)) => Err(HostError(why)),
+            },
+            _ => change.make(act, clock, hands.keys),
+        };
+        if result.is_err() {
+            break;
+        }
+    }
+    // That the changes were made does not say that the step is satisfied.
+    // What an earlier run left as started is there too if it is.
+    let result = result.and_then(|()| {
+        mark(record, &planned.id, State::Done);
+        match (step.probe)(act.as_look(), record) {
+            Probe::Satisfied => Ok(()),
+            Probe::Needed(_) => Err(HostError(
+                "everything was done, and the machine does not show it".to_owned(),
+            )),
+            Probe::Blocked(why) | Probe::Unknown(why) => Err(HostError(why)),
+        }
+    });
+    if let Err(error) = result {
+        // What this run did not come to is as far as it was.
+        for row in record
+            .changes
+            .iter_mut()
+            .filter(|row| row.step == planned.id)
+        {
+            let is_begun = begun.iter().any(|(change, _)| **change == row.change);
+            let before = earlier.iter().find(|it| it.change == row.change);
+            row.state = match before {
+                Some(before) if !is_begun => before.state,
+                _ => State::Started,
+            };
+        }
+        let left = take_back(act, clock, record, &planned.id, &begun, &earlier);
+        // It started again with a new file, and once more with the old one.
+        let mut made = begun.iter();
+        let was_up = made.any(|(_, before)| before.was_up());
+        let is_down = was_up && {
+            (hands.tell)(LOOKING);
+            start_again(act, NAME);
+            stays_up(act.as_look(), clock, NAME).is_err()
+        };
+        return Err(Stop::Failed {
+            step: planned.id.clone(),
+            why: error.0,
+            left,
+            is_down,
+        });
+    }
+    if let Some(listing) = &step.listing {
+        // With the step, so that a later one that fails does not lose it.
+        record.add_listing(listing);
+    }
+    save(act, record, Some(&planned.says))
 }
 
 /// Marks every change of a step.

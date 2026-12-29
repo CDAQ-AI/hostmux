@@ -466,6 +466,10 @@ fn the_documents_promise_no_more_than_setup_does() {
         assert!(lines.all(|line| line.contains("quotation marks")), "{page}");
     }
     assert!(!read("docs/local-interface.md").contains("will install"));
+    // What the host can do there names the command for it, once a build has it.
+    let page = read("docs/local-interface.md");
+    let (_, host) = page.split_once("## What the host can do").expect("a part");
+    assert!(host.contains("`hostmux verify --rehearse` makes one"));
 }
 
 /// The host is told that the service's user is as good as root, and that no rule of
@@ -551,7 +555,7 @@ fn the_examples_of_answers_are_read_by_setup() {
 #[test]
 fn the_page_on_setup_has_every_step_and_the_record() {
     let machine = Machine {
-        needs_runtime: true,
+        need_runtime: vec!["cdaq".to_owned()],
         ..Machine::default()
     };
     let page = read("docs/setup.md");

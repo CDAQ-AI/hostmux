@@ -219,6 +219,7 @@ fn survey(look: &dyn Look, kit: &Kit, choices: Choices, keys: &Keys, is_from_fil
 }
 
 impl Survey {
+    /// Whether the plan can be done.
     fn standing(&self) -> Standing {
         match &self.record {
             Err(RecordError::Unknown(_)) => Standing::Failed,
@@ -239,7 +240,10 @@ impl Survey {
     /// Whether an earlier run was stopped in one of these steps. A step that is not
     /// planned any more is not gone on with: its changes wait for an uninstall.
     fn goes_on(&self, record: &Record) -> bool {
-        let is_planned = |row: &record::Row| self.plan.steps.iter().any(|it| it.id == row.step);
+        let is_planned = |row: &record::Row| {
+            let mut steps = self.plan.steps.iter();
+            steps.any(|it| it.id == row.step)
+        };
         let mut rows = record.changes.iter();
         rows.any(|row| row.state == record::State::Started && is_planned(row))
     }
@@ -337,7 +341,7 @@ pub fn check(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result<
     if survey.lacks_risks() {
         show::open_risks(session.out, kit, &survey)?;
     }
-    if standing == Standing::Ready && survey.has_work(kit) {
+    if survey.standing() == Standing::Ready && survey.has_work(kit) {
         writeln!(
             session.out,
             "Run `hostmux setup` to do this. It asks first."
@@ -425,11 +429,12 @@ pub fn setup(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result<
     }
     match result {
         Err(exit) => Ok(exit),
-        Ok(_) => {
+        Ok(survey) => {
             if !options.json {
                 writeln!(session.out, "This was a dry run. Nothing was changed.")?;
             }
-            Ok(Exit::Ok)
+            // It is what the document says, too.
+            Ok(exit_of(survey.standing()))
         }
     }
 }
@@ -490,7 +495,7 @@ fn plan(
     let survey = survey(look, kit, choices, keys, options.answers.is_some());
     let standing = survey.standing();
     if options.json {
-        show::json(session.out, look, kit, &survey, standing)?;
+        show::json(session.out, look, kit, &survey, survey.standing())?;
     } else {
         if options.answers.is_some() {
             show::machine(session.out, &survey)?;
@@ -569,11 +574,7 @@ fn ask(
              Enter)?",
             rehearsal::MEANWHILE
         );
-        let rehearse = ask_until(session, &question, "yes or no", |text| match text {
-            "yes" => Some(true),
-            "" | "no" => Some(false),
-            _ => None,
-        })?;
+        let rehearse = ask_yes(session, &question)?;
         if rehearse.is_none() {
             return Ok(Err(LEFT.to_owned()));
         }
@@ -689,6 +690,15 @@ fn ask_one(
     }
     choices.chosen.insert(entry.name.clone(), choice);
     Ok(Ok(()))
+}
+
+/// Asks for a yes or a no. Only a typed yes is one.
+fn ask_yes(session: &mut Session<'_>, question: &str) -> io::Result<Option<bool>> {
+    ask_until(session, question, "yes or no", |text| match text {
+        "yes" => Some(true),
+        "" | "no" => Some(false),
+        _ => None,
+    })
 }
 
 /// Asks until the answer is one. `None` if there is no more input.
@@ -927,7 +937,7 @@ fn change_machine(
     let mut has_to_rehearse = false;
     let exit = apply(options, kit, act, &mut keys, session, &mut has_to_rehearse)?;
     say_what_to_revoke(kit, &keys, &before, exit == Exit::Ok, session)?;
-    if exit != Exit::Ok || !has_to_rehearse {
+    if !has_to_rehearse {
         return Ok(exit);
     }
     // Everything is set up by now, and the keys that only setup needs are named: a
@@ -942,10 +952,17 @@ fn change_machine(
     };
     let rehearsal = rehearsal::rehearse(kit, act, clock, true, &mut tell);
     verify::told(session.out, &rehearsal)?;
-    Ok(match rehearsal.state {
+    let rehearsed = match rehearsal.state {
         // The machine is set up either way.
         rehearsal::End::Deferred => Exit::Ok,
         end => exit_of(end.standing()),
+    };
+    // What cannot be told or went wrong counts for more than what has to be done.
+    Ok(match (exit, rehearsed) {
+        (Exit::Ok, rehearsed) => rehearsed,
+        (exit, Exit::Ok) => exit,
+        (Exit::Attention, Exit::Attention) => Exit::Attention,
+        _ => Exit::Failed,
     })
 }
 
@@ -969,11 +986,12 @@ fn apply(
                    some or all of it. The plan as it is now is above, with its own digest";
         return attention(session, why);
     }
-    *has_to_rehearse = survey.choices.rehearse == Some(true);
+    let standing = survey.standing();
     if !survey.has_work(kit) {
+        *has_to_rehearse = survey.choices.rehearse == Some(true);
         verify::summary(kit, &survey.choices, act.as_look(), session.out)?;
         show::unconnected(session.out, kit, &survey.choices)?;
-        return Ok(Exit::Ok);
+        return Ok(exit_of(standing));
     }
     if !options.yes && !session.person.is_there() {
         let why = "nobody is at a terminal to say yes to the plan. `--yes` says it";
@@ -1044,11 +1062,12 @@ fn apply(
     }
     match result {
         Ok(()) => {
+            *has_to_rehearse = survey.choices.rehearse == Some(true);
             show::done(session.out, &record)?;
             show::by_hand(session.out, &survey.by_hand)?;
             verify::summary(kit, &survey.choices, act.as_look(), session.out)?;
             show::unconnected(session.out, kit, &survey.choices)?;
-            Ok(Exit::Ok)
+            Ok(exit_of(standing))
         }
         Err(stop) => {
             show::stop(session.err, &stop, &record)?;

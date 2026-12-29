@@ -1,6 +1,7 @@
 //! The service that the system starts: the coordinator and its local
 //! interface, from one settings file.
 
+pub mod alerts;
 #[cfg(test)]
 mod tests;
 
@@ -8,19 +9,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::fmt;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 
 use serde::de::Error as _;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::adapter::{self, Adapter, Options};
 use crate::clock::SystemClock;
 use crate::coordinator::book::{Directory, StorageError};
-use crate::coordinator::{Alert, Alerts, Caller, Coordinator, Parts, Priority, TICK};
+use crate::coordinator::drift::{Check, Finding};
+use crate::coordinator::{Caller, Coordinator, Parts, Priority, TICK};
+use crate::engine::host::Look;
 use crate::local::{self, Limits, Server};
 use crate::machine::{RealMachine, SystemExec};
 use crate::names::{Marketplace, REHEARSAL_HOLDER};
@@ -46,6 +49,8 @@ pub enum StartError {
     Storage(StorageError),
     /// The socket cannot be made.
     Socket(PathBuf, io::Error),
+    /// The system gives it no thread.
+    Thread(io::Error),
 }
 
 impl fmt::Display for StartError {
@@ -58,6 +63,7 @@ impl fmt::Display for StartError {
             Self::Socket(_, error) => {
                 write!(f, "the socket that `socket` names cannot be made: {error}")
             }
+            Self::Thread(error) => write!(f, "no thread can be started: {error}"),
         }
     }
 }
@@ -66,7 +72,7 @@ impl std::error::Error for StartError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Storage(error) => Some(error),
-            Self::Socket(_, error) => Some(error),
+            Self::Socket(_, error) | Self::Thread(error) => Some(error),
             Self::Settings(..) | Self::NotInThisBuild(_) => None,
         }
     }
@@ -82,6 +88,8 @@ struct SettingsFile {
     cooperating: Vec<Cooperating>,
     #[serde(default)]
     watched: Vec<Watched>,
+    #[serde(default)]
+    checks: Vec<CheckSetting>,
     state_directory: Option<PathBuf>,
     socket: Option<PathBuf>,
 }
@@ -100,6 +108,33 @@ struct Cooperating {
     marketplace: Marketplace,
     /// The system user that its agent runs as.
     uid: u32,
+}
+
+/// A step that setup applied and that the coordinator looks at again every few minutes.
+/// Setup writes them, because the coordinator cannot read setup's own record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckSetting {
+    /// The step's name.
+    pub step: String,
+    /// The marketplaces that need it. With none named, every one does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marketplaces: Vec<String>,
+}
+
+/// The checks that some settings name.
+///
+/// # Errors
+///
+/// Says that they cannot be understood, and not what they hold.
+pub fn checks(settings: &[u8]) -> Result<Vec<CheckSetting>, String> {
+    #[derive(Deserialize)]
+    struct Checks {
+        #[serde(default)]
+        checks: Vec<CheckSetting>,
+    }
+    let settings: Checks = serde_json::from_slice(settings).map_err(|error| complaint(&error))?;
+    Ok(settings.checks)
 }
 
 /// A watched marketplace: its name, or its name with what its adapter needs.
@@ -176,6 +211,7 @@ struct Settings {
     callers: BTreeMap<u32, Caller>,
     cooperating: Vec<Marketplace>,
     adapters: Vec<Arc<dyn Adapter>>,
+    checks: Vec<(String, BTreeSet<Marketplace>)>,
     state_directory: PathBuf,
     socket: PathBuf,
 }
@@ -279,6 +315,38 @@ fn read_settings(text: &str) -> Result<Settings, Fault> {
             ));
         }
     }
+    let mut checks = Vec::new();
+    for check in file.checks {
+        let named = check.marketplaces.iter().map(|name| {
+            let name = Marketplace::try_from(name.as_str()).ok();
+            name.filter(|name| names.contains(name))
+        });
+        let serves: Option<BTreeSet<Marketplace>> = match check.marketplaces.is_empty() {
+            true => Some(names.iter().map(|name| (*name).clone()).collect()),
+            false => named.collect(),
+        };
+        // Neither is repeated: each may be a key that was put in the wrong place.
+        let serves = serves.ok_or_else(|| {
+            Fault::Wrong(
+                "an entry of `checks` names a marketplace that is neither in `cooperating` nor in \
+                 `watched`"
+                    .to_owned(),
+            )
+        })?;
+        let is_name = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+        let is_twice = checks.iter().any(|(step, _)| *step == check.step);
+        if check.step.is_empty() || check.step.len() > 64 || !check.step.chars().all(is_name) {
+            return Err(Fault::Wrong(
+                "an entry of `checks` has a `step` that is no step's name".to_owned(),
+            ));
+        }
+        if is_twice {
+            return Err(Fault::Wrong(
+                "`checks` has a step that is named twice".to_owned(),
+            ));
+        }
+        checks.push((check.step, serves));
+    }
     for (field, path) in [
         ("state_directory", &file.state_directory),
         ("socket", &file.socket),
@@ -325,20 +393,44 @@ fn read_settings(text: &str) -> Result<Settings, Fault> {
         callers,
         cooperating,
         adapters,
+        checks,
         state_directory,
         socket: file.socket.unwrap_or_else(|| SOCKET.into()),
     })
 }
 
-/// Writes alerts to the error stream, which the system keeps as the service's
-/// log.
-struct Log;
+/// A step that this build knows how to look at.
+pub struct Known {
+    /// What the step does.
+    pub says: String,
+    /// The command that puts it right.
+    pub fix: String,
+    /// Looks at it.
+    pub probe: Box<dyn Fn() -> Finding + Send + Sync>,
+}
 
-impl Alerts for Log {
-    fn raise(&self, alert: &Alert) {
-        // A log that cannot be written must not stop the coordinator.
-        let _ = writeln!(io::stderr(), "hostmux: {alert}");
-    }
+/// The checks of the settings. One of a step that this build does not know cannot be told.
+fn known_checks(
+    checks: Vec<(String, BTreeSet<Marketplace>)>,
+    known: &dyn Fn(&str) -> Option<Known>,
+) -> Vec<Check> {
+    let checks = checks.into_iter().map(|(step, serves)| {
+        let known = known(&step).unwrap_or_else(|| Known {
+            says: "A step that this build of hostmux does not know".to_owned(),
+            fix: "hostmux setup".to_owned(),
+            probe: Box::new(|| {
+                Finding::Unclear("this build of hostmux does not know the step".to_owned())
+            }),
+        });
+        Check {
+            step,
+            says: known.says,
+            serves,
+            fix: known.fix,
+            probe: known.probe,
+        }
+    });
+    checks.collect()
 }
 
 /// Runs the coordinator. It returns only if it cannot start.
@@ -346,12 +438,22 @@ impl Alerts for Log {
 /// Stopping it needs no care: whatever it was doing is put right from its
 /// directory at the next start, and until then it grants nothing.
 ///
+/// `known` gives the way to look at each step that the settings name, and `look` reads the
+/// host's own file about alerts.
+///
 /// # Errors
 ///
 /// Says why it did not start. Nothing was blocked or unblocked.
-pub fn run(settings: &Path) -> Result<Infallible, StartError> {
+pub fn run(
+    settings: &Path,
+    look: Box<dyn Look>,
+    known: &dyn Fn(&str) -> Option<Known>,
+) -> Result<Infallible, StartError> {
     let wrong = |why: String| StartError::Settings(settings.to_owned(), why);
     let text = fs::read_to_string(settings).map_err(|error| wrong(error.to_string()))?;
+    let alerts_file = std::path::absolute(settings).map_err(|error| wrong(error.to_string()))?;
+    let alerts_file = alerts_file.with_file_name(alerts::FILE);
+    let alerts_file = alerts_file.to_string_lossy().into_owned();
     let settings = read_settings(&text).map_err(|fault| match fault {
         Fault::Wrong(why) => wrong(why),
         Fault::NotBuilt(what) => StartError::NotInThisBuild(what),
@@ -363,14 +465,16 @@ pub fn run(settings: &Path) -> Result<Infallible, StartError> {
         Directory::open(&settings.state_directory).map_err(StartError::Storage)?;
     let listener = local::bind(&settings.socket)
         .map_err(|error| StartError::Socket(settings.socket, error))?;
+    let teller = alerts::Teller::new(look, alerts_file).map_err(StartError::Thread)?;
     let parts = Parts {
         machine: Arc::new(RealMachine::<SystemExec>::default()),
         adapters: settings.adapters,
         cooperating: settings.cooperating,
         clock: Arc::new(SystemClock::default()),
         storage: Box::new(directory),
-        alerts: Arc::new(Log),
+        alerts: Arc::new(teller),
         priority: settings.priority,
+        checks: known_checks(settings.checks, known),
     };
     // A caller that connects now waits until the holds have been compared with
     // what is there.
@@ -381,6 +485,18 @@ pub fn run(settings: &Path) -> Result<Infallible, StartError> {
         Limits::default(),
     );
     thread::spawn(move || server.serve(&listener));
+    // On a thread of their own: a look can take as long as Docker does, and no hold waits for
+    // one.
+    let checked = Arc::clone(&coordinator);
+    thread::Builder::new()
+        .name("checks".to_owned())
+        .spawn(move || {
+            loop {
+                let pause = checked.check();
+                thread::sleep(pause);
+            }
+        })
+        .map_err(StartError::Thread)?;
     loop {
         thread::sleep(TICK);
         coordinator.tick();

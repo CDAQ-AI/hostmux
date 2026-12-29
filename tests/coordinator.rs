@@ -2,6 +2,7 @@
 //! simulated machine and doubles of the watched marketplaces.
 
 #[path = "support/world.rs"]
+#[allow(dead_code)]
 mod world;
 
 use std::collections::BTreeSet;
@@ -1206,7 +1207,7 @@ fn a_caller_learns_nothing_more_about_another_marketplace() {
     assert_eq!(
         view["status"],
         serde_json::json!({
-            "interface": "1.0.0",
+            "interface": "1.1.0",
             "version": hostmux::VERSION,
             "marketplace": "second",
             "can_take_holds": false,

@@ -2,7 +2,7 @@
 openapi: 3.1.0
 info:
   title: hostmux local interface
-  version: 1.0.0
+  version: 1.1.0
   summary: How a marketplace's own agent asks the machine's coordinator for GPUs.
   description: |
     HTTP/1.1 with JSON on a Unix socket, `/run/hostmux/hostmux.sock` unless the host
@@ -30,7 +30,7 @@ info:
     **When the coordinator cannot be reached,** or answers with a status of 500 or more,
     treat every GPU as taken and start nothing new. Leave running renters alone.
 
-    **How long to wait.** `getStatus` and `listGpus` answer from memory: give them 10
+    **How long to wait.** `getStatus`, `listGpus` and `getReport` answer from memory: give them 10
     seconds. `createHold` and `releaseHold` ask every marketplace, one after another, and
     wait their turn: give `releaseHold` 600 seconds and `createHold` 600 seconds more than
     its `wait_s`. That is no upper bound: with other requests before it, one can take
@@ -64,7 +64,7 @@ info:
     say which. `listGpus` and `streamEvents` also say which marketplace holds a GPU, the
     kind of renter, whether that renter may be displaced, and since when. A hold's id,
     reference, disk, reserve and conflicts are shown to its own holder and to the host
-    alone.
+    alone. `getReport` is the host's alone.
   license:
     name: Apache-2.0
     identifier: Apache-2.0
@@ -213,6 +213,24 @@ paths:
         "408": { $ref: "#/components/responses/TooSlow" }
         "413": { $ref: "#/components/responses/TooLong" }
         "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/report:
+    get:
+      operationId: getReport
+      summary: Everything that the host is to know, at one moment. The host only.
+      description: |
+        The whole state. An agent is answered with `forbidden`. It answers from
+        memory. New in 1.1.0.
+      responses:
+        "200":
+          description: The report.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Report" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "408": { $ref: "#/components/responses/TooSlow" }
+        "413": { $ref: "#/components/responses/TooLong" }
+        "503": { $ref: "#/components/responses/Unavailable" }
 components:
   responses:
     BadRequest:
@@ -264,7 +282,7 @@ components:
           schema: { $ref: "#/components/schemas/Error" }
     Unavailable:
       description: |
-        `marketplace_unavailable`, `machine_unreadable`: nothing can be confirmed now. `too_many_connections`: this user is over its limit.
+        `marketplace_unavailable`, `machine_unreadable`: nothing can be confirmed now. `repair_needed`: something that hostmux set up on the machine is undone, and the host has to repair it first. `too_many_connections`: this user is over its limit.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -314,9 +332,10 @@ components:
             If not, what the host has to put right: `rehearsal`, the last rehearsal failed
             and one must pass; `blocks`, a block cannot be made or confirmed; `machine`,
             the GPUs cannot be read; `storage`, the coordinator cannot write to its
-            directory.
+            directory; `setup`, something that hostmux set up on the machine, and that a hold
+            of this caller's needs, is undone. `setup` is new in 1.1.0.
           type: [string, "null"]
-          x-extensible-enum: [rehearsal, blocks, machine, storage, null]
+          x-extensible-enum: [rehearsal, blocks, machine, storage, setup, null]
         sharing:
           type: object
           required: [state, since]
@@ -507,6 +526,140 @@ components:
             - type: "null"
       if: { properties: { type: { const: state } } }
       then: { required: [status, gpus] }
+    Report:
+      type: object
+      required:
+        [status, gpus, marketplaces, repairs, unclear, double_bookings, machine_error, storage_error, alerts, looked_at, checked_at]
+      properties:
+        status: { $ref: "#/components/schemas/Status" }
+        gpus:
+          description: Every GPU with everyone's holds, or null while the machine cannot be read.
+          oneOf:
+            - type: array
+              items: { $ref: "#/components/schemas/Gpu" }
+            - type: "null"
+        marketplaces:
+          type: array
+          items: { $ref: "#/components/schemas/MarketplaceState" }
+        repairs:
+          type: array
+          description: The steps of setup that no longer hold.
+          items: { $ref: "#/components/schemas/Step" }
+        unclear:
+          type: array
+          description: |
+            The steps of setup that could not be looked at. What was known of them stays, so
+            one can be here and in `repairs`.
+          items: { $ref: "#/components/schemas/Step" }
+        double_bookings:
+          type: array
+          description: The GPUs on which two marketplaces have a renter now.
+          items:
+            type: object
+            required: [gpu, marketplaces]
+            properties:
+              gpu: { $ref: "#/components/schemas/GpuId" }
+              marketplaces:
+                type: array
+                description: The earlier holder first.
+                items: { $ref: "#/components/schemas/Marketplace" }
+        machine_error:
+          type: [string, "null"]
+          description: Why the GPUs cannot be read. For a person.
+        storage_error:
+          type: [string, "null"]
+          description: Why the coordinator cannot write to its directory. For a person.
+        alerts:
+          type: array
+          description: The last 20 alerts since the coordinator started, the oldest first.
+          items: { $ref: "#/components/schemas/Alert" }
+        looked_at:
+          description: When the coordinator last finished a look at the machine and the marketplaces.
+          oneOf:
+            - $ref: "#/components/schemas/Time"
+            - type: "null"
+        checked_at:
+          description: When it last finished a look at the steps of setup.
+          oneOf:
+            - $ref: "#/components/schemas/Time"
+            - type: "null"
+    MarketplaceState:
+      type: object
+      required: [marketplace, watched, can_take_holds, problem, needs_repair]
+      properties:
+        marketplace: { $ref: "#/components/schemas/Marketplace" }
+        watched:
+          type: boolean
+          description: hostmux looks at it and blocks GPUs on it. Otherwise its agent asks.
+        can_take_holds:
+          type: [boolean, "null"]
+          description: As its agent's own `getStatus` says. Null for one that is watched.
+        problem:
+          description: What is wrong with one that is watched.
+          oneOf:
+            - type: object
+              required: [kind, message]
+              properties:
+                kind:
+                  type: string
+                  x-extensible-enum: [unreachable, key_refused, failed]
+                message: { type: string }
+            - type: "null"
+        needs_repair:
+          type: array
+          description: The steps of setup that it needs and that no longer hold.
+          items: { type: string }
+    Step:
+      type: object
+      required: [step, does, marketplaces, since, why, command]
+      properties:
+        step: { type: string }
+        does: { type: string }
+        marketplaces:
+          type: array
+          description: Those that need it.
+          items: { $ref: "#/components/schemas/Marketplace" }
+        since: { $ref: "#/components/schemas/Time" }
+        why: { type: string }
+        command:
+          type: [string, "null"]
+          description: What the host runs, as root, to put it right.
+    Alert:
+      type: object
+      required: [format, at, kind, marketplaces, gpu, step, command, message]
+      description: The same as the host's own command for alerts is given.
+      properties:
+        format: { type: integer }
+        at: { $ref: "#/components/schemas/Time" }
+        kind:
+          type: string
+          x-extensible-enum:
+            - double_booking
+            - marketplace_unreachable
+            - key_refused
+            - marketplace_failed
+            - marketplace_recovered
+            - notice
+            - machine_unreadable
+            - machine_recovered
+            - gpu_gone
+            - storage_failed
+            - still_blocked
+            - not_watched
+            - repair_needed
+            - repaired
+        marketplaces:
+          type: array
+          items: { $ref: "#/components/schemas/Marketplace" }
+        gpu:
+          oneOf:
+            - $ref: "#/components/schemas/GpuId"
+            - type: "null"
+        step: { type: [string, "null"] }
+        command: { type: [string, "null"] }
+        message:
+          type: string
+          description: For a person. It can change; the kind does not.
     Error:
       type: object
       required: [error]
@@ -527,6 +680,7 @@ components:
                 - too_slow
                 - too_long
                 - storage_failed
+                - repair_needed
                 - marketplace_unavailable
                 - machine_unreadable
                 - too_many_connections

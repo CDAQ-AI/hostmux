@@ -1,4 +1,5 @@
 use super::{Fault, SETTINGS, SOCKET, STATE_DIRECTORY, read_settings};
+use crate::coordinator::drift::Finding;
 use crate::coordinator::{Caller, Priority};
 use crate::names::Marketplace;
 
@@ -239,4 +240,42 @@ fn the_settings_in_the_documents_are_accepted() {
         .expect("an example");
     let settings = read_settings(example);
     assert!(settings.is_ok(), "{:?}", settings.err());
+}
+
+#[test]
+fn the_checks_say_whom_each_step_serves() {
+    let read = |checks: &str| {
+        let text = format!(
+            r#"{{"format":1,"cooperating":[{{"marketplace":"a","uid":5}},{{"marketplace":"b","uid":6}}],"checks":{checks}}}"#
+        );
+        match read_settings(&text) {
+            Ok(settings) => Ok(settings.checks),
+            Err(Fault::Wrong(why)) => Err(why),
+            Err(Fault::NotBuilt(what)) => panic!("{what}"),
+        }
+    };
+    let checks = read(r#"[{"step":"one"},{"step":"two","marketplaces":["b"]}]"#).expect("checks");
+    let served: Vec<usize> = checks.iter().map(|(_, serves)| serves.len()).collect();
+    assert_eq!(served, [2, 1]);
+    for (text, why) in [
+        (
+            r#"[{"step":"one","marketplaces":["planted"]}]"#,
+            "neither in",
+        ),
+        (r#"[{"step":"one"},{"step":"one"}]"#, "named twice"),
+        (r#"[{"step":"Planted key"}]"#, "no step's name"),
+        (r#"[{"step":""}]"#, "no step's name"),
+        (r#"[{"step":"one","fix":"planted"}]"#, "unknown field"),
+    ] {
+        let found = read(text).expect_err("a refusal");
+        assert!(found.contains(why), "{text}: {found}");
+        assert!(!found.contains("lanted"), "{found}");
+    }
+    // A step of a newer build stops nothing. The host is told that nobody looks at it.
+    let known = super::known_checks(checks, &|_| None);
+    assert!(
+        known
+            .iter()
+            .all(|check| matches!((check.probe)(), Finding::Unclear(_)))
+    );
 }

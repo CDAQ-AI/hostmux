@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::list::{State, read};
 use super::machine::{Machine, PROGRAM};
-use super::{At, Choices, Kit, Priority, Recipe, Setting};
+use super::{At, Choices, Finding, Kit, Priority, Recipe, Setting};
 use crate::FIRST_SCREEN_CREDIT;
 use crate::engine::change::{Change, Keys};
 use crate::engine::record::Record;
@@ -122,7 +122,7 @@ fn a_port_that_is_taken_is_named_and_an_unread_one_is_not_free() {
 #[test]
 fn the_machines_steps_come_in_the_order_of_their_phases() {
     let machine = Machine {
-        needs_runtime: true,
+        need_runtime: vec!["cdaq".to_owned()],
         ..Machine::default()
     };
     let host = SimulatedHost::default();
@@ -187,4 +187,16 @@ fn the_service_starts_what_the_plan_installs() {
 fn the_credit_is_the_notices() {
     let notice = include_str!("../../NOTICE");
     assert!(notice.lines().any(|line| line == FIRST_SCREEN_CREDIT));
+}
+
+/// What is wrong, what is right and what cannot be told are three things.
+#[test]
+fn a_look_again_tells_the_three_answers_apart() {
+    let host = SimulatedHost::ready();
+    let kept = super::machine::kept();
+    let user = kept.iter().find(|it| it.step == "machine-user");
+    let user = user.expect("the step");
+    assert!(matches!(user.look(&host), Finding::Drifted(_)));
+    host.break_down("/etc/passwd");
+    assert!(matches!(user.look(&host), Finding::Unclear(_)));
 }

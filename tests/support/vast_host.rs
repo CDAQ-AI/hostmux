@@ -116,6 +116,7 @@ impl Host {
             storage: Box::new(SharedDisk(self.disk.clone())),
             alerts: self.alerts.clone(),
             priority: self.priority,
+            checks: Vec::new(),
         };
         Coordinator::start(parts, self.disk.book())
     }

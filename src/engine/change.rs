@@ -223,7 +223,7 @@ impl Change {
             Self::Key { path, owner, .. } => is_own_path(path) && is_whose(owner),
             Self::User { name, home, .. } => name == NAME && home == STATE_DIRECTORY,
             Self::Service { name, .. } => name == NAME,
-            // Undoing one does nothing.
+            // Undoing one does nothing to it.
             Self::Listing(_) => true,
         }
     }
@@ -407,12 +407,7 @@ impl Change {
                     _ => return Err(HostError(format!("{path} is there already"))),
                 }
                 // The coordinator reads its keys when it starts.
-                let was_up = act.service(NAME)?.is_active;
-                read_again(act, Reload::Coordinator)?;
-                match was_up {
-                    true => stays_up(act.as_look(), clock, NAME),
-                    false => Ok(()),
-                }
+                start_over(act, clock)
             }
             Self::User {
                 name,
@@ -599,6 +594,17 @@ fn go_back(act: &dyn Act, name: &str, was: Service) -> Result<(), HostError> {
         return Err(HostError(format!("the service {name} still runs")));
     }
     Ok(())
+}
+
+/// Has a coordinator that runs start again, and returns once it stays up. What it
+/// reads only at its start is new to it then: its settings and its keys.
+fn start_over(act: &dyn Act, clock: &dyn Clock) -> Result<(), HostError> {
+    let was_up = act.service(NAME)?.is_active;
+    read_again(act, Reload::Coordinator)?;
+    match was_up {
+        true => stays_up(act.as_look(), clock, NAME),
+        false => Ok(()),
+    }
 }
 
 /// Starts a service that ran before and that systemd has given up or someone has

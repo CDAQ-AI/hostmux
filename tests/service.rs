@@ -175,6 +175,40 @@ fn trouble_found_while_answering_reaches_the_log_and_the_caller() {
     assert!(line.contains("the GPUs cannot be read"), "{line}");
 }
 
+/// The steps to look at come from the settings, and the command for alerts from a file beside
+/// them. That one is this user's and not root's, so it is never run, and the log says so.
+#[test]
+fn a_command_that_root_did_not_put_there_is_not_run() {
+    if is_root() {
+        eprintln!("skipped: every file of root's is root's");
+        return;
+    }
+    let host = Host::new();
+    let settings = fs::read_to_string(host.path("settings")).expect("the settings");
+    let mut settings: Value = serde_json::from_str(&settings).expect("JSON");
+    settings["checks"] = json!([{ "step": "machine-user" }, { "step": "of-a-newer-build" }]);
+    fs::write(host.path("settings"), settings.to_string()).expect("the settings");
+    let (ran, program) = (host.path("ran"), host.path("tell"));
+    let script = format!("#!/bin/sh\ntouch {}\n", ran.display());
+    fs::write(&program, script).expect("a program");
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(&program, mode).expect("a mode");
+    let alerts = json!({ "format": 1, "command": program });
+    fs::write(host.path("alerts.json"), alerts.to_string()).expect("the file");
+
+    let mut service = host.start();
+    host.set_gpus("");
+    assert_eq!(host.create("lease").expect("an answer").0, 503);
+    let log = service.child.stderr.take().expect("the log is piped");
+    let lines = BufReader::new(log)
+        .lines()
+        .map(|line| line.expect("a line"));
+    let mut lines = lines.filter(|line| line.contains("alert command"));
+    let line = lines.next().expect("a line on it");
+    assert!(line.contains("others than root can change it"), "{line}");
+    assert!(!ran.exists());
+}
+
 #[test]
 fn a_service_that_cannot_start_says_why_and_exits() {
     let host = Host::new();

@@ -21,7 +21,7 @@ vast = ["dep:rustls", "dep:ureq"]
 vast-listing = ["vast"]
 
 [dependencies]
-nix = { version = "0.32.0", default-features = false, features = ["fs", "process", "socket", "term", "user"] }
+nix = { version = "0.32.0", default-features = false, features = ["fs", "process", "signal", "socket", "term", "user"] }
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

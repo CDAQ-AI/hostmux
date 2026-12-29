@@ -11,7 +11,7 @@ use crate::digest::sha256;
 use crate::engine::change::Change;
 use crate::engine::host::Look;
 use crate::engine::record::{self, Listing, Record, RecordError};
-use crate::engine::{Phase, Plan, Probe, Stop};
+use crate::engine::{Phase, Plan, Planned, Probe, Stop};
 use crate::recipe::list::{Commitment, Named, Risk, State};
 use crate::recipe::{ByHand, Choices, KeySource, Kit};
 
@@ -113,19 +113,7 @@ pub(super) fn plan(out: &mut dyn Write, kit: &Kit, survey: &Survey) -> io::Resul
     let stands_in_the_way = plan.is_blocked() || plan.is_unknown();
     if stands_in_the_way {
         writeln!(out, "This machine cannot be set up as it is:")?;
-        // What is in the way of several steps is said once.
-        let mut said = BTreeSet::new();
-        for step in &plan.steps {
-            match &step.probe {
-                Probe::Blocked(why) | Probe::Unknown(why) if !said.insert(why) => {}
-                Probe::Blocked(why) => wrapped(out, "  - ", &format!("{}: {why}", step.id))?,
-                Probe::Unknown(why) => {
-                    let text = format!("{}: this cannot be told: {why}", step.id);
-                    wrapped(out, "  - ", &text)?;
-                }
-                Probe::Satisfied | Probe::Needed(_) => {}
-            }
-        }
+        troubles(out, plan.steps.iter())?;
         if plan.is_unknown() && !survey.is_root {
             writeln!(out, "{only_root}")?;
         }
@@ -168,6 +156,23 @@ pub(super) fn plan(out: &mut dyn Write, kit: &Kit, survey: &Survey) -> io::Resul
         wrapped(out, "  ", &text)?;
     }
     writeln!(out)
+}
+
+/// What is in the way of these steps. What is in the way of several is said once.
+fn troubles<'a>(out: &mut dyn Write, steps: impl Iterator<Item = &'a Planned>) -> io::Result<()> {
+    let mut said = BTreeSet::new();
+    for step in steps {
+        match &step.probe {
+            Probe::Blocked(why) | Probe::Unknown(why) if !said.insert(why) => {}
+            Probe::Blocked(why) => wrapped(out, "  - ", &format!("{}: {why}", step.id))?,
+            Probe::Unknown(why) => {
+                let text = format!("{}: this cannot be told: {why}", step.id);
+                wrapped(out, "  - ", &text)?;
+            }
+            Probe::Satisfied | Probe::Needed(_) => {}
+        }
+    }
+    Ok(())
 }
 
 /// The values that this build does not send, and where the host enters them.

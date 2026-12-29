@@ -17,6 +17,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use hostmux::adapter::{AdapterError, Scope};
+use hostmux::coordinator::drift::{Finding, SURE};
 use hostmux::coordinator::view::Repair;
 use hostmux::coordinator::{Caller, Coordinator};
 use hostmux::local::{self, Limits, OPERATIONS, Server};
@@ -417,7 +418,8 @@ fn every_repair_is_in_the_document() {
         Repair::Rehearsal => Some(Repair::Blocks),
         Repair::Blocks => Some(Repair::Machine),
         Repair::Machine => Some(Repair::Storage),
-        Repair::Storage => None,
+        Repair::Storage => Some(Repair::Setup),
+        Repair::Setup => None,
     };
     let mut served: Vec<Value> = std::iter::successors(Some(Repair::Rehearsal), |last| next(*last))
         .map(|repair| json!(repair))
@@ -437,7 +439,8 @@ fn hold(world: &World, reference: &str, gpu: usize) -> Value {
 #[test]
 fn every_answer_is_as_the_document_says() {
     let document = Document::read();
-    let world = World::new(2, &[Scope::Gpu]);
+    let mut world = World::new(2, &[Scope::Gpu]);
+    world.steps = vec![("a", "watched-1"), ("b", "second")];
     let coordinator = world.start();
     let agent = open_door(&coordinator, Some(cdaq()), Limits::default());
     let rival = open_door(&coordinator, Some(second()), Limits::default());
@@ -464,6 +467,13 @@ fn every_answer_is_as_the_document_says() {
         let path = path.replace("{id}", "cdaq-1");
         let answer = ask(&nobody, method, &path, None, 403);
         assert_eq!(code(&answer), "unknown_caller");
+    }
+
+    // The whole state is the host's alone.
+    ask(&host, "GET", "/v1/report", None, 200);
+    for door in [&agent, &rival] {
+        let refused = ask(door, "GET", "/v1/report", None, 403);
+        assert_eq!(code(&refused), "forbidden");
     }
 
     let granted = ask(
@@ -532,6 +542,58 @@ fn every_answer_is_as_the_document_says() {
     let stands = reserved["id"].as_str().expect("an id");
     let release = format!("/v1/holds/{stands}/release");
     ask(&host, "POST", &release, None, 500);
+
+    // Everything that a report can hold: a step that is undone, one that cannot be looked at,
+    // a marketplace, a machine and a disk in trouble, and the alerts of all of that.
+    world.find("a", Finding::Drifted("gone".to_owned()));
+    world.find("b", Finding::Unclear("not read".to_owned()));
+    coordinator.check();
+    world.clock.advance(SURE);
+    coordinator.check();
+    let report = ask(&host, "GET", "/v1/report", None, 200);
+    assert_eq!(report["repairs"][0]["step"], "a");
+    assert_eq!(report["unclear"][0]["step"], "b");
+    assert!(report["machine_error"].is_string() && report["storage_error"].is_string());
+    assert!(
+        report["marketplaces"][2]["problem"]["kind"].is_string(),
+        "{report}"
+    );
+    assert!(!report["alerts"].as_array().expect("alerts").is_empty());
+    world.machine.set_broken(false);
+    world.disk.set_full(false);
+    coordinator.tick();
+    let answer = ask(
+        &agent,
+        "POST",
+        "/v1/holds",
+        Some(&hold(&world, "z", 0)),
+        503,
+    );
+    assert_eq!(code(&answer), "repair_needed");
+}
+
+/// The kinds of alert that the code has are those of the document.
+#[test]
+fn every_kind_of_alert_is_in_the_document() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/coordinator/note.rs");
+    let source = fs::read_to_string(source).expect("the code");
+    let start = source
+        .find("let (kind, marketplaces) = match alert")
+        .expect("the kinds");
+    let kinds = source[start..]
+        .split("let message = ")
+        .next()
+        .expect("the kinds");
+    // Nothing else there is in quotation marks.
+    let used: BTreeSet<&str> = kinds.split('"').skip(1).step_by(2).collect();
+    let document = Document::read();
+    let written = document
+        .0
+        .pointer("/components/schemas/Alert/properties/kind/x-extensible-enum")
+        .and_then(Value::as_array)
+        .expect("the kinds");
+    let written: BTreeSet<&str> = written.iter().filter_map(Value::as_str).collect();
+    assert_eq!(used, written);
 }
 
 #[test]

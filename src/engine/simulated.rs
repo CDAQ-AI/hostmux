@@ -460,6 +460,18 @@ fn beside(path: &str) -> String {
     format!("{path}.hostmux-new")
 }
 
+/// The number that the system gives the next user of its own: from 997 down.
+fn free_number(content: &Content) -> u32 {
+    let mut taken = rows(content, "/etc/passwd");
+    taken.extend(rows(content, "/etc/group"));
+    let is_taken = |id: &u32| {
+        let id = id.to_string();
+        let mut rows = taken.iter();
+        rows.any(|row| row.split(':').nth(2) == Some(id.as_str()))
+    };
+    (1..=997).rev().find(|id| !is_taken(id)).expect("a number")
+}
+
 /// Docker reads its configuration again. It drops the runtimes that it had if the
 /// file names any or none, and keeps them all if the file does not speak of
 /// runtimes, or if it refuses the file. It tells nobody that it did. It refuses one
@@ -753,11 +765,13 @@ impl Act for SimulatedHost {
         // The list of users is written before the list of groups.
         let half = |inner: &mut Inner| {
             let mut users = rows(&inner.content, "/etc/passwd");
-            users.push(format!("{name}:x:997:997::{home}:/usr/sbin/nologin"));
+            let id = free_number(&inner.content);
+            users.push(format!("{name}:x:{id}:{id}::{home}:/usr/sbin/nologin"));
             set_rows(&mut inner.content, "/etc/passwd", &users);
         };
         self.call_in_two(format!("add the user {name}"), half, |inner| {
             let content = &mut inner.content;
+            let id = free_number(content);
             let mut users = rows(content, "/etc/passwd");
             let mut groups = rows(content, "/etc/group");
             if users.iter().any(|row| is_row(row, name)) {
@@ -766,13 +780,13 @@ impl Act for SimulatedHost {
             let group = groups.iter().find(|row| is_row(row, name));
             let gid = match (group, joins_group) {
                 (Some(row), true) => row.split(':').nth(2).unwrap_or_default().to_owned(),
-                (None, false) => "997".to_owned(),
+                (None, false) => id.to_string(),
                 _ => return Err("the group is not as it was said to be".to_owned()),
             };
             if !joins_group {
                 groups.push(format!("{name}:x:{gid}:"));
             }
-            users.push(format!("{name}:x:997:{gid}::{home}:/usr/sbin/nologin"));
+            users.push(format!("{name}:x:{id}:{gid}::{home}:/usr/sbin/nologin"));
             set_rows(content, "/etc/passwd", &users);
             set_rows(content, "/etc/group", &groups);
             Ok(())

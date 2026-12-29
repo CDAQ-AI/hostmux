@@ -6,8 +6,10 @@
 use serde::Serialize;
 
 use super::book::{Hold, Kind, Phase, Proof, Sharing};
-use super::{Caller, State};
+use super::note::Note;
+use super::{Alert, Caller, Coordinator, State};
 use crate::VERSION;
+use crate::adapter::AdapterError;
 use crate::clock::Timestamp;
 use crate::names::{Class, GpuId, Marketplace, Reference};
 
@@ -106,10 +108,12 @@ pub enum Repair {
     Machine,
     /// The coordinator cannot write to its directory.
     Storage,
+    /// Something that setup did on the machine is undone.
+    Setup,
 }
 
 /// The version of the interface's document that this build serves.
-pub const INTERFACE: &str = "1.0.0";
+pub const INTERFACE: &str = "1.1.0";
 
 /// The status read's answer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -139,11 +143,184 @@ pub struct View {
     pub gpus: Option<Vec<GpuView>>,
 }
 
-pub(super) fn status(state: &State, caller: &Caller, everyone: &[Marketplace]) -> StatusView {
+/// What is wrong with a marketplace that hostmux watches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProblemKind {
+    /// It cannot be reached.
+    Unreachable,
+    /// It does not take the key, or the key may not do what is needed.
+    KeyRefused,
+    /// It answers, and something of what it says or does is wrong.
+    Failed,
+}
+
+/// The same, with what the host reads.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Problem {
+    /// What kind it is.
+    pub kind: ProblemKind,
+    /// What it is.
+    pub message: String,
+}
+
+/// One marketplace, as the host sees it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MarketplaceView {
+    /// Its short name.
+    pub marketplace: Marketplace,
+    /// hostmux looks at it and blocks GPUs on it. Otherwise its agent asks.
+    pub watched: bool,
+    /// Whether it can be granted holds now. Nothing for one that is watched: it never asks.
+    pub can_take_holds: Option<bool>,
+    /// What is wrong with it.
+    pub problem: Option<Problem>,
+    /// The steps of setup that it needs and that no longer hold.
+    pub needs_repair: Vec<String>,
+}
+
+/// A step of setup that no longer holds, or that cannot be looked at.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct StepView {
+    /// The step's name.
+    pub step: String,
+    /// What it does.
+    pub does: String,
+    /// The marketplaces that need it.
+    pub marketplaces: Vec<Marketplace>,
+    /// Since when it is known to be so.
+    pub since: Timestamp,
+    /// What is wrong.
+    pub why: String,
+    /// The command that puts it right. None does for one that cannot be looked at.
+    pub command: Option<String>,
+}
+
+/// One GPU with a renter of two marketplaces on it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DoubleBookingView {
+    /// The GPU.
+    pub gpu: GpuId,
+    /// The marketplaces, the earlier holder first.
+    pub marketplaces: [Marketplace; 2],
+}
+
+/// Everything that the host is to know, at one moment. Nobody else is given it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Report {
+    /// The status read's answer to the host.
+    pub status: StatusView,
+    /// Every GPU, or nothing while the machine cannot be read.
+    pub gpus: Option<Vec<GpuView>>,
+    /// Every marketplace.
+    pub marketplaces: Vec<MarketplaceView>,
+    /// The steps of setup that no longer hold.
+    pub repairs: Vec<StepView>,
+    /// The steps that could not be looked at. What was known of them stays.
+    pub unclear: Vec<StepView>,
+    /// The double bookings that are there now.
+    pub double_bookings: Vec<DoubleBookingView>,
+    /// Why the GPUs cannot be read, if so.
+    pub machine_error: Option<String>,
+    /// Why the coordinator cannot write to its directory, if so.
+    pub storage_error: Option<String>,
+    /// The last alerts since the coordinator started, the oldest first.
+    pub alerts: Vec<Note>,
+    /// When the machine and the marketplaces were last looked at.
+    pub looked_at: Option<Timestamp>,
+    /// When the steps of setup were last looked at.
+    pub checked_at: Option<Timestamp>,
+}
+
+pub(super) fn report(
+    of: &Coordinator,
+    state: &State,
+    status: StatusView,
+    gpus: Option<Vec<GpuView>>,
+    alerts: Vec<Note>,
+) -> Report {
+    let watched = |name: &Marketplace| {
+        let mut adapters = of.parts.adapters.iter();
+        adapters.position(|adapter| adapter.marketplace() == name)
+    };
+    let marketplaces = of.everyone.iter().map(|name| {
+        let at = watched(name);
+        let error = at.and_then(|at| state.troubles[at].error());
+        let needs = of.drifted(state);
+        let needs = needs.filter(|(check, _)| check.serves.contains(name));
+        let caller = Caller::Marketplace(name.clone());
+        let is_needed = of.needs_repair(state, Some(name));
+        MarketplaceView {
+            marketplace: name.clone(),
+            watched: at.is_some(),
+            can_take_holds: at
+                .is_none()
+                .then(|| self::status(state, &caller, &of.everyone, is_needed).can_take_holds),
+            problem: error.map(|error| Problem {
+                kind: match error {
+                    AdapterError::Unreachable(_) => ProblemKind::Unreachable,
+                    AdapterError::Denied(_) => ProblemKind::KeyRefused,
+                    AdapterError::Failed(_) => ProblemKind::Failed,
+                },
+                message: error.to_string(),
+            }),
+            needs_repair: needs.map(|(check, _)| check.step.clone()).collect(),
+        }
+    });
+    let repairs = of.drifted(state).map(|(check, drift)| StepView {
+        step: check.step.clone(),
+        does: check.says.clone(),
+        marketplaces: check.serves.iter().cloned().collect(),
+        since: drift.since,
+        why: drift.why.clone(),
+        command: Some(check.fix.clone()),
+    });
+    let unclear = of.parts.checks.iter().filter_map(|check| {
+        let (since, why) = state.looks.unclear.get(&check.step)?;
+        Some(StepView {
+            step: check.step.clone(),
+            does: check.says.clone(),
+            marketplaces: check.serves.iter().cloned().collect(),
+            since: *since,
+            why: why.clone(),
+            command: None,
+        })
+    });
+    let double_bookings = state.conflicts.iter().filter_map(|alert| match alert {
+        Alert::DoubleBooking { gpu, marketplaces } => Some(DoubleBookingView {
+            gpu: gpu.clone(),
+            marketplaces: marketplaces.clone(),
+        }),
+        _ => None,
+    });
+    Report {
+        status,
+        gpus,
+        marketplaces: marketplaces.collect(),
+        repairs: repairs.collect(),
+        unclear: unclear.collect(),
+        double_bookings: double_bookings.collect(),
+        machine_error: state.machine_error.as_ref().map(ToString::to_string),
+        storage_error: state.storage_error.clone(),
+        alerts,
+        looked_at: state.looked_at,
+        checked_at: state.looks.at,
+    }
+}
+
+pub(super) fn status(
+    state: &State,
+    caller: &Caller,
+    everyone: &[Marketplace],
+    needs_repair: bool,
+) -> StatusView {
     let repair = if state.machine_error.is_some() {
         Some(Repair::Machine)
     } else if state.storage_error.is_some() {
         Some(Repair::Storage)
+    } else if needs_repair {
+        // A rehearsal waits for it too.
+        Some(Repair::Setup)
     } else if state.book.sharing.state == Proof::Failed {
         Some(Repair::Rehearsal)
     } else if state.troubles.iter().any(super::Trouble::is_any) {

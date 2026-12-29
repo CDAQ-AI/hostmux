@@ -117,9 +117,9 @@ The answers file is YAML. Only `format` and `marketplaces` are always needed:
 
 `machine`, beside `listing`, is for a marketplace's number for this machine that setup
 cannot find. `installer_may_report` and `look_for_newer_version` are read and do
-nothing in this build. `hostmux check --json` says of each marketplace whether
-this build `connects` it and `lists` there. Where it does not list, setup shows every
-value and where you enter it.";
+nothing in this build. `hostmux check --json` says of each marketplace whether this
+build `connects` it and `lists` there. Where it does not list, setup shows every value
+and where you enter it.";
 
 const UNINSTALL: &str = "\
 Options:

@@ -26,6 +26,8 @@
 
 mod blocks;
 pub mod book;
+pub mod drift;
+pub mod note;
 #[cfg(test)]
 mod tests;
 pub mod view;
@@ -37,7 +39,9 @@ use std::time::Duration;
 
 use blocks::{Desk, Need};
 use book::{Book, Hold, Kind, Phase, Proof, Rental, Sharing, Storage};
-use view::{HoldView, View};
+use drift::{Check, Looks};
+use note::Recent;
+use view::{HoldView, Report, View};
 
 use crate::adapter::{Adapter, AdapterError, Observation};
 use crate::clock::{Clock, Timestamp};
@@ -142,6 +146,8 @@ pub enum Refusal {
     BlockUnconfirmed,
     /// The last rehearsal failed.
     SharingFailed,
+    /// Something that setup did, and that this hold depends on, is undone.
+    NeedsRepair,
     /// The hold with this reference is the caller's, and another marketplace's
     /// renter was seen on it.
     HoldConflicted,
@@ -177,6 +183,10 @@ impl fmt::Display for Refusal {
             }
             Self::BlockUnconfirmed => "a block was not confirmed",
             Self::SharingFailed => "the last rehearsal failed: holds wait until one passes",
+            Self::NeedsRepair => {
+                "something that setup did on this machine is undone: holds wait until the host \
+                 repairs it"
+            }
             Self::HoldConflicted => {
                 "this hold is the caller's, and another marketplace's renter was seen on it"
             }
@@ -193,7 +203,8 @@ impl fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-/// Something the host should know. It goes to the service's log.
+/// Something the host should know. It goes to the service's log, and to the host's own
+/// command if there is one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Alert {
     /// Two marketplaces have a renter on one GPU.
@@ -241,6 +252,30 @@ pub enum Alert {
     /// The last run recorded renters on a marketplace that is not watched any
     /// more. They are not followed.
     Unwatched(Marketplace),
+    /// A step of setup no longer holds, so holds that depend on it are refused.
+    RepairNeeded {
+        /// The step.
+        step: String,
+        /// The marketplaces that need it.
+        marketplaces: Vec<Marketplace>,
+        /// What is wrong.
+        why: String,
+        /// The command that puts it right.
+        fix: String,
+    },
+    /// The step holds again.
+    Repaired {
+        /// The step.
+        step: String,
+        /// The marketplaces that need it.
+        marketplaces: Vec<Marketplace>,
+    },
+}
+
+/// Some marketplaces, in a sentence.
+fn listed(names: &[Marketplace]) -> String {
+    let names: Vec<&str> = names.iter().map(Marketplace::as_str).collect();
+    names.join(" and ")
 }
 
 impl fmt::Display for Alert {
@@ -290,6 +325,22 @@ impl fmt::Display for Alert {
             Self::Unwatched(marketplace) => write!(
                 f,
                 "{marketplace} had a renter here and is no longer watched"
+            ),
+            Self::RepairNeeded {
+                step,
+                marketplaces,
+                why,
+                fix,
+            } => write!(
+                f,
+                "REPAIR NEEDED: {step}, which {} needs, no longer holds: {why}. New holds that \
+                 depend on it are refused, and running renters stay. Run `{fix}`",
+                listed(marketplaces)
+            ),
+            Self::Repaired { step, marketplaces } => write!(
+                f,
+                "{step}, which {} needs, holds again",
+                listed(marketplaces)
             ),
         }
     }
@@ -356,6 +407,10 @@ struct State {
     /// The last rehearsal, if it was released and nobody has said yet what it showed. A
     /// restart forgets it, and then it has shown nothing.
     untold: Option<Hold>,
+    /// What was seen of the steps that setup applied.
+    looks: Looks,
+    /// When the machine and the marketplaces were last looked at.
+    looked_at: Option<Timestamp>,
     version: u64,
 }
 
@@ -459,6 +514,8 @@ pub struct Parts {
     pub alerts: Arc<dyn Alerts>,
     /// The host's setting.
     pub priority: Priority,
+    /// The steps that setup applied, for [`Coordinator::check`].
+    pub checks: Vec<Check>,
 }
 
 /// How often [`Coordinator::tick`] is to be called.
@@ -471,6 +528,7 @@ const DISPLACEMENT_POLL: Duration = Duration::from_secs(2);
 pub struct Coordinator {
     parts: Parts,
     everyone: Vec<Marketplace>,
+    recent: Arc<Recent>,
     desk: Mutex<Desk>,
     state: Mutex<State>,
     changed: Condvar,
@@ -502,7 +560,12 @@ impl Coordinator {
     /// A hold that was still pending was never granted, so it is dropped and
     /// its blocks are removed.
     #[must_use]
-    pub fn start(parts: Parts, mut book: Book) -> Self {
+    pub fn start(mut parts: Parts, mut book: Book) -> Self {
+        let recent = Arc::new(Recent::new(parts.clock.clone(), parts.alerts.clone()));
+        parts.alerts = recent.clone();
+        // A step that setup has taken out since is nobody's to repair.
+        let is_checked = |step: &String| parts.checks.iter().any(|check| check.step == *step);
+        book.drifted.retain(|step, _| is_checked(step));
         book.holds.retain(|hold| hold.phase == Phase::Granted);
         let watched: Vec<Marketplace> = parts
             .adapters
@@ -532,6 +595,7 @@ impl Coordinator {
         let coordinator = Self {
             parts,
             everyone,
+            recent,
             desk: Mutex::new(Desk::new(count)),
             state: Mutex::new(State {
                 book,
@@ -544,6 +608,8 @@ impl Coordinator {
                 gone: BTreeMap::new(),
                 storage_error: None,
                 untold: None,
+                looks: Looks::default(),
+                looked_at: None,
                 version: 0,
             }),
             changed: Condvar::new(),
@@ -648,6 +714,7 @@ impl Coordinator {
         let now = self.parts.clock.now();
         let elapsed = self.parts.clock.elapsed();
         let since = seen.since;
+        state.looked_at = Some(now);
         match &seen.machine {
             Ok(reading) => {
                 if state.machine_error.take().is_some() {
@@ -1162,6 +1229,10 @@ impl Coordinator {
         holder: &Marketplace,
         request: &HoldRequest,
     ) -> Result<BTreeSet<GpuId>, Refusal> {
+        // A rehearsal needs the blocks too, so it waits for the repair as well.
+        if self.needs_repair(state, Some(holder)) {
+            return Err(Refusal::NeedsRepair);
+        }
         if state.book.sharing.state == Proof::Failed && request.kind != Kind::Rehearsal {
             return Err(Refusal::SharingFailed);
         }
@@ -1281,7 +1352,10 @@ impl Coordinator {
         let Ok(reading) = &seen.machine else {
             return Verdict::Refused(Refusal::MachineUnreadable);
         };
-        // It may have failed while this hold waited for a renter to clear.
+        // Either may have come while this hold waited for a renter to clear.
+        if self.needs_repair(state, Some(&hold.marketplace)) {
+            return Verdict::Refused(Refusal::NeedsRepair);
+        }
         if state.book.sharing.state == Proof::Failed && hold.kind != Kind::Rehearsal {
             return Verdict::Refused(Refusal::SharingFailed);
         }
@@ -1602,9 +1676,23 @@ impl Coordinator {
 
     fn view_of(&self, state: &State, caller: &Caller) -> View {
         View {
-            status: view::status(state, caller, &self.everyone),
+            status: view::status(
+                state,
+                caller,
+                &self.everyone,
+                self.needs_repair(state, caller.marketplace()),
+            ),
             gpus: view::gpus(state, caller, self.parts.priority.may_displace()),
         }
+    }
+
+    /// Everything that the host is to know, at one moment.
+    #[must_use]
+    pub fn report(&self) -> Report {
+        let alerts = self.recent.notes();
+        let state = self.state();
+        let View { status, gpus } = self.view_of(&state, &Caller::Host);
+        view::report(self, &state, status, gpus, alerts)
     }
 
     /// Waits until what this caller may see is no longer `last`, for at most

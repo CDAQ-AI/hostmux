@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-pub use exec::{COMMAND_LIMIT, Exec, PATH, SystemExec};
+pub use exec::{COMMAND_LIMIT, Exec, HOME, PATH, SystemExec};
 
 use crate::names::GpuId;
 

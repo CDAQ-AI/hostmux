@@ -22,13 +22,14 @@ use std::time::Duration;
 
 use hostmux::adapter::{Adapter, Scope};
 use hostmux::coordinator::book::{Kind, Proof};
+use hostmux::coordinator::drift::SURE;
 use hostmux::coordinator::{Caller, Coordinator, HoldRequest, Outcome, Priority, Refusal, TICK};
 use hostmux::names::{Class, GpuId, Marketplace, Reference};
-use stage::{Dice, Gpus, Rates, Stage};
+use stage::{Dice, Gpus, Rates, STEPS, Stage};
 
 /// The histories that `make check` plays.
 const HISTORIES: u64 = 1500;
-const STEPS: usize = 50;
+const LENGTH: usize = 50;
 
 const PRIORITIES: &[Priority] = &[
     Priority::NeverDisplace,
@@ -48,6 +49,8 @@ struct Play {
     untold: Option<(String, Gpus)>,
     /// Decides what is said of it. The other dice fall as they did without that.
     words: Dice,
+    /// Decides what becomes of the steps of setup, in the same way.
+    drift: Dice,
     /// Whether the machine, or the disk, goes wrong in this history.
     machine_fails: bool,
     disk_fails: bool,
@@ -77,8 +80,13 @@ fn set_up(seed: u64) -> Play {
         .collect();
     let priority = PRIORITIES[dice.roll(PRIORITIES.len())];
     let stage = Arc::new(Stage::new(seed, gpus, &scopes, rates));
+    let mut drift = Dice::new(seed.rotate_left(32) ^ 0x5DEE_CE66);
+    if drift.once_in(50) {
+        stage.set_hanging();
+    }
     let coordinator = stage.start(priority);
     Play {
+        drift,
         machine_fails: dice.once_in(2),
         disk_fails: dice.once_in(4),
         stage,
@@ -179,6 +187,18 @@ fn event(stage: &Stage, dice: &mut Dice, machine_fails: bool, disk_fails: bool) 
         _ => return,
     };
     stage.write(format!("  watched-{} {what} {}", index + 1, gpu.as_str()));
+}
+
+/// Something undoes a step of setup or puts it right, and the coordinator looks.
+fn look_at_the_steps(stage: &Stage, coordinator: &Coordinator, dice: &mut Dice) {
+    for index in 0..STEPS.len() {
+        if dice.once_in(3) {
+            stage.change_step(index, dice.once_in(2), dice.once_in(4));
+        }
+    }
+    stage.write("  the steps are looked at".to_owned());
+    coordinator.check();
+    stage.judge_steps(coordinator);
 }
 
 /// A marketplace loses a block and does not make it again.
@@ -375,6 +395,8 @@ impl Play {
         stage.set_failed_at_release(false);
         let before = self.coordinator.view(&Caller::Host).status.sharing.state;
         let answer = self.coordinator.create_hold(&caller, request);
+        let holder = caller_name(&caller).or(request.marketplace.as_ref());
+        stage.judge_repair(holder, answer.as_ref().err().copied());
         let after = self.coordinator.view(&Caller::Host).status.sharing.state;
         // A refusal shows nothing: who took the GPU may be shown later. A release while this
         // request waited is judged there.
@@ -405,12 +427,16 @@ impl Play {
             );
             let mut dice = Dice::new(self.dice.roll(usize::MAX) as u64);
             let (machine_fails, disk_fails) = (self.machine_fails, self.disk_fails);
+            let mut drift = Dice::new(self.drift.roll(usize::MAX) as u64);
             self.stage.clock.during_sleep(move || {
                 let (Some(stage), Some(coordinator)) = (stage.upgrade(), coordinator.upgrade())
                 else {
                     return;
                 };
                 event(&stage, &mut dice, machine_fails, disk_fails);
+                if drift.once_in(3) {
+                    look_at_the_steps(&stage, &coordinator, &mut drift);
+                }
                 if dice.once_in(4) {
                     lose_a_block_for_good(&stage, &mut dice);
                 }
@@ -486,6 +512,13 @@ impl Play {
             }
         }
         self.stage.end();
+        if self.drift.once_in(6) {
+            self.stage.begin("time goes by".to_owned());
+            self.stage.clock.advance(SURE);
+            look_at_the_steps(&self.stage, &self.coordinator, &mut self.drift);
+            self.coordinator.tick();
+            self.stage.end();
+        }
     }
 
     /// Everything is well again. The next request is served, and what is
@@ -504,6 +537,9 @@ impl Play {
             market.set_busy(&Gpus::new());
             market.set_off_market(false);
         }
+        (0..STEPS.len()).for_each(|step| stage.change_step(step, false, false));
+        self.coordinator.check();
+        stage.judge_steps(&self.coordinator);
         (self.machine_fails, self.disk_fails) = (false, self.disk_fails);
         if self.disk_fails || self.dice.once_in(2) {
             // A hold whose refusal could not be written down goes at a tick.
@@ -557,11 +593,18 @@ impl Play {
     }
 }
 
+fn caller_name(caller: &Caller) -> Option<&Marketplace> {
+    match caller {
+        Caller::Marketplace(name) => Some(name),
+        Caller::Host => None,
+    }
+}
+
 /// Plays one history. The answer is what was wrong, and all that happened.
 fn play(seed: u64) -> (Vec<String>, Vec<String>) {
     let mut play = set_up(seed);
     play.stage.end();
-    for _ in 0..STEPS {
+    for _ in 0..LENGTH {
         play.step();
     }
     play.recover();

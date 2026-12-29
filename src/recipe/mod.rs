@@ -19,7 +19,8 @@ use serde_json::Value;
 
 use self::list::{Entry, Risk, State};
 use self::machine::Machine;
-use crate::engine::change::Keys;
+use crate::coordinator::drift::Finding;
+use crate::engine::change::{Change, Keys};
 use crate::engine::host::{Found, Look};
 use crate::engine::listing::{NotMade, Offer, Term};
 use crate::engine::record::{Listing, Record};
@@ -210,6 +211,62 @@ pub struct ByHand {
     pub terms: Vec<Term>,
 }
 
+/// A step of [`Phase::Coexist`] or [`Phase::Connect`], as it is looked at again once it was
+/// applied: by the coordinator every few minutes, and by `status` and `repair`.
+#[derive(Clone, Copy)]
+pub struct Kept {
+    /// The step's name.
+    pub step: &'static str,
+    /// When it runs.
+    pub phase: Phase,
+    /// The sentence that the host reads.
+    pub says: &'static str,
+    /// The command that puts it right.
+    pub fix: &'static str,
+    /// The coordinator does not start without it.
+    pub is_to_start: bool,
+    /// Whether it still holds. It is given the machine to read and has nothing to ask a
+    /// marketplace with. The coordinator cannot read setup's record and gives an empty one,
+    /// so it can tell that a step does not hold, and not always what is missing.
+    pub probe: fn(&dyn Look, &Record) -> Probe,
+}
+
+/// The command that puts most steps right.
+pub const REPAIR: &str = "hostmux repair";
+/// The command for what the host has to be asked for.
+pub const SETUP_AGAIN: &str = "hostmux setup";
+
+impl Kept {
+    /// The step for a plan.
+    #[must_use]
+    pub fn as_step(&self, marketplace: Option<&str>) -> Step {
+        Step {
+            id: self.step.to_owned(),
+            marketplace: marketplace.map(str::to_owned),
+            phase: self.phase,
+            says: self.says.to_owned(),
+            risks: Vec::new(),
+            cannot_be_undone: None,
+            listing: None,
+            probe: Box::new(self.probe),
+        }
+    }
+
+    /// Whether the step holds, by what can be read without root.
+    #[must_use]
+    pub fn look(&self, look: &dyn Look) -> Finding {
+        match (self.probe)(look, &Record::default()) {
+            Probe::Satisfied => Finding::Holds,
+            Probe::Needed(changes) => {
+                let places: Vec<String> = changes.iter().map(Change::place).collect();
+                Finding::Drifted(format!("{} is not as setup left it", places.join(" and ")))
+            }
+            Probe::Blocked(why) => Finding::Drifted(why),
+            Probe::Unknown(why) => Finding::Unclear(why),
+        }
+    }
+}
+
 /// The knowledge of one marketplace, or of the machine.
 pub trait Recipe: Send + Sync {
     /// The marketplace's name. `None` for the machine.
@@ -218,6 +275,12 @@ pub trait Recipe: Send + Sync {
     /// Its steps, with the host's choices filled in. Making them reads and
     /// changes nothing: their probes do the reading.
     fn steps(&self, choices: &Choices, at: At<'_>) -> Vec<Step>;
+
+    /// Each of its steps of [`Phase::Coexist`] and [`Phase::Connect`], to be looked at again.
+    /// A test holds this to [`Self::steps`].
+    fn kept(&self) -> Vec<Kept> {
+        Vec::new()
+    }
 
     /// What it adds to the coordinator's settings.
     fn setting(&self, choices: &Choices, at: At<'_>) -> Option<Setting>;
@@ -398,12 +461,18 @@ impl Kit {
     /// marketplace's. Nothing is planned for one that this build cannot connect.
     #[must_use]
     pub fn steps(&self, choices: &Choices, at: At<'_>) -> Vec<Step> {
-        let connected: Vec<_> = self.connected(choices).collect();
+        let mut connected: Vec<_> = self.connected(choices).collect();
+        // One whose agent asks for each GPU comes after those that hostmux blocks, so
+        // that its first renter does not keep a listing of theirs from being made.
+        connected.sort_by_key(|(_, recipe, _)| {
+            matches!(recipe.setting(choices, at), Some(Setting::Cooperating(_)))
+        });
         let settings = connected
             .iter()
             .filter_map(|(_, recipe, _)| recipe.setting(choices, at));
-        let machine = Machine {
-            needs_runtime: connected.iter().any(|(entry, ..)| entry.needs_runtime),
+        let need_runtime = connected.iter().filter(|(entry, ..)| entry.needs_runtime);
+        let mut machine = Machine {
+            need_runtime: need_runtime.map(|(entry, ..)| entry.name.clone()).collect(),
             ports: connected
                 .iter()
                 .flat_map(|(entry, ..)| {
@@ -412,7 +481,19 @@ impl Kit {
                 })
                 .collect(),
             settings: settings.collect(),
+            checks: Vec::new(),
         };
+        machine.checks = machine.checks();
+        for (_, recipe, _) in &connected {
+            let name = recipe.marketplace().map(str::to_owned);
+            let kept = recipe.kept().into_iter();
+            machine
+                .checks
+                .extend(kept.map(|kept| service::CheckSetting {
+                    step: kept.step.to_owned(),
+                    marketplaces: name.clone().into_iter().collect(),
+                }));
+        }
         let mut steps = machine.steps(choices, at);
         let is_watched = |it: &(&Entry, &dyn Recipe, &Choice)| {
             matches!(it.1.setting(choices, at), Some(Setting::Watched(_)))
@@ -432,6 +513,18 @@ impl Kit {
             }));
         }
         steps
+    }
+
+    /// Every step that can be looked at again, the machine's own first, each with its
+    /// marketplace.
+    #[must_use]
+    pub fn kept(&self) -> Vec<(Option<&str>, Kept)> {
+        let own = machine::kept().into_iter().map(|kept| (None, kept));
+        let theirs = self.recipes.iter().flat_map(|recipe| {
+            let kept = recipe.kept().into_iter();
+            kept.map(|kept| (recipe.marketplace(), kept))
+        });
+        own.chain(theirs).collect()
     }
 
     /// The step that looks whether the coordinator watches a marketplace that this

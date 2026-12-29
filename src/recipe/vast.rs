@@ -12,7 +12,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::{
-    Answer, At, Choice, Choices, Existing, ListingChoice, Offers, Recipe, Setting, Standing, Wait,
+    Answer, At, Choice, Choices, Existing, Kept, ListingChoice, Offers, Recipe, SETUP_AGAIN,
+    Setting, Standing, Wait,
 };
 use crate::adapter::AdapterError;
 #[cfg(feature = "vast-listing")]
@@ -247,6 +248,26 @@ fn key_there(look: &dyn Look, record: &Record) -> Result<Option<Secret>, Trouble
         }
     }
     read_key(look, KEY_FILE).map(Some)
+}
+
+/// Whether the coordinator's key is still as setup wrote it, by the file alone. What the
+/// key can do is Vast's to say, and Vast is not asked. Setup is what writes it again: it
+/// needs the key, and asks Vast what it can do.
+fn still_there(look: &dyn Look) -> Result<Probe, Trouble> {
+    let again = "Run `hostmux setup` again, with the key";
+    let Some(it) = look.about(KEY_FILE)? else {
+        return blocked(format!("{KEY_FILE} is not there. {again}"));
+    };
+    let owner = user(look, USER)?.map(|user| user.uid);
+    if it.kind != Kind::File || it.mode & 0o077 != 0 || Some(it.uid) != owner {
+        return blocked(format!(
+            "{KEY_FILE} is not as setup wrote it, as a file that belongs to {USER} and that nobody \
+             else can read. Others may have the key: make a new one, remove the file, and run \
+             `hostmux setup` again with it"
+        ));
+    }
+    read_key(look, KEY_FILE)?;
+    Ok(Probe::Satisfied)
 }
 
 /// Reads a key's file. What it holds is in no message.
@@ -937,6 +958,17 @@ impl Recipe for VastRecipe {
         }
         steps.push(list);
         steps
+    }
+
+    fn kept(&self) -> Vec<Kept> {
+        vec![Kept {
+            step: "vast-key",
+            phase: Phase::Connect,
+            says: "Keep Vast's key for the coordinator",
+            fix: SETUP_AGAIN,
+            is_to_start: true,
+            probe: |look, _| still_there(look).unwrap_or_else(Into::into),
+        }]
     }
 
     fn setting(&self, choices: &Choices, at: At<'_>) -> Option<Setting> {

@@ -140,6 +140,16 @@ pub struct Sharing {
     pub since: Option<Timestamp>,
 }
 
+/// A step of setup that no longer holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Drift {
+    /// Since when that is known.
+    pub since: Timestamp,
+    /// What is wrong.
+    pub why: String,
+}
+
 /// Everything that is kept on disk.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -155,6 +165,10 @@ pub struct Book {
     /// marketplace is out of reach does not unblock its renter's GPUs on
     /// another.
     pub rentals: Vec<Rental>,
+    /// The steps of setup that no longer hold, by name. They are kept so that a restart
+    /// grants nothing that depends on one before it was looked at again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub drifted: BTreeMap<String, Drift>,
 }
 
 impl Default for Book {
@@ -168,6 +182,7 @@ impl Default for Book {
             counts: BTreeMap::new(),
             holds: Vec::new(),
             rentals: Vec::new(),
+            drifted: BTreeMap::new(),
         }
     }
 }

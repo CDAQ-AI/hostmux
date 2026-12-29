@@ -19,6 +19,7 @@ There is no key. The coordinator asks the system which user opened the connectio
 | `createHold` | `POST /v1/holds` | Ask for GPUs, all or none |
 | `releaseHold` | `POST /v1/holds/{id}/release` | Give them back |
 | `streamEvents` | `GET /v1/events` | Your whole view as one line of JSON, now and each time it changes |
+| `getReport` | `GET /v1/report` | The host only: the whole state, with what is wrong and the last alerts |
 
 ## What your agent must do
 
@@ -50,6 +51,7 @@ An error has a `code`, which does not change, and a `message` for a person. The 
 | `gpu_held` | Someone else has it. The race was lost before your renter started. |
 | `gpu_busy` | A process or a container still uses it. After a release that can last half a minute, until the last container has ended. Try again then. |
 | `block_unconfirmed`, `marketplace_unavailable` | hostmux could not make sure that the GPU is blocked elsewhere. Try later. |
+| `repair_needed` | Something that hostmux set up on the machine is undone. Wait until `getStatus` says you can take holds. |
 | `sharing_failed` | The host's last test of sharing failed. Wait until `getStatus` says you can take holds. |
 | `idle_gpus_available` | You named a GPU that has a renter while others are idle. Ask for those. |
 | `displacement_timed_out` | An interruptible renter did not clear within your `wait_s`. |
@@ -61,7 +63,7 @@ A grant asks every marketplace, one after another, and waits its turn behind oth
 
 | Operation | Timeout |
 | --- | --- |
-| `getStatus`, `listGpus` | 10 seconds |
+| `getStatus`, `listGpus`, `getReport` | 10 seconds |
 | `releaseHold` | 600 seconds |
 | `createHold` | 600 seconds more than your `wait_s` |
 | `streamEvents` | 45 seconds without a line, which is three heartbeats |
@@ -89,7 +91,7 @@ Requests are strict: a field that the coordinator does not know is refused.
 
 ## What the host can do
 
-Root can do two things here that an agent cannot. It can reserve GPUs for one marketplace with a **standing** hold: that marketplace's agent then asks for a hold inside it for each renter, and nobody else can have those GPUs. And it can take a **rehearsal** hold, which tests that blocks work. Released with the outcome `passed` or `failed`, it says so. Whether what left the offers comes back shows only after the release, so the outcome of the last one can also be given then, by one more release of the same hold. Without an outcome, as after a test that was cut off or could not tell, it never shows that sharing works. One that is refused shows nothing, also with `block_unconfirmed`. `hostmux verify --rehearse` makes one, and `hostmux setup` does if the host wants it. The host's command for standing holds is [still being built](../README.md#status).
+Root can do three things here that an agent cannot. It can read the whole state with `getReport`. It can reserve GPUs for one marketplace with a **standing** hold: that marketplace's agent then asks for a hold inside it for each renter, and nobody else can have those GPUs. And it can take a **rehearsal** hold, which tests that blocks work. Released with the outcome `passed` or `failed`, it says so. Whether what left the offers comes back shows only after the release, so the outcome of the last one can also be given then, by one more release of the same hold. Without an outcome, as after a test that was cut off or could not tell, it never shows that sharing works. One that is refused shows nothing, also with `block_unconfirmed`. `hostmux verify --rehearse` makes one, and `hostmux setup` does if the host wants it. The host's command for standing holds is [still being built](../README.md#status).
 
 ## Trying it
 

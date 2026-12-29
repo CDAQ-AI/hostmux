@@ -439,7 +439,7 @@ fn lay_out(root: &Path) {
 fn a_stock_layout_on_disk_is_read_like_the_simulated_machine() {
     let found = |look: &dyn Look| -> Vec<(String, &'static str)> {
         let machine = Machine {
-            needs_runtime: true,
+            need_runtime: vec!["cdaq".to_owned()],
             ports: [(23, None)].into(),
             ..Machine::default()
         };
