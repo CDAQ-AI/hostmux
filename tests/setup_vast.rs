@@ -714,6 +714,18 @@ fn a_key_that_vast_says_nothing_clear_about_is_not_taken() {
     }
 }
 
+/// Vast has moved the address of a question about the key. No other key helps.
+#[test]
+fn an_address_that_vast_moved_is_not_blamed_on_the_key() {
+    let scene = Scene::new();
+    scene.vast.fault(|it| it.nothing_answer = Some((301, "")));
+    let run = scene.answer("later").setup();
+    assert_eq!(run.exit, Exit::Failed, "{}", run.text());
+    run.says("That needs a newer version of hostmux");
+    assert!(!run.text().contains("make another key"), "{}", run.text());
+    assert_eq!(scene.host.text(KEY_FILE), None);
+}
+
 #[test]
 fn a_key_file_that_is_not_as_setup_wrote_it_is_not_used() {
     let scene = Scene::new();
@@ -1704,6 +1716,21 @@ mod listing {
             assert_eq!(run.exit, exit, "{}", run.text());
             assert!(before == scene.host.content());
             assert!(scene.vast.listings().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_listing_or_its_question_at_an_address_that_vast_moved_needs_a_newer_hostmux() {
+        for is_question in [true, false] {
+            let scene = Scene::new();
+            scene.vast.fault(|it| match is_question {
+                true => it.price_answer = Some((301, "")),
+                false => it.listing = Listing::Refused(301),
+            });
+            let run = scene.answer("create").setup();
+            assert_eq!(run.exit, Exit::Failed, "{}", run.text());
+            run.says("newer version of hostmux");
+            assert!(!run.text().contains("revoked key"), "{}", run.text());
         }
     }
 

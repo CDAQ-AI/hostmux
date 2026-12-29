@@ -62,7 +62,7 @@ pub use key::{Key, Others};
 #[cfg(feature = "vast-listing")]
 pub use listing::Lister;
 use memory::Memory;
-pub use probe::{KeyReport, Verdict};
+pub use probe::{KeyReport, MOVED, Verdict};
 
 use super::{Adapter, AdapterError, Block, KeyFile, Observation, Options, Scope};
 use crate::clock::{Clock, SystemClock};
@@ -1435,6 +1435,7 @@ impl Adapter for Vast {
         let until = self.deadline();
         let mut memory = lock(&self.memory);
         let objection = |report: KeyReport| match report.objection() {
+            Some(why) if report.has_moved() => Err(AdapterError::Failed(why)),
             Some(why) => Err(AdapterError::Denied(why)),
             None => Ok(()),
         };

@@ -19,7 +19,7 @@ use crate::adapter::AdapterError;
 #[cfg(feature = "vast-listing")]
 use crate::adapter::vast::Lister;
 use crate::adapter::vast::{
-    Key, KeyReport, NAME, Others, PERMISSIONS, PROOFS, Pace, Parts, Shown, Vast, Verdict,
+    Key, KeyReport, MOVED, NAME, Others, PERMISSIONS, PROOFS, Pace, Parts, Shown, Vast, Verdict,
     disk_beside_blocks, is_about_the_key,
 };
 use crate::clock::{Clock, SystemClock, Timestamp};
@@ -393,6 +393,9 @@ fn objection(report: KeyReport) -> Option<Trouble> {
             "the coordinator's key can list, unlist and price machines, and the coordinator takes \
              no such key. Make one with {wanted} alone, and revoke this one"
         ))),
+        (Verdict::Moved, _) | (Verdict::Cannot, Verdict::Moved) => {
+            Some(Trouble::Unknown(MOVED.to_owned()))
+        }
         (Verdict::Unknown, _) => unknown("list, unlist and price machines"),
         (Verdict::Cannot, Verdict::Unknown) => unknown("make and remove blocks"),
         (Verdict::Cannot, Verdict::Cannot) => Some(Trouble::Key(format!(
@@ -879,6 +882,7 @@ impl VastRecipe {
                      that has it, and nothing else",
                 );
             }
+            Verdict::Moved => return Err(Trouble::Unknown(MOVED.to_owned())),
             Verdict::Unknown => {
                 return Err(Trouble::Unknown(
                     "Vast did not say whether the key `setup` can list the machine. It may be a wrong or \

@@ -21,7 +21,7 @@ use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hostmux::adapter::vast::{Key, Parts, Vast, Verdict};
+use hostmux::adapter::vast::{Key, PERMISSIONS, Parts, Vast, Verdict};
 use hostmux::adapter::{Adapter, AdapterError, Block, CALL_LIMIT};
 use hostmux::clock::{Clock, ManualClock, SystemClock};
 #[cfg(feature = "priority")]
@@ -296,6 +296,37 @@ fn an_address_that_vast_moved_needs_a_newer_hostmux() {
         assert!(why.contains("moved an address"), "{why}");
         assert!(why.contains("a newer version of hostmux"), "{why}");
         assert_eq!(host.count(""), before + 1, "{status}");
+    }
+}
+
+/// The same in answer to what is asked once about a key. Another key would not help.
+#[test]
+fn a_question_about_the_key_that_vast_moved_is_no_word_against_the_key() {
+    for is_first in [true, false] {
+        let host = Host::new(1);
+        host.vast.fault(|faults| {
+            let moved = Some((308, ""));
+            match is_first {
+                true => {
+                    faults.price_answer = moved;
+                }
+                false => faults.nothing_answer = moved,
+            }
+        });
+        let strong = "invented-key-that-may-do-all";
+        let mut all = PERMISSIONS.to_vec();
+        if is_first {
+            all.push("machine_write");
+        }
+        host.vast.set_key(strong, &all);
+        let adapter = host.adapter_with(strong);
+        for _ in 0..2 {
+            let Err(AdapterError::Failed(why)) = adapter.health() else {
+                panic!("it is a failure, and not the key's");
+            };
+            assert!(why.contains("a newer version of hostmux"), "{why}");
+            assert!(!why.contains("make a new key"), "{why}");
+        }
     }
 }
 
