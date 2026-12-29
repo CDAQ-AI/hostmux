@@ -898,7 +898,11 @@ fn what_was_changed_since_setup_is_told_apart() {
     blocked.says("it was changed since");
     let undone = run(&host, &kit, UNINSTALL);
     assert_eq!(undone.exit, Exit::Attention);
-    undone.says("/etc/hostmux/coordinator.json: it was changed since");
+    undone.says("/etc/hostmux/coordinator.json: it was changed since. By hand: remove the file");
+    let (_, end) = undone.out.split_once("This is left:").expect("the end");
+    for place in ["/etc/hostmux", SETTINGS] {
+        assert_eq!(end.matches(&format!("- {place}: ")).count(), 1, "{end}");
+    }
     undone.says("/etc/hostmux: something is in it");
     let places: Vec<String> = record(&host)
         .changes
@@ -2269,6 +2273,10 @@ fn a_runtime_stays_as_long_as_a_container_was_made_with_it() {
     let left = run(&host, &kit, UNINSTALL);
     assert_eq!(left.exit, Exit::Attention, "{}", left.text());
     left.says("these were made with this one: renter.");
+    // It is named once, and nobody is told to take out what a container needs.
+    let (_, end) = left.out.split_once("This is left:").expect("the end");
+    assert_eq!(end.matches("the runtime nvidia-stock").count(), 1, "{end}");
+    assert!(!end.contains("take the entry out"), "{end}");
     assert_eq!(host.text(CONFIGURATION), configuration);
     assert!(host.content().runtimes.contains("nvidia-stock"));
     assert_eq!(host.content().containers.len(), 3);
@@ -2279,6 +2287,31 @@ fn a_runtime_stays_as_long_as_a_container_was_made_with_it() {
     let undone = run(&host, &kit, UNINSTALL);
     assert_eq!(undone.exit, Exit::Ok, "{}", undone.text());
     assert_eq!(host.text(CONFIGURATION).as_deref(), Some(DOCKER));
+}
+
+/// The documents have the host make this file. It is theirs, and it is named before and after.
+#[test]
+fn the_hosts_own_file_for_alerts_is_named_and_stays() {
+    const ALERTS: &str = "/etc/hostmux/alerts.json";
+    let kit = kit(false);
+    let host = host();
+    set_up(&host, &kit);
+    host.put(ALERTS, "{}");
+    let dry = run(&host, &kit, &["uninstall", "--dry-run"]);
+    assert_eq!(dry.exit, Exit::Ok, "{}", dry.text());
+    dry.says("/etc/hostmux stays as long as your own /etc/hostmux/alerts.json is in it");
+    dry.says("this command exits with 4");
+    let undone = run(&host, &kit, UNINSTALL);
+    assert_eq!(undone.exit, Exit::Attention, "{}", undone.text());
+    undone.says("your own /etc/hostmux/alerts.json is in it");
+    let (_, end) = undone.out.split_once("This is left:").expect("the end");
+    assert_eq!(end.matches("- /etc/hostmux").count(), 1, "{end}");
+    assert_eq!(host.text(ALERTS).as_deref(), Some("{}"));
+
+    host.change(|content| drop(content.items.remove(ALERTS)));
+    let undone = run(&host, &kit, UNINSTALL);
+    assert_eq!(undone.exit, Exit::Ok, "{}", undone.text());
+    assert!(!host.content().items.contains_key("/etc/hostmux"));
 }
 
 /// Docker keeps the runtimes that it has when its file names none any more.

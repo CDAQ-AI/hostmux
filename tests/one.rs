@@ -1903,7 +1903,9 @@ fn goes_on(scene: &Scene, args: &[&str], when: &str) -> Vec<String> {
             delete_key(scene);
         } else if text.contains("Run `hostmux uninstall` first") {
             let run = uninstalls_as_told(scene);
-            if run.text().contains(&format!("{SETTINGS}: remove the file")) {
+            if run.text().contains(&format!(
+                "{SETTINGS}: it was changed since. By hand: remove the file"
+            )) {
                 scene.change(|content| drop(content.items.remove(SETTINGS)));
             }
             said.push(run.text());
@@ -3834,7 +3836,9 @@ fn comes_to_rest(scene: &Scene, keeps: bool, when: &str) -> Vec<String> {
             scene.host.restart();
             said.push(run.text());
             if scene.has(SETTINGS) {
-                run.says(&format!("{SETTINGS}: remove the file"));
+                run.says(&format!(
+                    "{SETTINGS}: it was changed since. By hand: remove the file"
+                ));
                 goes();
             }
             SETUP

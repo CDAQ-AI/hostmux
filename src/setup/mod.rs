@@ -39,7 +39,7 @@ pub use self::verify::verify;
 use crate::cli::{Exit, Session};
 use crate::clock::{Clock, SystemClock};
 use crate::coordinator::book::{self, Book};
-use crate::engine::change::{Change, Keys};
+use crate::engine::change::{Change, Keys, SETTINGS_DIRECTORY};
 use crate::engine::host::{Act, Found, HostError, Look};
 use crate::engine::listing::{Market, NotMade, Offer};
 use crate::engine::record::{self, Elsewhere, Left, Record, RecordError};
@@ -1912,6 +1912,7 @@ pub fn uninstall(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Res
                     kept.join(" and ")
                 ));
             }
+            let (left, traces) = named_once(act.as_look(), left, traces);
             show::left(session.out, &left, &traces, &before, &elsewhere)?;
             if record.changes.is_empty() {
                 if stays.is_some() {
@@ -1958,6 +1959,52 @@ pub fn uninstall(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Res
             Ok(Exit::Failed)
         }
     }
+}
+
+/// The host's own file for alerts, if it is there. Setup never writes it.
+fn own_alerts(look: &dyn Look) -> Option<String> {
+    let path = format!("{}/{}", SETTINGS_DIRECTORY, service::alerts::FILE);
+    matches!(look.about(&path), Ok(Some(_))).then_some(path)
+}
+
+/// Names each thing that is left once. What could not be undone is named with its reason, and with
+/// how it is removed by hand unless the reason is that it is still needed.
+fn named_once(
+    look: &dyn Look,
+    mut left: Vec<String>,
+    mut traces: Vec<String>,
+) -> (Vec<String>, Vec<String>) {
+    let the_group = format!("the group {NAME}");
+    traces.retain(|trace| {
+        let Some((place, how)) = trace.split_once(": ") else {
+            return true;
+        };
+        // The user's reason speaks of the group that stays.
+        let of = match place == the_group {
+            true => format!("the user {NAME}: "),
+            false => format!("{place}: "),
+        };
+        let Some(named) = left.iter_mut().find(|it| it.starts_with(&of)) else {
+            return true;
+        };
+        if place == SETTINGS_DIRECTORY {
+            if let Some(path) = own_alerts(look) {
+                *named = format!(
+                    "{of}your own {path} is in it, which hostmux did not write and does not remove. \
+                     Remove it if you do not need it. If anything else is there, look what it is, \
+                     which may be a key"
+                );
+                return false;
+            }
+        }
+        // Why Docker's entry stays says what has to be done first.
+        if place != the_group && !place.starts_with("the runtime ") {
+            named.push_str(". By hand: ");
+            named.push_str(how);
+        }
+        false
+    });
+    (left, traces)
 }
 
 /// A look that found no block can have been one that was shown none.
@@ -2061,6 +2108,17 @@ fn plan_uninstall(
     };
     for row in record.changes.iter().rev().filter(|row| !is_known(row)) {
         let place = row.change.place();
+        if place == SETTINGS_DIRECTORY {
+            if let Some(path) = own_alerts(look) {
+                let text = format!(
+                    "{place} stays as long as your own {path} is in it, which hostmux did not write \
+                     and does not remove. Then this command exits with 4. Remove that file first if \
+                     you do not need it"
+                );
+                show::wrapped(session.out, "  - ", &text)?;
+                continue;
+            }
+        }
         match &row.cannot_be_undone {
             None => show::wrapped(session.out, "  - ", &place)?,
             Some(why) if row.is_listing() => {

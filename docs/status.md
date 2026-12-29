@@ -165,7 +165,7 @@ Put a file `/etc/hostmux/alerts.json` there, which belongs to root, which everyb
 { "format": 1, "command": "/usr/local/sbin/tell-me" }
 ```
 
-It counts from the next alert on. Nothing has to be started again. `hostmux status` says which command is used, or why none is.
+The file is yours: `hostmux uninstall` does not remove it, and [says so](uninstall.md#what-it-leaves). It counts from the next alert on. Nothing has to be started again. `hostmux status` says which command is used, or why none is.
 
 The command is started once for each alert, with the alert as one line of JSON on its standard input:
 
