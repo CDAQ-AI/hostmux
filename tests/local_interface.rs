@@ -716,11 +716,15 @@ fn answers_may_grow_and_requests_are_strict() {
 #[test]
 fn a_request_over_a_limit_or_out_of_shape_is_refused() {
     let world = World::new(1, &[]);
+    let coordinator = world.start();
+    let door = open_door(&coordinator, Some(cdaq()), Limits::default());
+    // Only for what never arrives in whole. Anything else could be too late here on a busy
+    // computer.
     let limits = Limits {
         read: Duration::from_millis(50),
         ..Limits::default()
     };
-    let door = open_door(&world.start(), Some(cdaq()), limits);
+    let hasty = open_door(&coordinator, Some(cdaq()), limits);
     let long = "x".repeat(9000);
     for (request, status, expected) in [
         (format!("GET /{long} HTTP/1.1\r\n\r\n"), 413, "too_long"),
@@ -743,11 +747,13 @@ fn a_request_over_a_limit_or_out_of_shape_is_refused() {
             "bad_request",
         ),
     ] {
+        let door = if status == 408 { &hasty } else { &door };
         let (got, body) = door.raw(request.as_bytes());
         let start: String = request.chars().take(40).collect();
         assert_eq!((got, code(&body)), (status, expected), "{start}");
     }
     assert_eq!(door.ask("GET", "/v1/status", None).0, 200);
+    eventually(|| (hasty.ask("GET", "/v1/status", None).0 == 200).then_some(()));
 }
 
 #[test]
@@ -784,9 +790,20 @@ fn a_user_with_too_many_connections_is_turned_away_and_nobody_else_is() {
 #[test]
 fn a_caller_that_has_left_is_granted_nothing() {
     let document = Document::read();
-    let world = World::new(1, &[Scope::Gpu]);
+    let world = World::new(2, &[Scope::Gpu]);
     let coordinator = world.start();
     let door = open_door(&coordinator, Some(cdaq()), Limits::default());
+    // Another request is being worked on until this one's caller has left. Without that, the
+    // server can be quicker than this test, and grant the hold to a caller that is still there.
+    let (reach, reached) = mpsc::channel();
+    let (go_on, may_go_on) = mpsc::channel();
+    world.markets[0].before_next_block(move |_| {
+        reach.send(()).expect("the test is waiting");
+        may_go_on.recv().expect("the test goes on");
+    });
+    let other = (coordinator.clone(), world.request("b", &[1]));
+    let other = std::thread::spawn(move || other.0.create_hold(&second(), &other.1));
+    reached.recv().expect("a block");
     let body = hold(&world, "a", 0).to_string();
     let length = body.len();
     let mut stream = door.connect();
@@ -796,10 +813,15 @@ fn a_caller_that_has_left_is_granted_nothing() {
     )
     .expect("a request");
     stream.shutdown(Shutdown::Write).expect("half a close");
+    go_on.send(()).expect("the block is waiting");
     let (status, answer) = answer(&mut stream);
     document.check_answer("POST", "/v1/holds", "application/json", status, &answer);
     assert_eq!((status, code(&answer)), (409, "caller_gone"));
-    assert!(world.disk.book().counts.is_empty(), "nothing was written");
+    let other = other.join().expect("no panic").expect("a hold");
+    let book = world.disk.book();
+    let holds: Vec<_> = book.holds.iter().map(|hold| &hold.id).collect();
+    assert_eq!(holds, [&other.id]);
+    assert_eq!(book.counts.len(), 1, "nothing was written for this caller");
     assert_eq!(
         door.ask("POST", "/v1/holds", Some(&hold(&world, "a", 0))).0,
         201
