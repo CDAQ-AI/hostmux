@@ -17,18 +17,18 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 | `src/lib.rs` | The library's public surface | |
 | `src/cli/` | What each argument does and what it exits with | Anything that touches a machine or a marketplace |
 | `src/commands/` | The list of commands and whether this build has each | The commands' own code |
-| `src/coordinator/` | Who holds each GPU: the grant, its undo, the release, what is kept on disk and what a caller may see | A marketplace's name or API |
+| `src/coordinator/` | Who holds each GPU: the grant, its undo, the release, what is kept on disk, what a caller may see, and the checks of setup's steps in `drift.rs` | A marketplace's name or API |
 | `src/adapter/` | What a watched marketplace must be able to do, and a double of one for tests. Every adapter passes `tests/support/contract.rs`. | |
 | `src/adapter/vast/` | The adapter for Vast. `client.rs` has every call it can make, and `docs/marketplaces/vast.md` lists them. `listing.rs` makes a listing, only with the feature `vast-listing`. | A call that is not in that list |
 | `src/machine/` | Reading the GPUs and containers, and a simulated machine for tests | Anything that changes the machine |
 | `src/engine/` | Setup's engine: steps, the plan, every change and its undo, the record, and a simulated machine for tests. `change.rs` is the one place that changes a machine. | A marketplace's name. A probe that is given more than `Look` |
 | `src/recipe/` | The machine's own steps, what a marketplace's recipe is, and Vast's. Reads `marketplaces.yaml`. | Anything that changes the machine. A marketplace's name or address in another one's recipe |
-| `src/setup/` | What `check`, `setup`, `verify` and `uninstall` ask, show and do, and the answers file | A key in any message |
+| `src/setup/` | What `check`, `setup`, `status`, `verify`, `repair` and `uninstall` ask, show and do, and the answers file | A key in any message |
 | `src/yaml/`, `src/secret.rs`, `src/digest.rs`, `src/text.rs` | Reading YAML with its lines, a key that cannot be printed, SHA-256 for the digest of a plan, and text from outside made fit to be shown | |
 | `marketplaces.yaml` | The list that setup shows, with each risk. `docs/risks.md` has the same text. | A marketplace that may not be named yet |
 | `src/local/` | The local interface's server | Decisions about holds |
 | `src/file.rs` | Writing a file that has to survive a loss of power | |
-| `src/service/` | The service's settings and start | |
+| `src/service/` | The service's settings and start, and the host's own command for alerts | |
 | `api/local/` | The local interface's document, under its own Apache-2.0 licence | |
 | `packaging/` | The systemd unit that setup installs | |
 | `vendor/` | The dependencies' source, made by `make vendor` | Any edit by hand |

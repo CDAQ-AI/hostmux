@@ -225,6 +225,9 @@ fn the_unit_and_the_service_agree() {
     assert_eq!(value("StateDirectoryMode"), "0700");
     let run = format!("/run/{}/", value("RuntimeDirectory"));
     assert!(SOCKET.starts_with(&run));
+    // It can write nowhere else, which is why settings that name another place are refused.
+    assert_eq!(value("ProtectSystem"), "strict");
+    assert!(!unit.contains("ReadWritePaths"));
     assert_eq!(value("ConditionPathExists"), SETTINGS);
     assert_ne!(value("User"), "root");
 }

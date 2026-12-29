@@ -14,6 +14,7 @@ use super::record::Record;
 use super::rooted::{Rooted, is_still_at, lock_open};
 use super::simulated::{DOCKER, Item, SimulatedHost};
 use super::{Plan, Probe};
+use crate::local::client::Silence;
 use crate::machine::{Exec, Gpu, MachineError};
 use crate::recipe::machine::Machine;
 use crate::recipe::{At, Choices, Recipe};
@@ -398,6 +399,10 @@ impl Look for AsRoots<'_> {
     fn service(&self, name: &str) -> Result<Service, HostError> {
         // Before setup, systemd knows Docker and not hostmux.
         self.0.service(if name == "docker" { name } else { "gone" })
+    }
+
+    fn read_coordinator(&self, socket: &str, path: &str) -> Result<(u16, Value), Silence> {
+        self.0.read_coordinator(socket, path)
     }
 }
 

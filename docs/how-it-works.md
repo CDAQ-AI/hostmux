@@ -127,15 +127,23 @@ Each failure has a chosen direction, and the direction is always away from a dou
 | The record of holds is damaged | The coordinator does not start, and leaves the file and every block as they are. Starting without it could free a GPU that has a renter. |
 | A block is taken away by someone else while a GPU is held | The GPU is on offer there until it is blocked again. That comes before anything else that is open at that marketplace. |
 | A marketplace shows something that is wrong and can still be read | No new hold is granted and the service's log says why. Its renters are still seen, and keep their GPUs on every other marketplace. |
-| A marketplace fails in several ways, one after the other | The service's log tells you once when it starts and once when all of it is over. |
-| A key is revoked or lacks a permission | That marketplace is marked unhealthy, holds are refused, and `status` says how to fix it. |
-| A setup step no longer holds | `status` names it, new holds that depend on it are refused, and `repair` re-applies it after your yes. |
+| A marketplace fails in several ways, one after the other | The service's log tells you once when it starts and once when all of it is over. If it stopped no hold at first and then does, it tells you that too. |
+| A key is revoked or lacks a permission | That marketplace is marked unhealthy, holds are refused, and [`status`](status.md) says how to fix it. |
+| A setup step no longer holds | The coordinator looks every three minutes, and twice before it says so. `status` names the step, new holds that depend on it are refused, and `repair` re-applies it after your yes. Running renters are untouched, and an agent that does not need the step goes on. |
+| Whether a setup step holds cannot be told | `status` says so. What was known of the step before still counts. |
+| Your own command for alerts fails or hangs | The service's log says so. No grant waits for it. |
+
+## When something on the machine is undone
+
+Setup makes the machine fit to be shared: a user, a service, sometimes a runtime in Docker's configuration, the key of a marketplace. Other software can undo that later. The coordinator looks at each of those steps again and again. It reads the machine alone, without root, and asks no marketplace.
+
+It never repairs, because putting something back changes the machine, and that needs your yes. [Status, repair and alerts](status.md) has the steps, what each one stops, and how you are told.
 
 ## Setup: plan, then apply
 
 Each marketplace, and the machine itself, has a **recipe**: a list of steps. A step can probe (read whether it is needed, without changing anything), apply (make the change and record it) and revert (undo the record).
 
-`check` builds the plan and stops. `setup` builds it, asks, and applies it. `repair` re-applies recorded steps that no longer hold. `uninstall` runs the recorded steps' reverts in reverse order.
+`check` builds the plan and stops. `setup` builds it, asks, and applies it. `repair` re-applies the steps that marketplaces need and that no longer hold. `uninstall` runs the recorded steps' reverts in reverse order.
 
 - **Only what was shown is applied.** Each step is probed again just before it runs. If the machine has changed, the run stops and shows the new plan. A dry run prints a digest of the plan, and `setup --plan <digest>` does that plan and no other.
 - **Every applied step is recorded** before the next one starts, with enough to undo it.
@@ -158,14 +166,14 @@ A key is typed at a prompt that does not echo, or read from a file or environmen
 
 ## What is stored, and where
 
-hostmux has no database. It keeps plain files on the machine, under `/var/lib/hostmux`, which only its own user can enter: the current holds with the renters last seen (`holds.json`), what is known of the blocks on Vast (`vast-blocks.json`), and, once usage is built, one small file per month of who held each GPU and when. Nothing is sent anywhere.
+hostmux has no database. It keeps plain files on the machine, under `/var/lib/hostmux`, which only its own user can enter: the current holds with the renters last seen and the steps of setup that no longer hold (`holds.json`), what is known of the blocks on Vast (`vast-blocks.json`), and, once usage is built, one small file per month of who held each GPU and when. Nothing is sent anywhere.
 
 The record of setup's changes is apart from them, in `/var/lib/hostmux-setup/changes.json`, which only root can read or write. Root undoes what it says, so the coordinator's user may not be able to change it.
 
 ## How it is built
 
 - **Rust, kept small.** One static binary, synchronous code, few dependencies, each one justified. Their source is in `vendor/`, so everything a release contains can be read in one place.
-- **The coordinator is a service,** `hostmux run`, which the system starts and starts again if it stops. It runs as a user of its own, `hostmux`, who cannot log in. That user is in the group `docker`, because Docker is how the coordinator sees containers, and whoever is in that group can do on the machine what root can. So a fault in the coordinator is as serious as one in a program of root's. Its settings are in `/etc/hostmux/coordinator.json`, which setup writes.
+- **The coordinator is a service,** `hostmux run`, which the system starts and starts again if it stops. It runs as a user of its own, `hostmux`, who cannot log in. That user is in the group `docker`, because Docker is how the coordinator sees containers, and whoever is in that group can do on the machine what root can. So a fault in the coordinator is as serious as one in a program of root's. Its settings are in `/etc/hostmux/coordinator.json`, which setup writes. It tells you of trouble in the service's log, in `status`, and [through a command of yours](status.md#alerts) if you name one.
 - **The web page is served by the tool itself,** from the machine's loopback address, with the pages rendered on the server and no build step for the front end.
 - **Everything is tested without hardware.** Each adapter has a double that plays its marketplace's API, and a simulated machine plays Docker and the GPUs, so the whole hold-and-release cycle runs in CI. Real machines are used to measure a marketplace before its adapter is written, and to check a release.
 - **A marketplace can be left out.** The adapter for [Vast](marketplaces/vast.md) and the network client it uses are in a build only if they are asked for. Without them, hostmux has no code that opens a network connection.

@@ -218,7 +218,7 @@ paths:
       operationId: getReport
       summary: Everything that the host is to know, at one moment. The host only.
       description: |
-        The whole state. An agent is answered with `forbidden`. It answers from
+        What `hostmux status` shows. An agent is answered with `forbidden`. It answers from
         memory. New in 1.1.0.
       responses:
         "200":
@@ -598,12 +598,17 @@ components:
           description: What is wrong with one that is watched.
           oneOf:
             - type: object
-              required: [kind, message]
+              required: [kind, message, stops_holds]
               properties:
                 kind:
                   type: string
                   x-extensible-enum: [unreachable, key_refused, failed]
                 message: { type: string }
+                stops_holds:
+                  type: boolean
+                  description: >-
+                    Whether no hold is granted while it is so. Otherwise a hold was refused
+                    because of it, and others are granted.
             - type: "null"
         needs_repair:
           type: array
@@ -623,7 +628,10 @@ components:
         why: { type: string }
         command:
           type: [string, "null"]
-          description: What the host runs, as root, to put it right.
+          description: >-
+            What the host runs, as root, to put it right. A step that only a new start of the
+            coordinator puts right has `hostmux status`, which changes nothing: it says whether
+            a start would succeed, and names the command.
     Alert:
       type: object
       required: [format, at, kind, marketplaces, gpu, step, command, message]

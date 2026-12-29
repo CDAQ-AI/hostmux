@@ -250,6 +250,15 @@ impl Record {
         })
     }
 
+    /// The making of this user, and how far it has come.
+    #[must_use]
+    pub fn user(&self, name: &str) -> Option<(&Change, State)> {
+        let mut rows = self.changes.iter();
+        let row =
+            rows.find(|row| matches!(&row.change, Change::User { name: it, .. } if it == name));
+        row.map(|row| (&row.change, row.state))
+    }
+
     /// The start of this service.
     #[must_use]
     pub fn service(&self, name: &str) -> Option<&Change> {
@@ -260,8 +269,16 @@ impl Record {
     /// Whether setup wrote a key to this file.
     #[must_use]
     pub fn has_key_at(&self, path: &str) -> bool {
+        self.key_at(path).is_some()
+    }
+
+    /// How far the writing of a key to this file has come, if setup began it.
+    #[must_use]
+    pub fn key_at(&self, path: &str) -> Option<State> {
         let mut rows = self.changes.iter();
-        rows.any(|row| matches!(&row.change, Change::Key { path: at, .. } if at == path))
+        let row =
+            rows.find(|row| matches!(&row.change, Change::Key { path: at, .. } if at == path));
+        row.map(|row| row.state)
     }
 
     /// Writes the record down. One with nothing in it goes, with its directory.

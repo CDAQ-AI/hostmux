@@ -16,7 +16,9 @@ mod tests;
 
 use serde::Serialize;
 
-use self::change::{Before, Change, Keys, NAME, Undone, start_again, stays_up};
+use self::change::{
+    Before, Change, ComesUp, Keys, NAME, Undone, start_again, start_over, stays_up,
+};
 use self::host::{Act, HostError, Look};
 use self::listing::{Market, NotMade};
 use self::record::{Elsewhere, Listing, Record, Row, State};
@@ -58,6 +60,39 @@ pub enum Probe {
     Blocked(String),
     /// It cannot be told, and why. This is neither a yes nor a no.
     Unknown(String),
+}
+
+impl Probe {
+    /// Whether a change is missing that has a running coordinator start again.
+    #[must_use]
+    pub fn restarts(&self) -> bool {
+        matches!(self, Self::Needed(changes) if changes.iter().any(Change::restarts))
+    }
+}
+
+/// Whether the coordinator may be started again once these changes are made. One that does
+/// not run loses nothing.
+///
+/// # Errors
+///
+/// Says why not, for the host.
+pub fn may_start_again(
+    look: &dyn Look,
+    after: &[&Change],
+    comes_up: ComesUp<'_>,
+) -> Result<(), String> {
+    let why = match look.service(NAME) {
+        Ok(service) if !service.is_active => return Ok(()),
+        Ok(_) => match comes_up(look, after) {
+            Ok(()) => return Ok(()),
+            Err(why) => why,
+        },
+        Err(error) => format!("whether it runs cannot be told: {error}"),
+    };
+    Err(format!(
+        "this starts the coordinator again, and it would not come up: {why}. So this was held back, \
+         and the coordinator goes on as it is"
+    ))
 }
 
 /// How a probe reads the machine. It has nothing to change it with.
@@ -130,6 +165,23 @@ impl Plan {
         }
     }
 
+    /// Holds back each step that would have a coordinator that runs start again, if that
+    /// one would not come up although all of the plan was done.
+    pub fn hold_back(&mut self, look: &dyn Look, comes_up: ComesUp<'_>) {
+        let planned: Vec<&Change> = self.missing().map(|(_, change)| change).collect();
+        if !planned.iter().any(|change| change.restarts()) {
+            return;
+        }
+        let Err(why) = may_start_again(look, &planned, comes_up) else {
+            return;
+        };
+        for step in &mut self.steps {
+            if step.probe.restarts() {
+                step.probe = Probe::Blocked(why.clone());
+            }
+        }
+    }
+
     /// Whether a step cannot be done.
     #[must_use]
     pub fn is_blocked(&self) -> bool {
@@ -193,6 +245,8 @@ pub struct Hands<'a> {
     pub keys: &'a Keys,
     /// Who makes the listings.
     pub market: &'a dyn Market,
+    /// Whether the coordinator would come up again.
+    pub comes_up: ComesUp<'a>,
     /// Tells the host how far it is.
     pub tell: &'a mut dyn FnMut(&str),
 }
@@ -216,8 +270,31 @@ pub fn apply(
     let act = hands.act;
     // An uninstall that was stopped may have looked at them. It looks anew.
     record.elsewhere = None;
-    for planned in &plan.steps {
-        one(steps, planned, record, hands)?;
+    // What the coordinator has not read yet, because its new start was left to a later change.
+    let mut owed = Vec::new();
+    for (at, planned) in plan.steps.iter().enumerate() {
+        let rest = plan.steps[at + 1..].iter();
+        let rest = rest.filter_map(|step| match &step.probe {
+            Probe::Needed(changes) => Some(changes),
+            _ => None,
+        });
+        let rest: Vec<&Change> = rest.flatten().collect();
+        one(steps, planned, &rest, record, hands, &mut owed)?;
+    }
+    // What was missing for it came by itself, and no step of this run had to put it there.
+    if let Some((step, _)) = owed.last().cloned() {
+        (hands.tell)(LOOKING);
+        let again = may_start_again(act.as_look(), &[], hands.comes_up);
+        let again = again.map_err(|why| (why, false));
+        let again =
+            again.and_then(|()| start_over(act, hands.clock).map_err(|error| (error.0, true)));
+        again.map_err(|(why, is_down)| Stop::Failed {
+            step,
+            why,
+            left: Vec::new(),
+            is_down,
+        })?;
+        set(record, &owed, State::Done);
     }
     // Every step of the plan was found satisfied.
     for step in &plan.steps {
@@ -237,15 +314,57 @@ pub fn apply(
     save(act, record, None)
 }
 
-/// Does one step of the plan.
+/// Whether a change may have the coordinator start again. `false` says that it would not
+/// come up yet, and that it will once `rest` is done too, which the same run does next.
+fn starts_again(change: &Change, rest: &[&Change], hands: &Hands<'_>) -> Result<bool, HostError> {
+    if !change.restarts() {
+        return Ok(true);
+    }
+    let look = hands.act.as_look();
+    let Err(why) = may_start_again(look, &[change], hands.comes_up) else {
+        return Ok(true);
+    };
+    let mut all = vec![change];
+    all.extend(rest);
+    match !rest.is_empty() && may_start_again(look, &all, hands.comes_up).is_ok() {
+        true => Ok(false),
+        false => Err(HostError(why)),
+    }
+}
+
+/// A change that a running coordinator has not read yet, with its step. Its row stays
+/// [`State::Started`] until it has, so that a run which ends before that leaves the new start
+/// to the next one.
+type Owed = (String, Change);
+
+/// Sets the rows of these changes.
+fn set(record: &mut Record, owed: &[Owed], state: State) {
+    let rows = record.changes.iter_mut();
+    let is_one = |row: &Row| {
+        let mut owed = owed.iter();
+        owed.any(|(step, change)| *step == row.step && *change == row.change)
+    };
+    for row in rows.filter(|row| is_one(row)) {
+        row.state = state;
+    }
+}
+
+/// Does one step of the plan. `rest` is what comes after it. `owed` is what earlier changes
+/// left for the coordinator to read.
 fn one(
     steps: &[Step],
     planned: &Planned,
+    rest: &[&Change],
     record: &mut Record,
     hands: &mut Hands<'_>,
+    owed: &mut Vec<Owed>,
 ) -> Result<(), Stop> {
     let Hands {
-        act, clock, market, ..
+        act,
+        clock,
+        market,
+        comes_up,
+        ..
     } = *hands;
     let step = steps.iter().find(|step| step.id == planned.id);
     let step = step.ok_or_else(|| Stop::Changed(planned.id.clone()))?;
@@ -263,8 +382,14 @@ fn one(
     let earlier = record.changes.clone();
     let mut begun = Vec::new();
     let mut result = Ok(());
-    for change in changes {
-        let before = match change.before(act.as_look()) {
+    for (at, change) in changes.iter().enumerate() {
+        let rest: Vec<&Change> = changes[at + 1..]
+            .iter()
+            .chain(rest.iter().copied())
+            .collect();
+        let before = change.before(act.as_look());
+        let before = before.and_then(|before| Ok((before, starts_again(change, &rest, hands)?)));
+        let (before, starts_again) = match before {
             Ok(before) => before,
             Err(error) => {
                 result = Err(error);
@@ -275,7 +400,7 @@ fn one(
         // Someone can have made it while it was written down.
         let before = change.before(act.as_look()).unwrap_or(before);
         begun.push((change, before));
-        if change.is_looked_at(before) {
+        if starts_again && change.is_looked_at(before) {
             (hands.tell)(LOOKING);
         }
         result = match change {
@@ -294,10 +419,16 @@ fn one(
                 }
                 Err(NotMade::Unclear(why)) => Err(HostError(why)),
             },
-            _ => change.make(act, clock, hands.keys),
+            _ => change.make(act, clock, hands.keys, starts_again),
         };
         if result.is_err() {
             break;
+        }
+        if change.restarts() {
+            match starts_again {
+                true => set(record, &std::mem::take(owed), State::Done),
+                false => owed.push((planned.id.clone(), (*change).clone())),
+            }
         }
     }
     // That the changes were made does not say that the step is satisfied.
@@ -313,6 +444,7 @@ fn one(
         }
     });
     if let Err(error) = result {
+        owed.retain(|(step, _)| *step != planned.id);
         // What this run did not come to is as far as it was.
         for row in record
             .changes
@@ -326,7 +458,7 @@ fn one(
                 _ => State::Started,
             };
         }
-        let left = take_back(act, clock, record, &planned.id, &begun, &earlier);
+        let left = take_back(act, clock, comes_up, record, &planned.id, &begun, &earlier);
         // It started again with a new file, and once more with the old one.
         let mut made = begun.iter();
         let was_up = made.any(|(_, before)| before.was_up());
@@ -346,6 +478,7 @@ fn one(
         // With the step, so that a later one that fails does not lose it.
         record.add_listing(listing);
     }
+    set(record, owed, State::Started);
     save(act, record, Some(&planned.says))
 }
 
@@ -417,6 +550,7 @@ fn save(act: &dyn Act, record: &Record, made: Option<&str>) -> Result<(), Stop> 
 fn take_back(
     act: &dyn Act,
     clock: &dyn Clock,
+    comes_up: ComesUp<'_>,
     record: &mut Record,
     step: &str,
     begun: &[(&Change, Before)],
@@ -441,13 +575,21 @@ fn take_back(
         }
         let undone = match row.change.replaced() {
             // What setup had there before is still wanted.
-            Some(old) => old.write_own(act).map(|()| {
-                Some(Row {
-                    change: old.settled(),
-                    state: State::Done,
-                    ..earlier.unwrap_or(&row).clone()
+            Some(old) => {
+                let starts_again =
+                    !old.restarts() || may_start_again(act.as_look(), &[&old], comes_up).is_ok();
+                old.write_own(act, starts_again).map(|()| {
+                    Some(Row {
+                        change: old.settled(starts_again),
+                        // It may have read the new one meanwhile.
+                        state: match starts_again {
+                            true => State::Done,
+                            false => State::Started,
+                        },
+                        ..earlier.unwrap_or(&row).clone()
+                    })
                 })
-            }),
+            }
             None => {
                 let undone = change.take_back(act, clock, before);
                 undone.map(|undone| match undone {
@@ -556,7 +698,7 @@ pub fn undo(
         let undone = row.change.undo(act, clock).map_err(failed)?;
         if matches!(row.change, Change::Service { .. }) {
             if let Err(why) = may_stop(act.as_look()) {
-                let again = row.change.make(act, clock, hands.keys);
+                let again = row.change.make(act, clock, hands.keys, true);
                 return Err(UninstallStop::InUse(match again {
                     Ok(()) => format!("{why} The service was started again"),
                     Err(error) => format!(

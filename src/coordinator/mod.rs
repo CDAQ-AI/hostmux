@@ -214,12 +214,14 @@ pub enum Alert {
         /// The two marketplaces, the earlier holder first.
         marketplaces: [Marketplace; 2],
     },
-    /// Holds are refused because of this marketplace.
+    /// Something is wrong with this marketplace, and holds are refused because of it.
     Unhealthy {
         /// The marketplace.
         marketplace: Marketplace,
         /// What it answered.
         error: AdapterError,
+        /// Whether it stops every request. Otherwise it had one refused, and others go on.
+        stops_holds: bool,
     },
     /// The marketplace is well again.
     Recovered(Marketplace),
@@ -288,9 +290,17 @@ impl fmt::Display for Alert {
                 f,
                 "DOUBLE BOOKING: {gpu} is held by {first} and {second} has a renter on it"
             ),
-            Self::Unhealthy { marketplace, error } => {
-                write!(f, "holds are refused because of {marketplace}: {error}")
-            }
+            Self::Unhealthy {
+                marketplace,
+                error,
+                stops_holds: true,
+            } => write!(f, "holds are refused because of {marketplace}: {error}"),
+            Self::Unhealthy {
+                marketplace, error, ..
+            } => write!(
+                f,
+                "a hold was refused because of {marketplace}, and others are still granted: {error}"
+            ),
             Self::Recovered(marketplace) => write!(f, "{marketplace} is well again"),
             Self::Notice { marketplace, text } => write!(f, "{marketplace}: {text}"),
             Self::MachineUnreadable(error) => {
@@ -368,6 +378,8 @@ struct Trouble {
     unshown: BTreeSet<GpuId>,
     /// The host has been told, and not yet that it is over.
     is_told: bool,
+    /// The host has been told that it stops every request.
+    is_stop_told: bool,
 }
 
 impl Trouble {
@@ -949,13 +961,21 @@ impl Coordinator {
             let trouble = &mut state.troubles[index];
             let error = trouble.error();
             let is_over = error.is_none() && !desk.has_refused(index);
-            if (trouble.is_told && !is_over) || (!trouble.is_told && error.is_none()) {
+            let stops_holds = trouble.is_any();
+            // One that stopped nothing yet when it was told, and now does, is worse.
+            let is_worse = stops_holds && !trouble.is_stop_told;
+            if (trouble.is_told && !is_over && !is_worse) || (!trouble.is_told && error.is_none()) {
                 continue;
             }
             trouble.is_told = error.is_some();
+            trouble.is_stop_told = stops_holds;
             let marketplace = adapter.marketplace().clone();
             self.parts.alerts.raise(&match error {
-                Some(error) => Alert::Unhealthy { marketplace, error },
+                Some(error) => Alert::Unhealthy {
+                    marketplace,
+                    error,
+                    stops_holds,
+                },
                 None => Alert::Recovered(marketplace),
             });
         }

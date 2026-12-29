@@ -159,7 +159,10 @@ pub(super) fn plan(out: &mut dyn Write, kit: &Kit, survey: &Survey) -> io::Resul
 }
 
 /// What is in the way of these steps. What is in the way of several is said once.
-fn troubles<'a>(out: &mut dyn Write, steps: impl Iterator<Item = &'a Planned>) -> io::Result<()> {
+pub(super) fn troubles<'a>(
+    out: &mut dyn Write,
+    steps: impl Iterator<Item = &'a Planned>,
+) -> io::Result<()> {
     let mut said = BTreeSet::new();
     for step in steps {
         match &step.probe {
@@ -173,6 +176,22 @@ fn troubles<'a>(out: &mut dyn Write, steps: impl Iterator<Item = &'a Planned>) -
         }
     }
     Ok(())
+}
+
+/// The steps that do not hold, each with why.
+pub(super) fn unsatisfied(out: &mut dyn Write, plan: &Plan) -> io::Result<()> {
+    for step in &plan.steps {
+        if let Probe::Needed(changes) = &step.probe {
+            let places: Vec<String> = changes.iter().map(Change::place).collect();
+            let text = format!(
+                "{}: {} is not as setup left it",
+                step.id,
+                places.join(" and ")
+            );
+            wrapped(out, "  - ", &text)?;
+        }
+    }
+    troubles(out, plan.steps.iter())
 }
 
 /// The values that this build does not send, and where the host enters them.
@@ -195,7 +214,7 @@ pub(super) fn by_hand(out: &mut dyn Write, listings: &[ByHand]) -> io::Result<()
     Ok(())
 }
 
-fn steps(out: &mut dyn Write, kit: &Kit, plan: &Plan) -> io::Result<()> {
+pub(super) fn steps(out: &mut dyn Write, kit: &Kit, plan: &Plan) -> io::Result<()> {
     let mut number = 0;
     let mut under = None;
     let mut satisfied = 0;
@@ -325,13 +344,14 @@ pub(super) fn done(out: &mut dyn Write, record: &Record) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn stop(err: &mut dyn Write, stop: &Stop, record: &Record) -> io::Result<()> {
+/// Says where a run stopped, and what is left of that step. `how` is what became of the run
+/// if the machine was not as planned.
+pub(super) fn stopped_at(err: &mut dyn Write, stop: &Stop, how: &str) -> io::Result<()> {
     match stop {
         Stop::Changed(step) => {
             writeln!(
                 err,
-                "hostmux: the machine is not as the plan had it, at {step}. Setup stopped before \
-                 that step."
+                "hostmux: the machine is not as the plan had it, at {step}. {how}."
             )?;
         }
         Stop::Failed {
@@ -365,16 +385,18 @@ pub(super) fn stop(err: &mut dyn Write, stop: &Stop, record: &Record) -> io::Res
             }
         }
         Stop::Unrecorded { why, made } => {
-            writeln!(
-                err,
-                "hostmux: what setup does cannot be written down: {why}."
-            )?;
+            writeln!(err, "hostmux: what was done cannot be written down: {why}.")?;
             match made {
                 Some(step) => writeln!(err, "This was done, and the next run goes on: {step}.")?,
                 None => writeln!(err, "So the next change was not made.")?,
             }
         }
     }
+    Ok(())
+}
+
+pub(super) fn stop(err: &mut dyn Write, stop: &Stop, record: &Record) -> io::Result<()> {
+    stopped_at(err, stop, "Setup stopped before that step")?;
     let mut steps: Vec<&str> = record.changes.iter().map(|row| row.step.as_str()).collect();
     steps.dedup();
     if steps.is_empty() {

@@ -12,8 +12,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::{
-    Answer, At, Choice, Choices, Existing, Kept, ListingChoice, Offers, Recipe, SETUP_AGAIN,
-    Setting, Standing, Wait,
+    Answer, At, Choice, Choices, Existing, Kept, ListingChoice, Offers, Options, ReadsKey, Recipe,
+    SETUP_AGAIN, Setting, Standing, Wait,
 };
 use crate::adapter::AdapterError;
 #[cfg(feature = "vast-listing")]
@@ -28,7 +28,7 @@ use crate::engine::host::{Found, HostError, Kind, Look, user};
 use crate::engine::listing::Term;
 #[cfg(feature = "vast-listing")]
 use crate::engine::listing::{NotMade, Offer};
-use crate::engine::record::Record;
+use crate::engine::record::{Record, State};
 use crate::engine::{Phase, Probe, Step};
 use crate::machine::{Inventory, Machine, MachineError, Reading};
 use crate::secret::Secret;
@@ -259,6 +259,13 @@ fn still_there(look: &dyn Look) -> Result<Probe, Trouble> {
         return blocked(format!("{KEY_FILE} is not there. {again}"));
     };
     let owner = user(look, USER)?.map(|user| user.uid);
+    if owner.is_none() && it.kind == Kind::File && it.mode & 0o077 == 0 {
+        // Nobody else has seen it.
+        return blocked(format!(
+            "the user {USER}, whom {KEY_FILE} belongs to, is not there. `hostmux repair` makes the \
+             user, and says then whether the file has to be written again"
+        ));
+    }
     if it.kind != Kind::File || it.mode & 0o077 != 0 || Some(it.uid) != owner {
         return blocked(format!(
             "{KEY_FILE} is not as setup wrote it, as a file that belongs to {USER} and that nobody \
@@ -597,8 +604,10 @@ impl VastRecipe {
                     other => other,
                 })?;
         }
-        Ok(match is_there {
+        let is_read = record.key_at(KEY_FILE) != Some(State::Started);
+        Ok(match is_there && is_read {
             true => Probe::Satisfied,
+            // Also if a run was stopped before a coordinator that runs had read it.
             false => Probe::Needed(vec![Change::Key {
                 path: KEY_FILE.to_owned(),
                 marketplace: NAME.to_owned(),
@@ -966,9 +975,12 @@ impl Recipe for VastRecipe {
             phase: Phase::Connect,
             says: "Keep Vast's key for the coordinator",
             fix: SETUP_AGAIN,
-            is_to_start: true,
             probe: |look, _| still_there(look).unwrap_or_else(Into::into),
         }]
+    }
+
+    fn can_be_watched(&self, options: &Options, read: ReadsKey<'_>) -> Option<Result<(), String>> {
+        Some(crate::adapter::vast::Vast::check_options(options, read))
     }
 
     fn setting(&self, choices: &Choices, at: At<'_>) -> Option<Setting> {

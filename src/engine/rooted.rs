@@ -227,6 +227,7 @@ impl<E: Exec> Look for Rooted<E> {
             kind,
             mode: about.mode() & 0o7777,
             uid: about.uid(),
+            gid: about.gid(),
         }))
     }
 
@@ -327,6 +328,12 @@ impl<E: Exec> Look for Rooted<E> {
             is_active: state == "active",
             is_changing: !matches!(state, "active" | "inactive" | "failed"),
         })
+    }
+
+    fn read_coordinator(&self, socket: &str, path: &str) -> Result<(u16, Value), Silence> {
+        let at = self.at(socket);
+        let at = at.map_err(|error| Silence::NotAsked(error.0))?;
+        client::ask(&at, "GET", path, None)
     }
 }
 

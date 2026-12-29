@@ -594,6 +594,11 @@ fn every_kind_of_alert_is_in_the_document() {
         .expect("the kinds");
     let written: BTreeSet<&str> = written.iter().filter_map(Value::as_str).collect();
     assert_eq!(used, written);
+    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/status.md");
+    let page = fs::read_to_string(page).expect("the page on alerts");
+    for kind in used {
+        assert!(page.contains(&format!("| `{kind}` |")), "no row for {kind}");
+    }
 }
 
 #[test]

@@ -18,7 +18,7 @@ You list the same GPUs on every marketplace you choose. When a renter on one of 
 It is open source, it runs on your own machine, and your marketplace keys never leave it.
 
 > [!IMPORTANT]
-> **hostmux is in development and has no release yet.** This repository is being built in the open, one pull request at a time. Today it holds the coordinator, which keeps one holder per GPU, and the local interface through which a marketplace's agent asks it for GPUs. `check`, `setup` and `uninstall` prepare a machine, start the coordinator and undo both. A build made for it also connects Vast, the first marketplace that hostmux watches: it checks the key, makes or keeps your listing, and `verify` says whether the machine can be rented. All of that has been tested against a double of Vast and not against Vast itself. Nothing sets CDAQ up yet, so there is no second marketplace, and no GPU is shared. [Status](#status) shows what works now and what comes next.
+> **hostmux is in development and has no release yet.** This repository is being built in the open, one pull request at a time. Today it holds the coordinator, which keeps one holder per GPU, and the local interface through which a marketplace's agent asks it for GPUs. `check`, `setup` and `uninstall` prepare a machine, start the coordinator and undo both. `status` shows who has each GPU and what needs you, and `repair` puts back what somebody undid. A build made for it also connects Vast, the first marketplace that hostmux watches: it checks the key, makes or keeps your listing, and `verify` says whether the machine can be rented. All of that has been tested against a double of Vast and not against Vast itself. Nothing sets CDAQ up yet, so there is no second marketplace, and no GPU is shared. [Status](#status) shows what works now and what comes next.
 
 ## Why
 
@@ -57,7 +57,8 @@ More in [How it works](docs/how-it-works.md).
 | First watched marketplace | Seeing a rental on [Vast](docs/marketplaces/vast.md) and blocking GPUs there | Built, not yet run against Vast. In a build only if you ask for it |
 | Setup | [`check`, `setup`](docs/setup.md) and [`uninstall`](docs/uninstall.md), with the plan and the record of changes | Done for the machine and for Vast, tested on a simulated machine. CDAQ is next |
 | Listing | [Listing](docs/listing.md) on each marketplace you choose, `verify`, and a rehearsal that proves sharing works | Listing on Vast, `verify` and the rehearsal are built, not yet run against Vast |
-| **First release** | `status`, `repair`, the day-two commands, signed releases and an installer | Planned |
+| Running it | [`status`, `repair` and alerts](docs/status.md): who has each GPU, and what somebody undid on the machine | Done, tested on a simulated machine |
+| **First release** | The other day-two commands, signed releases and an installer | Planned |
 | Web page | Setup and status in a browser, served from your machine (`ui`) | Planned |
 | Usage | Which marketplace rented your GPUs and when, with earnings where a marketplace reports them (`usage`) | Planned |
 | Fresh machines | Setup also installs each marketplace's own software | Planned |
@@ -128,9 +129,9 @@ The guide is [docs/agent-setup.md](docs/agent-setup.md). It tells the agent what
 | --- | --- | --- | --- |
 | `check` | Read the machine and show what setup would change | No | Yes |
 | `setup` | Choose marketplaces, read the plan, confirm and apply it | After you confirm | Yes |
-| `status` | Show each marketplace's state and who holds each GPU | No | Not yet |
+| `status` | Show each marketplace's state and who holds each GPU | No | Yes |
 | `verify` | Ask each marketplace whether the machine can be rented | No | Yes |
-| `repair` | Re-apply a setup step that no longer holds | After you confirm | Not yet |
+| `repair` | Re-apply a setup step that no longer holds | After you confirm | Yes |
 | `list` | Create or change a listing on a marketplace | After you confirm | Not yet |
 | `add` | Add a marketplace to a machine that is set up | After you confirm | Not yet |
 | `remove` | Stop sharing with one marketplace | After you confirm | Not yet |
@@ -172,6 +173,7 @@ If you host GPUs, [cdaq.ai/host](https://www.cdaq.ai/host) says what selling on 
 - [How it works](docs/how-it-works.md): the parts, who holds a GPU, setup, keys and what is stored
 - [Setup](docs/setup.md): what it changes, the answers file, and what to do when a run stops
 - [Listing](docs/listing.md): what hostmux sends for your listing, and whether the machine can be rented
+- [Status, repair and alerts](docs/status.md): what needs you, how it is put right, and a command of your own that is told
 - [Uninstalling](docs/uninstall.md): what is undone and what is left
 - [Risks](docs/risks.md): what sharing can cost you on each marketplace
 - [Vast](docs/marketplaces/vast.md): what hostmux does on your Vast account, the key it needs and the risks

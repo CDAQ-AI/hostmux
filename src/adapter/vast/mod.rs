@@ -46,7 +46,7 @@ mod probe;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -64,7 +64,7 @@ pub use listing::Lister;
 use memory::Memory;
 pub use probe::{KeyReport, Verdict};
 
-use super::{Adapter, AdapterError, Block, Observation, Options, Scope};
+use super::{Adapter, AdapterError, Block, KeyFile, Observation, Options, Scope};
 use crate::clock::{Clock, SystemClock};
 use crate::machine::{Gpu, Inventory, MachineError, RealMachine, SystemExec};
 use crate::names::{Class, GpuId, Marketplace};
@@ -358,6 +358,31 @@ impl Vast {
     ///
     /// Says what is missing or wrong. Vast is not asked.
     pub fn from_options(options: &Options) -> Result<Self, String> {
+        Self::with_key(options, Key::read)
+    }
+
+    /// Whether [`Self::from_options`] would give one, with what `read` says is in the key's
+    /// file: `None` if the key is about to be written there.
+    ///
+    /// # Errors
+    ///
+    /// Says what is missing or wrong. Vast is not asked.
+    pub fn check_options(
+        options: &Options,
+        read: &dyn Fn(&Path) -> Result<Option<KeyFile>, String>,
+    ) -> Result<(), String> {
+        let key = |path: &Path| match read(path)? {
+            Some(file) => Key::from_file(&file),
+            // Setup looks at the key itself before it writes it.
+            None => Key::new("on-its-way"),
+        };
+        Self::with_key(options, key).map(drop)
+    }
+
+    fn with_key(
+        options: &Options,
+        read: impl Fn(&Path) -> Result<Key, String>,
+    ) -> Result<Self, String> {
         let machine_id = options
             .machine
             .ok_or("the settings do not give Vast's number for this machine, as \"machine\"")?;
@@ -368,7 +393,7 @@ impl Vast {
         Self::new(Parts {
             address: client::ADDRESS.to_owned(),
             machine_id,
-            key: Key::read(file)?,
+            key: read(file)?,
             machine: Arc::new(RealMachine::new(SystemExec::new(COMMAND_LIMIT))),
             clock: Arc::new(SystemClock::default()),
             pace: Pace::default(),

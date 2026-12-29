@@ -47,6 +47,8 @@ fn a_book_is_read_back_as_it_was_saved() {
     let path = temp.path().join("state");
     let (directory, empty) = Directory::open(&path).expect("a directory");
     assert_eq!(empty, Book::default());
+    // One that runs without it has lost it, from the first moment on.
+    assert!(path.join("holds.json").exists());
     let book: Book = serde_json::from_value(full_book()).expect("a book");
     directory.save(&book).expect("a save");
     directory

@@ -1,9 +1,11 @@
-//! `check`, `setup` and `uninstall`: what each asks, shows and does.
+//! `check`, `setup`, `status`, `repair`, `verify` and `uninstall`: what each asks, shows and does.
 
 pub mod answers;
 pub mod person;
 mod rehearsal;
+mod repair;
 mod show;
+mod status;
 #[cfg(test)]
 mod tests;
 mod verify;
@@ -16,6 +18,8 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::Value;
 
 use self::answers::{cannot_choose, date, missing, price};
+pub use self::repair::repair;
+pub use self::status::status;
 pub use self::verify::verify;
 use crate::cli::{Exit, Session};
 use crate::clock::{Clock, SystemClock};
@@ -52,6 +56,7 @@ struct Options {
     dry_run: bool,
     json: bool,
     rehearse: bool,
+    changes: bool,
 }
 
 /// Reads the options. `None` if one is not known. It is not repeated: it may be a
@@ -86,6 +91,7 @@ fn options(args: &[&str], known: &[&str]) -> Option<Options> {
             "--dry-run" => &mut options.dry_run,
             "--json" => &mut options.json,
             "--rehearse" => &mut options.rehearse,
+            "--changes" => &mut options.changes,
             _ => return None,
         };
         if std::mem::replace(set, true) {
@@ -197,11 +203,13 @@ fn survey(look: &dyn Look, kit: &Kit, choices: Choices, keys: &Keys, is_from_fil
     let known = record.clone().unwrap_or_default();
     let accepted = |id: &String| choices.accepted_risks.contains(id);
     let risks = kit.risks(&choices).into_iter().map(|risk| risk.id.clone());
+    let mut plan = Plan::build(&steps, look, &known);
+    plan.hold_back(look, &|look, changes| kit.comes_up(look, changes));
     let mut survey = Survey {
         is_root: look.is_root(),
         open_risks: risks.filter(|id| !accepted(id)).collect(),
         gpus: look.gpus(),
-        plan: Plan::build(&steps, look, &known),
+        plan,
         by_hand: kit.by_hand(&choices, look),
         record,
         choices,
@@ -813,11 +821,18 @@ fn read_keys(
 ) -> io::Result<Result<(), String>> {
     for (_, change) in survey.plan.missing() {
         let Change::Key {
-            marketplace, key, ..
+            path,
+            marketplace,
+            key,
+            ..
         } = change
         else {
             continue;
         };
+        // An earlier run wrote it, and only the coordinator's new start is missing.
+        if matches!(look.about(path), Ok(Some(_))) {
+            continue;
+        }
         let (Some(entry), Some(choice)) = (
             kit.entry(marketplace),
             survey.choices.chosen.get(marketplace),
@@ -1140,6 +1155,7 @@ fn with_hands<T>(
         clock,
         keys,
         market: &Shop(kit),
+        comes_up: &|look, changes| kit.comes_up(look, changes),
         tell: &mut tell,
     })
 }

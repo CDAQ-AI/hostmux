@@ -16,8 +16,9 @@ use std::time::Duration;
 use hostmux::Exit;
 use hostmux::adapter::vast::{CALLS, LISTING_CALLS, Pace};
 use hostmux::clock::ManualClock;
+use hostmux::coordinator::drift::Finding;
 use hostmux::engine::change::Change;
-use hostmux::engine::host::Look;
+use hostmux::engine::host::{Act, FileAt, Look};
 use hostmux::engine::simulated::{Content, Fault, Item, SimulatedHost};
 use hostmux::names::Class;
 use hostmux::recipe::vast::{KEY_FILE, NUMBER_FILE, VastRecipe};
@@ -1868,5 +1869,571 @@ mod listing {
         let args = ["setup", "--answers", "/answers", "--yes", "--plan", &one];
         assert_eq!(scene.run(&args).exit, Exit::Attention);
         assert!(scene.vast.listings().is_empty());
+    }
+}
+
+const REPAIR: &[&str] = &["repair", "--yes"];
+const UNIT: &str = "/etc/systemd/system/hostmux.service";
+
+/// The coordinator looks at the key's file, and Vast is not asked.
+#[test]
+fn a_key_that_is_gone_is_named_with_the_command_that_takes_a_new_one() {
+    let scene = Scene::new();
+    scene.is_set_up("later");
+    let asked = scene.vast.log().len();
+    let kit = scene.kit();
+    let look = || {
+        let kept = kit.kept();
+        let key = kept.iter().find(|(_, kept)| kept.step == "vast-key");
+        key.expect("the step").1.look(&scene.host)
+    };
+    assert_eq!(look(), Finding::Holds);
+    set_mode(&scene.host, KEY_FILE, 0o644);
+    assert!(matches!(look(), Finding::Drifted(why) if why.contains("Others may have the key")));
+    scene.host.break_down(KEY_FILE);
+    assert!(matches!(look(), Finding::Unclear(_)));
+    scene.host.mend();
+    scene
+        .host
+        .change(|content| drop(content.items.remove(KEY_FILE)));
+    assert!(matches!(look(), Finding::Drifted(why) if why.contains("hostmux setup")));
+
+    let run = scene.run(REPAIR);
+    assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+    run.says("Run `hostmux setup` again, with the key");
+    let run = scene.run(&["status"]);
+    assert_eq!(run.exit, Exit::Failed, "nobody answers at the socket");
+    run.says("vast-key, which Vast needs, does not hold");
+    run.says("`sudo hostmux setup`");
+    assert_eq!(scene.vast.log().len(), asked, "Vast was asked");
+    assert_eq!(scene.setup().exit, Exit::Ok);
+    assert_eq!(look(), Finding::Holds);
+}
+
+const HOLDS: &str = "/var/lib/hostmux/holds.json";
+
+/// Whether the coordinator runs, and does not end again and again.
+fn is_up(host: &SimulatedHost) -> bool {
+    (0..4).all(|_| host.service("hostmux").expect("a service").is_active)
+}
+
+fn restarts(host: &SimulatedHost) -> usize {
+    let calls = host.calls();
+    let is_one = |call: &&String| *call == "reload Coordinator";
+    calls.iter().filter(is_one).count()
+}
+
+fn replace(content: &mut Content, path: &str, from: &str, to: &str) {
+    let Some(Item::File(file)) = content.items.get_mut(path) else {
+        panic!("{path}");
+    };
+    let text = String::from_utf8(file.bytes.clone()).expect("text");
+    assert!(text.contains(from), "{text}");
+    file.bytes = text.replace(from, to).into_bytes();
+}
+
+/// Changes a file, and leaves its owner and its rights.
+fn alter(content: &mut Content, path: &str, change: impl FnOnce(&mut FileAt)) {
+    match content.items.get_mut(path) {
+        Some(Item::File(file)) => change(file),
+        _ => panic!("{path}"),
+    }
+}
+
+/// Has the settings name something else for one field.
+fn set(content: &mut Content, field: &str, value: &str) {
+    alter(content, SETTINGS, |file| {
+        let mut settings: Value = serde_json::from_slice(&file.bytes).expect("JSON");
+        settings[field] = Value::from(value);
+        file.bytes = settings.to_string().into_bytes();
+    });
+}
+
+// The ways out that the host is told.
+
+fn sets_up_again(scene: &Scene) {
+    let run = scene.setup();
+    assert_eq!(run.exit, Exit::Ok, "{}", run.text());
+}
+
+fn removes_the_key(scene: &Scene) {
+    let host = &scene.host;
+    host.change(|content| drop(content.items.remove(KEY_FILE)));
+    sets_up_again(scene);
+}
+
+fn moves_the_settings_away(scene: &Scene) {
+    let host = &scene.host;
+    host.change(|content| drop(content.items.remove(SETTINGS)));
+    sets_up_again(scene);
+}
+
+fn installs_the_program(scene: &Scene) {
+    let program = SimulatedHost::ready().content().items["/usr/local/bin/hostmux"].clone();
+    scene.host.change(|content| {
+        let path = "/usr/local/bin/hostmux".to_owned();
+        content.items.insert(path, program);
+    });
+}
+
+/// `systemctl stop hostmux`, the file away, `hostmux repair`, `systemctl start hostmux`.
+fn starts_without_holds(scene: &Scene) {
+    let host = &scene.host;
+    host.run("hostmux", false).expect("it stops");
+    host.change(|content| drop(content.items.remove(HOLDS)));
+    scene
+        .run(REPAIR)
+        .says("`systemctl start hostmux` starts it");
+    host.run("hostmux", true).expect("it starts");
+}
+
+/// What keeps a coordinator that runs from coming up again, what the host is told, the way
+/// out that it is told, and how the host takes it.
+struct Break {
+    what: &'static str,
+    breaks: fn(&mut Content),
+    says: &'static str,
+    way_out: &'static str,
+    takes_it: fn(&Scene),
+}
+
+const BREAKS: &[Break] = &[
+    Break {
+        what: "no key",
+        breaks: |it| drop(it.items.remove(KEY_FILE)),
+        says: "vast.key is not there",
+        way_out: "`hostmux setup` writes it, and needs the key",
+        takes_it: sets_up_again,
+    },
+    Break {
+        what: "a key that others read",
+        breaks: |it| alter(it, KEY_FILE, |file| file.mode = 0o644),
+        says: "vast.key: it must be a file that only its owner can read",
+        way_out: "Remove it, and run `hostmux setup` again with the key",
+        takes_it: removes_the_key,
+    },
+    Break {
+        what: "a key of root's",
+        breaks: |it| alter(it, KEY_FILE, |file| (file.uid, file.gid) = (0, 0)),
+        says: "cannot use /etc/hostmux/vast.key",
+        way_out: "Remove it, and run `hostmux setup` again with the key",
+        takes_it: removes_the_key,
+    },
+    Break {
+        what: "a damaged key",
+        breaks: |it| replace(it, KEY_FILE, KEY, "two words"),
+        says: "vast.key: it does not hold one key",
+        way_out: "Remove it, and run `hostmux setup` again with the key",
+        takes_it: removes_the_key,
+    },
+    Break {
+        what: "a mistyped setting",
+        breaks: |it| replace(it, SETTINGS, "never_displace", "never_displaces"),
+        says: "coordinator.json",
+        way_out: "move the file away first",
+        takes_it: moves_the_settings_away,
+    },
+    Break {
+        what: "a step that is not known",
+        breaks: |it| replace(it, SETTINGS, "vast-key", "planted-key"),
+        says: "names a step that this build",
+        way_out: "move the file away first",
+        takes_it: moves_the_settings_away,
+    },
+    Break {
+        what: "a directory that the service cannot write",
+        breaks: |it| set(it, "state_directory", "/srv/planted"),
+        says: "`state_directory` is not /var/lib/hostmux",
+        way_out: "move the file away first",
+        takes_it: moves_the_settings_away,
+    },
+    Break {
+        what: "a socket that the service cannot make",
+        breaks: |it| set(it, "socket", "/srv/planted.sock"),
+        says: "`socket` is not right in the directory of /run/hostmux/hostmux.sock",
+        way_out: "move the file away first",
+        takes_it: moves_the_settings_away,
+    },
+    Break {
+        what: "settings that only root reads",
+        breaks: |it| alter(it, SETTINGS, |file| file.mode = 0o600),
+        says: "cannot use /etc/hostmux/coordinator.json",
+        way_out: "`hostmux setup` writes the settings anew",
+        takes_it: sets_up_again,
+    },
+    Break {
+        what: "no program",
+        breaks: |it| drop(it.items.remove("/usr/local/bin/hostmux")),
+        says: "this program is not at /usr/local/bin/hostmux",
+        way_out: "Put it there with",
+        takes_it: installs_the_program,
+    },
+    Break {
+        what: "another build",
+        breaks: |it| match it.items.get_mut("/usr/local/bin/hostmux") {
+            Some(Item::Program { build, .. }) => "other".clone_into(build),
+            _ => panic!("the program"),
+        },
+        says: "another build of hostmux",
+        way_out: "Put it there with",
+        takes_it: installs_the_program,
+    },
+    Break {
+        what: "a program that the service cannot reach",
+        breaks: |it| {
+            let closed = Item::Directory(0o700, 0, 0);
+            it.items.insert("/usr/local/bin".to_owned(), closed);
+        },
+        says: "because of the rights of /usr/local/bin",
+        way_out: "`chmod 755 /usr/local/bin`",
+        takes_it: |scene| {
+            scene.host.change(|content| {
+                let open = Item::Directory(0o755, 0, 0);
+                content.items.insert("/usr/local/bin".to_owned(), open);
+            });
+        },
+    },
+    Break {
+        what: "damaged holds",
+        breaks: |it| alter(it, HOLDS, |file| file.bytes = b"{ damaged".to_vec()),
+        says: "holds.json, which has every hold, cannot be used",
+        way_out: "stop the coordinator with `systemctl stop hostmux`, move the file away",
+        takes_it: starts_without_holds,
+    },
+    Break {
+        what: "no holds",
+        breaks: |it| drop(it.items.remove(HOLDS)),
+        says: "holds.json, which has every hold, is not there although the coordinator runs",
+        way_out: "stop the coordinator with `systemctl stop hostmux`, move the file away",
+        takes_it: starts_without_holds,
+    },
+    Break {
+        what: "a lock of root's",
+        breaks: |it| {
+            let lock = FileAt {
+                bytes: Vec::new(),
+                mode: 0o600,
+                uid: 0,
+                gid: 0,
+            };
+            let path = "/var/lib/hostmux/lock".to_owned();
+            it.items.insert(path, Item::File(lock));
+        },
+        says: "cannot use /var/lib/hostmux/lock",
+        way_out: "`chown hostmux:hostmux /var/lib/hostmux/lock && chmod 600",
+        takes_it: |scene| {
+            scene.host.change(|content| {
+                alter(content, "/var/lib/hostmux/lock", |file| {
+                    (file.uid, file.gid) = (997, 997);
+                });
+            });
+        },
+    },
+    Break {
+        what: "no group docker",
+        breaks: |it| replace(it, "/etc/group", "docker:", "docked:"),
+        says: "no group docker",
+        way_out: "`groupadd --system docker` makes it",
+        takes_it: |scene| {
+            scene
+                .host
+                .change(|content| replace(content, "/etc/group", "docked:", "docker:"));
+        },
+    },
+];
+
+/// A coordinator that runs has read its settings, its key and its holds. If a start would
+/// fail on what is on the disk now, or forget who has a GPU, nothing that starts it again is
+/// done. The host is told a way out, and it works.
+#[test]
+fn a_repair_never_stops_a_coordinator_that_could_not_come_back() {
+    for it in BREAKS {
+        let what = it.what;
+        let scene = Scene::new();
+        scene.is_set_up("later");
+        // While every step holds, what is wrong with the next start is told all the same.
+        scene.host.change(it.breaks);
+        for args in [REPAIR, &["repair", "--dry-run"]] {
+            let run = scene.run(args);
+            assert_eq!(run.exit, Exit::Attention, "{what}: {}", run.text());
+            run.says(match what {
+                "another build" => {
+                    "this copy of hostmux cannot tell whether it would come up again"
+                }
+                _ => "the coordinator runs, and would not come up again",
+            });
+            run.says(it.says);
+        }
+        scene
+            .host
+            .change(|content| drop(content.items.remove(UNIT)));
+        scene.host.restart();
+        for args in [&["repair", "--dry-run"], REPAIR] {
+            let run = scene.run(args);
+            assert_eq!(run.exit, Exit::Attention, "{what}: {}", run.text());
+            run.says(
+                "machine-service: this starts the coordinator again, and it would not come up",
+            );
+            run.says(it.says);
+            run.says(it.way_out);
+            assert!(!run.text().contains("planted"), "{what}: {}", run.text());
+            // The settings are not what is wrong then.
+            let is_of_settings = run.text().contains("move the file away first");
+            assert!(
+                !what.contains("key") || !is_of_settings,
+                "{what}: {}",
+                run.text()
+            );
+        }
+        assert_eq!(restarts(&scene.host), 0, "{what}");
+        assert!(is_up(&scene.host), "{what}");
+        assert!(scene.host.text(UNIT).is_none(), "{what}");
+
+        (it.takes_it)(&scene);
+        let run = scene.run(REPAIR);
+        assert_eq!(run.exit, Exit::Ok, "{what}: {}", run.text());
+        assert!(scene.host.text(UNIT).is_some(), "{what}");
+        assert_eq!(scene.kit().comes_up(&scene.host, &[]), Ok(()), "{what}");
+        assert!(is_up(&scene.host), "{what}");
+    }
+
+    // One that does not run loses nothing.
+    let scene = Scene::new();
+    scene.is_set_up("later");
+    scene.host.change(|content| {
+        content.items.remove(KEY_FILE);
+        content.items.remove(UNIT);
+        let service = content.services.get_mut("hostmux").expect("the service");
+        service.is_active = false;
+    });
+    let run = scene.run(REPAIR);
+    assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+    assert!(scene.host.text(UNIT).is_some(), "{}", run.text());
+}
+
+/// A build without Vast would refuse the settings that the running one reads.
+#[test]
+fn a_repair_by_a_build_without_vast_leaves_the_coordinator_alone() {
+    let scene = Scene::new();
+    scene.is_set_up("later");
+    scene
+        .host
+        .change(|content| drop(content.items.remove(UNIT)));
+    scene.host.restart();
+    let list = list::read(include_str!("../marketplaces.yaml")).expect("the list");
+    let kit = Kit::new(list, |_| false, Vec::new());
+    let nobody = Typist::default();
+    let run = run_at(&scene.clock, &scene.host, &kit, REPAIR, nobody, true);
+    assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+    run.says("this build of hostmux has no adapter for");
+    assert_eq!(restarts(&scene.host), 0);
+    assert!(is_up(&scene.host));
+}
+
+/// Setup puts back the service, the key and the settings one after the other. The
+/// coordinator that runs is started again once a start succeeds, and not before, wherever
+/// the run is cut off.
+#[test]
+fn setup_never_stops_a_coordinator_that_could_not_come_back() {
+    let all = [UNIT, KEY_FILE, SETTINGS];
+    for which in 1..8 {
+        let gone: Vec<&str> = (0..3)
+            .filter(|at| which >> at & 1 == 1)
+            .map(|at| all[at])
+            .collect();
+        // The coordinator read what is there after it was written last, whatever run did that.
+        let is_read = |calls: &[String], when: &str| {
+            let last = |is_one: &dyn Fn(&String) -> bool| calls.iter().rposition(is_one);
+            let written = last(&|call| all.iter().any(|path| *call == format!("write {path}")));
+            let read = last(&|call| call == "reload Coordinator");
+            assert!(read >= written, "{when}: {calls:?}");
+        };
+        let broken = || {
+            let scene = Scene::new();
+            scene.is_set_up("later");
+            scene.host.change(|content| {
+                content.items.retain(|path, _| !gone.contains(&&**path));
+            });
+            scene.host.restart();
+            scene
+        };
+        let scene = broken();
+        let run = scene.setup();
+        assert_eq!(run.exit, Exit::Ok, "{gone:?}: {}", run.text());
+        assert!(is_up(&scene.host), "{gone:?}");
+        assert_eq!(restarts(&scene.host), 1, "{gone:?}");
+        for call in 0..scene.host.calls().len() {
+            for fault in [Fault::FailsBefore, Fault::EndsBefore, Fault::EndsAfter] {
+                let scene = broken();
+                scene.host.set_fault(call, fault);
+                let cut = scene.setup();
+                let mut calls = scene.host.calls();
+                if fault == Fault::EndsBefore {
+                    // It was not made.
+                    calls.pop();
+                }
+                scene.host.restart();
+                let when = format!("{gone:?}, {fault:?} at {call}: {}", cut.text());
+                assert!(is_up(&scene.host), "{when}");
+                let again = scene.setup();
+                assert_eq!(again.exit, Exit::Ok, "{when}\n{}", again.text());
+                assert!(is_up(&scene.host), "{when}");
+                calls.extend(scene.host.calls());
+                is_read(&calls, &when);
+            }
+        }
+    }
+}
+
+/// What setup does not put right is in the way before anybody says yes.
+#[test]
+fn setup_says_before_the_yes_that_the_coordinator_would_not_come_back() {
+    let scene = Scene::new();
+    scene.is_set_up("later");
+    scene.host.put(HOLDS, "{ damaged");
+    scene
+        .host
+        .change(|content| drop(content.items.remove(UNIT)));
+    scene.host.restart();
+    let run = scene.setup();
+    assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+    run.says("it would not come up: /var/lib/hostmux/holds.json");
+    assert_eq!(scene.host.calls(), [""; 0]);
+    assert!(is_up(&scene.host));
+}
+
+/// The start was left to the step that writes the settings, and somebody put them back
+/// before its turn. The coordinator still starts again.
+#[test]
+fn a_start_that_was_put_off_is_made_up_for() {
+    let scene = Scene::new();
+    scene.is_set_up("later");
+    let settings = scene.host.content().items[SETTINGS].clone();
+    scene.host.change(|content| {
+        content.items.remove(UNIT);
+        content.items.remove(SETTINGS);
+    });
+    let copy = SimulatedHost::ready();
+    copy.change(|content| *content = scene.host.content());
+    copy.restart();
+    let nobody = Typist::default();
+    run_at(
+        &scene.clock,
+        &copy,
+        &scene.kit(),
+        support::SETUP,
+        nobody,
+        true,
+    );
+    let calls = copy.calls();
+    let write = format!("write {UNIT}");
+    let at = calls.iter().position(|call| *call == write);
+    scene.host.restart();
+    scene
+        .host
+        .before_call(at.expect("the unit") + 1, move |content| {
+            content.items.insert(SETTINGS.to_owned(), settings);
+        });
+    let run = scene.setup();
+    assert_eq!(run.exit, Exit::Ok, "{}", run.text());
+    assert_eq!(restarts(&scene.host), 1, "{:?}", scene.host.calls());
+    assert!(is_up(&scene.host));
+    // Nothing is owed any more.
+    scene.host.restart();
+    assert_eq!(scene.setup().exit, Exit::Ok);
+    assert_eq!(scene.host.calls(), [""; 0]);
+}
+
+/// The key's file is as it was when its owner is gone. Nobody else has seen it.
+#[test]
+fn the_coordinators_user_is_put_back_beside_its_key() {
+    let scene = Scene::new();
+    scene.is_set_up("later");
+    for table in ["/etc/passwd", "/etc/group"] {
+        let rows = scene.host.text(table).expect("a table");
+        let rows = rows.lines().filter(|row| !row.starts_with("hostmux:"));
+        let rows: Vec<&str> = rows.collect();
+        scene.host.put(table, &(rows.join("\n") + "\n"));
+    }
+    let dry = scene.run(&["repair", "--dry-run"]);
+    dry.says("the user hostmux, whom /etc/hostmux/vast.key belongs to, is not there");
+    assert!(!dry.text().contains("Others may have"), "{}", dry.text());
+    let run = scene.run(REPAIR);
+    assert_eq!(run.exit, Exit::Ok, "{}", run.text());
+    assert!(is_up(&scene.host));
+}
+
+/// Setup was cut off after it wrote the key and before the coordinator had read it.
+fn with_an_unread_key() -> Scene {
+    let scene = Scene::new();
+    scene.is_set_up("later");
+    let gone = || {
+        let host = &scene.host;
+        host.change(|content| drop(content.items.remove(KEY_FILE)));
+        host.restart();
+    };
+    gone();
+    scene.setup();
+    let calls = scene.host.calls();
+    let write = format!("write {KEY_FILE}");
+    let written = calls.iter().position(|call| *call == write);
+    gone();
+    scene
+        .host
+        .set_fault(written.expect("the key"), Fault::EndsAfter);
+    scene.setup();
+    scene.host.restart();
+    assert!(scene.host.text(KEY_FILE).is_some());
+    scene
+}
+
+/// A key that a cut-off setup wrote is nothing that a coordinator which runs has read. Every
+/// command says so, and the next setup makes up for it without asking for the key again.
+#[test]
+fn a_key_that_the_coordinator_has_not_read_is_told_and_made_up_for() {
+    let scene = with_an_unread_key();
+    // The host closed it further, which every step takes.
+    scene
+        .host
+        .change(|content| alter(content, KEY_FILE, |file| file.mode = 0o400));
+    let run = scene.run(REPAIR);
+    assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+    run.says("before the coordinator had read /etc/hostmux/vast.key. `hostmux setup` goes on");
+    assert_eq!(restarts(&scene.host), 0);
+    // The key is not where the answers say any more, and nobody needs it.
+    scene
+        .host
+        .change(|content| drop(content.items.remove("/keys/coordinator")));
+    let run = scene.setup();
+    assert_eq!(run.exit, Exit::Ok, "{}", run.text());
+    assert_eq!(restarts(&scene.host), 1);
+    assert_eq!(scene.run(REPAIR).exit, Exit::Ok);
+}
+
+/// The coordinator would not come back with a key that it cannot read, or that somebody else
+/// can. Setup starts nothing for one, also if it became so after the plan.
+#[test]
+fn an_unread_key_that_is_no_good_starts_nothing() {
+    let changes: [fn(&mut FileAt); 5] = [
+        |file| file.mode = 0,
+        |file| file.mode = 0o200,
+        |file| file.mode = 0o640,
+        |file| file.mode = 0o604,
+        |file| file.uid = 0,
+    ];
+    for (at, change) in changes.into_iter().enumerate() {
+        for is_after_the_plan in [false, true] {
+            let scene = with_an_unread_key();
+            let host = &scene.host;
+            match is_after_the_plan {
+                true => host.before_call(0, move |content| alter(content, KEY_FILE, change)),
+                false => host.change(|content| alter(content, KEY_FILE, change)),
+            }
+            let run = scene.setup();
+            let when = format!("{at} {is_after_the_plan}: {}", run.text());
+            assert_ne!(run.exit, Exit::Ok, "{when}");
+            assert_eq!(restarts(host), 0, "{when}");
+            assert!(is_up(host), "{when}");
+        }
     }
 }

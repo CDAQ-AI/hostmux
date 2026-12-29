@@ -121,6 +121,45 @@ nothing in this build. `hostmux check --json` says of each marketplace whether t
 build `connects` it and `lists` there. Where it does not list, setup shows every value
 and where you enter it.";
 
+const STATUS: &str = "\
+Options:
+  --json     Print it for a program
+  --changes  List what setup changed on this machine, from its record, and nothing else
+
+It shows each marketplace's state, who has each GPU, every hold with its age, whether
+sharing was shown to work, and the last alerts. It names each step of setup that no
+longer holds, with the command that puts it right. It needs root, and changes
+nothing. It asks the coordinator and no marketplace. If the coordinator does not
+answer, it looks at the machine by itself, and shows the holds that were written down
+last.
+
+Exit status:
+  0  Ready: nothing needs you
+  4  Needs attention: it says what, and what to do about it
+     That is so too for a step or the GPUs that could not be looked at
+  1  Failed: the coordinator does not answer although it runs, or its settings or holds
+     could not be read, so nobody can tell";
+
+const REPAIR: &str = "\
+Options:
+  --yes      Say yes to the plan as it is at that moment, for a scheduler of yours
+  --dry-run  Show the plan and stop
+
+It looks at each step of setup that the marketplaces need, shows what no longer holds
+and what it would do, and does it after a yes. It needs root, also with --dry-run. Each
+step is repaired by itself, so one that fails keeps no other from being repaired. It
+asks no marketplace. Some steps start the coordinator again, which keeps every hold. If
+that would not come up again, such a step is left and the coordinator goes on. One that
+is stopped is not started: it says so. What only you can put right, such as a key that
+is gone, it names with what to do.
+
+The coordinator never repairs anything by itself.
+
+Exit status:
+  0  Every step holds, or with --dry-run the plan would put all of it right
+  4  Needs attention: there was no yes, or something is left for you to do
+  1  Failed: a step could not be repaired, or something could not be read";
+
 const UNINSTALL: &str = "\
 Options:
   --yes      Undo everything without asking
@@ -175,10 +214,11 @@ pub const COMMANDS: &[Command] = &[
         true,
         SETUP,
     ),
-    planned(
+    available(
         "status",
         "Show each marketplace's state and who holds each GPU",
         false,
+        STATUS,
     ),
     available(
         "verify",
@@ -186,7 +226,12 @@ pub const COMMANDS: &[Command] = &[
         false,
         VERIFY,
     ),
-    planned("repair", "Re-apply a setup step that no longer holds", true),
+    available(
+        "repair",
+        "Re-apply a setup step that no longer holds",
+        true,
+        REPAIR,
+    ),
     planned("list", "Create or change a listing on a marketplace", true),
     planned("add", "Add a marketplace to a machine that is set up", true),
     planned("remove", "Stop sharing with one marketplace", true),

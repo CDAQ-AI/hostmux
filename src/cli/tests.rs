@@ -173,7 +173,7 @@ fn help_for_one_command_says_whether_it_changes_anything() {
     assert!(changes.out.contains("asks before it changes anything"));
     assert!(changes.out.contains("--answers <file>"));
 
-    let planned = hostmux(&["help", "status"]);
+    let planned = hostmux(&["help", "usage"]);
     assert!(planned.out.contains("not built yet"));
     let built = hostmux(&["help", "commands"]);
     assert!(!built.out.contains("not built yet"));

@@ -193,7 +193,7 @@ pub(super) fn told(out: &mut dyn Write, rehearsal: &Rehearsal) -> io::Result<()>
     writeln!(out)
 }
 
-fn in_words(sharing: Sharing) -> String {
+pub(super) fn in_words(sharing: Sharing) -> String {
     let since = sharing.since.map(|at| format!(", at {at}"));
     let since = since.unwrap_or_default();
     match sharing.state {

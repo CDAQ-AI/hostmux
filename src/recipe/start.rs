@@ -1,0 +1,317 @@
+//! Whether the coordinator would come up if it was started now.
+//!
+//! One that runs has read its settings, its keys and its holds, and goes on whatever becomes
+//! of them on the disk. Whoever starts it again asks here first. Everything that a start
+//! needs is looked at, as this build does it, and nothing is changed.
+
+use std::cell::RefCell;
+use std::path::Path;
+
+use super::machine::{self, NAME, UNIT};
+use super::{Kit, REPAIR, Recipe, SETUP_AGAIN};
+use crate::adapter::KeyFile;
+use crate::coordinator::book;
+use crate::engine::Probe;
+use crate::engine::change::{Change, SETTINGS_DIRECTORY, fits};
+use crate::engine::host::{ENTER, Found, HostError, Kind, Look, READ, Runner, WRITE, group, user};
+use crate::names::Marketplace;
+use crate::secret::Secret;
+use crate::service::{self, SETTINGS};
+
+/// The longest path that a socket can have.
+const LONGEST_SOCKET: usize = 107;
+
+// The ways out. Each works while the coordinator runs and while it does not.
+const SETTINGS_ANEW: &str = "`hostmux setup` writes the settings anew. If somebody changed them by \
+                             hand, move the file away first";
+const KEY_ANEW: &str = "Remove it, and run `hostmux setup` again with the key";
+const HOLDS_ANEW: &str = "Once no marketplace has a renter on this machine, stop the coordinator \
+                          with `systemctl stop hostmux`, move the file away if it is there, run \
+                          this again, and start it with `systemctl start hostmux`";
+
+/// The machine as it will be once some changes are made.
+struct After<'a> {
+    look: &'a dyn Look,
+    changes: &'a [&'a Change],
+    /// Whom the service runs as. `None` if a change makes that user, who has no number yet.
+    /// What belongs to whom is then looked at once the user is there.
+    runner: Option<Runner>,
+}
+
+impl After<'_> {
+    /// What a change puts into a file, if one does.
+    fn put(&self, at: &str) -> Option<&str> {
+        self.changes.iter().find_map(|change| match change {
+            Change::File { path, text, .. } if path == at => Some(text.as_str()),
+            _ => None,
+        })
+    }
+
+    fn makes_user(&self, of: &str) -> bool {
+        let mut changes = self.changes.iter();
+        changes.any(|change| matches!(change, Change::User { name, .. } if name == of))
+    }
+
+    /// What is in the way of using a file that is there, as the service's user.
+    fn may(&self, what: u32, path: &str, name: &str, way_out: &str) -> Result<(), String> {
+        let Some(runner) = &self.runner else {
+            return Ok(());
+        };
+        let kept_out = runner.is_kept_out_by(self.look, what, path);
+        let Some(at) = kept_out.map_err(|error| format!("{name}: {error}"))? else {
+            return Ok(());
+        };
+        let (at, way_out) = match at == path {
+            true => (name.to_owned(), way_out.to_owned()),
+            false => (
+                at.clone(),
+                format!("`chmod 755 {at}` lets everybody enter it"),
+            ),
+        };
+        Err(format!(
+            "the user {NAME} cannot use {name}, because of the rights of {at}. {way_out}"
+        ))
+    }
+
+    /// The settings that the service would read.
+    fn settings(&self) -> Result<String, String> {
+        if let Some(text) = self.put(SETTINGS) {
+            return Ok(text.to_owned());
+        }
+        let found = self.look.find(SETTINGS);
+        let bytes = match found.map_err(|error| format!("{SETTINGS}: {error}"))? {
+            Found::File(file) => file.bytes,
+            Found::Nothing => {
+                return Err(format!(
+                    "{SETTINGS} is not there. `{SETUP_AGAIN}` writes it"
+                ));
+            }
+            _ => return Err(format!("{SETTINGS} is no plain file. {SETTINGS_ANEW}")),
+        };
+        self.may(READ, SETTINGS, SETTINGS, SETTINGS_ANEW)?;
+        String::from_utf8(bytes).map_err(|_| format!("{SETTINGS} is not text. {SETTINGS_ANEW}"))
+    }
+
+    /// A key's file. `None` if a change puts it there.
+    fn key(&self, path: &Path) -> Result<Option<KeyFile>, String> {
+        let path = path.to_string_lossy();
+        let is_put =
+            |change: &&Change| matches!(change, Change::Key { path: at, .. } if *at == path);
+        if self.changes.iter().any(is_put) {
+            return Ok(None);
+        }
+        // Anywhere else the setting may be the key itself, put in the wrong place.
+        let name = match path.starts_with(SETTINGS_DIRECTORY) {
+            true => &*path,
+            false => "the file that `key_file` names",
+        };
+        let found = self.look.find(&path);
+        let there = match found.map_err(|error| format!("{name}: {error}"))? {
+            Found::Nothing => {
+                return Err(format!(
+                    "{name} is not there. `{SETUP_AGAIN}` writes it, and needs the key"
+                ));
+            }
+            Found::File(there) => there,
+            _ => return Err(format!("{name} is no plain file. {KEY_ANEW}")),
+        };
+        let file = KeyFile {
+            is_file: true,
+            mode: there.mode,
+            uid: there.uid,
+            user: self.runner.as_ref().map_or(there.uid, Runner::uid),
+            bytes: there.bytes,
+        };
+        // The adapter takes the same steps. Here the file has a name and a way out.
+        let text = file.text();
+        let key = text.and_then(|text| Secret::new(&text).map_err(str::to_owned));
+        key.map_err(|why| format!("{name}: {why}. {KEY_ANEW}"))?;
+        self.may(READ, &path, name, KEY_ANEW)?;
+        Ok(Some(file))
+    }
+
+    /// Whether the coordinator could take its directory and read its holds there.
+    fn state(&self) -> Result<(), String> {
+        let directory = service::STATE_DIRECTORY;
+        let failed = |at: &str, error: HostError| format!("{at}: {error}");
+        let above = Path::new(directory).parent().unwrap_or(Path::new("/"));
+        let above = above.to_string_lossy();
+        self.may(ENTER, &above, &above, "`chmod 755` lets everybody enter it")?;
+        let whose = self.look.about(directory);
+        let whose = whose.map_err(|error| failed(directory, error))?;
+        if whose.as_ref().is_some_and(|it| it.kind != Kind::Directory) {
+            // The holds are behind it, and only the coordinator that runs may still know them.
+            return Err(format!(
+                "{directory} is no directory itself, a link for example, and what a start makes of \
+                 that is not known. Leave it as it is while the coordinator runs. Once no \
+                 marketplace has a renter on this machine, stop the coordinator with `systemctl \
+                 stop hostmux`, put a directory there with everything that it leads to, and start \
+                 it with `systemctl start hostmux`"
+            ));
+        }
+        // systemd gives its own directory to the service's user and group, with all that is
+        // in it, if it is another's. Setup makes the user anew when it is gone, with another
+        // number perhaps. The directory's own rights are set at each start.
+        let runner = self.runner.as_ref();
+        let is_given = whose.is_some_and(|it| {
+            runner.is_none_or(|runner| (it.uid, it.gid) != (runner.uid(), runner.gid()))
+        });
+        // The lock is opened to be written, and so is what a save writes first.
+        for (name, what) in [(book::LOCK, WRITE), (book::NEW, WRITE), (book::FILE, READ)] {
+            let at = format!("{directory}/{name}");
+            let Some(mut there) = self.look.about(&at).map_err(|error| failed(&at, error))? else {
+                continue;
+            };
+            if there.kind != Kind::File {
+                return Err(format!("{at} is no plain file. {HOLDS_ANEW}"));
+            }
+            let Some(runner) = runner else { continue };
+            if is_given {
+                (there.uid, there.gid) = (runner.uid(), runner.gid());
+            }
+            if !runner.may(what, &there) {
+                return Err(format!(
+                    "the user {NAME} cannot use {at}, because of its rights. `chown {NAME}:{NAME} \
+                     {at} && chmod 600 {at}` gives it back"
+                ));
+            }
+        }
+        self.holds(&format!("{directory}/{}", book::FILE))
+    }
+
+    fn holds(&self, holds: &str) -> Result<(), String> {
+        match self.look.find(holds) {
+            Ok(Found::File(file)) => {
+                let book = book::read_book(&file.bytes);
+                book.map(drop).map_err(|why| {
+                    format!("{holds}, which has every hold, cannot be used: {why}. {HOLDS_ANEW}")
+                })
+            }
+            // One that runs has written it, and has every hold in memory alone now. The next
+            // one would know of none, and give a renter's GPU to somebody else.
+            Ok(Found::Nothing) => match self.look.service(NAME) {
+                Ok(is) if is.is_active || is.is_changing => Err(format!(
+                    "{holds}, which has every hold, is not there although the coordinator runs or is \
+                     being started, so the next one would not know who has a GPU. {HOLDS_ANEW}"
+                )),
+                Ok(_) => Ok(()),
+                Err(error) => Err(format!("whether the coordinator runs: {error}")),
+            },
+            Ok(_) => Err(format!("{holds} is no plain file. {HOLDS_ANEW}")),
+            Err(error) => Err(format!("{holds}: {error}")),
+        }
+    }
+}
+
+impl Kit {
+    /// Whether the coordinator would come up if it was started once these changes are made
+    /// too. See [`crate::engine::change::ComesUp`].
+    ///
+    /// # Errors
+    ///
+    /// Says what is in the way, or what cannot be told.
+    pub fn comes_up(&self, look: &dyn Look, changes: &[&Change]) -> Result<(), String> {
+        // Only of this very program is it known what it makes of the files.
+        match machine::program(look) {
+            Probe::Blocked(why) | Probe::Unknown(why) => return Err(why),
+            Probe::Satisfied | Probe::Needed(_) => {}
+        }
+        let after = After::new(look, changes)?;
+        let program = machine::PROGRAM;
+        let way_out = format!("`chmod 755 {program}` lets everybody run it");
+        after.may(ENTER, program, program, &way_out)?;
+        let text = after.settings()?;
+        // The settings are right if only the file that they name is not.
+        let of_the_key = RefCell::new(None);
+        let read_key = |path: &Path| {
+            let key = after.key(path);
+            key.inspect_err(|why| drop(of_the_key.replace(Some(why.clone()))))
+        };
+        let adapter = |name: &Marketplace, options: &_| {
+            let recipe: Option<&dyn Recipe> = self.recipe(name.as_str());
+            recipe?.can_be_watched(options, &read_key)
+        };
+        let read = service::would_read(&text, &adapter);
+        let read = read.map_err(|why| {
+            let key = of_the_key.take();
+            key.unwrap_or_else(|| format!("{SETTINGS}: {why}. {SETTINGS_ANEW}"))
+        })?;
+        // Neither is repeated: each may be a key that was put in the wrong place. What the
+        // service's file closes to it is all but these two.
+        if read.state_directory != Path::new(service::STATE_DIRECTORY) {
+            return Err(format!(
+                "{SETTINGS}: `state_directory` is not {}, and the service can write nowhere else. \
+                 {SETTINGS_ANEW}",
+                service::STATE_DIRECTORY
+            ));
+        }
+        let run = Path::new(service::SOCKET).parent();
+        if read.socket.parent() != run || read.socket.as_os_str().len() > LONGEST_SOCKET {
+            return Err(format!(
+                "{SETTINGS}: `socket` is not right in the directory of {}, where alone the service \
+                 can make it and an agent can reach it. {SETTINGS_ANEW}",
+                service::SOCKET
+            ));
+        }
+        let known = self.kept();
+        let is_known = |step: &String| known.iter().any(|(_, kept)| kept.step == step);
+        if !read.steps.iter().all(is_known) {
+            return Err(format!(
+                "{SETTINGS}: `checks` names a step that this build of hostmux does not know. \
+                 {SETTINGS_ANEW}"
+            ));
+        }
+        after.state()?;
+        // Last, because `repair` puts it right once nothing else is in the way.
+        after.unit()
+    }
+}
+
+impl<'a> After<'a> {
+    fn new(look: &'a dyn Look, changes: &'a [&'a Change]) -> Result<Self, String> {
+        let mut after = Self {
+            look,
+            changes,
+            runner: None,
+        };
+        let failed = |error: HostError| error.0;
+        if group(look, "docker").map_err(failed)?.is_none() {
+            return Err(
+                "there is no group docker, which the service runs in. `groupadd --system docker` \
+                 makes it, and `chgrp docker /run/docker.sock` gives it Docker's socket again"
+                    .to_owned(),
+            );
+        }
+        if !after.makes_user(NAME) {
+            let (user, own) = (user(look, NAME), group(look, NAME));
+            if !fits(
+                user.map_err(failed)?.as_ref(),
+                own.map_err(failed)?.as_ref(),
+            ) {
+                return Err(format!(
+                    "the user {NAME}, whom the service runs as, is not there as setup makes it. `{REPAIR}` \
+                     makes it if it is gone, and says otherwise what to do"
+                ));
+            }
+            after.runner = Runner::named(look, NAME, &["docker"]).map_err(failed)?;
+        }
+        Ok(after)
+    }
+
+    /// Whether systemd's file is this build's. What the service does with another one is not
+    /// known.
+    fn unit(&self) -> Result<(), String> {
+        if self.put(UNIT).is_some() {
+            return Ok(());
+        }
+        let failed = |error: HostError| format!("{UNIT}: {error}");
+        match self.look.find(UNIT).map_err(failed)? {
+            Found::File(file) if file.bytes == machine::UNIT_TEXT.as_bytes() => Ok(()),
+            Found::Nothing => Err(format!("{UNIT} is not there. `{REPAIR}` writes it")),
+            _ => Err(format!(
+                "{UNIT} is not as this build of hostmux writes it, so what the service does cannot \
+                 be told. `{REPAIR}` writes it anew, or says what is in the way"
+            )),
+        }
+    }
+}

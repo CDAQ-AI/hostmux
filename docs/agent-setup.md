@@ -127,11 +127,11 @@ Once a run has succeeded, the same command exits with `4` and `Nothing is missin
 
 ## Step 6: check the result and report
 
-Needs `verify` to be `available`. `status` may not be yet: then leave it out and say so.
+Needs `verify` and `status` to be `available`. If one is not, leave it out and say so.
 
 - `sudo hostmux verify` asks each marketplace whether the machine can be rented there now and, if not, what it is waiting on and whose move it is. With `--json`, each of `marketplaces[]` has its `state` and `waits[]`, with `what` and `who`. `4` means that something is waited for, `1` that it cannot be told, and `3` that this build cannot ask one of them.
 - If the owner wanted a rehearsal, setup's output ends with how it went. `The rehearsal is deferred` is no failure: it says what stands in the way, such as no free GPU or an interruptible renter, and the owner runs it when that is over. If it cannot be told how it went, somebody came, went or changed meanwhile, or a marketplace did not answer or did not take the block: nothing was written, and it is run again later. If a marketplace takes no block each time, no marketplace's agent gets a GPU, and `journalctl -u hostmux` says what is wrong. If it failed, no marketplace's agent gets a GPU until one passes. If it was cut off, the GPU stays held, and on Vast no free GPU of the machine can be rented: run `sudo hostmux verify --rehearse` again, which ends that hold first.
-- `hostmux status` shows each marketplace's state, who holds each GPU, and anything that needs repair.
+- `sudo hostmux status` shows each marketplace's state, who holds each GPU, and anything that needs repair. It exits with `0` if nothing needs the owner, with `4` if something does, a step that could not be looked at included, and with `1` if the coordinator does not answer although it runs, or if its settings or holds cannot be read. `--json` prints it for a program: `problems[]` says what needs the owner, and `repairs[]` has each `step` with the `command` that puts it right. `--changes` lists what setup changed. [Status, repair and alerts](status.md) explains it.
 
 Report to the owner, in plain words:
 
@@ -147,8 +147,8 @@ Each of these builds a plan first. Rules 2 and 3 apply to every one.
 
 | The owner wants to | Command |
 | --- | --- |
-| See what needs attention | `hostmux status` |
-| Fix a setup step that no longer holds | `hostmux repair` |
+| See what needs attention | `sudo hostmux status` |
+| Fix a setup step that no longer holds | `sudo hostmux repair` |
 | Change a listing or a price | `hostmux list` |
 | Add or drop a marketplace | `hostmux add`, `hostmux remove` |
 | Keep some GPUs for one marketplace | `hostmux reserve` |
@@ -157,6 +157,10 @@ Each of these builds a plan first. Rules 2 and 3 apply to every one.
 | Move to a newer release | `hostmux upgrade` |
 | Stop using hostmux | `hostmux uninstall` |
 
+To repair, run `sudo hostmux repair --dry-run`, show the owner what it prints, and get their yes before `sudo hostmux repair --yes`. That command has no digest either: it does what is needed at that moment, so do not wait long, and show the owner its output. `4` means that something is left which only the owner can do, or that the coordinator does not run. Do not start a coordinator that the owner stopped without asking.
+
 Before `sudo hostmux uninstall --yes`, run `sudo hostmux uninstall --dry-run`, show the owner what it prints, and get their yes. If it exits with `4` and says that hostmux is uninstalled, something on a marketplace is left: show the owner the list, which names each block and where to destroy it. Do not destroy one for them. The command has no digest: if something else changes the machine in between, show it again.
+
+The owner can be told of trouble by a command of their own: [Alerts](status.md#alerts) says how. Ask them which program and where the messages go, and write no address or password of theirs into the conversation.
 
 hostmux never updates itself and never repairs by itself. Do not schedule either without the owner asking for it.

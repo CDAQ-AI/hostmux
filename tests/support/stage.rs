@@ -191,6 +191,8 @@ struct Market {
     is_claimed: bool,
     /// The host was told that something is wrong here.
     is_told: bool,
+    /// And that it stops every request.
+    is_stop_told: bool,
 }
 
 /// The steps of setup, each with the marketplace that needs it.
@@ -1449,7 +1451,11 @@ impl Alerts for On {
             markets.position(|market| market.marketplace() == name)
         };
         let fault = match alert {
-            Alert::Unhealthy { marketplace, .. } => {
+            Alert::Unhealthy {
+                marketplace,
+                stops_holds,
+                ..
+            } => {
                 let index = index(marketplace).expect("it is watched");
                 let look = notes.markets[index].pass.look.as_ref();
                 let is_missing = !stage.missing(&notes, index).is_empty()
@@ -1458,7 +1464,10 @@ impl Alerts for On {
                         others.any(|gpu| !look.blocked.contains(gpu))
                     });
                 let market = &mut notes.markets[index];
-                let is_twice = std::mem::replace(&mut market.is_told, true);
+                // One that stopped nothing yet when it was told is told again when it does.
+                let was_told = std::mem::replace(&mut market.is_told, true);
+                let was_stop = std::mem::replace(&mut market.is_stop_told, *stops_holds);
+                let is_twice = was_told && (was_stop || !stops_holds);
                 match (is_twice, market.had_trouble || is_missing) {
                     (true, _) => Some("told twice"),
                     (_, false) => Some("not so"),

@@ -359,6 +359,7 @@ fn a_marketplace_that_cannot_be_asked_refuses_every_hold() {
             [Alert::Unhealthy {
                 marketplace: name("watched-2"),
                 error: health.or(observe).expect("one of them"),
+                stops_holds: true,
             }],
             "the host is told once"
         );
@@ -407,6 +408,7 @@ fn a_marketplace_with_something_wrong_refuses_holds_and_shows_its_renters() {
             [Alert::Unhealthy {
                 marketplace: name("watched-2"),
                 error: what,
+                stops_holds: true,
             }]
         );
         let asked = coordinator.create_hold(&cdaq(), &world.request("a", &[0]));

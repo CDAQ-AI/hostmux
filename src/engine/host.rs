@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::path::Path;
 
 use serde_json::Value;
 
@@ -87,6 +88,8 @@ pub struct About {
     pub mode: u32,
     /// Its owner.
     pub uid: u32,
+    /// Its group.
+    pub gid: u32,
 }
 
 impl About {
@@ -190,6 +193,14 @@ pub trait Look: Send + Sync {
     ///
     /// Fails if systemd does not answer.
     fn service(&self, name: &str) -> Result<Service, HostError>;
+
+    /// Reads something from the coordinator through its local interface, as this process's
+    /// user. Gives the status and the body of its answer.
+    ///
+    /// # Errors
+    ///
+    /// Says why there is no answer.
+    fn read_coordinator(&self, socket: &str, path: &str) -> Result<(u16, Value), Silence>;
 }
 
 /// Changes the machine.
@@ -340,6 +351,102 @@ fn text(look: &dyn Look, path: &str) -> Result<String, HostError> {
             String::from_utf8(file.bytes).map_err(|_| HostError(format!("{path} is not text")))
         }
         _ => Err(HostError(format!("{path} is not there"))),
+    }
+}
+
+/// Who a service runs as, for whether it can read a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Runner {
+    uid: u32,
+    gid: u32,
+    gids: BTreeSet<u32>,
+}
+
+/// To read a file.
+pub const READ: u32 = 4;
+/// To write a file that is there.
+pub const WRITE: u32 = 2;
+/// To run a program, or to enter a directory.
+pub const ENTER: u32 = 1;
+
+impl Runner {
+    /// The user with this name, in its own group, in those that it joined and in `also`.
+    /// `None` if there is no such user.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the lists of users and groups cannot be read.
+    pub fn named(look: &dyn Look, name: &str, also: &[&str]) -> Result<Option<Self>, HostError> {
+        let Some(user) = user(look, name)? else {
+            return Ok(None);
+        };
+        let groups = text(look, "/etc/group")?;
+        let mut gids = BTreeSet::from([user.gid]);
+        for line in groups.lines() {
+            let row: Vec<&str> = line.split(':').collect();
+            let [of, _, gid, members, ..] = row[..] else {
+                continue;
+            };
+            if also.contains(&of) || members.split(',').any(|member| member == name) {
+                gids.extend(gid.parse::<u32>().ok());
+            }
+        }
+        Ok(Some(Self {
+            uid: user.uid,
+            gid: user.gid,
+            gids,
+        }))
+    }
+
+    /// Its number.
+    #[must_use]
+    pub const fn uid(&self) -> u32 {
+        self.uid
+    }
+
+    /// The number of its own group.
+    #[must_use]
+    pub const fn gid(&self) -> u32 {
+        self.gid
+    }
+
+    /// Whether the rights of a file let it do this: [`READ`], [`ENTER`] or both.
+    #[must_use]
+    pub fn may(&self, what: u32, there: &About) -> bool {
+        // The first that fits counts alone, as in the system.
+        let rights = match there {
+            it if it.uid == self.uid => it.mode >> 6,
+            it if self.gids.contains(&it.gid) => it.mode >> 3,
+            it => it.mode,
+        };
+        rights & what == what
+    }
+
+    /// The first thing on the way to a file that keeps it from doing this there, the file
+    /// itself included. `None` if nothing does, or if the file is not there.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it cannot be told.
+    pub fn is_kept_out_by(
+        &self,
+        look: &dyn Look,
+        what: u32,
+        path: &str,
+    ) -> Result<Option<String>, HostError> {
+        let mut above: Vec<&Path> = Path::new(path).ancestors().collect();
+        above.reverse();
+        for at in above {
+            let at = at.to_string_lossy();
+            let what = if at == path { what } else { ENTER };
+            if look
+                .about(&at)?
+                .is_some_and(|there| !self.may(what, &there))
+            {
+                return Ok(Some(at.into_owned()));
+            }
+        }
+        Ok(None)
     }
 }
 

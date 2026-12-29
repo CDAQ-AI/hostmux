@@ -7,18 +7,21 @@
 
 pub mod list;
 pub mod machine;
+mod start;
 #[cfg(test)]
 mod tests;
 #[cfg(feature = "vast")]
 pub mod vast;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use serde::Serialize;
 use serde_json::Value;
 
 use self::list::{Entry, Risk, State};
 use self::machine::Machine;
+use crate::adapter::{KeyFile, Options};
 use crate::coordinator::drift::Finding;
 use crate::engine::change::{Change, Keys};
 use crate::engine::host::{Found, Look};
@@ -223,8 +226,6 @@ pub struct Kept {
     pub says: &'static str,
     /// The command that puts it right.
     pub fix: &'static str,
-    /// The coordinator does not start without it.
-    pub is_to_start: bool,
     /// Whether it still holds. It is given the machine to read and has nothing to ask a
     /// marketplace with. The coordinator cannot read setup's record and gives an empty one,
     /// so it can tell that a step does not hold, and not always what is missing.
@@ -267,6 +268,9 @@ impl Kept {
     }
 }
 
+/// Reads the file of a coordinator's key, as the coordinator would.
+pub type ReadsKey<'a> = &'a dyn Fn(&Path) -> Result<Option<KeyFile>, String>;
+
 /// The knowledge of one marketplace, or of the machine.
 pub trait Recipe: Send + Sync {
     /// The marketplace's name. `None` for the machine.
@@ -284,6 +288,18 @@ pub trait Recipe: Send + Sync {
 
     /// What it adds to the coordinator's settings.
     fn setting(&self, choices: &Choices, at: At<'_>) -> Option<Setting>;
+
+    /// Whether the coordinator could watch the marketplace with these settings, as far as the
+    /// machine alone says. `read` gives the key's file, or `None` if it is about to be
+    /// written. `None` is for a marketplace that this build has no adapter for, as with
+    /// [`crate::adapter::find`].
+    ///
+    /// # Errors
+    ///
+    /// Says what is wrong with them. The marketplace is not asked.
+    fn can_be_watched(&self, _: &Options, _read: ReadsKey<'_>) -> Option<Result<(), String>> {
+        None
+    }
 
     /// The steps of a marketplace that is not chosen: what is in the way of doing
     /// without it.

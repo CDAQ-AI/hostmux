@@ -5,13 +5,14 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::sync::{Arc, Mutex};
 
+use hostmux::adapter::Options;
 use hostmux::clock::ManualClock;
 use hostmux::engine::change::Change;
 use hostmux::engine::host::{Act, Found, Look};
-use hostmux::engine::record::{DIRECTORY, FILE, Record};
+use hostmux::engine::record::{DIRECTORY, FILE, Record, State};
 use hostmux::engine::simulated::{Content, Item, SimulatedHost};
 use hostmux::engine::{Phase, Probe, Step};
-use hostmux::recipe::{At, Choices, Kit, ListingChoice, Recipe, Setting, list};
+use hostmux::recipe::{At, Choices, Kit, ListingChoice, ReadsKey, Recipe, Setting, list};
 use hostmux::setup::person::Person;
 use hostmux::setup::{self, Hosts};
 use hostmux::{Exit, Session};
@@ -106,13 +107,18 @@ impl Recipe for Alpha {
             Phase::Connect,
             "Keep Alpha's key for the coordinator",
             |look, record| match look.find(KEY_FILE) {
-                Ok(Found::File(_)) if record.has_key_at(KEY_FILE) => Probe::Satisfied,
-                Ok(Found::Nothing) => Probe::Needed(vec![Change::Key {
-                    path: KEY_FILE.to_owned(),
-                    marketplace: "alpha".to_owned(),
-                    key: "main".to_owned(),
-                    owner: "hostmux".to_owned(),
-                }]),
+                Ok(Found::File(_)) if record.key_at(KEY_FILE) == Some(State::Done) => {
+                    Probe::Satisfied
+                }
+                // Also if the coordinator has not read it yet.
+                Ok(found) if found == Found::Nothing || record.has_key_at(KEY_FILE) => {
+                    Probe::Needed(vec![Change::Key {
+                        path: KEY_FILE.to_owned(),
+                        marketplace: "alpha".to_owned(),
+                        key: "main".to_owned(),
+                        owner: "hostmux".to_owned(),
+                    }])
+                }
                 Ok(_) => Probe::Blocked("another key is there".to_owned()),
                 Err(error) => Probe::Unknown(error.0),
             },
@@ -140,40 +146,31 @@ impl Recipe for Alpha {
         steps
     }
 
+    fn can_be_watched(&self, options: &Options, read: ReadsKey<'_>) -> Option<Result<(), String>> {
+        let file = options.key_file.as_ref()?;
+        Some(read(file).map(drop))
+    }
+
     fn setting(&self, _: &Choices, _: At<'_>) -> Option<Setting> {
         Some(Setting::Watched(json!({
-            "marketplace": "vast",
+            "marketplace": "alpha",
             "machine": 1,
             "key_file": KEY_FILE,
         })))
     }
 }
 
-/// What the coordinator's settings name for Alpha, because its service has to know
-/// it. Nothing is ever left there.
-struct Quiet;
-
-impl Recipe for Quiet {
-    fn marketplace(&self) -> Option<&str> {
-        Some("vast")
-    }
-
-    fn steps(&self, _: &Choices, _: At<'_>) -> Vec<Step> {
-        Vec::new()
-    }
-
-    fn setting(&self, _: &Choices, _: At<'_>) -> Option<Setting> {
-        None
-    }
-}
-
 /// The kit of a build without Epsilon, and with a recipe for Alpha alone.
 pub fn kit(is_final: bool) -> Kit {
-    let mut kit = Kit::new(
-        list::read(LIST).expect("the list"),
-        |name| name != "epsilon",
-        vec![Box::new(Alpha { is_final }), Box::new(Quiet)],
-    );
+    kit_with(is_final, Vec::new())
+}
+
+/// The same with the recipes of others beside Alpha's.
+pub fn kit_with(is_final: bool, others: Vec<Box<dyn Recipe>>) -> Kit {
+    let mut recipes: Vec<Box<dyn Recipe>> = vec![Box::new(Alpha { is_final })];
+    recipes.extend(others);
+    let list = list::read(LIST).expect("the list");
+    let mut kit = Kit::new(list, |name| name != "epsilon", recipes);
     kit.can_displace = true;
     kit
 }
@@ -298,6 +295,8 @@ pub fn run_at(
         "setup" => setup::setup(&args[1..], kit, &mut session),
         "uninstall" => setup::uninstall(&args[1..], kit, &mut session),
         "verify" => setup::verify(&args[1..], kit, &mut session),
+        "status" => setup::status(&args[1..], kit, &mut session),
+        "repair" => setup::repair(&args[1..], kit, &mut session),
         other => panic!("{other}"),
     };
     let run = Run {

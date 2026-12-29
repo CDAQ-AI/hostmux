@@ -24,12 +24,15 @@ use serde::Deserialize;
 use crate::clock::{Clock, SystemClock};
 use crate::coordinator::note::Note;
 use crate::coordinator::{Alert, Alerts};
-use crate::engine::host::{Found, Kind, Look};
+use crate::engine::change::NAME;
+use crate::engine::host::{ENTER, Found, HostError, Kind, Look, READ, Runner};
 use crate::machine::{HOME, PATH};
 
 /// The host's file that names the command.
 pub const FILE: &str = "alerts.json";
 
+/// What the service's sandbox hides, by `ProtectHome` in its unit.
+const HIDDEN: &[&str] = &["/home", "/root", "/run/user"];
 /// How long the command may take for one alert.
 const LIMIT: Duration = Duration::from_secs(30);
 /// How many alerts can wait for it.
@@ -156,12 +159,41 @@ pub(crate) fn command(look: &dyn Look, file: &str) -> Result<Option<PathBuf>, St
         is_roots(path, Kind::Directory).map(|it| is_safe && it.is_some())
     })?;
     match is_roots(program, Kind::File)? {
-        Some(it) if is_safe && it.mode & 0o111 != 0 => Ok(Some(program.to_owned())),
-        _ => Err(wrong(
-            "`command` does not name a program that root alone can change, in directories that \
-             root alone can change, without a link on the way. It was not run",
-        )),
+        Some(it) if is_safe && it.mode & 0o111 != 0 => {}
+        _ => {
+            return Err(wrong(
+                "`command` does not name a program that root alone can change, in directories that \
+                 root alone can change, without a link on the way. It was not run",
+            ));
+        }
     }
+    // Root can read all of it. The one who reads it and runs it cannot.
+    if HIDDEN.iter().any(|hidden| program.starts_with(hidden)) {
+        return Err(wrong(
+            "`command` is in /home, /root or /run/user, which the coordinator's service cannot \
+             see. Put the program into /usr/local/sbin",
+        ));
+    }
+    let unread = |error: HostError| wrong(&error.0);
+    let runner = Runner::named(look, NAME, &["docker"]).map_err(unread)?;
+    let runner = runner.ok_or_else(|| wrong("there is no user hostmux to run the command"))?;
+    // A script is read by the one who runs it.
+    for (what, path, mode) in [
+        (READ, file, "644"),
+        (READ | ENTER, &*setting.command, "755"),
+    ] {
+        if let Some(at) = runner.is_kept_out_by(look, what, path).map_err(unread)? {
+            let (whom, mode) = match at == path {
+                true => (path, mode),
+                false => (&*at, "755"),
+            };
+            return Err(format!(
+                "the user {NAME} runs the command and cannot use {path}, because of the rights of \
+                 {whom}. `chmod {mode} {whom}` lets everybody read it, so keep no secret there"
+            ));
+        }
+    }
+    Ok(Some(program.to_owned()))
 }
 
 /// Runs a command and gives it an alert. When this returns the command has ended. One that took
@@ -400,6 +432,13 @@ mod tests {
     /// The machine with a command that is safe to run.
     fn host() -> SimulatedHost {
         let host = SimulatedHost::ready();
+        for (table, row) in [
+            ("/etc/passwd", "hostmux:x:997:997::/:/usr/sbin/nologin\n"),
+            ("/etc/group", "hostmux:x:997:\n"),
+        ] {
+            let rows = host.text(table).expect("a table");
+            host.put(table, &(rows + row));
+        }
         host.put(FILE, r#"{"format": 1, "command": "/usr/local/bin/tell"}"#);
         host.change(|content| {
             let program = Item::Program {
@@ -469,12 +508,56 @@ mod tests {
             ("a linked file", |items| {
                 items.insert(FILE.to_owned(), Item::Link);
             }),
+            ("a file that only root reads", |items| {
+                let Some(Item::File(file)) = items.get_mut(FILE) else {
+                    panic!("the file");
+                };
+                file.mode = 0o600;
+            }),
+            ("a program that only root runs", |items| {
+                let Some(Item::Program { mode, .. }) = items.get_mut("/usr/local/bin/tell") else {
+                    panic!("the program");
+                };
+                *mode = 0o700;
+            }),
+            ("a program that only root reads", |items| {
+                let Some(Item::Program { mode, .. }) = items.get_mut("/usr/local/bin/tell") else {
+                    panic!("the program");
+                };
+                *mode = 0o711;
+            }),
+            ("a directory that only root enters", |items| {
+                items.insert("/usr/local/bin".to_owned(), Item::Directory(0o700, 0, 0));
+            }),
+            ("a closed directory over the file", |items| {
+                items.insert("/etc/hostmux".to_owned(), Item::Directory(0o700, 0, 0));
+            }),
         ];
         for (what, breaks) in breaks {
             let host = host();
             host.change(|content| breaks(&mut content.items));
             assert!(command(&host, FILE).is_err(), "{what}");
         }
+        // The rights of its own group are enough.
+        let closed = host();
+        closed.change(|content| {
+            let Some(Item::File(file)) = content.items.get_mut(FILE) else {
+                panic!("the file");
+            };
+            (file.mode, file.gid) = (0o640, 997);
+        });
+        assert_eq!(command(&closed, FILE), Ok(Some(PathBuf::from(tell))));
+        // What the sandbox hides cannot be run, whatever its rights are.
+        let hidden = host();
+        hidden.put(FILE, r#"{"format": 1, "command": "/root/tell"}"#);
+        hidden.change(|content| {
+            let program = content.items["/usr/local/bin/tell"].clone();
+            content.items.insert("/root/tell".to_owned(), program);
+            let open = Item::Directory(0o755, 0, 0);
+            content.items.insert("/root".to_owned(), open);
+        });
+        let why = command(&hidden, FILE).expect_err("it is hidden");
+        assert!(why.contains("cannot see"), "{why}");
         for (what, text) in [
             ("no path", r#"{"format": 1, "command": "tell"}"#),
             (

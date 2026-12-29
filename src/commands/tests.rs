@@ -45,7 +45,7 @@ fn a_command_that_only_lists_changes_nothing() {
 
 #[test]
 fn find_knows_listed_commands_only() {
-    assert_eq!(find("status").map(|c| c.status), Some(Status::Planned));
+    assert_eq!(find("usage").map(|c| c.status), Some(Status::Planned));
     assert_eq!(find("commands").map(|c| c.status), Some(Status::Available));
     assert_eq!(find("Setup"), None);
     assert_eq!(find(""), None);

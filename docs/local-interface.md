@@ -19,7 +19,7 @@ There is no key. The coordinator asks the system which user opened the connectio
 | `createHold` | `POST /v1/holds` | Ask for GPUs, all or none |
 | `releaseHold` | `POST /v1/holds/{id}/release` | Give them back |
 | `streamEvents` | `GET /v1/events` | Your whole view as one line of JSON, now and each time it changes |
-| `getReport` | `GET /v1/report` | The host only: the whole state, with what is wrong and the last alerts |
+| `getReport` | `GET /v1/report` | The host only: everything that `hostmux status` shows |
 
 ## What your agent must do
 
@@ -91,7 +91,7 @@ Requests are strict: a field that the coordinator does not know is refused.
 
 ## What the host can do
 
-Root can do three things here that an agent cannot. It can read the whole state with `getReport`. It can reserve GPUs for one marketplace with a **standing** hold: that marketplace's agent then asks for a hold inside it for each renter, and nobody else can have those GPUs. And it can take a **rehearsal** hold, which tests that blocks work. Released with the outcome `passed` or `failed`, it says so. Whether what left the offers comes back shows only after the release, so the outcome of the last one can also be given then, by one more release of the same hold. Without an outcome, as after a test that was cut off or could not tell, it never shows that sharing works. One that is refused shows nothing, also with `block_unconfirmed`. `hostmux verify --rehearse` makes one, and `hostmux setup` does if the host wants it. The host's command for standing holds is [still being built](../README.md#status).
+Root can do three things here that an agent cannot. It can read the whole state with `getReport`, which [`hostmux status`](status.md) shows. It can reserve GPUs for one marketplace with a **standing** hold: that marketplace's agent then asks for a hold inside it for each renter, and nobody else can have those GPUs. And it can take a **rehearsal** hold, which tests that blocks work. Released with the outcome `passed` or `failed`, it says so. Whether what left the offers comes back shows only after the release, so the outcome of the last one can also be given then, by one more release of the same hold. Without an outcome, as after a test that was cut off or could not tell, it never shows that sharing works. One that is refused shows nothing, also with `block_unconfirmed`. `hostmux verify --rehearse` makes one, and `hostmux setup` does if the host wants it. The host's command for standing holds is [still being built](../README.md#status).
 
 ## Trying it
 

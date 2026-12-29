@@ -53,7 +53,9 @@ impl Note {
                 gpu = Some(on.clone());
                 ("double_booking", marketplaces.to_vec())
             }
-            Alert::Unhealthy { marketplace, error } => {
+            Alert::Unhealthy {
+                marketplace, error, ..
+            } => {
                 let kind = match error {
                     AdapterError::Unreachable(_) => "marketplace_unreachable",
                     AdapterError::Denied(_) => "key_refused",

@@ -10,6 +10,7 @@ use std::convert::Infallible;
 use std::fmt;
 use std::fs;
 use std::io;
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
@@ -206,11 +207,11 @@ impl<'de> Deserialize<'de> for Watched {
     }
 }
 
-struct Settings {
+struct Settings<A = Arc<dyn Adapter>> {
     priority: Priority,
     callers: BTreeMap<u32, Caller>,
     cooperating: Vec<Marketplace>,
-    adapters: Vec<Arc<dyn Adapter>>,
+    adapters: Vec<A>,
     checks: Vec<(String, BTreeSet<Marketplace>)>,
     state_directory: PathBuf,
     socket: PathBuf,
@@ -276,6 +277,49 @@ pub(crate) fn check_settings(text: &str) -> Result<(), String> {
 }
 
 fn read_settings(text: &str) -> Result<Settings, Fault> {
+    read_settings_with(text, &|name, options| {
+        adapter::find(name, options).map(|adapter| adapter.map(Arc::from))
+    })
+}
+
+/// What a start would make of some settings.
+pub(crate) struct WouldRead {
+    /// Where the holds are.
+    pub(crate) state_directory: PathBuf,
+    /// Where the local interface would be.
+    pub(crate) socket: PathBuf,
+    /// The steps that are looked at again.
+    pub(crate) steps: Vec<String>,
+}
+
+/// Whether the service would start with these settings. `adapter` says of a watched
+/// marketplace whether its settings are of use. It is `None` for one that this build does not
+/// have. Nothing else is read.
+///
+/// # Errors
+///
+/// Says what is wrong with the settings, and not what they hold.
+pub(crate) fn would_read(text: &str, adapter: MakesAdapter<'_, ()>) -> Result<WouldRead, String> {
+    let settings = read_settings_with(text, adapter).map_err(|fault| match fault {
+        Fault::Wrong(why) => why,
+        Fault::NotBuilt(what) => {
+            format!(
+                "this build of hostmux has no {what}. Use the one that this machine was set up with"
+            )
+        }
+    })?;
+    Ok(WouldRead {
+        state_directory: settings.state_directory,
+        socket: settings.socket,
+        steps: settings.checks.into_iter().map(|(step, _)| step).collect(),
+    })
+}
+
+/// Makes the adapter of a watched marketplace. `None` if this build has none.
+pub(crate) type MakesAdapter<'a, A> =
+    &'a dyn Fn(&Marketplace, &Options) -> Option<Result<A, String>>;
+
+fn read_settings_with<A>(text: &str, make: MakesAdapter<'_, A>) -> Result<Settings<A>, Fault> {
     let file: SettingsFile =
         serde_json::from_str(text).map_err(|error| Fault::Wrong(complaint(&error)))?;
     if file.format != FORMAT {
@@ -382,9 +426,8 @@ fn read_settings(text: &str) -> Result<Settings, Fault> {
                     None => format!("adapter for the marketplace in entry {number} of `watched`"),
                 })
             };
-            adapter::find(name, options)
+            make(name, options)
                 .ok_or_else(missing)?
-                .map(Arc::from)
                 .map_err(|why| Fault::Wrong(format!("{name}: {why}")))
         })
         .collect::<Result<_, _>>()?;
@@ -454,10 +497,12 @@ pub fn run(
     let alerts_file = std::path::absolute(settings).map_err(|error| wrong(error.to_string()))?;
     let alerts_file = alerts_file.with_file_name(alerts::FILE);
     let alerts_file = alerts_file.to_string_lossy().into_owned();
-    let settings = read_settings(&text).map_err(|fault| match fault {
+    let mut settings = read_settings(&text).map_err(|fault| match fault {
         Fault::Wrong(why) => wrong(why),
         Fault::NotBuilt(what) => StartError::NotInThisBuild(what),
     })?;
+
+    let checks = known_checks(mem::take(&mut settings.checks), known);
 
     // The directory comes first: its lock is what keeps a second coordinator
     // from taking this one's socket.
@@ -474,7 +519,7 @@ pub fn run(
         storage: Box::new(directory),
         alerts: Arc::new(teller),
         priority: settings.priority,
-        checks: known_checks(settings.checks, known),
+        checks,
     };
     // A caller that connects now waits until the holds have been compared with
     // what is there.

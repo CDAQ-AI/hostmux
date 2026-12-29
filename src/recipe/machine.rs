@@ -19,7 +19,7 @@ use crate::service::{self, CheckSetting};
 pub const PROGRAM: &str = "/usr/local/bin/hostmux";
 
 /// What that file holds.
-const UNIT_TEXT: &str = include_str!("../../packaging/hostmux.service");
+pub(super) const UNIT_TEXT: &str = include_str!("../../packaging/hostmux.service");
 /// The directories that the program is in. Whoever can change one of them can put
 /// another program in its place.
 const ABOVE_PROGRAM: &[&str] = &["/", "/usr", "/usr/local", "/usr/local/bin"];
@@ -56,7 +56,6 @@ pub fn kept() -> Vec<Kept> {
         phase: Phase::Coexist,
         says,
         fix: REPAIR,
-        is_to_start: step == USER_STEP,
         probe,
     };
     vec![
@@ -350,7 +349,7 @@ fn free_ports(look: &dyn Look, needed: &BTreeMap<u16, Option<String>>) -> Probe 
     }
 }
 
-fn program(look: &dyn Look) -> Probe {
+pub(super) fn program(look: &dyn Look) -> Probe {
     let fix = format!(
         "Put it there with `install -o root -g root -m 755 <this program> {PROGRAM}` and run it \
          from there"
@@ -665,7 +664,9 @@ pub fn traces(look: &dyn Look) -> Vec<String> {
         ),
         (
             service::STATE_DIRECTORY,
-            "the coordinator's own records. Remove it if you do not want to use hostmux again",
+            "the coordinator's own records, which say who has a GPU. Leave it as it is while the \
+             coordinator runs. Once it is stopped and no marketplace has a renter on this machine, \
+             remove it if you do not want to use hostmux again",
         ),
     ] {
         match is_there(path) {

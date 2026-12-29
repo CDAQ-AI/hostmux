@@ -55,13 +55,18 @@ pub enum Item {
 
 impl Item {
     fn about(&self) -> About {
-        let (kind, mode, uid) = match self {
-            Self::File(file) => (Kind::File, file.mode, file.uid),
-            Self::Program { mode, uid, .. } => (Kind::File, *mode, *uid),
-            Self::Directory(mode, uid, _) => (Kind::Directory, *mode, *uid),
-            Self::Link => (Kind::Other, 0o777, 0),
+        let (kind, mode, uid, gid) = match self {
+            Self::File(file) => (Kind::File, file.mode, file.uid, file.gid),
+            Self::Program { mode, uid, .. } => (Kind::File, *mode, *uid, 0),
+            Self::Directory(mode, uid, gid) => (Kind::Directory, *mode, *uid, *gid),
+            Self::Link => (Kind::Other, 0o777, 0, 0),
         };
-        About { kind, mode, uid }
+        About {
+            kind,
+            mode,
+            uid,
+            gid,
+        }
     }
 }
 
@@ -687,6 +692,15 @@ impl Look for SimulatedHost {
             service
         })
     }
+
+    fn read_coordinator(&self, _: &str, path: &str) -> Result<(u16, Value), Silence> {
+        let Some(answers) = self.inner().coordinator.clone() else {
+            return Err(Silence::NotAsked("nobody is at its socket".to_owned()));
+        };
+        let look = self.look("the coordinator", |_| Ok(()));
+        look.map_err(|error| Silence::NotAsked(error.0))?;
+        answers("GET", path, None)
+    }
 }
 
 impl Act for SimulatedHost {
@@ -904,14 +918,12 @@ impl Act for SimulatedHost {
         path: &str,
         body: Option<&Value>,
     ) -> Result<(u16, Value), Silence> {
+        if method == "GET" {
+            return self.read_coordinator("", path);
+        }
         let Some(answers) = self.inner().coordinator.clone() else {
             return Err(Silence::NotAsked("nobody is at its socket".to_owned()));
         };
-        if method == "GET" {
-            let look = self.look("the coordinator", |_| Ok(()));
-            look.map_err(|error| Silence::NotAsked(error.0))?;
-            return answers(method, path, body);
-        }
         // The hold's own number is not in the name of the call.
         let what = path.rsplit('/').next().unwrap_or_default();
         let fault = {

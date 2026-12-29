@@ -15,12 +15,20 @@ use serde::{Deserialize, Serialize};
 use crate::clock::Timestamp;
 use crate::file::{flush, replace};
 use crate::names::{Class, GpuId, Marketplace, Reference};
+use crate::text::printable;
 
 /// The book's name in the coordinator's directory.
 pub const FILE: &str = "holds.json";
+/// What a save writes first, beside it.
+pub const NEW: &str = "holds.json.new";
+/// The file whose lock keeps a second coordinator out.
+pub const LOCK: &str = "lock";
 
 /// The version of the file's format.
 const FORMAT: u32 = 1;
+
+/// How much is said of a damaged file, in characters.
+const LONGEST: usize = 200;
 
 /// Why a hold exists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,7 +313,7 @@ impl Directory {
             .map_err(failed(path))?;
         fs::set_permissions(path, Permissions::from_mode(0o700)).map_err(failed(path))?;
 
-        let lock_path = path.join("lock");
+        let lock_path = path.join(LOCK);
         let lock = OpenOptions::new()
             .write(true)
             .create(true)
@@ -331,7 +339,13 @@ impl Directory {
             Ok(bytes) => {
                 read_book(&bytes).map_err(|why| StorageError::Unreadable(file.clone(), why))?
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Book::default(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                // It is there from the first moment, so that one that runs without it has
+                // lost it. The next save is tried again and tells the host if it fails.
+                let book = Book::default();
+                let _ = directory.save(&book);
+                book
+            }
             Err(error) => return Err(StorageError::Io(file, error)),
         };
         Ok((directory, book))
@@ -352,16 +366,21 @@ pub fn read_book(bytes: &[u8]) -> Result<Book, String> {
     struct Versioned {
         format: u32,
     }
+    // An error can repeat what the file holds, which is shown to root.
+    let damaged = |error: serde_json::Error| -> String {
+        let text = error.to_string();
+        printable(&text).chars().take(LONGEST).collect()
+    };
     // The version is read first, so that a newer file is called newer and not
     // damaged.
-    let versioned: Versioned = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    let versioned: Versioned = serde_json::from_slice(bytes).map_err(damaged)?;
     if versioned.format != FORMAT {
         return Err(format!(
             "it has format {} and this build reads format {FORMAT}",
             versioned.format
         ));
     }
-    let book: Book = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    let book: Book = serde_json::from_slice(bytes).map_err(damaged)?;
     book.check()?;
     Ok(book)
 }

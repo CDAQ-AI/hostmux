@@ -41,11 +41,23 @@ pub(super) const SHELL: &str = "/usr/sbin/nologin";
 /// memory alone.
 pub type Keys = BTreeMap<(String, String), Secret>;
 
+/// Whether the coordinator would come up if it was started once these changes are made too.
+/// The error says why not, or why that cannot be told. It only reads.
+///
+/// One that runs has its settings and its keys in memory, and what is on the disk can have
+/// changed since. So everything that has a running one start again asks this first.
+pub type ComesUp<'a> = &'a dyn Fn(&dyn Look, &[&Change]) -> Result<(), String>;
+
 /// How often something that takes effect late is looked at, a second apart.
 const LOOKS: u32 = 10;
 /// How many looks in a row have to find a service running. One that starts and
 /// ends again is found running now and then.
 const STEADY: u32 = 3;
+
+/// Said of each change that a running coordinator has to start again for. Several that need
+/// each other end with one start.
+const STARTS_AGAIN: &str = "If the coordinator runs, it starts again after this, or after a later \
+                            change that it needs too, and keeps every hold";
 
 /// One change of the machine. It never holds a key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,18 +178,21 @@ impl Change {
                     Some(_) => format!("replaces {path}, which setup wrote before"),
                 };
                 let reads = match reload {
-                    Reload::Systemd => "systemd reads its files again, and services keep running. ",
+                    Reload::Systemd => ". systemd reads its files again, and services keep running",
                     Reload::Docker | Reload::Coordinator => "",
                 };
-                format!(
-                    "{writes}. {reads}If the coordinator runs, it starts again and keeps every hold"
-                )
+                let starts = match self.restarts() {
+                    true => format!(". {STARTS_AGAIN}"),
+                    false => String::new(),
+                };
+                format!("{writes}{reads}{starts}")
             }
-            Self::Key { path, owner, .. } => format!(
-                "writes the key to {path}, which only {owner} can read. If the coordinator runs, \
-                 it starts again and keeps every hold"
-            ),
-            Self::User { name, .. } => format!("makes the system user {name}, who cannot log in"),
+            Self::Key { path, owner, .. } => {
+                format!("writes the key to {path}, which only {owner} can read. {STARTS_AGAIN}")
+            }
+            Self::User { name, .. } => {
+                format!("makes the system user {name}, who cannot log in")
+            }
             Self::Service { name, .. } => {
                 format!("starts the service {name}, now and with the machine")
             }
@@ -185,6 +200,21 @@ impl Change {
                 "sends {} these values for machine {}, once",
                 offer.title, offer.machine
             ),
+        }
+    }
+
+    /// Whether it has a coordinator that runs start again. That reads its files only when it
+    /// starts.
+    #[must_use]
+    pub fn restarts(&self) -> bool {
+        match self {
+            Self::Key { .. } | Self::File { .. } => true,
+            // Its user is there before it is.
+            Self::User { .. }
+            | Self::Runtime { .. }
+            | Self::Directory { .. }
+            | Self::Service { .. }
+            | Self::Listing(_) => false,
         }
     }
 
@@ -261,18 +291,20 @@ impl Change {
         }
     }
 
-    /// The same without what was there before, which is of no use any more.
-    pub(super) fn settled(&self) -> Self {
+    /// The same as the file that is there again. What was there before is of no use any more.
+    /// While the coordinator has not read it, its own text is kept as that: it is still what
+    /// setup last finished with.
+    pub(super) fn settled(&self, is_read: bool) -> Self {
         let mut settled = self.clone();
-        if let Self::File { before, .. } = &mut settled {
-            *before = None;
+        if let Self::File { text, before, .. } = &mut settled {
+            *before = (!is_read).then(|| text.clone());
         }
         settled
     }
 
-    /// Writes a file of setup's own, and has what reads it start again. Whether that
-    /// stays up is not looked at.
-    pub(super) fn write_own(&self, act: &dyn Act) -> Result<(), HostError> {
+    /// Writes a file of setup's own, and has what reads it read it again, the coordinator
+    /// only if `starts_again`. Whether that stays up is not looked at.
+    pub(super) fn write_own(&self, act: &dyn Act, starts_again: bool) -> Result<(), HostError> {
         let Self::File {
             path,
             text,
@@ -294,7 +326,13 @@ impl Change {
             Found::Nothing if before.is_none() => act.write(path, &new)?,
             _ => return Err(HostError(format!("{path} is not as planned"))),
         }
-        read_again(act, *reload)
+        if *reload == Reload::Systemd {
+            act.reload(Reload::Systemd)?;
+        }
+        match starts_again && self.restarts() {
+            true => read_again(act),
+            false => Ok(()),
+        }
     }
 
     /// How its place stands now.
@@ -307,7 +345,9 @@ impl Change {
                 entry::standing(text, &entry.name, &entry.program) == Ok(Standing::There)
             }
             Self::File { path, text, .. } => {
-                service = look.service(NAME)?;
+                if self.restarts() {
+                    service = look.service(NAME)?;
+                }
                 matches!(look.find(path)?, Found::File(file) if file.bytes == text.as_bytes())
             }
             Self::Directory { path, .. } => look.about(path)?.is_some(),
@@ -326,11 +366,10 @@ impl Change {
     }
 
     /// Whether making it ends with a look whether the coordinator stays up.
-    pub(super) const fn is_looked_at(&self, before: Before) -> bool {
+    pub(super) fn is_looked_at(&self, before: Before) -> bool {
         match self {
             Self::Service { .. } => true,
-            Self::File { .. } | Self::Key { .. } => before.was_up(),
-            _ => false,
+            _ => self.restarts() && before.was_up(),
         }
     }
 
@@ -354,12 +393,19 @@ impl Change {
         }
     }
 
-    /// Makes the change, and returns once it is seen to have worked.
+    /// Makes the change, and returns once it is seen to have worked. Without
+    /// `starts_again` a coordinator that runs is left as it is, for a later change.
     ///
     /// # Errors
     ///
     /// It may have been made in part.
-    pub fn make(&self, act: &dyn Act, clock: &dyn Clock, keys: &Keys) -> Result<(), HostError> {
+    pub fn make(
+        &self,
+        act: &dyn Act,
+        clock: &dyn Clock,
+        keys: &Keys,
+        starts_again: bool,
+    ) -> Result<(), HostError> {
         match self {
             Self::Runtime { path, entry } => add_runtime(act, clock, path, entry),
             Self::Directory { path, mode, owner } => {
@@ -375,8 +421,9 @@ impl Change {
                 }
             }
             Self::File { .. } => {
-                let was_up = act.service(NAME)?.is_active;
-                self.write_own(act)?;
+                let is_read = starts_again && self.restarts();
+                let was_up = is_read && act.service(NAME)?.is_active;
+                self.write_own(act, starts_again)?;
                 match was_up {
                     true => stays_up(act.as_look(), clock, NAME),
                     false => Ok(()),
@@ -388,26 +435,42 @@ impl Change {
                 key,
                 owner,
             } => {
-                let secret = keys.get(&(marketplace.clone(), key.clone()));
-                let secret =
-                    secret.ok_or_else(|| HostError("the key is not at hand".to_owned()))?;
                 let gid = match group(act.as_look(), owner)? {
                     Some(group) => group.gid,
                     None => return Err(HostError(format!("there is no group {owner}"))),
                 };
-                let new = FileAt {
-                    bytes: secret.line(),
-                    mode: 0o600,
-                    uid: id_of(act.as_look(), owner)?,
-                    gid,
-                };
-                match act.find(path)? {
-                    Found::Nothing => act.write(path, &new)?,
-                    Found::File(file) if file == new => {}
+                let secret = keys.get(&(marketplace.clone(), key.clone()));
+                let uid = id_of(act.as_look(), owner)?;
+                // The rights that the step's probe takes too: its owner reads it, nobody else.
+                let is_closed = |file: &FileAt| file.mode & 0o477 == 0o400 && file.uid == uid;
+                match (act.find(path)?, secret) {
+                    (Found::Nothing, Some(secret)) => {
+                        let bytes = secret.line();
+                        let mode = 0o600;
+                        act.write(
+                            path,
+                            &FileAt {
+                                bytes,
+                                mode,
+                                uid,
+                                gid,
+                            },
+                        )?;
+                    }
+                    (Found::Nothing, None) => {
+                        return Err(HostError("the key is not at hand".to_owned()));
+                    }
+                    (Found::File(file), Some(secret))
+                        if is_closed(&file) && file.bytes == secret.line() => {}
+                    // An earlier run wrote it, and was stopped before the coordinator read it.
+                    // Nobody is asked for the key again.
+                    (Found::File(file), None) if is_closed(&file) => {}
                     _ => return Err(HostError(format!("{path} is there already"))),
                 }
-                // The coordinator reads its keys when it starts.
-                start_over(act, clock)
+                match starts_again {
+                    true => start_over(act, clock),
+                    false => Ok(()),
+                }
             }
             Self::User {
                 name,
@@ -598,9 +661,9 @@ fn go_back(act: &dyn Act, name: &str, was: Service) -> Result<(), HostError> {
 
 /// Has a coordinator that runs start again, and returns once it stays up. What it
 /// reads only at its start is new to it then: its settings and its keys.
-fn start_over(act: &dyn Act, clock: &dyn Clock) -> Result<(), HostError> {
+pub(super) fn start_over(act: &dyn Act, clock: &dyn Clock) -> Result<(), HostError> {
     let was_up = act.service(NAME)?.is_active;
-    read_again(act, Reload::Coordinator)?;
+    read_again(act)?;
     match was_up {
         true => stays_up(act.as_look(), clock, NAME),
         false => Ok(()),
@@ -634,13 +697,10 @@ pub(super) fn stays_up(look: &dyn Look, clock: &dyn Clock, name: &str) -> Result
     )))
 }
 
-/// Has a new file of hostmux's own take effect: systemd reads its files, and a
-/// coordinator that runs starts again.
-fn read_again(act: &dyn Act, what: Reload) -> Result<(), HostError> {
+/// Has a coordinator that runs start again. Whoever calls this has asked [`ComesUp`]
+/// before.
+fn read_again(act: &dyn Act) -> Result<(), HostError> {
     let is = act.service(NAME)?;
-    if what == Reload::Systemd {
-        act.reload(Reload::Systemd)?;
-    }
     if is.is_active || is.is_changing {
         act.reload(Reload::Coordinator)?;
     }

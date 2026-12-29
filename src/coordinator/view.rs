@@ -78,6 +78,12 @@ pub struct HoldView {
 }
 
 impl HoldView {
+    /// A hold as the book has it. Whether someone waits for it is not in the book.
+    #[must_use]
+    pub fn of_the_book(hold: &Hold) -> Self {
+        Self::new(hold, None)
+    }
+
     pub(super) fn new(hold: &Hold, reclaim_by: Option<Timestamp>) -> Self {
         Self {
             id: hold.id.clone(),
@@ -162,6 +168,9 @@ pub struct Problem {
     pub kind: ProblemKind,
     /// What it is.
     pub message: String,
+    /// No hold is granted while it is so. Otherwise a hold was refused because of it, and
+    /// others are granted.
+    pub stops_holds: bool,
 }
 
 /// One marketplace, as the host sees it.
@@ -263,6 +272,7 @@ pub(super) fn report(
                     AdapterError::Failed(_) => ProblemKind::Failed,
                 },
                 message: error.to_string(),
+                stops_holds: at.is_some_and(|at| state.troubles[at].is_any()),
             }),
             needs_repair: needs.map(|(check, _)| check.step.clone()).collect(),
         }

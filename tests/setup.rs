@@ -914,6 +914,23 @@ fn what_was_changed_since_setup_is_told_apart() {
     assert_same(&apart_from_state(&host), &before, "D7");
 }
 
+/// The part of the settings in which an older hostmux and this one differ here.
+const NEW: &str = "\"machine\": 1";
+
+/// The settings are as an older hostmux wrote them, so setup replaces them. No build refuses
+/// either.
+fn has_older_settings(host: &SimulatedHost) {
+    edit(host, SETTINGS, NEW, "\"machine\": 2");
+    edit(host, FILE, "\\\"machine\\\": 1", "\\\"machine\\\": 2");
+    host.change(|content| {
+        for (path, mode, gid) in [(FILE, 0o600, 0), (SETTINGS, 0o640, 997)] {
+            if let Some(Item::File(file)) = content.items.get_mut(path) {
+                (file.mode, file.gid) = (mode, gid);
+            }
+        }
+    });
+}
+
 /// New answers replace the settings that setup wrote, and a failure on the way
 /// leaves the old ones in place.
 #[test]
@@ -922,14 +939,12 @@ fn new_answers_replace_the_settings() {
     let clean = host();
     let before = clean.content();
     set_up(&clean, &kit);
-    let old = clean.text(SETTINGS).expect("the settings");
-    let other = ANSWERS.replace("accept_risks: [", "accept_risks: [alpha-paused, ")
-        + "priority: on_demand_first\n";
     let change = |host: &SimulatedHost| {
-        host.put("/answers", &other);
+        has_older_settings(host);
         host.restart();
     };
     change(&clean);
+    let old = clean.text(SETTINGS).expect("the settings");
     set_up(&clean, &kit);
     let new = clean.text(SETTINGS).expect("the settings");
     assert_ne!(old, new);
@@ -949,7 +964,6 @@ fn new_answers_replace_the_settings() {
             host.restart();
             set_up(&host, &kit);
             assert_eq!(host.text(SETTINGS).as_ref(), Some(&new), "{when}");
-            host.put("/answers", ANSWERS);
             assert_eq!(run(&host, &kit, UNINSTALL).exit, Exit::Ok, "{when}");
             assert_same(&apart_from_state(&host), &before, &when);
         }
@@ -1670,7 +1684,8 @@ fn the_plan_says_what_starts_again_and_what_the_service_may_do() {
         "Docker then reads the file again. Containers keep running. Whatever else was changed in \
          it since Docker last read it takes effect too",
         "systemd reads its files again, and services keep running",
-        "If the coordinator runs, it starts again and keeps every hold",
+        "If the coordinator runs, it starts again after this, or after a later change that it \
+         needs too, and keeps every hold",
         "in the group docker, through which it reads the containers. Whoever is in that group can \
          do on this machine what root can",
     ] {
@@ -1772,11 +1787,9 @@ fn a_new_file_reaches_the_coordinator_or_is_taken_back() {
     let host = host();
     set_up(&host, &kit);
     hold(&host);
+    has_older_settings(&host);
     let (settings, before) = (host.text(SETTINGS), record(&host));
-    let other = ANSWERS.replace("accept_risks: [", "accept_risks: [alpha-paused, ")
-        + "priority: on_demand_first\n";
-    host.put("/answers", &other);
-    host.set_crashes_on("on_demand_first");
+    host.set_crashes_on(NEW);
     host.restart();
     let failed = run(&host, &kit, SETUP);
     assert_eq!(failed.exit, Exit::Failed, "{}", failed.text());
@@ -1786,10 +1799,11 @@ fn a_new_file_reaches_the_coordinator_or_is_taken_back() {
     assert_eq!(host.text(SETTINGS), settings);
     assert_eq!(record(&host), before);
     // With the old ones it is up again.
-    host.put("/answers", ANSWERS);
+    assert!(host.content().services["hostmux"].is_active);
+    host.set_crashes(false);
     host.restart();
     set_up(&host, &kit);
-    assert_eq!(host.calls(), [""; 0]);
+    assert_ne!(host.text(SETTINGS), settings);
     assert!(host.content().services["hostmux"].is_active);
 
     // An older hostmux wrote the unit.
@@ -1807,16 +1821,54 @@ fn a_new_file_reaches_the_coordinator_or_is_taken_back() {
     assert!(call_of(&host, "reload Systemd") < call_of(&host, "reload Coordinator"));
 }
 
+/// The new settings cannot be written, and the coordinator that runs has not seen them. It
+/// is not started again for the old ones if that would end it.
+#[test]
+fn what_is_put_back_does_not_stop_a_coordinator_that_could_not_come_back() {
+    let kit = kit(false);
+    let made = || {
+        let host = host();
+        set_up(&host, &kit);
+        has_older_settings(&host);
+        host.restart();
+        host
+    };
+    let copy = made();
+    set_up(&copy, &kit);
+    let write = call_of(&copy, &format!("write {SETTINGS}"));
+    let host = made();
+    host.set_fault(write, Fault::FailsBefore);
+    host.before_call(write, |content| {
+        let holds = content.items.get_mut("/var/lib/hostmux/holds.json");
+        let Some(Item::File(file)) = holds else {
+            panic!("the holds");
+        };
+        file.bytes = b"{ damaged".to_vec();
+    });
+    let failed = run(&host, &kit, SETUP);
+    assert_eq!(failed.exit, Exit::Failed, "{}", failed.text());
+    let calls = host.calls();
+    assert!(
+        !calls.contains(&"reload Coordinator".to_owned()),
+        "{calls:?}"
+    );
+    assert!(host.content().services["hostmux"].is_active);
+    // It may have read the new ones, for all that is known. So that is owed to it.
+    let record = record(&host);
+    let (_, state) = record.last_text(SETTINGS).expect("the settings");
+    assert_eq!(state, State::Started);
+    // They are still what setup last finished with, also once the file is gone: by them it
+    // knows whom the coordinator watches.
+    assert!(record.settled_text(SETTINGS).is_some());
+}
+
 /// The old files are no help if the program itself does not run, and a hold can be
 /// live: the host is told that the coordinator is down.
 #[test]
 fn a_coordinator_that_is_down_after_a_failed_step_is_told() {
     type Damage = fn(&SimulatedHost);
     let damages: [(&str, Damage); 3] = [
-        ("new settings", |host| {
-            let other = ANSWERS.replace("accept_risks: [", "accept_risks: [alpha-paused, ");
-            host.put("/answers", &(other + "priority: on_demand_first\n"));
-        }),
+        ("new settings", has_older_settings),
         ("a new unit", |host| {
             edit(host, UNIT, "RestartSec=2", "RestartSec=9");
             edit(host, FILE, "RestartSec=2", "RestartSec=9");
@@ -2118,9 +2170,8 @@ fn a_coordinator_that_was_stopped_meanwhile_is_tried_with_its_old_files() {
     let kit = kit(false);
     let host = host();
     set_up(&host, &kit);
-    let risks = ANSWERS.replace("accept_risks: [", "accept_risks: [alpha-paused, ");
-    host.put("/answers", &(risks + "priority: on_demand_first\n"));
-    host.set_crashes_on("on_demand_first");
+    has_older_settings(&host);
+    host.set_crashes_on(NEW);
     host.restart();
     let copy = {
         run(&host, &kit, SETUP);
@@ -2143,17 +2194,26 @@ fn a_coordinator_that_was_stopped_meanwhile_is_tried_with_its_old_files() {
 /// before its own step comes, and nothing is left to do there.
 #[test]
 fn a_step_that_an_earlier_one_did_is_not_a_changed_machine() {
+    use hostmux::engine::host::Look;
+
     let kit = kit(false);
-    let host = host();
-    set_up(&host, &kit);
-    host.set_crashes_on("\"priority\": \"never_displace\"");
-    host.reload(Reload::Coordinator).expect("it starts");
-    let answers = format!("{ANSWERS}priority: on_demand_first\n");
-    let risks = "[alpha-reliability, alpha-paused]";
-    host.put("/answers", &answers.replace("[alpha-reliability]", risks));
-    let done = run(&host, &kit, SETUP);
-    assert_eq!(done.exit, Exit::Ok, "{}", done.text());
-    done.says("Looking whether the coordinator stays up");
+    let mut is_awaited = false;
+    // It is found running only now and then.
+    for looks in 0..3 {
+        let host = host();
+        set_up(&host, &kit);
+        has_older_settings(&host);
+        host.set_crashes_on("\"machine\": 2");
+        host.reload(Reload::Coordinator).expect("it starts");
+        for _ in 0..looks {
+            host.service("hostmux").expect("a service");
+        }
+        let done = run(&host, &kit, SETUP);
+        assert_eq!(done.exit, Exit::Ok, "{looks}: {}", done.text());
+        let text = done.text();
+        is_awaited |= text.contains("Looking whether the coordinator stays up");
+    }
+    assert!(is_awaited);
 }
 
 /// A run was stopped before it made something, and someone else made one since.
@@ -2521,4 +2581,126 @@ fn a_stopped_step_of_a_marketplace_no_longer_chosen_is_no_work() {
     host.put("/answers", ANSWERS);
     assert_eq!(run(&host, &kit, UNINSTALL).exit, Exit::Ok);
     assert_same(&apart_from_state(&host), &before, "undone");
+}
+
+/// Wherever a run ends, and whatever step ends it, the new start that a change needs is made
+/// by the next one: what was written last was read after that.
+#[test]
+fn a_new_start_that_is_owed_is_never_lost() {
+    let kit = kit(false);
+    let gone = [UNIT, KEY_FILE, SETTINGS];
+    let broken = || {
+        let host = host();
+        set_up(&host, &kit);
+        host.change(|content| {
+            content
+                .items
+                .retain(|path, _| !gone.contains(&path.as_str()))
+        });
+        host.restart();
+        host
+    };
+    let whole = broken();
+    set_up(&whole, &kit);
+    let count = whole.calls().len();
+    assert!(count > 5);
+    for call in 0..count {
+        for fault in [
+            Fault::FailsBefore,
+            Fault::FailsAfter,
+            Fault::EndsBefore,
+            Fault::EndsAfter,
+        ] {
+            let host = broken();
+            host.set_fault(call, fault);
+            let cut = run(&host, &kit, SETUP);
+            let mut calls = host.calls();
+            if matches!(fault, Fault::FailsBefore | Fault::EndsBefore) && calls.len() > call {
+                // It was not made.
+                calls.remove(call);
+            }
+            host.restart();
+            let when = format!("{fault:?} at {call}: {}", cut.text());
+            let again = run(&host, &kit, SETUP);
+            assert_eq!(again.exit, Exit::Ok, "{when}\n{}", again.text());
+            assert!(host.content().services["hostmux"].is_active, "{when}");
+            calls.extend(host.calls());
+            let last = |is_one: &dyn Fn(&str) -> bool| calls.iter().rposition(|it| is_one(it));
+            let written = last(&|it| gone.iter().any(|path| it == format!("write {path}")));
+            let read = last(&|it| it == "reload Coordinator");
+            assert!(read >= written, "{when}: {calls:?}");
+        }
+    }
+}
+
+/// The service's file waits for the settings to be read with them, and those cannot be
+/// written. The host puts them back from a copy, so no later step needs the coordinator to
+/// start again, and it has still not read the service's file.
+#[test]
+fn a_new_start_is_owed_until_it_is_made() {
+    let kit = kit(false);
+    for fault in [Fault::FailsBefore, Fault::EndsBefore] {
+        let host = host();
+        set_up(&host, &kit);
+        let copy = host.content().items[SETTINGS].clone();
+        let remove = |host: &SimulatedHost| {
+            host.change(|content| {
+                content.items.remove(SETTINGS);
+                content.items.remove(UNIT);
+            });
+            host.restart();
+        };
+        remove(&host);
+        set_up(&host, &kit);
+        let call = call_of(&host, &format!("write {SETTINGS}"));
+        let is_settled = |host: &SimulatedHost| {
+            let record = record(host);
+            [UNIT, SETTINGS]
+                .iter()
+                .all(|path| matches!(record.last_text(path), Some((_, State::Done))))
+        };
+        assert!(is_settled(&host));
+
+        remove(&host);
+        host.set_fault(call, fault);
+        assert_ne!(run(&host, &kit, SETUP).exit, Exit::Ok);
+        assert!(host.text(UNIT).is_some());
+        assert!(!host.calls().contains(&"reload Coordinator".to_owned()));
+        host.restart();
+        assert!(!is_settled(&host));
+        host.change(|content| drop(content.items.insert(SETTINGS.to_owned(), copy)));
+        assert_eq!(run(&host, &kit, SETUP).exit, Exit::Ok);
+        call_of(&host, "reload Coordinator");
+        assert!(is_settled(&host));
+        host.restart();
+        set_up(&host, &kit);
+        assert_eq!(host.calls(), [""; 0]);
+    }
+}
+
+/// Nor is it owed for longer than that. A run that is cut off after the coordinator has read
+/// everything leaves no second start to the next one.
+#[test]
+fn a_new_start_that_was_made_is_not_owed_any_more() {
+    let kit = kit(false);
+    let broken = || {
+        let host = host();
+        set_up(&host, &kit);
+        host.change(|content| {
+            content.items.remove(SETTINGS);
+            content.items.remove(UNIT);
+        });
+        host.restart();
+        host
+    };
+    let whole = broken();
+    set_up(&whole, &kit);
+    let last = whole.calls().len() - 1;
+    assert!(call_of(&whole, "reload Coordinator") + 1 < last);
+    let host = broken();
+    host.set_fault(last, Fault::EndsBefore);
+    run(&host, &kit, SETUP);
+    host.restart();
+    set_up(&host, &kit);
+    assert!(!host.calls().contains(&"reload Coordinator".to_owned()));
 }
