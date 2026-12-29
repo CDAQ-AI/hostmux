@@ -40,6 +40,16 @@ pub(super) fn damaged(at: &str, why: &str) -> String {
     format!("{at}, which has every hold, cannot be used: {why}. {HOLDS_ANEW}")
 }
 
+/// Said of one that cannot be read, which may hold everything.
+pub(crate) fn unread(at: &str, error: &HostError) -> String {
+    format!(
+        "{at}, which has every hold, cannot be read: {error}. While a coordinator runs, leave it \
+         running: it has every hold in memory. Try again, and look at the disk. If it stays so \
+         and the coordinator does not run, move the file to another place and keep it. Then \
+         `hostmux repair --lost-holds` shows what is known without it"
+    )
+}
+
 /// Said of something else in its place.
 pub(super) fn no_file(at: &str) -> String {
     format!("{at} is no plain file. Move it away first. {HOLDS_ANEW}")
@@ -175,11 +185,17 @@ impl After<'_> {
         // The lock is opened to be written, and so is what a save writes first.
         for (name, what) in [(book::LOCK, WRITE), (book::NEW, WRITE), (book::FILE, READ)] {
             let at = format!("{directory}/{name}");
-            let Some(mut there) = self.look.about(&at).map_err(|error| failed(&at, error))? else {
-                continue;
-            };
+            let there = self.look.about(&at).map_err(|error| match name {
+                book::FILE => unread(&at, &error),
+                _ => failed(&at, error),
+            })?;
+            let Some(mut there) = there else { continue };
             if there.kind != Kind::File {
                 return Err(no_file(&at));
+            }
+            // The one that is there is replaced, and the new one is the service's user's.
+            if name == book::FILE && self.changes.contains(&&Change::Holds) {
+                continue;
             }
             let Some(runner) = runner else { continue };
             if is_given {
@@ -207,7 +223,7 @@ impl After<'_> {
             // It would know of nobody who has a GPU, so it does not start.
             Ok(Found::Nothing) => Err(gone(holds)),
             Ok(_) => Err(no_file(holds)),
-            Err(error) => Err(format!("{holds}: {error}")),
+            Err(error) => Err(unread(holds, &error)),
         }
     }
 }

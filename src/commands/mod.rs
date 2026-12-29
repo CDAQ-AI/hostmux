@@ -164,7 +164,8 @@ is gone, it names with what to do.
 With --lost-holds it does nothing of that. It shows what is still known of who has a
 GPU, and what is not. A renter whom nobody knows could then be double-booked, so only
 a yes that you type goes on. What could be read stays, the damaged file is kept, and
-the coordinator is started.
+the coordinator is started. If a rehearsal had failed, that can be lost too: run
+`sudo hostmux verify --rehearse` afterwards.
 
 The coordinator never repairs anything by itself.
 

@@ -137,6 +137,16 @@ fn choice(entry: &Entry, recipe: Option<&dyn Recipe>, node: &Node) -> Result<Cho
         let number = machine(node.text("`machine`")?);
         choice.machine = Some(number.ok_or_else(|| node.wrong(MACHINE))?);
     }
+    if choice.listing == Some(ListingChoice::Keep) {
+        for name in ["commitments", "advanced"] {
+            if let Some(node) = fields.get(name) {
+                return Err(node.wrong(format!(
+                    "`{name}` does nothing with `listing: keep`, which leaves the listing as it is. \
+                     Remove it, or write `listing: change`, which sends your values"
+                )));
+            }
+        }
+    }
     if let Some(node) = fields.get("commitments") {
         let names: Vec<&str> = entry
             .commitments

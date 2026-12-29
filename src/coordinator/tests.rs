@@ -11,7 +11,9 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
+use crate::clock::Timestamp;
 use crate::file::flush;
+use crate::names::Marketplace;
 use crate::temp::TempDir;
 
 use super::book::{
@@ -217,8 +219,59 @@ fn what_a_damaged_book_still_says_is_read() {
         assert_eq!(salvage(bytes).book, Book::default());
     }
 
+    // Holds that are not there at all are missing, and so is what comes after the end.
+    let whole = full_book().to_string();
+    assert!(salvage(whole.as_bytes()).is_whole);
+    assert!(!salvage(format!("{whole}{{").as_bytes()).is_whole);
+    assert!(!salvage(br#"{"format":1,"counts":{}}"#).is_whole);
+
+    // One that nobody could end with `hostmux release` is no hold to go on with.
+    for id in ["", "-3", "cdaq 3", "cdaq-3\n", "cdaq/3", "cdaq-\u{e9}"] {
+        let mut book = full_book();
+        book["holds"][0]["id"] = json!(id);
+        let found = salvage(book.to_string().as_bytes());
+        assert!(found.book.holds.is_empty(), "{id:?}");
+        let named = "cdaq on GPU-a: nobody could end it by its name";
+        assert_eq!(found.partly, [named], "{id:?}");
+    }
+
     assert!(is_newer(br#"{"format":2}"#));
     assert!(!is_newer(br#"{"format":1}"#) && !is_newer(b"{"));
+}
+
+/// The name of a new hold is never the name of one that stays, whatever the damaged file
+/// says of the counts.
+#[test]
+fn new_holds_are_numbered_above_the_ones_that_stay() {
+    let name = |text: &str| Marketplace::try_from(text).expect("a name");
+    let now = Timestamp::from_unix(1_800_000_000);
+    let count = |counts: Value, id: &str, now: Timestamp| {
+        let mut book = full_book();
+        book["counts"] = counts;
+        book["holds"][0]["id"] = json!(id);
+        let mut found = salvage(book.to_string().as_bytes());
+        assert_eq!(found.book.holds.len(), 1);
+        found
+            .count_from(now, [name("cdaq")])
+            .map(|()| found.book.counts)
+    };
+    let of = |counts: Value, id: &str| count(counts, id, now).expect("a clock that is right");
+    // What the file says counts, and only what is higher than that.
+    assert_eq!(of(json!({ "cdaq": 70 }), "cdaq-61")[&name("cdaq")], 70);
+    assert_eq!(of(json!({ "cdaq": 7 }), "cdaq-61")[&name("cdaq")], 61);
+    // They cannot be read, and the hold came after an earlier loss or not.
+    let lost = json!({ "cdaq": -7 });
+    assert_eq!(of(lost.clone(), "cdaq-61")[&name("cdaq")], now.unix());
+    let late = of(lost.clone(), "cdaq-1800000009");
+    assert_eq!(late[&name("cdaq")], 1_800_000_009);
+    // A marketplace that the settings do not name can come back.
+    let other = of(json!({}), "other-61");
+    assert_eq!(other[&name("other")], now.unix());
+
+    for wrong in [0, 60, 1_767_225_599] {
+        let why = count(lost.clone(), "cdaq-61", Timestamp::from_unix(wrong));
+        assert!(why.is_err_and(|why| why.contains("which cannot be right")));
+    }
 }
 
 thread_local! {

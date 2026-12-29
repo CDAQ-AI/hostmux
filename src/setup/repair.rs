@@ -14,7 +14,7 @@ use crate::clock::SystemClock;
 use crate::engine::change::{Change, Keys};
 use crate::engine::host::{Found, Look};
 use crate::engine::record::{Record, RecordError, State};
-use crate::engine::{self, Plan, Probe, Step, Stop};
+use crate::engine::{self, Coordinator, Plan, Probe, Step, Stop};
 use crate::recipe::machine::{NAME, PROGRAM};
 use crate::recipe::{Kept, Kit, SETUP_AGAIN, Standing};
 use crate::secret::keep_out_of_dumps;
@@ -150,7 +150,11 @@ pub fn repair(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result
             Err(stop) => {
                 let is_last = matches!(
                     stop,
-                    Stop::Unrecorded { .. } | Stop::Failed { is_down: true, .. }
+                    Stop::Unrecorded { .. }
+                        | Stop::Failed {
+                            coordinator: Coordinator::Down | Coordinator::Unseen,
+                            ..
+                        }
                 );
                 stops.push(stop);
                 if is_last {

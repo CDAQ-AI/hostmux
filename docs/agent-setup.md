@@ -118,7 +118,7 @@ If the plan is another one than the owner saw, hostmux changes nothing, prints t
 
 **A listing is sent once.** If setup says that it is not clear whether a listing was made, do not run it again by yourself. Have the owner look in the marketplace's console first.
 
-**Once a `change` is done, set `listing` to `keep` in the answers file,** and tell the owner. Otherwise the next run puts the file's values over whatever the owner changed in the console since.
+**Once a `change` is done, set `listing` to `keep` in the answers file and take `commitments` and `advanced` out of that marketplace,** and tell the owner. hostmux refuses a file that has either of them beside `keep`. With `change` still there, the next run puts the file's values over whatever the owner changed in the console since.
 
 If a step fails, hostmux stops and says what was done and what was not. Show the owner the output, and first of all if it says that the coordinator does not stay up. What is left to do is another plan if the steps before it were done, so continue with step 2 of this list and not with the old digest.
 
@@ -163,7 +163,7 @@ To repair, run `sudo hostmux repair --dry-run`, show the owner what it prints, a
 
 A hold can stay after its renter has gone, if the marketplace's agent forgot it. `sudo hostmux status` shows each with its name and its age. An old hold alone proves nothing: a renter can stay for months. Tell the owner which one it is, and that clearing it frees its GPUs on every marketplace, so that a renter still running there would be double-booked. **The owner alone runs `sudo hostmux release <hold>`** and types the yes, at a terminal of their own.
 
-If `status`, `setup` or `repair` says that `holds.json` is gone or damaged, nobody knows any more who has each GPU. Run `sudo hostmux repair --lost-holds --dry-run` and show the owner everything that it prints. Going on can give a renter's GPU to a second renter, so **the owner alone runs `sudo hostmux repair --lost-holds`** and types the yes, at a terminal of their own. It has no `--yes`. Do not remove, move or write that file. [If the holds are lost](status.md#if-the-holds-are-lost) explains it.
+If `status`, `setup` or `repair` says that `holds.json` is gone or damaged, nobody knows any more who has each GPU. Run `sudo hostmux repair --lost-holds --dry-run` and show the owner everything that it prints. Going on can give a renter's GPU to a second renter, so **the owner alone runs `sudo hostmux repair --lost-holds`** and types the yes, at a terminal of their own. It has no `--yes`. Do not remove, move or write that file. If it cannot be read at all, the output says when it can be moved away: show the owner that too, and leave it to them. [If the holds are lost](status.md#if-the-holds-are-lost) explains it.
 
 Before `sudo hostmux uninstall --yes`, run `sudo hostmux uninstall --dry-run`, show the owner what it prints, and get their yes. If it exits with `4` and says that hostmux is uninstalled, something on a marketplace is left: show the owner the list, which names each block and where to destroy it. Do not destroy one for them. The command has no digest: if something else changes the machine in between, show it again.
 

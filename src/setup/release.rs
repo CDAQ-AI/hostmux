@@ -13,6 +13,7 @@ use super::status::{as_line, socket, text};
 use super::{attention, failed, says_yes, show, to_change, usage};
 use crate::cli::{Exit, Session};
 use crate::clock::SystemClock;
+use crate::coordinator::book::is_hold_id;
 use crate::engine::host::{Act, Look};
 use crate::local::client::Silence;
 use crate::recipe::Kit;
@@ -25,13 +26,8 @@ use crate::text::printable;
 ///
 /// Fails if the output cannot be written or the terminal cannot be read.
 pub fn release(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result<Exit> {
-    // The coordinator makes the names of its holds from these signs alone.
-    let is_name = |text: &str| {
-        let mut bytes = text.bytes();
-        !text.starts_with('-') && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-    };
     let id = match args {
-        [id] if !id.is_empty() && is_name(id) => *id,
+        [id] if is_hold_id(id) => *id,
         _ => return usage(session, "release"),
     };
     let act = match to_change(session)? {

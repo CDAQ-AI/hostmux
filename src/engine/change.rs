@@ -54,6 +54,8 @@ const LOOKS: u32 = 10;
 /// How many looks in a row have to find a service running. One that starts and
 /// ends again is found running now and then.
 const STEADY: u32 = 3;
+/// After how many looks without an answer nobody looks any more.
+const UNANSWERED: u32 = 3;
 
 /// Said of each change that a running coordinator has to start again for. Several that need
 /// each other end with one start.
@@ -147,6 +149,32 @@ impl Before {
     }
 }
 
+/// Why something was not done, or not seen to work.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Miss {
+    /// It went wrong.
+    Failed(HostError),
+    /// Everything was done, and whether the coordinator stays up cannot be told. It may work
+    /// and have given somebody a GPU by now, so nothing that stops it follows from this.
+    Unseen(HostError),
+}
+
+impl From<HostError> for Miss {
+    fn from(error: HostError) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl Miss {
+    /// What went wrong, for the host.
+    #[must_use]
+    pub fn why(self) -> String {
+        match self {
+            Self::Failed(error) | Self::Unseen(error) => error.0,
+        }
+    }
+}
+
 /// What became of a change that was to be undone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Undone {
@@ -224,6 +252,16 @@ impl Change {
             | Self::Holds
             | Self::Service { .. }
             | Self::Listing(_) => false,
+        }
+    }
+
+    /// Whether taking it back stops a coordinator, or starts one again. Where none ran before
+    /// it and it starts none, nobody notices.
+    pub(super) fn is_felt(&self, before: Before) -> bool {
+        match self {
+            Self::Service { .. } => true,
+            // One between two crashes may be cured by it.
+            _ => self.restarts() && (before.service.is_active || before.service.is_changing),
         }
     }
 
@@ -416,19 +454,20 @@ impl Change {
         clock: &dyn Clock,
         keys: &Keys,
         starts_again: bool,
-    ) -> Result<(), HostError> {
+    ) -> Result<(), Miss> {
+        let failed = |why: String| Err(Miss::Failed(HostError(why)));
         match self {
-            Self::Runtime { path, entry } => add_runtime(act, clock, path, entry),
+            Self::Runtime { path, entry } => Ok(add_runtime(act, clock, path, entry)?),
             Self::Directory { path, mode, owner } => {
                 let uid = id_of(act.as_look(), owner)?;
                 match act.find(path)? {
-                    Found::Nothing => act.make_directory(path, *mode, uid, 0),
+                    Found::Nothing => Ok(act.make_directory(path, *mode, uid, 0)?),
                     Found::Directory {
                         mode: is,
                         uid: whose,
                         ..
                     } if is == *mode && whose == uid => Ok(()),
-                    _ => Err(HostError(format!("{path} is there and is not as planned"))),
+                    _ => failed(format!("{path} is there and is not as planned")),
                 }
             }
             Self::File { .. } => {
@@ -448,7 +487,7 @@ impl Change {
             } => {
                 let gid = match group(act.as_look(), owner)? {
                     Some(group) => group.gid,
-                    None => return Err(HostError(format!("there is no group {owner}"))),
+                    None => return failed(format!("there is no group {owner}")),
                 };
                 let secret = keys.get(&(marketplace.clone(), key.clone()));
                 let uid = id_of(act.as_look(), owner)?;
@@ -469,14 +508,14 @@ impl Change {
                         )?;
                     }
                     (Found::Nothing, None) => {
-                        return Err(HostError("the key is not at hand".to_owned()));
+                        return failed("the key is not at hand".to_owned());
                     }
                     (Found::File(file), Some(secret))
                         if is_closed(&file) && file.bytes == secret.line() => {}
                     // An earlier run wrote it, and was stopped before the coordinator read it.
                     // Nobody is asked for the key again.
                     (Found::File(file), None) if is_closed(&file) => {}
-                    _ => return Err(HostError(format!("{path} is there already"))),
+                    _ => return failed(format!("{path} is there already")),
                 }
                 match starts_again {
                     true => start_over(act, clock),
@@ -496,9 +535,7 @@ impl Change {
                     group(act.as_look(), name)?.as_ref(),
                 ) {
                     true => Ok(()),
-                    false => Err(HostError(format!(
-                        "the user {name} was not made as planned"
-                    ))),
+                    false => failed(format!("the user {name} was not made as planned")),
                 }
             }
             Self::Holds => match act.find(&self.place())? {
@@ -506,21 +543,17 @@ impl Change {
                 Found::File(_) => Ok(()),
                 Found::Nothing => {
                     let look = act.as_look();
-                    write_holds(
-                        act,
-                        book::first(),
-                        id_of(look, NAME)?,
-                        group_id(look, NAME)?,
-                    )
+                    let (uid, gid) = (id_of(look, NAME)?, group_id(look, NAME)?);
+                    Ok(write_holds(act, book::first(), uid, gid)?)
                 }
-                _ => Err(HostError(format!("{} is no plain file", self.place()))),
+                _ => failed(format!("{} is no plain file", self.place())),
             },
             Self::Service { name, .. } => {
                 act.enable(name, true)?;
                 act.run(name, true)?;
                 stays_up(act.as_look(), clock, name)
             }
-            Self::Listing(_) => Err(HostError("a marketplace makes a listing".to_owned())),
+            Self::Listing(_) => failed("a marketplace makes a listing".to_owned()),
         }
     }
 
@@ -702,7 +735,14 @@ fn go_back(act: &dyn Act, name: &str, was: Service) -> Result<(), HostError> {
         act.run(name, false)?;
     }
     if is.is_enabled && !was.is_enabled {
-        act.enable(name, false)?;
+        act.enable(name, false).map_err(|error| match lacks_its_unit(act.as_look(), name) {
+            // systemd refuses to disable a service without a file, and leaves its link there.
+            true => HostError(format!(
+                "{error}. The service's file is gone, and systemd takes nothing back without it. \
+                 `sudo hostmux repair` puts the file there again. Then uninstall again"
+            )),
+            false => error,
+        })?;
     }
     if is_to_stop && act.service(name)?.is_active {
         return Err(HostError(format!("the service {name} still runs")));
@@ -710,9 +750,14 @@ fn go_back(act: &dyn Act, name: &str, was: Service) -> Result<(), HostError> {
     Ok(())
 }
 
+/// Whether the file of the coordinator's service is gone.
+fn lacks_its_unit(look: &dyn Look, name: &str) -> bool {
+    name == NAME && look.about(UNIT) == Ok(None)
+}
+
 /// Has a coordinator that runs start again, and returns once it stays up. What it
 /// reads only at its start is new to it then: its settings and its keys.
-pub(super) fn start_over(act: &dyn Act, clock: &dyn Clock) -> Result<(), HostError> {
+pub(super) fn start_over(act: &dyn Act, clock: &dyn Clock) -> Result<(), Miss> {
     let was_up = act.service(NAME)?.is_active;
     read_again(act)?;
     match was_up {
@@ -736,20 +781,37 @@ pub(super) fn start_again(act: &dyn Act, name: &str) {
 ///
 /// # Errors
 ///
-/// It does not stay up, or that cannot be told.
-pub fn stays_up(look: &dyn Look, clock: &dyn Clock, name: &str) -> Result<(), HostError> {
-    let mut steady = 0;
+/// [`Miss::Failed`] says that it does not stay up. Every look was answered then. If one was
+/// not, it may run as well as not, which is [`Miss::Unseen`].
+pub fn stays_up(look: &dyn Look, clock: &dyn Clock, name: &str) -> Result<(), Miss> {
+    let (mut steady, mut unanswered) = (0, 0);
+    let mut last = None;
     for _ in 0..LOOKS {
         clock.sleep(Duration::from_secs(1));
-        let is_up = look.service(name)?.is_active;
-        steady = if is_up { steady + 1 } else { 0 };
+        match look.service(name) {
+            Ok(service) if service.is_active => steady += 1,
+            Ok(_) => steady = 0,
+            Err(error) => {
+                (steady, unanswered) = (0, unanswered + 1);
+                last = Some(error);
+            }
+        }
         if steady == STEADY {
             return Ok(());
         }
+        // Each can take as long as a command may.
+        if unanswered == UNANSWERED {
+            break;
+        }
     }
-    Err(HostError(format!(
-        "the service {name} was started and does not stay up. `journalctl -u {name}` says why"
-    )))
+    Err(match last {
+        Some(error) => Miss::Unseen(HostError(format!(
+            "whether the service {name} stays up cannot be told: {error}"
+        ))),
+        None => Miss::Failed(HostError(format!(
+            "the service {name} was started and does not stay up. `journalctl -u {name}` says why"
+        ))),
+    })
 }
 
 /// Has a coordinator that runs start again. Whoever calls this has asked [`ComesUp`]

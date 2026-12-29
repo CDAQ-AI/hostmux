@@ -74,7 +74,7 @@ sudo hostmux repair
 
 `repair` looks at the same steps, shows what it would do, and does it after your yes. It takes nobody's word for what is wrong: it reads the machine itself.
 
-- **Each step is repaired by itself.** If one fails, it is taken back, and the others are still repaired.
+- **Each step is repaired by itself.** If one fails, it is taken back, and the others are still repaired. If systemd does not answer whether the coordinator stays up afterwards, the step stays as it is and `repair` ends with `1`.
 - **It names what it cannot do,** such as a key that is gone, with the command that does.
 - **It never stops a coordinator that could not come back.** To put back the service starts the coordinator again, which keeps every hold. The plan says so. Before that, `repair` looks whether a start would succeed: the program, the service, the settings, the key and the holds. If not, or if it cannot tell, it leaves that step, the coordinator goes on, and you are told why. `hostmux setup` does the same.
 - **It does not start the coordinator.** You may have stopped it on purpose. It says so if it does not run, and `systemctl start hostmux` starts it.
@@ -93,16 +93,21 @@ sudo hostmux repair --lost-holds
 
 It shows, and changes nothing until you type `yes`:
 
-- **what the damaged file still says.** A hold that can be read whole stays. One that can be read in part is named, and is lost;
+- **what the damaged file still says.** A hold that can be read whole stays. One that can be read in part, or that `hostmux release` could not end by its name, is named, and is lost. One that was still being made is named and dropped: its agent was never told that it had the GPUs;
+- **what else is lost:** whether sharing works here, which renters the coordinator last saw, and which steps of setup no longer hold, each only if the file does not say it any more;
 - **what runs on each GPU now:** processes that compute, and containers that were given it;
 - **what each marketplace says that hostmux can ask.** The coordinator finds those renters again by itself;
 - **which marketplaces it cannot ask.** Look there yourself whether you have a renter now.
 
 **The risk is a double booking.** The coordinator then gives out every GPU whose renter it does not know, and takes its blocks for them away. If a renter is still there, somebody else can get the same GPU. If you are not sure, wait until no marketplace has a renter on this machine.
 
-After your yes the damaged file is kept beside the new one, as `holds.json.damaged-` and some letters, and the coordinator is started. If it does not stay up, the file and the service are put back as they were. If something else is missing too, such as the settings, it is not started, and you are told so before the yes and what puts that right.
+**A rehearsal that failed can be forgotten.** After one, every hold is refused until a rehearsal passes. If the file is gone, or that part of it cannot be read, the new file does not know it, and holds are given again. So run `sudo hostmux verify --rehearse` once the coordinator runs. If the damaged file still says that sharing failed, that stays, and the output says so.
 
-There is no `--yes` for it, so no scheduler can do it. It refuses while the coordinator runs, and where nothing is lost. It exits with `0` once the coordinator runs, or if a dry run shows what it would do, with `4` if something is left for you, and with `1` if it failed.
+**If the file cannot be read at all,** because the disk fails or the file is larger than 1 MiB, that is not taken for damage: the file may hold everything. `repair --lost-holds` changes nothing then and exits with `4`. While the coordinator runs, leave it running. Try again and look at the disk. If it stays so and the coordinator does not run, move the file to another place, keep it, and run `repair --lost-holds` again. It then goes on as if the file was gone.
+
+After your yes the damaged file is kept beside the new one, as `holds.json.damaged-` and some letters, and the coordinator is started. If it does not start or stay up, the file and the service are put back as they were, and the output says so if one of them could not be. If systemd does not answer whether it stays up, both are left, because the coordinator may work. If something else has the name of the copy, nothing is changed. If something else is missing too, such as the settings, it is not started, and you are told so before the yes and what puts that right.
+
+There is no `--yes` for it, so no scheduler can do it. It refuses while the coordinator runs, or if systemd does not answer whether it does, and where nothing is lost. If the file changes before the service has stopped, it writes nothing. It also refuses if the machine's clock is before 2026, because new holds are numbered by it. It exits with `0` once the coordinator runs, or if a dry run shows what it would do, with `4` if something is left for you, and with `1` if it failed.
 
 **The coordinator never repairs.** If you want repairs without being asked, `hostmux repair --yes` is for a scheduler of your own. It says yes to whatever the plan is at that moment, which can be to change Docker's configuration again after somebody changed it on purpose.
 

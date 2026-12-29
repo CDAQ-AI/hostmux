@@ -230,6 +230,10 @@ fn the_unit_and_the_service_agree() {
     assert!(!unit.contains("ReadWritePaths"));
     assert_eq!(value("ConditionPathExists"), SETTINGS);
     assert_ne!(value("User"), "root");
+    // However often it ended before, systemd starts it. The setting counts in `[Unit]` alone.
+    assert_eq!(value("Restart"), "always");
+    let (head, _) = unit.split_once("[Service]").expect("both parts");
+    assert!(head.contains("\nStartLimitIntervalSec=0\n"));
 }
 
 /// The settings a reader copies from the page are settings that work.

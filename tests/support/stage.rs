@@ -354,7 +354,14 @@ impl Stage {
         }
         let names = ["cdaq", "second", REHEARSAL_HOLDER];
         let names = names.map(|name| Marketplace::try_from(name).expect("a name"));
-        left.count_from(self.clock.now().unix(), names);
+        let counted = left.count_from(self.clock.now(), names);
+        counted.expect("the clock is right");
+        for hold in &left.book.holds {
+            let number = hold.id.rsplit_once('-').and_then(|(_, it)| it.parse().ok());
+            if number > left.book.counts.get(&hold.marketplace).copied() {
+                notes.accuse("the name of a hold that stays can be given again".to_owned());
+            }
+        }
         let count = left.book.holds.len();
         notes
             .history

@@ -17,9 +17,9 @@ At a terminal, setup reads first whether there is a listing, shows it, and asks 
 
 **A listing without an end date is no obstacle.** One that was made in Vast's console may lack an end date or a minimum bid. Setup says that Vast does not show it, and you can keep or change the listing.
 
-**With `create` or `change`, hostmux compares three values:** the price, the minimum bid and the end date. If Vast shows all three as you gave them, nothing is sent and hostmux asks for no `setup` key. The other values stay as they are then, and hostmux cannot see what they are. Setup says so. There are two exceptions, [below](#simple-or-advanced).
+**With `create` or `change`, hostmux compares three values:** the price, the minimum bid and the end date. If Vast shows all three as you gave them, nothing is sent and hostmux asks for no `setup` key. The other values stay as they are then, and hostmux cannot see what they are. Setup says so. There are exceptions, [below](#simple-or-advanced).
 
-**Set `change` to `keep` in your answers file once it is done.** A file that still says `change` puts its values back at the next run, over whatever you changed in Vast's console since.
+**Set `change` to `keep` in your answers file once it is done, and take `commitments` and `advanced` out.** A file that still says `change` puts its values back at the next run, over whatever you changed in Vast's console since.
 
 ## What you decide
 
@@ -52,7 +52,7 @@ The plan shows every value under Vast's own name for it, with where it comes fro
 
 ### Simple or advanced
 
-At a terminal, setup asks for these after your price. **Simple**, which you get by pressing Enter, sends the values above. **Advanced** asks you for five of them, one after another, and Enter keeps the one above. In the answers file, `advanced` beside `commitments` does the same. All of its fields are optional, and a file without it means simple:
+At a terminal, setup asks for these after your price. **Simple**, which you get by pressing Enter, sends the values above. **Advanced** asks you for five of them, one after another, and Enter keeps the one above. In the answers file, `advanced` beside `commitments` does the same. All of its fields are optional, and a file without it means simple. With `listing: keep` nothing is sent, so setup refuses a file that has `commitments` or `advanced` beside it:
 
 ```yaml
     advanced:
@@ -77,6 +77,8 @@ Vast does not show hostmux these values. What hostmux sent last is in its record
 - **`change` sends all values again** if you give others than hostmux sent last, or if you use `advanced` and it sent none. If Vast's answer is lost then, setup cannot see whether the values arrived: it says so, exits with `1`, and the next run sends them again.
 - **`create` stops** in the same cases, because it changes no listing that is there.
 
+**The same holds if a run did not see what became of a listing that it sent,** in the simple way too: Vast's answer was lost, or the run was cut off. Your price, minimum bid and end date can be there because you entered them in the console since. hostmux does not call values done that it does not know. `create` stops, says so and exits with `4`. Look at the listing in Vast's console: `keep` leaves it as it is, and `change` sends all of your values again.
+
 What you changed in Vast's console since is not noticed.
 
 **If you `change` a listing, these are sent too,** and Vast does not show hostmux what they were before. The plan shows the price, the minimum bid and the end date that are there now.
@@ -91,7 +93,7 @@ What you changed in Vast's console since is not noticed.
 4. It sends the listing once.
 5. It says that the listing is there only when Vast shows its price, minimum bid and end date as you gave them. The other values are not shown by Vast in a way that hostmux knows, so it cannot check them.
 
-If no clear answer comes and Vast does not show the listing within 30 seconds, setup says so, exits with `1`, and does not send it again. Look in Vast's console, and run setup again: it looks first what is there, and sends the listing only if Vast does not show it as you want it, or if [only values that Vast does not show](#simple-or-advanced) were to change. If the first one shows only after that, the same values were sent twice, which gives the listing nothing new.
+If no clear answer comes and Vast does not show the listing within 30 seconds, setup says so, exits with `1`, and does not send it again. Look in Vast's console, and run setup again: it looks first what is there, and sends the listing only if Vast does not show one. If Vast shows one by then, `create` stops and leaves the choice to you, and `change` [sends your values again](#simple-or-advanced). If the first one shows only after that, the same values were sent twice, which gives the listing nothing new.
 
 **What changes on Vast in the last moment is overwritten.** A moment lies between hostmux's last look and its request, and Vast's call takes no condition, so a change that you make in the console just then is lost.
 

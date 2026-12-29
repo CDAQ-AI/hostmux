@@ -1,23 +1,28 @@
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use std::{collections::BTreeSet, fs::Permissions};
 
 use nix::unistd::{getegid, geteuid};
 use serde_json::{Value, json};
 
-use super::change::Keys;
+use super::change::{Change, Keys};
 use super::entry::{Standing, Without, put_in, runtimes, standing, take_out};
 use super::host::{About, Act, FileAt, Found, HostError, Look, Reload, Service};
-use super::record::Record;
+use super::listing::{Market, NotMade, Offer};
+use super::record::{Record, Row, State};
 use super::rooted::{Rooted, is_still_at, lock_open};
-use super::simulated::{DOCKER, Item, SimulatedHost};
-use super::{Plan, Probe};
+use super::simulated::{DOCKER, Fault, Item, SimulatedHost};
+use super::{Coordinator, Hands, Phase, Plan, Probe, Step, Stop, apply, record};
+use crate::clock::{Clock, ManualClock};
+use crate::coordinator::book;
 use crate::local::client::Silence;
 use crate::machine::{Container, Exec, Gpu, MachineError, Reading};
 use crate::recipe::machine::Machine;
 use crate::recipe::{At, Choices, Recipe};
+use crate::secret::Secret;
 use crate::temp::TempDir;
 
 const NAME: &str = "nvidia-stock";
@@ -543,4 +548,431 @@ fn a_stock_layout_on_disk_is_read_like_the_simulated_machine() {
             .collect();
         assert_eq!(ids, blocked, "{what}");
     }
+}
+
+/// A machine with setup's user, settings and holds, on which the coordinator runs.
+fn running() -> SimulatedHost {
+    let host = SimulatedHost::ready();
+    for (path, row) in [
+        ("/etc/passwd", "hostmux:x:997:997::/:/usr/sbin/nologin\n"),
+        ("/etc/group", "hostmux:x:997:\n"),
+    ] {
+        let text = host.text(path).expect("a file");
+        host.put(path, &format!("{text}{row}"));
+    }
+    host.put(crate::service::SETTINGS, "{}");
+    host.change(|content| {
+        let service = Service {
+            is_known: true,
+            is_enabled: true,
+            is_active: true,
+            is_changing: false,
+        };
+        content.services.insert("hostmux".to_owned(), service);
+    });
+    let first = String::from_utf8(book::first()).expect("text");
+    host.put("/var/lib/hostmux/holds.json", &first);
+    host
+}
+
+/// No step here makes a listing.
+struct NoMarket;
+
+impl Market for NoMarket {
+    fn list(&self, _: &Offer, _: &Keys, _: &dyn Look) -> Result<Vec<String>, NotMade> {
+        panic!("nothing is listed");
+    }
+}
+
+/// The file says who has a GPU. One that came after the plan was made is not written over,
+/// whatever is in it.
+#[test]
+fn a_file_of_holds_that_is_there_is_never_written_over() {
+    let at = Change::Holds.place();
+    let make = |host: &SimulatedHost| {
+        Change::Holds.make(host, &ManualClock::default(), &Keys::new(), true)
+    };
+    for there in ["", "{\"format\":1,\"holds\":[", "a file of the host's"] {
+        let host = SimulatedHost::default();
+        host.put(&at, there);
+        make(&host).expect("there is a file");
+        assert_eq!(host.text(&at).as_deref(), Some(there));
+        assert_eq!(host.calls(), [""; 0]);
+    }
+    let host = SimulatedHost::default();
+    host.change(|content| drop(content.items.insert(at.clone(), Item::Link)));
+    assert!(make(&host).is_err());
+    assert!(host.content().items[&at] == Item::Link);
+}
+
+/// What the looks at the coordinator find, one a second.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Looks {
+    /// It runs each time.
+    Steady,
+    /// Each one is answered, and it never runs.
+    Down,
+    /// The first one gets no answer. The others are as with `Down`.
+    Unseen,
+}
+
+/// Plays what the looks find while a run waits for each. A look that is not in the list, or
+/// one of the list that nobody took, fails the test.
+struct Played {
+    host: SimulatedHost,
+    looks: Mutex<Vec<Option<bool>>>,
+}
+
+impl Played {
+    fn new(host: &SimulatedHost, looks: &[Looks]) -> Self {
+        let looks = looks.iter().flat_map(|looks| match looks {
+            Looks::Steady => vec![Some(true); 3],
+            Looks::Down => vec![Some(false); 10],
+            Looks::Unseen => [vec![None], vec![Some(false); 9]].concat(),
+        });
+        let mut looks: Vec<Option<bool>> = looks.collect();
+        looks.reverse();
+        Self {
+            host: host.clone(),
+            looks: Mutex::new(looks),
+        }
+    }
+}
+
+impl Clock for Played {
+    fn now(&self) -> crate::clock::Timestamp {
+        crate::clock::Timestamp::from_unix(0)
+    }
+
+    fn elapsed(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    fn sleep(&self, _: Duration) {
+        let look = self.looks.lock().expect("the looks").pop();
+        self.host.mend();
+        match look.expect("nobody looks more often") {
+            None => self.host.break_down("systemctl"),
+            Some(is_active) => self.host.change(|content| {
+                let service = content.services.get_mut("hostmux").expect("a service");
+                (service.is_active, service.is_changing) = (is_active, false);
+            }),
+        }
+    }
+}
+
+/// Whether a coordinator ran before a step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ran {
+    Yes,
+    /// It ends again and again, and is between two of its starts.
+    Between,
+    No,
+}
+
+/// What a step changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// The settings, which replace older ones.
+    File,
+    /// The settings, and they cannot be written.
+    Unwritten,
+    Key,
+    /// A key, and then the settings that name it.
+    Several,
+    Service,
+    /// Something that the coordinator does not read.
+    Other,
+}
+
+/// What the step's own look back says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Back {
+    Wanted,
+    Not,
+    Unknown,
+    /// Nobody asks: the change itself failed.
+    Unasked,
+}
+
+/// What becomes of the step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum End {
+    Done,
+    /// It stays, and is on record as started.
+    Stays,
+    /// It is taken back, on the machine and in the record. The host is told how the
+    /// coordinator is.
+    TakenBack,
+}
+
+/// Every way in which a step and the coordinator can go together: whether one ran before, what
+/// the step changes, what the looks find in turn and what the step's look back says; then what
+/// becomes of the step, how often the coordinator is told to start again, to start and to stop,
+/// and what the host is told of it.
+#[test]
+fn a_step_and_the_coordinator() {
+    let table = [
+        // One that runs reads a new file. What is taken back has it start with the old one, and
+        // one that has ended is started.
+        "Yes     | File     | Steady               | Wanted  | Done      | 1 0 0 | AsBefore",
+        "Yes     | File     | Steady Steady        | Not     | TakenBack | 2 0 0 | AsBefore",
+        "Yes     | File     | Steady Down          | Not     | TakenBack | 2 0 0 | Down",
+        "Yes     | File     | Steady Unseen        | Not     | TakenBack | 2 0 0 | Unseen",
+        "Yes     | File     | Steady Steady        | Unknown | Stays     | 1 0 0 | AsBefore",
+        "Yes     | File     | Steady Unseen        | Unknown | Stays     | 1 0 0 | Unseen",
+        "Yes     | File     | Steady Down Steady   | Unknown | TakenBack | 1 1 0 | AsBefore",
+        "Yes     | File     | Steady Down Down     | Unknown | TakenBack | 1 1 0 | Down",
+        "Yes     | File     | Steady Down Unseen   | Unknown | TakenBack | 1 1 0 | Unseen",
+        "Yes     | File     | Down Steady          | Unasked | TakenBack | 1 1 0 | AsBefore",
+        "Yes     | File     | Down Down            | Unasked | TakenBack | 1 1 0 | Down",
+        "Yes     | File     | Down Unseen          | Unasked | TakenBack | 1 1 0 | Unseen",
+        "Yes     | File     | Unseen Steady        | Unasked | Stays     | 1 1 0 | AsBefore",
+        "Yes     | File     | Unseen Unseen        | Unasked | Stays     | 1 1 0 | Unseen",
+        "Yes     | File     | Unseen Down Steady   | Unasked | TakenBack | 1 2 0 | AsBefore",
+        "Yes     | File     | Unseen Down Down     | Unasked | TakenBack | 1 2 0 | Down",
+        "Yes     | File     | Unseen Down Unseen   | Unasked | TakenBack | 1 2 0 | Unseen",
+        // A key that goes is not read again.
+        "Yes     | Key      | Steady               | Wanted  | Done      | 1 0 0 | AsBefore",
+        "Yes     | Key      | Steady Steady        | Not     | TakenBack | 1 0 0 | AsBefore",
+        "Yes     | Key      | Steady Steady        | Unknown | Stays     | 1 0 0 | AsBefore",
+        "Yes     | Key      | Down Steady          | Unasked | TakenBack | 1 1 0 | AsBefore",
+        "Yes     | Key      | Unseen Steady        | Unasked | Stays     | 1 1 0 | AsBefore",
+        "Yes     | Key      | Unseen Down Steady   | Unasked | TakenBack | 1 2 0 | AsBefore",
+        // systemd starts this one by itself, or somebody is stopping it.
+        "Between | File     |                      | Wanted  | Done      | 1 0 0 | AsBefore",
+        "Between | File     |                      | Not     | TakenBack | 2 0 0 | AsBefore",
+        "Between | File     | Steady               | Unknown | Stays     | 1 0 0 | AsBefore",
+        "Between | File     | Unseen               | Unknown | Stays     | 1 0 0 | Unseen",
+        "Between | File     | Down                 | Unknown | TakenBack | 1 0 0 | AsBefore",
+        "Between | Key      |                      | Wanted  | Done      | 1 0 0 | AsBefore",
+        "Between | Key      |                      | Not     | TakenBack | 1 0 0 | AsBefore",
+        "Between | Key      | Steady               | Unknown | Stays     | 1 0 0 | AsBefore",
+        "Between | Service  | Steady               | Wanted  | Done      | 0 1 0 | AsBefore",
+        "Between | Service  | Steady               | Not     | TakenBack | 0 1 0 | AsBefore",
+        "Between | Service  | Down                 | Unasked | TakenBack | 0 1 0 | AsBefore",
+        // Nothing was written, so one that does not run is not started for it.
+        "Yes     | Unwritten | Steady              | Unasked | TakenBack | 1 0 0 | AsBefore",
+        "No      | Unwritten |                     | Unasked | TakenBack | 0 0 0 | AsBefore",
+        // Each change is read by itself, and all of them stay or go.
+        "Yes     | Several  | Steady Steady        | Wanted  | Done      | 2 0 0 | AsBefore",
+        "Yes     | Several  | Steady Steady Steady | Unknown | Stays     | 2 0 0 | AsBefore",
+        "Yes     | Several  | Steady Steady Steady | Not     | TakenBack | 3 0 0 | AsBefore",
+        "Yes     | Several  | Steady Down Steady   | Unasked | TakenBack | 2 1 0 | AsBefore",
+        "Yes     | Several  | Steady Unseen Steady | Unasked | Stays     | 2 1 0 | AsBefore",
+        "No      | Several  |                      | Unknown | TakenBack | 0 0 0 | AsBefore",
+        // One that does not run is left alone by everything but its own step.
+        "No      | File     |                      | Wanted  | Done      | 0 0 0 | AsBefore",
+        "No      | File     |                      | Not     | TakenBack | 0 0 0 | AsBefore",
+        "No      | File     |                      | Unknown | TakenBack | 0 0 0 | AsBefore",
+        "No      | Key      |                      | Unknown | TakenBack | 0 0 0 | AsBefore",
+        // Its first start. Taken back, it is stopped, and is as it was.
+        "No      | Service  | Steady               | Wanted  | Done      | 0 1 0 | AsBefore",
+        "No      | Service  | Steady               | Not     | TakenBack | 0 1 1 | AsBefore",
+        "No      | Service  | Steady Steady        | Unknown | Stays     | 0 1 0 | AsBefore",
+        "No      | Service  | Steady Unseen        | Unknown | Stays     | 0 1 0 | Unseen",
+        "No      | Service  | Steady Down          | Unknown | TakenBack | 0 1 1 | AsBefore",
+        "No      | Service  | Down                 | Unasked | TakenBack | 0 1 1 | AsBefore",
+        "No      | Service  | Unseen Steady        | Unasked | Stays     | 0 1 0 | AsBefore",
+        "No      | Service  | Unseen Unseen        | Unasked | Stays     | 0 1 0 | Unseen",
+        "No      | Service  | Unseen Down          | Unasked | TakenBack | 0 1 1 | AsBefore",
+        // It ran, and did not start with the machine.
+        "Yes     | Service  | Steady               | Wanted  | Done      | 0 1 0 | AsBefore",
+        "Yes     | Service  | Steady Steady        | Not     | TakenBack | 0 1 0 | AsBefore",
+        "Yes     | Service  | Steady Steady        | Unknown | Stays     | 0 1 0 | AsBefore",
+        "Yes     | Service  | Down Down            | Unasked | TakenBack | 0 2 0 | Down",
+        "Yes     | Service  | Unseen Unseen        | Unasked | Stays     | 0 2 0 | Unseen",
+        "Yes     | Service  | Unseen Down Steady   | Unasked | TakenBack | 0 3 0 | AsBefore",
+        // The coordinator has nothing to do with it.
+        "Yes     | Other    |                      | Wanted  | Done      | 0 0 0 | AsBefore",
+        "Yes     | Other    |                      | Not     | TakenBack | 0 0 0 | AsBefore",
+        "Yes     | Other    |                      | Unknown | TakenBack | 0 0 0 | AsBefore",
+        "No      | Other    |                      | Unknown | TakenBack | 0 0 0 | AsBefore",
+    ];
+    for row in table {
+        walk(row);
+    }
+}
+
+/// The one of these that has this name.
+fn named<T: Copy + std::fmt::Debug>(all: &[T], name: &str) -> T {
+    let mut all = all.iter();
+    let one = all.find(|it| format!("{it:?}") == name);
+    *one.unwrap_or_else(|| panic!("nothing is called {name}"))
+}
+
+/// One row of the table.
+fn walk(when: &str) {
+    use crate::service::SETTINGS;
+
+    let cells: Vec<&str> = when.split('|').map(str::trim).collect();
+    let [ran, kind, looks, back, end, counts, told] = cells[..] else {
+        panic!("{when}");
+    };
+    let ran = named(&[Ran::Yes, Ran::Between, Ran::No], ran);
+    let kinds = [
+        Kind::File,
+        Kind::Unwritten,
+        Kind::Key,
+        Kind::Several,
+        Kind::Service,
+        Kind::Other,
+    ];
+    let kind = named(&kinds, kind);
+    let looks = looks.split_whitespace();
+    let looks = looks.map(|it| named(&[Looks::Steady, Looks::Down, Looks::Unseen], it));
+    let looks: Vec<Looks> = looks.collect();
+    let backs = [Back::Wanted, Back::Not, Back::Unknown, Back::Unasked];
+    let back = named(&backs, back);
+    let end = named(&[End::Done, End::Stays, End::TakenBack], end);
+    let told_of = [
+        Coordinator::AsBefore,
+        Coordinator::Down,
+        Coordinator::Unseen,
+    ];
+    let told = named(&told_of, told);
+
+    let host = running();
+    let is_new = kind == Kind::Service;
+    host.put(super::change::UNIT, "a unit");
+    host.change(|content| {
+        let service = content.services.get_mut("hostmux").expect("a service");
+        service.is_active = ran == Ran::Yes;
+        service.is_changing = ran == Ran::Between;
+        service.is_enabled = !is_new;
+        for path in ["/etc/hostmux", "/var/lib/hostmux"] {
+            let directory = Item::Directory(0o755, 0, 0);
+            content.items.insert(path.to_owned(), directory);
+        }
+    });
+    let settings = |text: &str, before: Option<&str>| Change::File {
+        path: SETTINGS.to_owned(),
+        text: text.to_owned(),
+        mode: 0o644,
+        group: "root".to_owned(),
+        before: before.map(str::to_owned),
+        reload: Reload::Coordinator,
+    };
+    let key = Change::Key {
+        path: "/etc/hostmux/one.key".to_owned(),
+        marketplace: "one".to_owned(),
+        key: "main".to_owned(),
+        owner: "hostmux".to_owned(),
+    };
+    let new = settings("{\"new\":1}", Some("{}"));
+    let changes = match kind {
+        Kind::File | Kind::Unwritten => vec![new],
+        Kind::Key => vec![key],
+        Kind::Several => vec![key, new],
+        Kind::Service => vec![Change::Service {
+            name: "hostmux".to_owned(),
+            was_enabled: false,
+            was_active: ran == Ran::Yes,
+        }],
+        Kind::Other => vec![Change::Directory {
+            path: "/etc/hostmux/more".to_owned(),
+            mode: 0o755,
+            owner: "root".to_owned(),
+        }],
+    };
+    let mut record = Record::default();
+    if matches!(kind, Kind::File | Kind::Unwritten | Kind::Several) {
+        host.put(SETTINGS, "{}");
+        record.changes.push(Row {
+            step: "step".to_owned(),
+            change: settings("{}", None),
+            state: State::Done,
+            at: ManualClock::default().now(),
+            cannot_be_undone: None,
+        });
+    }
+    if kind == Kind::Unwritten {
+        // The directory of the record and the record come first.
+        host.set_fault(2, Fault::FailsBefore);
+    }
+    let (rows, items) = (record.changes.clone(), host.content().items);
+
+    // The plan asks, and the run right before the step. What comes third is the look back.
+    let asked = Arc::new(Mutex::new(0));
+    let (count, needed) = (asked.clone(), changes.clone());
+    let probe = move |_: &dyn Look, _: &Record| {
+        let mut count = count.lock().expect("a count");
+        *count += 1;
+        match (*count, back) {
+            (1 | 2, _) | (_, Back::Not) => Probe::Needed(needed.clone()),
+            (_, Back::Wanted) => Probe::Satisfied,
+            (_, Back::Unknown | Back::Unasked) => Probe::Unknown("no answer".to_owned()),
+        }
+    };
+    let steps = [Step {
+        id: "step".to_owned(),
+        marketplace: None,
+        phase: Phase::Coexist,
+        says: "a step".to_owned(),
+        risks: Vec::new(),
+        cannot_be_undone: None,
+        listing: None,
+        probe: Box::new(probe),
+    }];
+    let plan = Plan::build(&steps, &host, &record);
+    let clock = Played::new(&host, &looks);
+    let key = Secret::new("planted-key").expect("a key");
+    let mut hands = Hands {
+        act: &host,
+        clock: &clock,
+        keys: &Keys::from([(("one".to_owned(), "main".to_owned()), key)]),
+        market: &NoMarket,
+        comes_up: &|_, _| Ok(()),
+        tell: &mut |_| {},
+    };
+    let result = apply(&steps, &plan, &mut record, &[], &mut hands);
+
+    assert!(clock.looks.lock().expect("the looks").is_empty(), "{when}");
+    let is_asked = *asked.lock().expect("a count") == 3;
+    assert_eq!(is_asked, back != Back::Unasked, "{when}");
+    let calls = host.calls();
+    let count = |name: &str| calls.iter().filter(|call| *call == name).count();
+    let made = ["reload Coordinator", "start hostmux", "stop hostmux"].map(count);
+    assert_eq!(
+        made.map(|it| it.to_string()).join(" "),
+        counts,
+        "{when}: {calls:?}"
+    );
+    let is_enabled = host.content().services["hostmux"].is_enabled;
+    assert_eq!(is_enabled, !is_new || end != End::TakenBack, "{when}");
+    let mut now = host.content().items;
+    now.retain(|path, _| !path.starts_with(record::DIRECTORY));
+    let mut then = items;
+    then.retain(|path, _| !path.starts_with(record::DIRECTORY));
+    let is_a_file = kind != Kind::Service;
+    assert_eq!(now == then, !is_a_file || end == End::TakenBack, "{when}");
+    let state = match end {
+        End::Done => {
+            assert_eq!(result, Ok(()), "{when}");
+            State::Done
+        }
+        End::Stays | End::TakenBack => {
+            let Err(Stop::Failed {
+                why,
+                left,
+                coordinator,
+                ..
+            }) = result
+            else {
+                panic!("{when}: {result:?}");
+            };
+            assert_eq!(coordinator, told, "{when}: {why}");
+            assert_eq!(left.is_empty(), end == End::TakenBack, "{when}: {left:?}");
+            if end == End::TakenBack {
+                assert_eq!(record.changes, rows, "{when}");
+                return;
+            }
+            assert!(left[0].contains("it was made, and stays"), "{when}");
+            State::Started
+        }
+    };
+    let rows = record.changes.iter();
+    let rows: Vec<_> = rows.map(|row| (row.change.clone(), row.state)).collect();
+    let wanted: Vec<_> = changes.into_iter().map(|it| (it, state)).collect();
+    assert_eq!(rows, wanted, "{when}");
 }

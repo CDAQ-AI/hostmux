@@ -21,6 +21,7 @@ use serde_json::Value;
 
 use self::list::{Entry, Risk, State};
 use self::machine::Machine;
+pub(crate) use self::start::unread;
 use crate::adapter::{KeyFile, Options};
 use crate::coordinator::drift::Finding;
 use crate::engine::change::{Change, Keys};

@@ -420,16 +420,50 @@ pub fn is_newer(bytes: &[u8]) -> bool {
     format.is_some_and(|format| format > u64::from(FORMAT))
 }
 
+/// Whether this can be the name of a hold. The coordinator makes them from these signs alone,
+/// and `hostmux release` takes no other.
+#[must_use]
+pub fn is_hold_id(text: &str) -> bool {
+    let mut bytes = text.bytes();
+    !text.is_empty()
+        && !text.starts_with('-')
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
+/// A clock before this is wrong: there was no hostmux yet. It is 2026-01-01T00:00:00Z.
+const EARLIEST: Timestamp = Timestamp::from_unix(1_767_225_600);
+
+/// The parts of a book besides its holds that a host is told of if they are lost.
+const PARTS: [&str; 3] = ["sharing", "rentals", "drifted"];
+
 /// What a damaged file still says.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Salvage {
     /// Everything that could be read whole and can be true at once. A hold that nobody
     /// was told of is not in it.
     pub book: Book,
     /// Holds of which only a part could be read, for the host.
     pub partly: Vec<String>,
+    /// Holds that were still being made. No agent was told of them.
+    pub unfinished: Vec<String>,
+    /// The other parts of which not everything could be read: `sharing`, `rentals` or
+    /// `drifted`.
+    pub lost: BTreeSet<&'static str>,
     /// The file could be read to its end, so no hold is missing without a word.
     pub is_whole: bool,
+}
+
+impl Default for Salvage {
+    /// What is known without a file: nothing.
+    fn default() -> Self {
+        Self {
+            book: Book::default(),
+            partly: Vec::new(),
+            unfinished: Vec::new(),
+            lost: PARTS.into(),
+            is_whole: false,
+        }
+    }
 }
 
 /// Reads what can be read of a damaged file. Nothing is guessed: a part counts only if it is
@@ -441,6 +475,7 @@ pub fn salvage(bytes: &[u8]) -> Salvage {
     if !rest.skip(b'{') {
         return found;
     }
+    let (mut has_holds, mut has_drifted) = (false, false);
     while let Some(name) = rest
         .next()
         .and_then(|name| name.as_str().map(str::to_owned))
@@ -448,10 +483,13 @@ pub fn salvage(bytes: &[u8]) -> Salvage {
         if !rest.skip(b':') {
             break;
         }
+        has_holds |= name == "holds";
+        has_drifted |= name == "drifted";
+        let mut is_read = true;
         if matches!(name.as_str(), "holds" | "rentals") && rest.skip(b'[') {
             // One by one, so that the first ones count if the last one was cut off.
             while let Some(value) = rest.next() {
-                found.take(&name, value);
+                is_read &= found.take(&name, value);
                 if !rest.skip(b',') {
                     break;
                 }
@@ -461,52 +499,101 @@ pub fn salvage(bytes: &[u8]) -> Salvage {
             }
         } else {
             match rest.next() {
-                Some(value) => found.take(&name, value),
+                Some(value) => is_read = found.take(&name, value),
                 None => break,
             }
         }
+        if is_read {
+            found.lost.remove(name.as_str());
+        }
         if !rest.skip(b',') {
-            found.is_whole = rest.skip(b'}');
+            found.is_whole = rest.skip(b'}') && has_holds && rest.0.trim_ascii().is_empty();
             break;
         }
+    }
+    if found.is_whole && !has_drifted {
+        // A book in which every step holds does not name them.
+        found.lost.remove("drifted");
     }
     found
 }
 
 impl Salvage {
-    /// Has every marketplace whose count is lost begin at this many seconds since 1970. A
-    /// hold's name is a count, and an agent may still end one by its old name, which must not
-    /// be the name of a new one. Nobody was given as many holds as there were seconds.
-    pub fn count_from(&mut self, now: u64, names: impl IntoIterator<Item = Marketplace>) {
-        for name in names {
-            self.book.counts.entry(name).or_insert(now);
+    /// Has every marketplace whose count is lost begin at the seconds since 1970, and none
+    /// below a hold of its own that stays. A hold's name is a count, and an agent may still end
+    /// one by its old name, which must not be the name of a new one. Nobody was given as many
+    /// holds as there were seconds.
+    ///
+    /// # Errors
+    ///
+    /// The clock is wrong, and a count that begins there says nothing.
+    pub fn count_from(
+        &mut self,
+        now: Timestamp,
+        names: impl IntoIterator<Item = Marketplace>,
+    ) -> Result<(), String> {
+        if now < EARLIEST {
+            return Err(format!(
+                "the clock of this machine says {now}, which cannot be right, and new holds are \
+                 numbered by it. Set the clock, `timedatectl` shows it, and run this again"
+            ));
         }
+        // By its name, which is what must not come again.
+        let numbers = self.book.holds.iter().filter_map(|hold| {
+            let (name, number) = hold.id.rsplit_once('-')?;
+            Some((Marketplace::try_from(name).ok()?, number.parse().ok()?))
+        });
+        let numbers: Vec<(Marketplace, u64)> = numbers.collect();
+        let counts = &mut self.book.counts;
+        for name in names {
+            counts.entry(name).or_insert(now.unix());
+        }
+        for (name, number) in numbers {
+            let count = counts.entry(name).or_insert(now.unix());
+            *count = number.max(*count);
+        }
+        Ok(())
     }
 
-    fn take(&mut self, name: &str, value: Value) {
-        fn read<T: DeserializeOwned>(value: Value, into: &mut T) {
-            if let Ok(value) = serde_json::from_value(value) {
-                *into = value;
-            }
+    /// Takes what this part of the file says. `false` says that it could not be read.
+    fn take(&mut self, name: &str, value: Value) -> bool {
+        fn read<T: DeserializeOwned>(value: Value, into: &mut T) -> bool {
+            let value = serde_json::from_value(value);
+            value.map(|value| *into = value).is_ok()
         }
         let book = &mut self.book;
         match name {
             "sharing" => read(value, &mut book.sharing),
             "counts" => read(value, &mut book.counts),
             "drifted" => read(value, &mut book.drifted),
-            "rentals" => book.rentals.extend(serde_json::from_value::<Rental>(value)),
-            "holds" => match serde_json::from_value::<Hold>(value.clone()) {
-                Ok(hold) if hold.phase == Phase::Pending => {}
-                Ok(hold) => {
-                    book.holds.push(hold);
-                    if let Err(why) = book.check() {
-                        book.holds.pop();
+            "rentals" => match serde_json::from_value(value) {
+                Ok(rental) => {
+                    book.rentals.push(rental);
+                    true
+                }
+                Err(_) => false,
+            },
+            "holds" => {
+                match serde_json::from_value::<Hold>(value.clone()) {
+                    Ok(hold) if hold.phase == Phase::Pending => {
+                        self.unfinished.push(in_part(&value));
+                    }
+                    Ok(hold) if !is_hold_id(&hold.id) => {
+                        let why = "nobody could end it by its name";
                         self.partly.push(format!("{}: {why}", in_part(&value)));
                     }
+                    Ok(hold) => {
+                        book.holds.push(hold);
+                        if let Err(why) = book.check() {
+                            book.holds.pop();
+                            self.partly.push(format!("{}: {why}", in_part(&value)));
+                        }
+                    }
+                    Err(_) => self.partly.push(in_part(&value)),
                 }
-                Err(_) => self.partly.push(in_part(&value)),
-            },
-            _ => {}
+                true
+            }
+            _ => true,
         }
     }
 }

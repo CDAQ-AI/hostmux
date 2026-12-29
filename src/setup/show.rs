@@ -11,7 +11,7 @@ use crate::digest::sha256;
 use crate::engine::change::Change;
 use crate::engine::host::Look;
 use crate::engine::record::{self, Listing, Record, RecordError};
-use crate::engine::{Phase, Plan, Planned, Probe, Stop};
+use crate::engine::{Coordinator, Phase, Plan, Planned, Probe, Stop};
 use crate::recipe::list::{Commitment, Named, Risk, State};
 use crate::recipe::{Advanced, ByHand, Choices, KeySource, Kit};
 
@@ -358,7 +358,7 @@ pub(super) fn stopped_at(err: &mut dyn Write, stop: &Stop, how: &str) -> io::Res
             step,
             why,
             left,
-            is_down,
+            coordinator,
         } => {
             writeln!(err, "hostmux: {step} failed: {why}.")?;
             if left.is_empty() {
@@ -369,19 +369,35 @@ pub(super) fn stopped_at(err: &mut dyn Write, stop: &Stop, how: &str) -> io::Res
                     writeln!(err, "  - {left}")?;
                 }
             }
-            if *is_down {
-                let files = match left.is_empty() {
-                    true => {
-                        " The files are as they were before, and it does not run with them either."
-                    }
-                    false => "",
-                };
-                writeln!(
-                    err,
-                    "The coordinator ran before this, and is not seen to stay up now.{files} \
-                     Until it runs again, no marketplace's agent gets a GPU and no new rental is \
-                     blocked elsewhere. `journalctl -u hostmux` says why it ends."
-                )?;
+            match coordinator {
+                Coordinator::AsBefore => {}
+                Coordinator::Down => {
+                    let files = match left.is_empty() {
+                        true => {
+                            " The files are as they were before, and it does not run with them \
+                             either."
+                        }
+                        false => "",
+                    };
+                    writeln!(
+                        err,
+                        "The coordinator was seen to run before this, and is not seen to stay up \
+                         now.{files} \
+                         Until it runs again, no marketplace's agent gets a GPU and no new rental \
+                         is blocked elsewhere. `journalctl -u hostmux` says why it ends."
+                    )?;
+                }
+                Coordinator::Unseen => {
+                    let so = match left.is_empty() {
+                        true => "",
+                        false => ", so it was left as it is",
+                    };
+                    writeln!(
+                        err,
+                        "Whether the coordinator runs now cannot be told{so}. `systemctl status \
+                         hostmux` says it, once systemd answers."
+                    )?;
+                }
             }
         }
         Stop::Unrecorded { why, made } => {

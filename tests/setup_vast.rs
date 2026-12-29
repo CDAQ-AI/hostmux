@@ -1519,6 +1519,30 @@ mod listing {
         }
     }
 
+    /// What has no effect is refused, so that nobody takes it for done.
+    #[test]
+    fn values_beside_a_listing_that_is_kept_are_refused() {
+        let commitments = "    commitments: { end_date: 2027-03-01, minimum_bid: 0.10 }\n";
+        for (name, values) in [
+            ("advanced", format!("    advanced: {{ {ALL} }}\n")),
+            ("commitments", commitments.to_owned()),
+        ] {
+            let scene = Scene::new();
+            scene.is_set_up("create");
+            let kept = answers("keep");
+            let text = kept.replace("    keys:", &format!("{values}    keys:"));
+            assert_ne!(text, kept);
+            scene.host.put("/answers", &text);
+            let run = scene.setup();
+            assert_eq!(run.exit, Exit::Failed, "{}", run.text());
+            run.says(&format!("`{name}` does nothing with `listing: keep`"));
+            // Where nothing is there to be kept, they are for later.
+            scene.host.put("/answers", &text.replace("keep", "later"));
+            assert_eq!(scene.setup().exit, Exit::Ok);
+            scene.is_set_up("keep");
+        }
+    }
+
     #[test]
     fn a_person_chooses_between_simple_and_advanced() {
         let ask = |typed: &[&str]| {
@@ -1738,7 +1762,8 @@ mod listing {
             .fault(|it| it.listing_lag = Duration::from_secs(20));
         scene.is_set_up("create");
         assert_eq!(scene.vast.listings().len(), 1);
-        // One that is later than the wait is found by the next run.
+        // One that is later than the wait is found by the next run, which does not know what
+        // else it has. The host looks, and keeps it.
         let scene = Scene::new();
         scene
             .vast
@@ -1747,8 +1772,68 @@ mod listing {
         assert_eq!(run.exit, Exit::Failed, "{}", run.text());
         run.says("is not sent again by itself");
         scene.clock.advance(Duration::from_secs(60));
-        scene.is_set_up("create");
+        let run = scene.setup();
+        assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+        run.says("did not see what became of it");
+        run.says("whether it has your other values is not known");
+        run.says("https://cloud.vast.ai/host/machines");
+        scene.is_set_up("keep");
         assert_eq!(scene.vast.listings().len(), 1);
+        // To keep it says nothing of the other values either.
+        let run = scene.setup();
+        run.says("Nothing is missing");
+        assert!(
+            !run.text().contains("An earlier run was stopped"),
+            "{}",
+            run.text()
+        );
+        assert_eq!(scene.answer("create").setup().exit, Exit::Attention);
+        scene.vast.fault(|it| it.listing_lag = Duration::ZERO);
+        scene.is_set_up("change");
+        assert_eq!(scene.vast.listings(), [sent(), sent()]);
+        scene.is_set_up("create");
+        assert_eq!(scene.vast.listings().len(), 2);
+    }
+
+    /// The host enters their price in the console after a request that Vast never got. That
+    /// Vast shows it then says nothing of the values that it does not show.
+    #[test]
+    fn values_that_never_arrived_are_not_called_done() {
+        let shown = json!({ "price_gpu": 0.50, "price_min_bid": 0.1, "end_date": ENDS });
+        let others = [None, Some(ALL)];
+        for (others, is_listed) in others.into_iter().flat_map(|it| [(it, true), (it, false)]) {
+            let answers = |listing: &str| match others {
+                Some(others) => with_advanced(listing, others),
+                None => answers(listing),
+            };
+            let answers = |listing: &str| answers(listing).replace("0.42", "0.50");
+            let scene = Scene::new();
+            if is_listed {
+                scene.is_set_up("create");
+            }
+            let first = if is_listed { "change" } else { "create" };
+            scene.host.put("/answers", &answers(first));
+            scene.vast.fault(|it| it.listing = Listing::Lost);
+            let run = scene.setup();
+            assert_eq!(run.exit, Exit::Failed, "{}", run.text());
+            scene.vast.fault(|it| it.listing = Listing::Made);
+            scene.vast.list_with(shown.clone());
+            let before = scene.vast.listings().len();
+
+            scene.host.put("/answers", &answers("create"));
+            let run = scene.setup();
+            assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+            run.says("whether it has your other values is not known");
+            assert_eq!(scene.vast.listings().len(), before);
+
+            scene.host.put("/answers", &answers("change"));
+            let run = scene.setup();
+            assert_eq!(run.exit, Exit::Ok, "{}", run.text());
+            assert_eq!(scene.vast.listings().len(), before + 1);
+            // It arrived, and that was seen.
+            assert_eq!(scene.setup().exit, Exit::Ok);
+            assert_eq!(scene.vast.listings().len(), before + 1);
+        }
     }
 
     #[test]
@@ -1846,7 +1931,14 @@ mod listing {
                     break;
                 }
                 scene.host.restart();
-                let run = scene.setup();
+                let is_sent = !scene.vast.listings().is_empty();
+                let mut run = scene.setup();
+                if run.exit == Exit::Attention {
+                    // It was sent, and the run ended before it could write down that it arrived.
+                    assert!(is_sent, "{fault:?} {call}: {}", run.text());
+                    run.says("did not see what became of it");
+                    run = scene.is_set_up("keep");
+                }
                 let when = format!("{fault:?} {call}: {}", run.text());
                 assert_eq!(run.exit, Exit::Ok, "{when}");
                 assert_eq!(scene.vast.listings().len(), 1, "{when}");
@@ -1884,9 +1976,11 @@ mod listing {
         scene
             .host
             .change(|content| drop(content.items.remove("/keys/setup")));
-        let run = scene.setup();
-        assert_eq!(run.exit, Exit::Ok, "{}", run.text());
-        run.says("If you have not revoked it since, revoke it now");
+        for (listing, exit) in [("create", Exit::Attention), ("keep", Exit::Ok)] {
+            let run = scene.answer(listing).setup();
+            assert_eq!(run.exit, exit, "{}", run.text());
+            run.says("If you have not revoked it since, revoke it now");
+        }
         for fault in [Fault::EndsBefore, Fault::EndsAfter] {
             for call in 0.. {
                 let scene = Scene::new();

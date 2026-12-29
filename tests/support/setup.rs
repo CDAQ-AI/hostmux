@@ -6,7 +6,7 @@ use std::io;
 use std::sync::{Arc, Mutex};
 
 use hostmux::adapter::Options;
-use hostmux::clock::ManualClock;
+use hostmux::clock::{Clock, ManualClock};
 use hostmux::engine::change::Change;
 use hostmux::engine::host::{Act, Found, Look};
 use hostmux::engine::record::{DIRECTORY, FILE, Record, State};
@@ -275,6 +275,18 @@ pub fn run_as(
 /// The same with a clock that others look at too.
 pub fn run_at(
     clock: &ManualClock,
+    host: &SimulatedHost,
+    kit: &Kit,
+    args: &[&str],
+    person: Typist,
+    can_change: bool,
+) -> Run {
+    run_by(clock, host, kit, args, person, can_change)
+}
+
+/// The same with any clock.
+pub fn run_by(
+    clock: &dyn Clock,
     host: &SimulatedHost,
     kit: &Kit,
     args: &[&str],

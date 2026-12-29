@@ -114,13 +114,14 @@ const ADVANCED: &[Advanced] = &[
 
 /// What becomes of a listing whose values are there already.
 const NOTHING_SENT: &str = "If Vast shows your price, minimum bid and end date already, and hostmux \
-                            did not send others than these before, nothing is sent, and its other \
-                            values stay as they are, which hostmux cannot see";
+                            neither sent others than these before nor sent these without seeing \
+                            what became of them, nothing is sent, and its other values stay as \
+                            they are, which hostmux cannot see";
 /// The same if the host gave some of the others.
 const NOTHING_SENT_AGAIN: &str = "Vast does not show the values that you set under `advanced`. If it \
                                   shows your price, minimum bid and end date already, and by \
                                   hostmux's record the last listing that it sent had the others \
-                                  too, nothing is sent";
+                                  too and arrived, nothing is sent";
 
 /// How long a listing that was sent is looked for.
 #[cfg(feature = "vast-listing")]
@@ -464,6 +465,8 @@ enum Fit {
     Same,
     /// The three values that Vast shows are there. The others are not, or it cannot be told.
     ShownAlone,
+    /// The same, because a run sent all of them or was about to, and saw no end of it.
+    Unseen,
     /// Vast shows others.
     Other,
 }
@@ -501,14 +504,12 @@ fn fit(machine: u64, there: &[Term], wanted: &[Term], choice: &Choice, record: &
         let last = value(&sent.terms, it.name);
         last.is_some() && last == value(wanted, it.name)
     });
-    // One that was cut off shows by what Vast shows, unless that was the same before.
-    let was_same = sent
-        .was
-        .as_ref()
-        .is_some_and(|was| is_as_wanted(was, wanted));
-    match has_all && (state == State::Done || !was_same) {
-        true => Fit::Same,
-        false => Fit::ShownAlone,
+    // The values that Vast shows say nothing of the others: the host can have entered these
+    // three in Vast's console after a request that never arrived.
+    match (state, has_all) {
+        (State::Started, _) => Fit::Unseen,
+        (State::Done, true) => Fit::Same,
+        (State::Done, false) => Fit::ShownAlone,
     }
 }
 
@@ -778,7 +779,20 @@ impl VastRecipe {
                              sends all of your values",
                         );
                     }
-                    (Fit::ShownAlone | Fit::Other, ListingChoice::Change) => (wanted, Some(there)),
+                    (Fit::Unseen, ListingChoice::Create) => {
+                        return blocked(format!(
+                            "Vast lists this machine, with your price, minimum bid and end date. An \
+                             earlier run sent this listing or was about to, and did not see what \
+                             became of it. So whether it has your other values is not known, and \
+                             Vast does not show them to hostmux: a price for disk, for example, or \
+                             the discount for who pays in advance. Look at the listing in \
+                             {MACHINES}. If it is as you want it, `keep` leaves it. If not, or to \
+                             be sure, `change` sends all of your values again"
+                        ));
+                    }
+                    (Fit::ShownAlone | Fit::Unseen | Fit::Other, ListingChoice::Change) => {
+                        (wanted, Some(there))
+                    }
                     _ => {
                         return blocked(format!(
                             "Vast lists this machine already, {}. `keep` leaves it as it is, and `change` \

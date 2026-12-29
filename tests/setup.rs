@@ -6,10 +6,11 @@
 #[path = "support/setup.rs"]
 mod support;
 
+use hostmux::clock::ManualClock;
 use hostmux::engine::change::Change;
 use hostmux::engine::host::{Act, Reload};
 use hostmux::engine::record::{DIRECTORY, FILE, State};
-use hostmux::engine::simulated::{DOCKER, Fault, Item, SimulatedHost};
+use hostmux::engine::simulated::{Content, DOCKER, Fault, Item, SimulatedHost};
 use hostmux::recipe::Kit;
 use hostmux::{Exit, FIRST_SCREEN_CREDIT};
 use serde_json::{Value, json};
@@ -252,7 +253,7 @@ fn a_step_that_fails_is_undone_and_the_ones_before_it_stay() {
     failed.says("What it had done of that step was undone");
     failed.says("Run `hostmux setup` again to go on, or `hostmux uninstall` to undo it all");
     failed.says("machine-runtime, machine-user, machine-service, machine-holds, alpha-key, machine-settings");
-    assert!(!failed.text().contains("ran before this"));
+    assert!(!failed.text().contains("seen to run before this"));
     let service = host.content().services["hostmux"];
     assert!(!service.is_enabled && !service.is_active);
     assert_eq!(record(&host).changes.len(), 7);
@@ -928,6 +929,17 @@ fn has_older_settings(host: &SimulatedHost) {
     });
 }
 
+/// The same for systemd's file.
+fn has_older_unit(host: &SimulatedHost) {
+    edit(host, UNIT, "RestartSec=2", "RestartSec=9");
+    edit(host, FILE, "RestartSec=2", "RestartSec=9");
+    host.change(|content| {
+        if let Some(Item::File(file)) = content.items.get_mut(FILE) {
+            file.mode = 0o600;
+        }
+    });
+}
+
 /// New answers replace the settings that setup wrote, and a failure on the way
 /// leaves the old ones in place.
 #[test]
@@ -1449,11 +1461,22 @@ fn nothing_is_done_for_a_marketplace_that_is_not_chosen() {
     run.says("This build of hostmux cannot connect Beta yet. Nothing was done there");
 }
 
+/// The answers with the listing kept, and so without what is said of a new one.
+fn kept(answers: &str) -> String {
+    let lines = answers
+        .lines()
+        .filter(|line| !line.contains("commitments:"));
+    lines
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace("create", "keep")
+}
+
 #[test]
 fn a_listing_that_is_kept_is_named_at_the_end_and_never_ended() {
     let kit = kit(false);
     let host = host();
-    host.put("/answers", &ANSWERS.replace("create", "keep"));
+    host.put("/answers", &kept(ANSWERS));
     set_up(&host, &kit);
     let undone = run(&host, &kit, UNINSTALL);
     assert_eq!(undone.exit, Exit::Ok);
@@ -1793,7 +1816,7 @@ fn a_new_file_reaches_the_coordinator_or_is_taken_back() {
     assert_eq!(failed.exit, Exit::Failed, "{}", failed.text());
     failed.says("does not stay up");
     failed.says("What it had done of that step was undone");
-    assert!(!failed.text().contains("ran before this"));
+    assert!(!failed.text().contains("seen to run before this"));
     assert_eq!(host.text(SETTINGS), settings);
     assert_eq!(record(&host), before);
     // With the old ones it is up again.
@@ -1806,13 +1829,7 @@ fn a_new_file_reaches_the_coordinator_or_is_taken_back() {
 
     // An older hostmux wrote the unit.
     let new = host.text(UNIT).expect("the unit");
-    edit(&host, UNIT, "RestartSec=2", "RestartSec=9");
-    edit(&host, FILE, "RestartSec=2", "RestartSec=9");
-    host.change(|content| {
-        if let Some(Item::File(file)) = content.items.get_mut(FILE) {
-            file.mode = 0o600;
-        }
-    });
+    has_older_unit(&host);
     host.restart();
     set_up(&host, &kit);
     assert_eq!(host.text(UNIT), Some(new));
@@ -1867,15 +1884,7 @@ fn a_coordinator_that_is_down_after_a_failed_step_is_told() {
     type Damage = fn(&SimulatedHost);
     let damages: [(&str, Damage); 3] = [
         ("new settings", has_older_settings),
-        ("a new unit", |host| {
-            edit(host, UNIT, "RestartSec=2", "RestartSec=9");
-            edit(host, FILE, "RestartSec=2", "RestartSec=9");
-            host.change(|content| {
-                if let Some(Item::File(file)) = content.items.get_mut(FILE) {
-                    file.mode = 0o600;
-                }
-            });
-        }),
+        ("a new unit", has_older_unit),
         ("no settings", |host| {
             host.change(|content| drop(content.items.remove(SETTINGS)));
         }),
@@ -1891,7 +1900,7 @@ fn a_coordinator_that_is_down_after_a_failed_step_is_told() {
         let failed = run(&host, &kit, SETUP);
         assert_eq!(failed.exit, Exit::Failed, "{what}: {}", failed.text());
         failed.says("does not stay up");
-        failed.says("The coordinator ran before this, and is not seen to stay up now");
+        failed.says("The coordinator was seen to run before this, and is not seen to stay up now");
         failed.says("The files are as they were before, and it does not run with them either");
         assert!(!failed.text().contains("This of it is still there"));
         assert_eq!(
@@ -1908,6 +1917,238 @@ fn a_coordinator_that_is_down_after_a_failed_step_is_told() {
         set_up(&host, &kit);
         assert!(host.content().services["hostmux"].is_active, "{what}");
     }
+}
+
+/// systemd does not answer from this look on, until somebody mends it.
+fn setup_unseen(host: &SimulatedHost, kit: &Kit, first: usize, what: &'static str) -> Run {
+    let clock = ManualClock::default();
+    for _ in 0..first {
+        clock.during_sleep(|| {});
+    }
+    let silent = host.clone();
+    clock.during_sleep(move || silent.break_down(what));
+    let ran = run_at(&clock, host, kit, SETUP, Typist::default(), true);
+    host.mend();
+    ran
+}
+
+/// A coordinator that was started may work, and may have given somebody a GPU. That systemd
+/// does not say so is no reason to stop it, or to start it once more with the old files.
+#[test]
+fn a_coordinator_that_cannot_be_looked_at_is_left_running() {
+    let kit = kit(false);
+    let count = |host: &SimulatedHost, name: &str| {
+        let calls = host.calls();
+        calls.iter().filter(|call| call.starts_with(name)).count()
+    };
+    let goes_on = |host: &SimulatedHost, when: &str| {
+        host.restart();
+        set_up(host, &kit);
+        assert!(host.content().services["hostmux"].is_active, "{when}");
+        let rows = record(host).changes;
+        assert!(rows.iter().all(|row| row.state == State::Done), "{when}");
+    };
+    for first in 0..3 {
+        // The first start.
+        let host = host();
+        let ran = setup_unseen(&host, &kit, first, "systemctl");
+        assert_eq!(ran.exit, Exit::Failed, "{first}: {}", ran.text());
+        ran.says("whether the service hostmux stays up cannot be told");
+        ran.says("the service hostmux: it was made, and stays");
+        ran.says("Whether the coordinator runs now cannot be told");
+        assert!(!ran.text().contains("does not stay up"), "{}", ran.text());
+        assert_eq!(count(&host, "stop hostmux"), 0, "{first}");
+        assert!(host.content().services["hostmux"].is_active, "{first}");
+        goes_on(&host, "the first start");
+
+        // New settings for one that runs and has a hold.
+        let host = support::host();
+        set_up(&host, &kit);
+        hold(&host);
+        has_older_settings(&host);
+        let new = host.text(SETTINGS);
+        host.restart();
+        let ran = setup_unseen(&host, &kit, first, "systemctl");
+        assert_eq!(ran.exit, Exit::Failed, "{first}: {}", ran.text());
+        assert_ne!(host.text(SETTINGS), new, "{first}");
+        assert_eq!(count(&host, "reload Coordinator"), 1, "{first}");
+        assert!(host.content().services["hostmux"].is_active, "{first}");
+        goes_on(&host, "new settings");
+    }
+
+    // It stays up, and then the step itself cannot be looked at.
+    let host = support::host();
+    set_up(&host, &kit);
+    hold(&host);
+    has_older_settings(&host);
+    host.restart();
+    let ran = setup_unseen(&host, &kit, 1, SETTINGS);
+    assert_eq!(ran.exit, Exit::Failed, "{}", ran.text());
+    ran.says("/etc/hostmux/coordinator.json: it was made, and stays");
+    assert!(!ran.text().contains("Whether the coordinator runs now"));
+    assert_eq!(count(&host, "reload Coordinator"), 1);
+    goes_on(&host, "settings that cannot be read");
+}
+
+/// One look at a coordinator that keeps ending gets no answer, and later every look does. It is
+/// down then, and what brought it down goes, in the first setup and with new settings.
+#[test]
+fn one_look_without_an_answer_does_not_leave_a_coordinator_down() {
+    let kit = kit(false);
+    for silent in [0, 1, 4, 9] {
+        let missed = |host: &SimulatedHost| {
+            let clock = ManualClock::default();
+            for look in 0..=silent + 1 {
+                let host = host.clone();
+                clock.during_sleep(move || match look == silent {
+                    true => host.break_down("systemctl"),
+                    false => host.mend(),
+                });
+            }
+            let ran = run_at(&clock, host, &kit, SETUP, Typist::default(), true);
+            assert_eq!(ran.exit, Exit::Failed, "{silent}: {}", ran.text());
+            ran.says("does not stay up");
+            ran.says("What it had done of that step was undone");
+            for wrong in [
+                "it was made, and stays",
+                "seen to run before this",
+                "cannot be told",
+            ] {
+                assert!(!ran.text().contains(wrong), "{silent}: {}", ran.text());
+            }
+        };
+
+        let host = host();
+        set_up(&host, &kit);
+        hold(&host);
+        has_older_settings(&host);
+        let (settings, before) = (host.text(SETTINGS), record(&host));
+        host.set_crashes_on(NEW);
+        host.restart();
+        missed(&host);
+        assert_eq!(host.text(SETTINGS), settings, "{silent}");
+        assert_eq!(record(&host), before, "{silent}");
+        assert!(host.content().services["hostmux"].is_active, "{silent}");
+
+        // None ran before the first start, so nobody is told that one did.
+        let host = support::host();
+        let before = host.content();
+        host.set_crashes(true);
+        missed(&host);
+        let service = host.content().services["hostmux"];
+        assert!(!service.is_active && !service.is_enabled, "{silent}");
+        host.restart();
+        let gone = run(&host, &kit, UNINSTALL);
+        assert_eq!(gone.exit, Exit::Ok, "{silent}: {}", gone.text());
+        assert_same(&apart_from_state(&host), &before, "undone");
+    }
+}
+
+/// A machine that does not answer one read, whichever that is, has no coordinator started that
+/// was never started or that the host stopped. The next run gets out, on either way.
+#[test]
+fn a_read_that_fails_starts_no_coordinator() {
+    let kit = kit(false);
+    let gets_out = |cut: &dyn Fn() -> (SimulatedHost, String), before: &Content, when: &str| {
+        for goes_on in [true, false] {
+            let (host, text) = cut();
+            host.restart();
+            if goes_on {
+                let again = run(&host, &kit, SETUP);
+                assert_eq!(again.exit, Exit::Ok, "{when}: {text}\n{}", again.text());
+                assert!(host.content().services["hostmux"].is_active, "{when}");
+                let rows = record(&host).changes;
+                assert!(rows.iter().all(|row| row.state == State::Done), "{when}");
+            }
+            let gone = run(&host, &kit, UNINSTALL);
+            assert_eq!(gone.exit, Exit::Ok, "{when}: {text}\n{}", gone.text());
+            assert_same(&apart_from_state(&host), before, when);
+        }
+    };
+    let start = "start hostmux".to_owned();
+
+    let clean = host();
+    let before = clean.content();
+    clean.restart();
+    set_up(&clean, &kit);
+    let reads = clean.reads();
+    assert!(reads > 100, "{reads}");
+    for read in 0..reads {
+        let when = format!("a first setup, read {read}");
+        let cut = || {
+            let host = host();
+            host.set_silent_read(read);
+            let ran = run(&host, &kit, SETUP);
+            // Its own step is the only one that starts it, and has it start with the machine.
+            let calls = host.calls();
+            let started = calls.iter().position(|call| *call == start);
+            let own = calls.iter().position(|call| call == "enable hostmux");
+            assert!(
+                started.is_none() || own < started && own.is_some(),
+                "{when}: {calls:?}"
+            );
+            host.restart();
+            let is_on_record = record(&host).service("hostmux").is_some();
+            let services = host.content().services;
+            let is_up = services.get("hostmux").is_some_and(|it| it.is_active);
+            assert!(is_on_record || !is_up, "{when}: {}", ran.text());
+            (host, ran.text())
+        };
+        gets_out(&cut, &before, &when);
+    }
+
+    let stopped = || {
+        let host = host();
+        set_up(&host, &kit);
+        has_older_unit(&host);
+        host.run("hostmux", false).expect("the host stops it");
+        host.restart();
+        host
+    };
+    let clean = stopped();
+    run(&clean, &kit, &["repair", "--yes"]);
+    call_of(&clean, &format!("write {UNIT}"));
+    let reads = clean.reads();
+    assert!(reads > 20, "{reads}");
+    for read in 0..reads {
+        let when = format!("a repair, read {read}");
+        let cut = || {
+            let host = stopped();
+            host.set_silent_read(read);
+            let ran = run(&host, &kit, &["repair", "--yes"]);
+            assert!(!host.calls().contains(&start), "{when}: {}", ran.text());
+            assert!(!host.content().services["hostmux"].is_active, "{when}");
+            (host, ran.text())
+        };
+        gets_out(&cut, &before, &when);
+    }
+}
+
+/// Whether anybody has a GPU is asked once more when the service has stopped. By then the file
+/// of holds and setup's record can both be out of reach.
+#[test]
+fn an_uninstall_does_not_take_a_record_that_it_cannot_read_for_nobody() {
+    let kit = kit(false);
+    let ready = || {
+        let host = host();
+        set_up(&host, &kit);
+        host.restart();
+        host
+    };
+    let clean = ready();
+    assert_eq!(run(&clean, &kit, UNINSTALL).exit, Exit::Ok);
+    let calls = clean.calls();
+    let stop = calls.iter().position(|call| call == "stop hostmux");
+    let host = ready();
+    host.before_call(stop.expect("a stop"), |content| {
+        content.items.remove(BOOK);
+        content.items.insert(FILE.to_owned(), Item::Link);
+    });
+    let ran = run(&host, &kit, UNINSTALL);
+    assert_eq!(ran.exit, Exit::Attention, "{}", ran.text());
+    ran.says("whether it was lost cannot be told");
+    assert!(host.text(SETTINGS).is_some());
+    assert!(host.calls().contains(&"start hostmux".to_owned()));
 }
 
 /// A marketplace with a key is added to a coordinator that runs and has a hold.
@@ -1943,7 +2184,7 @@ fn a_key_is_there_as_long_as_the_settings_name_it() {
             host.set_fault(call, fault);
             let stopped = run(&host, &kit, SETUP);
             assert_eq!(stopped.exit, Exit::Failed, "{when}");
-            assert!(!stopped.text().contains("ran before this") || host.has_ended());
+            assert!(!stopped.text().contains("seen to run before this") || host.has_ended());
             assert!(host.content().services["hostmux"].is_active, "{when}");
             check(&host, &when);
             host.restart();
@@ -1958,7 +2199,7 @@ fn a_key_is_there_as_long_as_the_settings_name_it() {
     let failed = run(&host, &kit, SETUP);
     assert_eq!(failed.exit, Exit::Failed, "{}", failed.text());
     failed.says("machine-settings failed");
-    assert!(!failed.text().contains("ran before this"));
+    assert!(!failed.text().contains("seen to run before this"));
     assert!(host.content().services["hostmux"].is_active);
     assert!(!host.text(SETTINGS).expect("settings").contains(KEY_FILE));
 
@@ -2705,4 +2946,95 @@ fn a_new_start_that_was_made_is_not_owed_any_more() {
     host.restart();
     set_up(&host, &kit);
     assert!(!host.calls().contains(&"reload Coordinator".to_owned()));
+}
+
+/// The new start that is left to the end of a run, because what it waited for came by itself.
+/// A look at systemd that gets no answer there does not say that the coordinator is down, and
+/// the host is told what stays.
+#[test]
+fn a_new_start_at_the_end_tells_no_answer_from_down() {
+    let kit = kit(false);
+    let ready = || {
+        let host = host();
+        set_up(&host, &kit);
+        let copy = host.content().items[SETTINGS].clone();
+        host.change(|content| {
+            content.items.remove(SETTINGS);
+            content.items.remove(UNIT);
+        });
+        host.restart();
+        (host, copy)
+    };
+    let (first, _) = ready();
+    set_up(&first, &kit);
+    let write = call_of(&first, &format!("write {UNIT}"));
+    // Somebody puts the settings back while the service's file is written.
+    let owed = || {
+        let (host, copy) = ready();
+        host.before_call(write, |content| {
+            content.items.insert(SETTINGS.to_owned(), copy);
+        });
+        host
+    };
+    let whole = owed();
+    set_up(&whole, &kit);
+    assert_eq!(
+        whole
+            .calls()
+            .iter()
+            .filter(|it| *it == "reload Coordinator")
+            .count(),
+        1
+    );
+    let reads = whole.reads();
+    let mut stayed = 0;
+    for read in 0..reads {
+        let host = owed();
+        host.set_silent_read(read);
+        let ran = run(&host, &kit, SETUP);
+        let text = ran.text();
+        assert!(!text.contains("not seen to stay up"), "{read}: {text}");
+        if text.contains("The coordinator may not have started again since") {
+            stayed += 1;
+            assert!(!text.contains("was undone"), "{read}: {text}");
+        }
+        assert!(host.content().services["hostmux"].is_active, "{read}");
+        host.restart();
+        set_up(&host, &kit);
+        let rows = record(&host).changes;
+        assert!(rows.iter().all(|row| row.state == State::Done), "{read}");
+    }
+    assert!(stayed > 0);
+
+    // One that ends with what it reads is down, and is told so.
+    let host = owed();
+    host.set_crashes(true);
+    let ran = run(&host, &kit, SETUP);
+    ran.says("not seen to stay up now");
+    ran.says("The coordinator may not have started again since");
+}
+
+/// systemd takes no service without a file out of those that start with the machine. The host
+/// is told how to go on, and that works.
+#[test]
+fn an_uninstall_without_the_services_file_says_how_to_go_on() {
+    let kit = kit(false);
+    let host = host();
+    let before = host.content();
+    set_up(&host, &kit);
+    host.change(|content| drop(content.items.remove(UNIT)));
+    host.restart();
+    let stopped = run(&host, &kit, UNINSTALL);
+    assert_eq!(stopped.exit, Exit::Failed, "{}", stopped.text());
+    stopped.says("The service's file is gone");
+    stopped.says("`sudo hostmux repair` puts the file there again");
+    host.restart();
+    run(&host, &kit, &["repair", "--yes"]);
+    assert!(host.text(UNIT).is_some());
+    // The uninstall had stopped it, and a repair does not start it.
+    assert!(!host.content().services["hostmux"].is_active);
+    host.restart();
+    let gone = run(&host, &kit, UNINSTALL);
+    assert_eq!(gone.exit, Exit::Ok, "{}", gone.text());
+    assert_same(&apart_from_state(&host), &before, "undone");
 }

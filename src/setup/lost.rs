@@ -10,15 +10,16 @@ use super::repair::coordinator;
 use super::{attention, exit_of, failed, lock, says_yes, show, to_change};
 use crate::cli::{Exit, Session};
 use crate::clock::{Clock, SystemClock};
-use crate::coordinator::book::{self, Salvage, salvage};
+use crate::coordinator::book::{self, Proof, Salvage, salvage};
 use crate::digest::sha256;
 use crate::engine::Probe;
-use crate::engine::change::{Change, stays_up, write_holds};
+use crate::engine::change::{Change, Miss, stays_up, write_holds};
 use crate::engine::host::{Act, FileAt, Found, HostError, Look, user};
 use crate::engine::record::Record;
 use crate::names::{Marketplace, REHEARSAL_HOLDER};
 use crate::recipe::Kit;
 use crate::recipe::machine::{self, NAME};
+use crate::recipe::unread;
 use crate::service::{self, Named};
 use crate::text::printable;
 
@@ -101,9 +102,13 @@ pub(super) fn recover(is_dry_run: bool, kit: &Kit, session: &mut Session<'_>) ->
     };
     match (done, found.in_the_way) {
         (Ok(()), None) => {
+            let rehearse = match found.known.lost.contains("sharing") {
+                true => " `sudo hostmux verify --rehearse` shows whether sharing works here.",
+                false => "",
+            };
             let text = format!(
                 "The coordinator runs, with the holds that are named above.{aside} `hostmux status` \
-                 says who has each GPU. A hold that is over goes with `hostmux release`."
+                 says who has each GPU. A hold that is over goes with `hostmux release`.{rehearse}"
             );
             show::wrapped(session.out, "", &text)?;
             Ok(Exit::Ok)
@@ -116,9 +121,16 @@ pub(super) fn recover(is_dry_run: bool, kit: &Kit, session: &mut Session<'_>) ->
             )?;
             Ok(Exit::Attention)
         }
-        (Err(Failure { why, stays }), _) => {
-            let stays = stays.unwrap_or_else(|| "The file and the service are as before".into());
-            writeln!(session.err, "hostmux: {why}. {stays}.{aside}")?;
+        (
+            Err(Failure {
+                why,
+                stands,
+                is_kept,
+            }),
+            _,
+        ) => {
+            let aside = if is_kept { &*aside } else { "" };
+            writeln!(session.err, "hostmux: {why}. {stands}.{aside}")?;
             Ok(Exit::Failed)
         }
     }
@@ -128,23 +140,27 @@ enum State {
     /// It is there and can be used.
     Whole,
     Lost(Lost),
-    /// Something else is in its place, or a newer hostmux wrote it.
+    /// Something else is in its place, a newer hostmux wrote it, or it cannot be read.
     InTheWay(String),
 }
 
 fn state(look: &dyn Look) -> Result<State, HostError> {
     let at = Change::Holds.place();
-    if !matches!(
-        look.find(service::STATE_DIRECTORY)?,
-        Found::Directory { .. } | Found::Nothing
-    ) {
+    let directory = look.find(service::STATE_DIRECTORY);
+    let directory =
+        directory.map_err(|error| HostError(format!("{}: {error}", service::STATE_DIRECTORY)))?;
+    if !matches!(directory, Found::Directory { .. } | Found::Nothing) {
         return Ok(State::InTheWay(format!(
             "{} is no directory itself, a link for example. Put a directory there with \
              everything that it leads to, and run this again",
             service::STATE_DIRECTORY
         )));
     }
-    Ok(match look.find(&at)? {
+    let found = match look.find(&at) {
+        Ok(found) => found,
+        Err(error) => return Ok(State::InTheWay(unread(&at, &error))),
+    };
+    Ok(match found {
         Found::Nothing => State::Lost(Lost::Gone),
         Found::File(file) => match book::read_book(&file.bytes) {
             Ok(_) => State::Whole,
@@ -201,8 +217,20 @@ fn find(
         Ok(service) => service.is_active,
         Err(error) => return failed(session, &error.0).map(Err),
     };
-    // One that ends again and again is found running now and then.
-    if is_active && stays_up(look, clock, NAME).is_ok() {
+    // One that ends again and again is found running now and then. Only that is one that has
+    // nothing in memory: one that could not be looked at may run.
+    let has_ended = match is_active.then(|| stays_up(look, clock, NAME)) {
+        None | Some(Err(Miss::Failed(_))) => true,
+        Some(Ok(())) => false,
+        Some(Err(Miss::Unseen(error))) => {
+            let why = format!(
+                "{error}. If it runs, it has every hold in memory, so nothing is done without \
+                 knowing. Run this again once systemd answers"
+            );
+            return failed(session, &why).map(Err);
+        }
+    };
+    if !has_ended {
         let why = "the coordinator runs and has every hold in memory, so nothing is lost yet. Leave \
                    it running: it writes the file again when a hold begins or ends. If you have to \
                    go on without it, wait until no marketplace has a renter on this machine, stop \
@@ -220,7 +248,10 @@ fn find(
         (Err(error), _) => return failed(session, &error.0).map(Err),
     };
 
-    let entries = entries(look, &record);
+    let entries = match entries(look, &record) {
+        Ok(entries) => entries,
+        Err(error) => return failed(session, &error.0).map(Err),
+    };
     let mut known = match &lost {
         Lost::Damaged(file, _) => salvage(&file.bytes),
         Lost::Gone => Salvage::default(),
@@ -228,7 +259,14 @@ fn find(
     let names = entries.iter().map(|it| it.name.as_str());
     let names = names.chain([REHEARSAL_HOLDER]);
     let names = names.filter_map(|name| Marketplace::try_from(name).ok());
-    known.count_from(clock.now().unix(), names);
+    if let Err(why) = known.count_from(clock.now(), names) {
+        return attention(session, &why).map(Err);
+    }
+    if let Lost::Damaged(file, _) = &lost {
+        if let Err(why) = is_kept_already(look, file) {
+            return attention(session, &why.0).map(Err);
+        }
+    }
     let found = Findings {
         in_the_way: match is_set_up {
             true => kit.comes_up(look, &[&Change::Holds]).err().map(|why| {
@@ -248,9 +286,11 @@ fn find(
 }
 
 /// The marketplaces that the coordinator knew, by its settings or by what setup wrote there.
-fn entries(look: &dyn Look, record: &Record) -> Vec<Named> {
-    let now = match look.find(service::SETTINGS) {
-        Ok(Found::File(file)) => service::entries(&file.bytes).ok(),
+fn entries(look: &dyn Look, record: &Record) -> Result<Vec<Named>, HostError> {
+    let settings = service::SETTINGS;
+    let now = look.find(settings);
+    let now = match now.map_err(|error| HostError(format!("{settings}: {error}")))? {
+        Found::File(file) => service::entries(&file.bytes).ok(),
         _ => None,
     };
     let written = record.last_text(service::SETTINGS);
@@ -261,7 +301,7 @@ fn entries(look: &dyn Look, record: &Record) -> Vec<Named> {
             entries.push(it);
         }
     }
-    entries
+    Ok(entries)
 }
 
 fn show_all(
@@ -297,6 +337,13 @@ fn show_all(
             let text = format!("A hold that cannot be read whole, and is lost: {part}.");
             item(out, &text)?;
         }
+        for part in &found.known.unfinished {
+            let text = format!(
+                "A hold that was still being made: {part}. The marketplace's agent was not told \
+                 that it had the GPUs, so it is dropped."
+            );
+            item(out, &text)?;
+        }
         if !found.known.is_whole {
             item(
                 out,
@@ -305,6 +352,37 @@ fn show_all(
         }
         if found.known.book.holds.is_empty() && found.known.partly.is_empty() {
             item(out, "No hold.")?;
+        }
+        if found.known.book.sharing.state == Proof::Failed {
+            item(
+                out,
+                "Sharing failed here. That stays: every hold is refused until `sudo hostmux verify \
+                 --rehearse` has passed.",
+            )?;
+        }
+    }
+    if !found.known.lost.is_empty() {
+        writeln!(out, "\nWhat else is lost:")?;
+        for part in &found.known.lost {
+            item(
+                out,
+                match *part {
+                    "sharing" => {
+                        "Whether sharing works here. If a rehearsal had failed, every hold was \
+                         refused. The new file does not know that, so holds are given again. Once \
+                         the coordinator runs, `sudo hostmux verify --rehearse` finds it out."
+                    }
+                    "rentals" => {
+                        "Which renters the coordinator last saw on the marketplaces that it can \
+                         ask. It asks them again. Of one that does not answer, it knows no renter \
+                         until it does."
+                    }
+                    _ => {
+                        "Which steps of setup no longer hold. The coordinator looks at them again, \
+                         and until two looks have found such a step, holds are given as if it held."
+                    }
+                },
+            )?;
         }
     }
 
@@ -409,11 +487,31 @@ fn beside(file: &FileAt) -> String {
     format!("{}.damaged-{}", Change::Holds.place(), &digest[..12])
 }
 
+/// Whether the damaged file is kept already. The error says that something else has the
+/// name of its copy.
+fn is_kept_already(look: &dyn Look, file: &FileAt) -> Result<bool, HostError> {
+    let aside = beside(file);
+    let there = look.find(&aside);
+    match there.map_err(|error| HostError(format!("{aside}: {error}")))? {
+        Found::Nothing => Ok(false),
+        Found::File(there) if there.bytes == file.bytes => Ok(true),
+        _ => Err(HostError(format!(
+            "the damaged file is to be kept as {aside}, and something else has that name. Move it \
+             away, and run this again"
+        ))),
+    }
+}
+
 struct Failure {
     why: String,
-    /// What is not as it was before, if anything.
-    stays: Option<String>,
+    /// How the file and the service are now.
+    stands: String,
+    /// The damaged file is kept beside its place.
+    is_kept: bool,
 }
+
+/// Said if nothing is different.
+const AS_BEFORE: &str = "The file and the service are as before";
 
 /// Keeps the damaged file, writes the new one and starts the coordinator, or puts things
 /// back.
@@ -427,24 +525,44 @@ fn begin_anew(
         let _ = writeln!(out, "- {text}");
         let _ = out.flush();
     };
-    let was = act.service(NAME).map_err(|error| Failure {
+    let is_free = match &found.lost {
+        Lost::Damaged(file, _) => is_kept_already(act.as_look(), file).map(drop),
+        Lost::Gone => Ok(()),
+    };
+    let was = is_free.and_then(|()| act.service(NAME));
+    let was = was.map_err(|error| Failure {
         why: error.0,
-        stays: None,
+        stands: AS_BEFORE.to_owned(),
+        is_kept: false,
     })?;
     let has_tried = was.is_active || was.is_changing;
+    let (mut is_kept, mut is_written) = (false, false);
     let result = (|| {
         if has_tried {
             tell("Stopping the service, which systemd starts again and again");
             act.run(NAME, false)?;
         }
+        // Until it had stopped, it could still write down whom it knew.
+        let is_the_same = match state(act.as_look())? {
+            State::Lost(lost) => lost == found.lost,
+            State::Whole => false,
+            State::InTheWay(why) => return Err(HostError(why).into()),
+        };
+        if !is_the_same {
+            let why = "the file changed before the service had stopped, so nothing was written. \
+                       Run this again to see what is known now";
+            return Err(HostError(why.to_owned()).into());
+        }
         if let Lost::Damaged(file, _) = &found.lost {
             let aside = beside(file);
-            if act.find(&aside)? == Found::Nothing {
+            if !is_kept_already(act.as_look(), file)? {
                 tell(&format!("Keeping the damaged file as {aside}"));
                 act.write(&aside, file)?;
             }
+            is_kept = true;
         }
         tell("Writing the new file");
+        is_written = true;
         write_holds(act, found.book.clone(), found.owner.0, found.owner.1)?;
         if found.in_the_way.is_none() {
             tell("Starting the coordinator, and looking whether it stays up");
@@ -453,40 +571,68 @@ fn begin_anew(
         }
         Ok(())
     })();
-    result.map_err(|error: HostError| Failure {
-        why: error.0,
-        stays: put_back(act, found, has_tried).err(),
+    result.map_err(|miss| Failure {
+        stands: match &miss {
+            Miss::Failed(_) => put_back(act, found, has_tried, is_written),
+            // It may work, and have given somebody a GPU by now.
+            Miss::Unseen(_) => "The new file is there and the coordinator was started. Both were \
+                                left so, because it may work. `hostmux status` says whether it \
+                                does"
+                .to_owned(),
+        },
+        why: miss.why(),
+        is_kept,
     })
 }
 
-/// Puts the file and the service back as they were. The error says what is different now.
-fn put_back(act: &dyn Act, found: &Findings, has_tried: bool) -> Result<(), String> {
+/// Puts the file, if a new one was written, and the service back as they were, and says what
+/// is as it was and what is not.
+fn put_back(act: &dyn Act, found: &Findings, has_tried: bool, is_written: bool) -> String {
     let at = Change::Holds.place();
-    let failed = |error: HostError| {
-        format!("It could not be put back as it was: {error}. Look what is at {at}")
-    };
-    let is = act.service(NAME).map_err(failed)?;
-    if is.is_active || is.is_changing {
-        act.run(NAME, false).map_err(failed)?;
-    }
-    match act.find(&at).map_err(failed)? {
-        Found::File(file) if found.may_go(&file) => match &found.lost {
-            Lost::Damaged(old, _) => act.write(&at, old).map_err(failed)?,
-            Lost::Gone => act.remove_file(&at).map_err(failed)?,
-        },
-        Found::File(file) if matches!(&found.lost, Lost::Damaged(old, _) if *old == file) => {}
-        Found::Nothing if found.lost == Lost::Gone => {}
-        _ => {
-            return Err(format!(
-                "{at} stays as it is now: the coordinator has granted a hold since. Look at \
-                 `journalctl -u {NAME}`, and start it with `systemctl start {NAME}`"
-            ));
+    if is_written {
+        let stopped = act
+            .service(NAME)
+            .and_then(|is| match is.is_active || is.is_changing {
+                true => act.run(NAME, false),
+                false => Ok(()),
+            });
+        if let Err(error) = stopped {
+            return format!(
+                "Nothing was put back, because the service could not be stopped: {error}. The new \
+                 file is at {at}, if it was written by then"
+            );
+        }
+        let put = match act.find(&at) {
+            Ok(Found::File(file)) if found.may_go(&file) => match &found.lost {
+                Lost::Damaged(old, _) => act.write(&at, old),
+                Lost::Gone => act.remove_file(&at),
+            },
+            Ok(Found::File(file)) if matches!(&found.lost, Lost::Damaged(old, _) if *old == file) => {
+                Ok(())
+            }
+            Ok(Found::Nothing) if found.lost == Lost::Gone => Ok(()),
+            Ok(_) => {
+                return format!(
+                    "{at} stays as it is now: the coordinator has granted a hold since. Look at \
+                     `journalctl -u {NAME}`, and start it with `systemctl start {NAME}`"
+                );
+            }
+            Err(error) => Err(error),
+        };
+        if let Err(error) = put {
+            return format!(
+                "{at} could not be put back as it was: {error}. Look what is there. The service was \
+                 stopped and not started again"
+            );
         }
     }
-    if has_tried {
-        act.run(NAME, true).map_err(failed)?;
+    match has_tried.then(|| act.run(NAME, true)) {
+        None | Some(Ok(())) => AS_BEFORE.to_owned(),
+        Some(Err(error)) => format!(
+            "The file is as before, and the service is not: systemd was starting it again and \
+             again, and now does not: {error}. Run this again, which says what to do"
+        ),
     }
-    Ok(())
 }
 
 impl Findings {

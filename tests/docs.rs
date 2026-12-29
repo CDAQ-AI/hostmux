@@ -447,6 +447,22 @@ fn the_documents_say_how_a_yes_is_to_one_plan() {
     assert!(read("docs/setup.md").contains("accepts the plan as it is at that moment"));
 }
 
+/// A file that keeps a listing is refused with values beside it, so whoever is told to change
+/// it to that is told to take them out.
+#[test]
+fn the_documents_say_what_goes_once_a_listing_is_kept() {
+    for page in ["docs/agent-setup.md", "docs/listing.md"] {
+        let text = read(page);
+        let mut lines = text.lines();
+        let line = lines.find(|line| line.contains("`keep` in") && line.contains("answers file"));
+        let line = line.unwrap_or_else(|| panic!("{page}"));
+        assert!(
+            line.contains("take `commitments` and `advanced` out"),
+            "{page}: {line}"
+        );
+    }
+}
+
 /// What a yes to a plan does not cover, what a failed step does not bring back, and
 /// whose words a risk is in.
 #[test]

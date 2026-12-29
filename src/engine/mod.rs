@@ -17,7 +17,7 @@ mod tests;
 use serde::Serialize;
 
 use self::change::{
-    Before, Change, ComesUp, Keys, NAME, Undone, start_again, start_over, stays_up,
+    Before, Change, ComesUp, Keys, Miss, NAME, Undone, start_again, start_over, stays_up,
 };
 use self::host::{Act, HostError, Look};
 use self::listing::{Market, NotMade};
@@ -219,8 +219,8 @@ pub enum Stop {
         why: String,
         /// What of the step is still there, and why.
         left: Vec<String>,
-        /// The coordinator ran before the step, and is not seen to stay up now.
-        is_down: bool,
+        /// What it did to the coordinator.
+        coordinator: Coordinator,
     },
     /// The record could not be written. What was not written down was not done,
     /// except perhaps the change that is named.
@@ -232,8 +232,34 @@ pub enum Stop {
     },
 }
 
+/// What a step that failed did to the coordinator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Coordinator {
+    /// It is as it was.
+    AsBefore,
+    /// It ran before the step and does not stay up now.
+    Down,
+    /// Whether it runs now cannot be told.
+    Unseen,
+}
+
+impl Coordinator {
+    /// How it is after a step that failed, by the looks at it.
+    const fn of(looked: &Result<(), Miss>) -> Self {
+        match looked {
+            Ok(()) => Self::AsBefore,
+            Err(Miss::Failed(_)) => Self::Down,
+            Err(Miss::Unseen(_)) => Self::Unseen,
+        }
+    }
+}
+
 /// Said before a wait of some seconds.
 const LOOKING: &str = "Looking whether the coordinator stays up, which takes some seconds";
+
+/// Said of what a step did if the coordinator was not seen afterwards.
+const ONE_THAT_RUNS: &str = "Taking it back would stop a coordinator that may work, or start it \
+                             again";
 
 /// What a run needs.
 pub struct Hands<'a> {
@@ -285,20 +311,34 @@ pub fn apply(
     if let Some((step, _)) = owed.last().cloned() {
         (hands.tell)(LOOKING);
         let again = may_start_again(act.as_look(), &[], hands.comes_up);
-        let again = again.map_err(|why| (why, false));
-        let again =
-            again.and_then(|()| start_over(act, hands.clock).map_err(|error| (error.0, true)));
-        again.map_err(|(why, is_down)| Stop::Failed {
+        let again = again.map_err(|why| (why, Coordinator::AsBefore));
+        let again = again.and_then(|()| {
+            start_over(act, hands.clock).map_err(|miss| {
+                // Something else than a look at it may have failed, a read of systemd's before
+                // its new start for example. That does not say that it is down.
+                let coordinator = match miss {
+                    Miss::Failed(_) => Coordinator::of(&stays_up(act.as_look(), hands.clock, NAME)),
+                    Miss::Unseen(_) => Coordinator::Unseen,
+                };
+                (miss.why(), coordinator)
+            })
+        });
+        again.map_err(|(why, coordinator)| Stop::Failed {
             step,
             why,
-            left: Vec::new(),
-            is_down,
+            left: owed.iter().map(unread).collect(),
+            coordinator,
         })?;
         set(record, &owed, State::Done);
     }
     // Every step of the plan was found satisfied.
     for step in &plan.steps {
-        mark(record, &step.id, State::Done);
+        // Only the run that sent a listing saw whether it arrived. That the host keeps what is
+        // there does not say so.
+        let rows = record.changes.iter_mut();
+        for row in rows.filter(|row| row.step == step.id && !row.is_listing()) {
+            row.state = State::Done;
+        }
     }
     for listing in listings {
         // One that is as the host wants it, and that no change here made, was there.
@@ -336,6 +376,15 @@ fn starts_again(change: &Change, rest: &[&Change], hands: &Hands<'_>) -> Result<
 /// [`State::Started`] until it has, so that a run which ends before that leaves the new start
 /// to the next one.
 type Owed = (String, Change);
+
+/// Said of one if the run ends before the coordinator has read it.
+fn unread((_, change): &Owed) -> String {
+    format!(
+        "{}: it was made, and stays. The coordinator may not have started again since, and the \
+         next run of setup or repair sees to that",
+        change.place()
+    )
+}
 
 /// Sets the rows of these changes.
 fn set(record: &mut Record, owed: &[Owed], state: State) {
@@ -381,7 +430,7 @@ fn one(
     (hands.tell)(&planned.says);
     let earlier = record.changes.clone();
     let mut begun = Vec::new();
-    let mut result = Ok(());
+    let mut result: Result<(), Miss> = Ok(());
     for (at, change) in changes.iter().enumerate() {
         let rest: Vec<&Change> = changes[at + 1..]
             .iter()
@@ -392,7 +441,7 @@ fn one(
         let (before, starts_again) = match before {
             Ok(before) => before,
             Err(error) => {
-                result = Err(error);
+                result = Err(error.into());
                 break;
             }
         };
@@ -415,9 +464,9 @@ fn one(
                     begun.pop();
                     record.changes.clone_from(&earlier);
                     save(act, record, None)?;
-                    Err(HostError(why))
+                    Err(HostError(why).into())
                 }
-                Err(NotMade::Unclear(why)) => Err(HostError(why)),
+                Err(NotMade::Unclear(why)) => Err(HostError(why).into()),
             },
             _ => change.make(act, clock, hands.keys, starts_again),
         };
@@ -431,6 +480,8 @@ fn one(
             }
         }
     }
+    let mut made = begun.iter();
+    let is_felt = made.any(|(change, before)| change.is_felt(*before));
     // That the changes were made does not say that the step is satisfied.
     // What an earlier run left as started is there too if it is.
     let result = result.and_then(|()| {
@@ -439,11 +490,15 @@ fn one(
             Probe::Satisfied => Ok(()),
             Probe::Needed(_) => Err(HostError(
                 "everything was done, and the machine does not show it".to_owned(),
-            )),
-            Probe::Blocked(why) | Probe::Unknown(why) => Err(HostError(why)),
+            )
+            .into()),
+            Probe::Blocked(why) => Err(HostError(why).into()),
+            // To take it back would stop the coordinator, or start it again, for nothing.
+            Probe::Unknown(why) if is_felt => Err(Miss::Unseen(HostError(why))),
+            Probe::Unknown(why) => Err(HostError(why).into()),
         }
     });
-    if let Err(error) = result {
+    if let Err(miss) = result {
         owed.retain(|(step, _)| *step != planned.id);
         // What this run did not come to is as far as it was.
         for row in record
@@ -458,21 +513,45 @@ fn one(
                 _ => State::Started,
             };
         }
-        let left = take_back(act, clock, comes_up, record, &planned.id, &begun, &earlier);
-        // It started again with a new file, and once more with the old one.
         let mut made = begun.iter();
         let was_up = made.any(|(_, before)| before.was_up());
-        let is_down = was_up && {
+        let mut look_again = || {
             (hands.tell)(LOOKING);
-            start_again(act, NAME);
-            stays_up(act.as_look(), clock, NAME).is_err()
+            // Any other was never started, or somebody stopped it.
+            if was_up {
+                start_again(act, NAME);
+            }
+            stays_up(act.as_look(), clock, NAME)
         };
-        return Err(Stop::Failed {
-            step: planned.id.clone(),
-            why: error.0,
-            left,
-            is_down,
-        });
+        let failed = |why, left, coordinator| {
+            Err(Stop::Failed {
+                step: planned.id.clone(),
+                why,
+                left,
+                coordinator,
+            })
+        };
+        let miss = match miss {
+            Miss::Failed(_) => miss,
+            Miss::Unseen(_) => match look_again() {
+                // Every look was answered this time, so the step can be taken back after all.
+                Err(down @ Miss::Failed(_)) => down,
+                looked => {
+                    let places = begun.iter().map(|(change, _)| change.place());
+                    let left = places
+                        .map(|place| format!("{place}: it was made, and stays. {ONE_THAT_RUNS}"))
+                        .collect();
+                    return failed(miss.why(), left, Coordinator::of(&looked));
+                }
+            },
+        };
+        let left = take_back(act, clock, comes_up, record, &planned.id, &begun, &earlier);
+        // It started again with a new file, and once more with the old one.
+        let coordinator = match was_up {
+            true => Coordinator::of(&look_again()),
+            false => Coordinator::AsBefore,
+        };
+        return failed(miss.why(), left, coordinator);
     }
     if let Some(listing) = &step.listing {
         // With the step, so that a later one that fails does not lose it.
@@ -704,10 +783,13 @@ pub fn undo(
                 let again = row.change.make(act, clock, hands.keys, true);
                 return Err(UninstallStop::InUse(match again {
                     Ok(()) => format!("{why} The service was started again"),
-                    Err(error) => format!(
+                    Err(Miss::Failed(error)) => format!(
                         "{why} The service was stopped for this and could not be started again: \
                          {error}"
                     ),
+                    Err(Miss::Unseen(error)) => {
+                        format!("{why} The service was started again, and {error}")
+                    }
                 }));
             }
         }

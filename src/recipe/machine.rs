@@ -641,7 +641,7 @@ fn holds(look: &dyn Look, record: &Record) -> Probe {
         Err(error) => return Probe::Unknown(format!("the service {NAME}: {error}")),
     }
     match look.find(&at) {
-        Err(error) => unknown(error),
+        Err(error) => Probe::Unknown(start::unread(&at, &error)),
         Ok(Found::Nothing) => match has_run(look, record) {
             Err(error) => unknown(error),
             Ok(false) => Probe::Needed(vec![Change::Holds]),

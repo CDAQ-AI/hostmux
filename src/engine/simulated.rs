@@ -16,6 +16,9 @@ use crate::machine::{Container, Gpu, Reading};
 use crate::names::GpuId;
 use crate::service::{SETTINGS, STATE_DIRECTORY};
 
+/// The file by which systemd knows the coordinator.
+const UNIT: &str = "/etc/systemd/system/hostmux.service";
+
 /// What goes wrong with a call that changes something.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
@@ -106,6 +109,8 @@ struct Inner {
     is_user: bool,
     /// The coordinator ends soon after each start if its settings hold this text.
     crashes_on: Option<String>,
+    /// systemd refuses every start of the coordinator.
+    refuses_starts: bool,
     /// The one that was started last does so, and systemd starts it again.
     is_crashing: bool,
     /// How often a crashing one was looked at since it was started.
@@ -115,6 +120,8 @@ struct Inner {
     has_ended: bool,
     calls: Vec<String>,
     reads: usize,
+    /// The read that gets no answer.
+    silent_read: Option<usize>,
     meanwhile: BTreeMap<usize, Meanwhile>,
     /// Who answers at the coordinator's socket.
     coordinator: Option<Answers>,
@@ -334,6 +341,12 @@ impl SimulatedHost {
         self.inner().crashes_on = Some(text.to_owned());
     }
 
+    /// Has systemd refuse every start of the coordinator. It does so by itself after one that
+    /// ended again and again, if the service's file does not take its limit away.
+    pub fn set_refuses_starts(&self, refuses: bool) {
+        self.inner().refuses_starts = refuses;
+    }
+
     /// Has Docker keep its old configuration when it is to read it again.
     pub fn set_deaf_docker(&self, deaf: bool) {
         self.inner().deaf_docker = deaf;
@@ -359,6 +372,7 @@ impl SimulatedHost {
         inner.has_ended = false;
         inner.calls.clear();
         inner.reads = 0;
+        inner.silent_read = None;
         inner.meanwhile.clear();
     }
 
@@ -384,6 +398,14 @@ impl SimulatedHost {
     #[must_use]
     pub fn reads(&self) -> usize {
         self.inner().reads
+    }
+
+    /// Has the machine give no answer to one read, the first being number 0.
+    /// Reads are counted anew.
+    pub fn set_silent_read(&self, read: usize) {
+        let mut inner = self.inner();
+        inner.silent_read = Some(read);
+        inner.reads = 0;
     }
 
     /// Another setup is running, or not any more.
@@ -451,11 +473,12 @@ impl SimulatedHost {
         read: impl FnOnce(&Inner) -> Result<T, String>,
     ) -> Result<T, HostError> {
         let mut inner = self.inner();
+        let number = inner.reads;
         inner.reads += 1;
         if inner.has_ended {
             return Err(HostError("the process has ended".to_owned()));
         }
-        if inner.broken.contains(part) {
+        if inner.broken.contains(part) || inner.silent_read == Some(number) {
             return Err(HostError(format!("{part} does not answer")));
         }
         read(&inner).map_err(HostError)
@@ -548,6 +571,17 @@ fn lacks_its_book(content: &Content) -> bool {
 /// coordinator ends at once without its book there.
 fn start_coordinator(inner: &mut Inner) -> Result<(), String> {
     let content = &mut inner.content;
+    // systemd counts the starts of its own too.
+    let unit = content.items.get(UNIT);
+    let has_limit = match unit {
+        Some(Item::File(file)) => {
+            !String::from_utf8_lossy(&file.bytes).contains("\nStartLimitIntervalSec=0\n")
+        }
+        _ => false,
+    };
+    if inner.refuses_starts || inner.is_crashing && has_limit {
+        return Err("Start request repeated too quickly".to_owned());
+    }
     let settings = match content.items.get(SETTINGS) {
         Some(Item::File(file)) => String::from_utf8_lossy(&file.bytes).into_owned(),
         // The condition of the service is not met, which is no failure.

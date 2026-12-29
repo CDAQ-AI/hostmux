@@ -8,8 +8,9 @@ mod support;
 use std::collections::BTreeSet;
 
 use hostmux::Exit;
+use hostmux::clock::ManualClock;
 use hostmux::coordinator::book::{Book, read_book};
-use hostmux::engine::host::Act;
+use hostmux::engine::host::{Act, Look};
 use hostmux::engine::simulated::{Item, SimulatedHost};
 use hostmux::machine::Container;
 use hostmux::names::{GpuId, Marketplace};
@@ -420,4 +421,443 @@ fn whom_hostmux_cannot_ask_is_named() {
     dry.says("Beta: hostmux cannot know its renters");
     dry.says("Look there whether you have a renter now");
     dry.says("would be double-booked. That can be any renter of Beta");
+}
+
+/// Types `yes` at a terminal, with this clock.
+fn recover_at(
+    clock: &ManualClock,
+    host: &SimulatedHost,
+    meanwhile: impl FnOnce() + 'static,
+) -> Run {
+    let person = support::Typist {
+        is_there: true,
+        lines: ["yes".to_owned()].into(),
+        meanwhile: Some(Box::new(meanwhile)),
+        ..support::Typist::default()
+    };
+    support::run_at(clock, host, &kit(false), RECOVER, person, true)
+}
+
+/// Has systemd not answer the looks of these numbers, a second apart.
+fn does_not_answer(clock: &ManualClock, host: &SimulatedHost, looks: &[usize]) {
+    let last = looks.iter().max().map_or(0, |last| last + 2);
+    for look in 0..last {
+        let (host, is_silent) = (host.clone(), looks.contains(&look));
+        clock.during_sleep(move || match is_silent {
+            true => host.break_down("systemctl"),
+            false => host.mend(),
+        });
+    }
+}
+
+/// A coordinator that runs has every hold in memory. Whether it runs is told by looks that
+/// were answered alone: one that was not says nothing.
+#[test]
+fn a_look_without_an_answer_is_not_taken_for_a_coordinator_that_is_down() {
+    let running = |loses: fn(&SimulatedHost)| {
+        let host = support::host();
+        assert_eq!(run(&host, &kit(false), SETUP).exit, Exit::Ok);
+        loses(&host);
+        host.restart();
+        host
+    };
+    for (what, loses) in LOSSES {
+        // Never, once at the first, in the middle or at the last look that counts, and as
+        // often as it takes to give up.
+        for looks in [&[][..], &[0], &[1], &[2], &[0, 3], &[0, 1, 2], &[2, 5, 8]] {
+            let host = running(*loses);
+            let before = host.content();
+            let clock = ManualClock::default();
+            does_not_answer(&clock, &host, looks);
+            let mended = host.clone();
+            let ran = recover_at(&clock, &host, move || mended.mend());
+            let when = format!("{what}, {looks:?}: {}", ran.text());
+            match looks.len() < 3 {
+                true => {
+                    assert_eq!(ran.exit, Exit::Attention, "{when}");
+                    ran.says("has every hold in memory, so nothing is lost yet");
+                }
+                false => {
+                    assert_eq!(ran.exit, Exit::Failed, "{when}");
+                    ran.says("whether the service hostmux stays up cannot be told");
+                    ran.says("If it runs, it has every hold in memory");
+                }
+            }
+            assert_eq!(host.calls(), [""; 0], "{when}");
+            assert!(host.content() == before, "{when}");
+        }
+        // One that ends again and again, and one look without an answer: it is not known.
+        let host = after(*loses);
+        host.run("hostmux", true).expect("systemd tries");
+        while !host.service("hostmux").expect("a service").is_active {}
+        for _ in 0..2 {
+            host.service("hostmux").expect("a service");
+        }
+        host.restart();
+        let clock = ManualClock::default();
+        does_not_answer(&clock, &host, &[4]);
+        let ran = recover_at(&clock, &host, || {});
+        assert_eq!(ran.exit, Exit::Failed, "{what}: {}", ran.text());
+        assert_eq!(host.calls(), [""; 0], "{what}");
+    }
+}
+
+/// Until the service has stopped, it can still write down whom it knows.
+#[test]
+fn a_book_that_is_saved_right_before_the_stop_is_kept() {
+    for (what, loses) in LOSSES {
+        let host = after(*loses);
+        host.run("hostmux", true).expect("systemd tries");
+        host.restart();
+        assert_eq!(recover(&host, &["yes"]).exit, Exit::Ok);
+        let stop = host.calls().iter().position(|call| call == "stop hostmux");
+        let stop = stop.expect("it is stopped");
+
+        // One with a hold in it, one with nobody, and one that is damaged in another way.
+        for (saved, is_whole) in [("alpha-7", true), ("", true), ("{", false)] {
+            let host = after(*loses);
+            host.run("hostmux", true).expect("systemd tries");
+            host.restart();
+            let mut book: Value =
+                serde_json::from_str(&format!("{CUT}pha\"}}]}}")).expect("the file as it was");
+            let holds = book["holds"].as_array_mut().expect("holds");
+            holds.truncate(usize::from(!saved.is_empty()));
+            book["rentals"] = json!([]);
+            let text = match is_whole {
+                true => book.to_string(),
+                false => saved.to_owned(),
+            };
+            let expected = text.clone();
+            host.before_call(stop, move |content| {
+                let directory = Item::Directory(0o700, 997, 997);
+                let at = "/var/lib/hostmux".to_owned();
+                content.items.entry(at).or_insert(directory);
+                let file = hostmux::engine::host::FileAt {
+                    bytes: text.into_bytes(),
+                    mode: 0o600,
+                    uid: 997,
+                    gid: 997,
+                };
+                content.items.insert(BOOK.to_owned(), Item::File(file));
+            });
+            let ran = recover(&host, &["yes"]);
+            let when = format!("{what}, {saved:?}: {}", ran.text());
+            assert_eq!(ran.exit, Exit::Failed, "{when}");
+            ran.says("the file changed before the service had stopped, so nothing was written");
+            ran.says("The file and the service are as before");
+            assert!(!ran.text().contains("is kept as holds"), "{when}");
+            assert_eq!(host.text(BOOK), Some(expected), "{when}");
+            assert!(aside(&host).is_empty(), "{when}");
+            assert_eq!(is_up(&host), is_whole, "{when}");
+        }
+    }
+}
+
+/// The new coordinator may work, and may have given somebody a GPU by the time that systemd
+/// answers again.
+#[test]
+fn a_new_coordinator_that_cannot_be_looked_at_is_left() {
+    for (what, loses) in LOSSES {
+        let host = after(*loses);
+        let clock = ManualClock::default();
+        does_not_answer(&clock, &host, &[0, 1, 2]);
+        let ran = recover_at(&clock, &host, || {});
+        host.mend();
+        assert_eq!(ran.exit, Exit::Failed, "{what}: {}", ran.text());
+        ran.says("whether the service hostmux stays up cannot be told");
+        ran.says("Both were left so, because it may work");
+        assert!(is_up(&host), "{what}");
+        assert!(!host.calls().contains(&"stop hostmux".to_owned()), "{what}");
+        assert_eq!(run(&host, &kit(false), REPAIR).exit, Exit::Ok, "{what}");
+    }
+}
+
+/// By its settings it is known whom the old coordinator knew. Settings that cannot be read are
+/// not settings that are gone.
+#[test]
+fn settings_that_cannot_be_read_stop_the_way_back() {
+    let host = after(LOSSES[4].1);
+    host.break_down(SETTINGS);
+    let ran = recover(&host, &["yes"]);
+    assert_eq!(ran.exit, Exit::Failed, "{}", ran.text());
+    ran.says("/etc/hostmux/coordinator.json does not answer");
+    assert_eq!(host.calls(), [""; 0]);
+}
+
+const DRY: &[&str] = &["repair", "--lost-holds", "--dry-run"];
+const UNIT: &str = "/etc/systemd/system/hostmux.service";
+const AS_BEFORE: &str = "The file and the service are as before";
+
+/// systemd refuses a start after too many of them. An older service file leaves it that limit,
+/// and then the start that puts things back is refused too.
+#[test]
+fn a_start_that_systemd_refuses_is_told_as_it_is() {
+    for (what, loses) in LOSSES {
+        // Setup's own file takes the limit away.
+        let host = after(*loses);
+        host.run("hostmux", true).expect("systemd tries");
+        let ran = recover(&host, &["yes"]);
+        assert_eq!(ran.exit, Exit::Ok, "{what}: {}", ran.text());
+
+        let host = after(*loses);
+        let before = host.text(BOOK);
+        let is_told = |host: &SimulatedHost| {
+            let ran = recover(host, &["yes"]);
+            assert_eq!(ran.exit, Exit::Failed, "{what}: {}", ran.text());
+            ran.says("The file is as before, and the service is not");
+            ran.says("Start request repeated too quickly");
+            assert!(!ran.text().contains(AS_BEFORE), "{}", ran.text());
+            assert!(!ran.text().contains("could not be put back"));
+            assert!(!host.content().services["hostmux"].is_active, "{what}");
+        };
+        host.run("hostmux", true).expect("systemd tries");
+        host.set_refuses_starts(true);
+        host.restart();
+        is_told(&host);
+        let stop = host.calls().iter().position(|call| call == "stop hostmux");
+        assert_eq!(host.text(BOOK), before, "{what}");
+        // Once is enough: the next run starts it.
+        host.set_refuses_starts(false);
+        assert_eq!(recover(&host, &["yes"]).exit, Exit::Ok, "{what}");
+        assert!(is_up(&host), "{what}");
+
+        // With an older file the way back starts nothing of its own, and still puts back.
+        let host = after(*loses);
+        let unit = host.text(UNIT).expect("a unit");
+        host.put(UNIT, &unit.replace("StartLimitIntervalSec=0", ""));
+        host.run("hostmux", true).expect("systemd tries");
+        host.restart();
+        host.before_call(stop.expect("it is stopped"), |content| {
+            content.items.insert(BOOK.to_owned(), Item::Link);
+        });
+        is_told(&host);
+
+        // A service that nobody tried to start is as it was.
+        let host = after(*loses);
+        host.set_refuses_starts(true);
+        let ran = recover(&host, &["yes"]);
+        assert_eq!(ran.exit, Exit::Failed, "{what}: {}", ran.text());
+        ran.says("repeated too quickly");
+        ran.says(AS_BEFORE);
+        assert_eq!(host.text(BOOK), before, "{what}");
+        host.set_refuses_starts(false);
+        assert_eq!(recover(&host, &["yes"]).exit, Exit::Ok, "{what}");
+        assert!(is_up(&host), "{what}");
+    }
+}
+
+/// A file that cannot be written back is named, and so is the service that is down.
+#[test]
+fn a_file_that_cannot_be_put_back_is_told() {
+    let clean = after(LOSSES[4].1);
+    clean.set_refuses_starts(true);
+    assert_eq!(recover(&clean, &["yes"]).exit, Exit::Failed);
+    let calls = clean.calls();
+    let back = calls.iter().rposition(|call| call.contains("holds.json"));
+    let host = after(LOSSES[4].1);
+    host.set_refuses_starts(true);
+    let back = back.expect("it is put back");
+    host.set_fault(back, hostmux::engine::simulated::Fault::FailsBefore);
+    let ran = recover(&host, &["yes"]);
+    assert_eq!(ran.exit, Exit::Failed, "{}", ran.text());
+    ran.says("holds.json could not be put back as it was");
+    ran.says("not started again");
+    assert!(!ran.text().contains(AS_BEFORE), "{}", ran.text());
+}
+
+/// What the new file does not know any more is said before the yes, and what it still knows
+/// is not called lost.
+#[test]
+fn what_else_is_lost_is_said_before_the_yes() {
+    let rehearsal = "`sudo hostmux verify --rehearse` finds it out";
+    let renters = "Which renters the coordinator last saw";
+    let steps = "Which steps of setup no longer hold";
+    for (what, loses) in LOSSES {
+        let dry = run(&after(*loses), &kit(false), DRY);
+        assert_eq!(dry.exit, Exit::Ok, "{what}: {}", dry.text());
+        // The file that is cut off still says how sharing stands.
+        let is_known = what.contains("cut off");
+        assert_eq!(dry.text().contains(rehearsal), !is_known, "{what}");
+        dry.says(renters);
+        dry.says(steps);
+    }
+
+    let whole = CUT.split(r#",{"id":"alpha-8""#).next().expect("a hold");
+    let failed = whole.replace(r#""state":"proven""#, r#""state":"failed""#);
+    let stays = "Sharing failed here. That stays";
+    let is_failed = |host: &SimulatedHost| {
+        use hostmux::coordinator::book::Proof;
+        book(host).expect("a book").sharing.state == Proof::Failed
+    };
+    let put = |text: &str| {
+        let host = after(LOSSES[4].1);
+        host.put(BOOK, text);
+        host
+    };
+    let host = put(&failed);
+    let ran = recover(&host, &["yes"]);
+    assert_eq!(ran.exit, Exit::Ok, "{}", ran.text());
+    ran.says(stays);
+    assert!(!ran.text().contains(rehearsal), "{}", ran.text());
+    assert!(is_failed(&host));
+
+    // It said so, and that cannot be read.
+    let host = put(&failed.replace("\"failed\"", "\"faile\u{1}"));
+    let ran = recover(&host, &["yes"]);
+    assert_eq!(ran.exit, Exit::Ok, "{}", ran.text());
+    ran.says(rehearsal);
+    ran.says("`sudo hostmux verify --rehearse` shows whether sharing works here");
+    assert!(!ran.text().contains(stays));
+    assert!(!is_failed(&host));
+
+    // Everything else is there: only one hold makes no sense, and one was being made.
+    let whole = format!(r#"{whole},{{"id":"alpha-8"}}],"rentals":[]}}"#);
+    let mut value: Value = serde_json::from_str(&whole).expect("a file");
+    let mut pending = value["holds"][0].clone();
+    (pending["id"], pending["phase"]) = (json!("alpha-9"), json!("pending"));
+    value["holds"].as_array_mut().expect("holds").push(pending);
+    let dry = run(&put(&value.to_string()), &kit(false), DRY);
+    dry.says("A hold that cannot be read whole, and is lost");
+    dry.says("A hold that was still being made: alpha on GPU-00000000");
+    for text in ["What else is lost", "More holds may have been in it"] {
+        assert!(!dry.text().contains(text), "{}", dry.text());
+    }
+}
+
+/// The rights of a file that is replaced are not the new one's.
+#[test]
+fn the_rights_of_the_damaged_file_do_not_matter() {
+    let host = after(LOSSES[4].1);
+    host.change(|content| {
+        let Some(Item::File(file)) = content.items.get_mut(BOOK) else {
+            panic!("a file");
+        };
+        (file.uid, file.gid, file.mode) = (0, 0, 0o600);
+    });
+    let ran = recover(&host, &["yes"]);
+    assert_eq!(ran.exit, Exit::Ok, "{}", ran.text());
+    assert!(is_up(&host));
+}
+
+/// It may hold everything, so it is not taken for damaged. The host is told what to do.
+#[test]
+fn a_file_that_cannot_be_read_has_a_way_out() {
+    let too_large = "x".repeat(1024 * 1024 + 1);
+    for is_large in [true, false] {
+        let host = after(LOSSES[0].1);
+        match is_large {
+            true => host.put(BOOK, &too_large),
+            false => {
+                host.put(BOOK, CUT);
+                host.break_down(BOOK);
+            }
+        }
+        for args in [RECOVER, DRY, SETUP, REPAIR] {
+            let ran = run_typing(&host, &kit(false), args, &["yes"]);
+            assert_ne!(ran.exit, Exit::Ok, "{args:?}: {}", ran.text());
+            ran.says("/var/lib/hostmux/holds.json, which has every hold, cannot be read:");
+            ran.says("While a coordinator runs, leave it running");
+            ran.says("move the file to another place and keep it");
+        }
+        assert_eq!(recover(&host, &["yes"]).exit, Exit::Attention);
+        assert_eq!(host.calls(), [""; 0]);
+        host.mend();
+        // The host does what it says.
+        host.change(|content| {
+            let file = content.items.remove(BOOK).expect("the file");
+            content.items.insert("/root/holds.json".to_owned(), file);
+        });
+        let ran = recover(&host, &["yes"]);
+        assert_eq!(ran.exit, Exit::Ok, "{}", ran.text());
+        assert!(is_up(&host));
+    }
+}
+
+/// The damaged file can be the only one that says who has a GPU, so it is not replaced
+/// without a copy.
+#[test]
+fn nothing_is_written_if_the_damaged_file_cannot_be_kept() {
+    // Its name is known from a run that kept it.
+    let host = after(LOSSES[4].1);
+    assert_eq!(recover(&host, &["yes"]).exit, Exit::Ok);
+    let items = host.content().items;
+    let name = items.keys().find(|path| path.contains(".damaged-"));
+    let name = name.expect("the copy").clone();
+    let copy = items[&name].clone();
+    let Item::File(mut other) = copy.clone() else {
+        panic!("a file");
+    };
+    other.bytes = b"something of the host's".to_vec();
+
+    for there in [Item::Link, Item::File(other.clone())] {
+        let host = after(LOSSES[4].1);
+        host.change(|content| drop(content.items.insert(name.clone(), there)));
+        let before = host.content();
+        for args in [DRY, RECOVER] {
+            let ran = run_typing(&host, &kit(false), args, &["yes"]);
+            assert_eq!(ran.exit, Exit::Attention, "{}", ran.text());
+            ran.says("something else has that name. Move it away");
+        }
+        assert_eq!(host.calls(), [""; 0]);
+        assert!(host.content() == before);
+    }
+
+    // It comes while the host reads, or while the service stops.
+    let host = after(LOSSES[4].1);
+    host.run("hostmux", true).expect("systemd tries");
+    host.restart();
+    let late = host.clone();
+    let (at, there) = (name.clone(), Item::File(other.clone()));
+    let ran = recover_at(&ManualClock::default(), &host, move || {
+        late.change(|content| drop(content.items.insert(at, there)));
+    });
+    assert_eq!(ran.exit, Exit::Failed, "{}", ran.text());
+    ran.says(AS_BEFORE);
+    assert!(!ran.text().contains("is kept as holds"));
+    assert_eq!(host.calls(), [""; 0]);
+    let host = after(LOSSES[4].1);
+    host.run("hostmux", true).expect("systemd tries");
+    host.restart();
+    let (at, there) = (name.clone(), Item::File(other.clone()));
+    host.before_call(0, move |content| drop(content.items.insert(at, there)));
+    let ran = recover(&host, &["yes"]);
+    assert_eq!(ran.exit, Exit::Failed, "{}", ran.text());
+    ran.says("something else has that name");
+    ran.says(AS_BEFORE);
+    assert_eq!(host.text(BOOK).as_deref(), Some(CUT));
+    assert_eq!(host.calls(), ["stop hostmux", "start hostmux"]);
+
+    // The same file is there from a run that was stopped.
+    let host = after(LOSSES[4].1);
+    host.change(|content| drop(content.items.insert(name.clone(), copy)));
+    assert_eq!(recover(&host, &["yes"]).exit, Exit::Ok);
+    assert_eq!(aside(&host), [CUT]);
+}
+
+/// New holds are numbered by the clock, and one that was not set yet counts from 1970.
+#[test]
+fn a_clock_that_cannot_be_right_stops_the_way_back() {
+    struct Unset(ManualClock);
+    impl hostmux::clock::Clock for Unset {
+        fn now(&self) -> hostmux::clock::Timestamp {
+            hostmux::clock::Timestamp::from_unix(60)
+        }
+        fn elapsed(&self) -> std::time::Duration {
+            self.0.elapsed()
+        }
+        fn sleep(&self, duration: std::time::Duration) {
+            self.0.sleep(duration);
+        }
+    }
+    let host = after(LOSSES[0].1);
+    let person = support::Typist {
+        is_there: true,
+        lines: ["yes".to_owned()].into(),
+        ..support::Typist::default()
+    };
+    let clock = Unset(ManualClock::default());
+    let ran = support::run_by(&clock, &host, &kit(false), RECOVER, person, true);
+    assert_eq!(ran.exit, Exit::Attention, "{}", ran.text());
+    ran.says("the clock of this machine says 1970-01-01T00:01:00Z, which cannot be right");
+    assert_eq!(host.calls(), [""; 0]);
 }

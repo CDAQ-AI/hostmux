@@ -31,7 +31,7 @@ use crate::engine::change::{Change, Keys};
 use crate::engine::host::{Act, Found, HostError, Look};
 use crate::engine::listing::{Market, NotMade, Offer};
 use crate::engine::record::{self, Elsewhere, Record, RecordError};
-use crate::engine::{self, Hands, Plan, Stop, UninstallStop};
+use crate::engine::{self, Hands, Plan, Planned, Probe, Stop, UninstallStop};
 use crate::machine::Gpu;
 use crate::recipe::list::{Entry, Kind, State};
 use crate::recipe::machine::{self, NAME};
@@ -257,7 +257,9 @@ impl Survey {
     fn goes_on(&self, record: &Record) -> bool {
         let is_planned = |row: &record::Row| {
             let mut steps = self.plan.steps.iter();
-            steps.any(|it| it.id == row.step)
+            // A listing whose end nobody saw stays so on record if the host keeps it.
+            let is_kept = |it: &Planned| row.is_listing() && it.probe == Probe::Satisfied;
+            steps.any(|it| it.id == row.step && !is_kept(it))
         };
         let mut rows = record.changes.iter();
         rows.any(|row| row.state == record::State::Started && is_planned(row))
@@ -1262,7 +1264,11 @@ fn book_of(look: &dyn Look) -> Result<Book, String> {
                     "it is not there, although setup started the coordinator, so it was lost. \
                      `hostmux repair --lost-holds` shows what is still known",
                 )),
-                _ => Ok(Book::default()),
+                Ok(_) => Ok(Book::default()),
+                Err(error) => Err(unknown(
+                    what,
+                    &format!("it is not there, and whether it was lost cannot be told: {error}"),
+                )),
             },
             Err(error) => Err(unknown(what, &error.0)),
         },
