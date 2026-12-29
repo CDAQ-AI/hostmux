@@ -15,14 +15,14 @@ pub mod simulated;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
 use self::change::{
-    Before, Change, ComesUp, Keys, Miss, NAME, Undone, start_again, start_over, stays_up,
+    Before, Change, ComesUp, Keys, Miss, NAME, Stays, Undone, start_again, start_over, stays_up,
 };
-use self::host::{Act, Found, HostError, Look};
+use self::host::{Act, BESIDE, Found, HostError, Look};
 use self::listing::{Market, NotMade};
 use self::record::{Elsewhere, Listing, Record, Row, State};
 use crate::clock::Clock;
@@ -787,6 +787,25 @@ pub fn undo_steps(
         }
     }
     Ok(left)
+}
+
+/// What an uninstall would leave of what is on record, with the row's place in the record. What
+/// cannot be undone at all, a listing and the coordinator's holds are told by themselves.
+#[must_use]
+pub fn stays(look: &dyn Look, record: &Record) -> BTreeMap<usize, Stays> {
+    let mut gone = BTreeSet::new();
+    let mut found = BTreeMap::new();
+    for (at, row) in record.changes.iter().enumerate().rev() {
+        if row.cannot_be_undone.is_some() || row.is_listing() {
+            continue;
+        }
+        let goes = |path: &str| gone.contains(path.strip_suffix(BESIDE).unwrap_or(path));
+        match row.change.stays(look, &goes) {
+            Some(why) => drop(found.insert(at, why)),
+            None => gone.extend(row.change.takes(look)),
+        }
+    }
+    found
 }
 
 /// The coordinator's service, to be stopped whoever started it.

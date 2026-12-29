@@ -178,6 +178,11 @@ impl Miss {
     }
 }
 
+const NOT_AS_MADE: &str = "it is not as setup makes it";
+/// Why a directory stays.
+pub const NOT_EMPTY: &str = "something is in it";
+const NO_DIRECTORY: &str = "it is no directory any more";
+
 /// What became of a change that was to be undone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Undone {
@@ -185,6 +190,17 @@ pub enum Undone {
     Yes,
     /// It stays, for this reason.
     Left(String),
+}
+
+/// What a look can tell of a change that an undo would leave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stays {
+    /// It stays, for this reason.
+    Because(String),
+    /// It is a directory, and these stay in it.
+    With(Vec<String>),
+    /// Whether it does cannot be told.
+    Untold(String),
 }
 
 impl Change {
@@ -585,6 +601,101 @@ impl Change {
         })
     }
 
+    /// Whether an undo would leave this, as far as a look can tell. `goes` says of a path whether
+    /// the undo has removed it by then.
+    pub fn stays(&self, look: &dyn Look, goes: &dyn Fn(&str) -> bool) -> Option<Stays> {
+        let found = match self {
+            Self::Directory { path, .. } => match look.about(path) {
+                Ok(Some(there)) if there.kind == Kind::Directory => {
+                    look.entries(path).map(|names| {
+                        let names = names.into_iter();
+                        let names = names.filter(|name| !goes(&format!("{path}/{name}")));
+                        let names: Vec<String> = names.collect();
+                        (!names.is_empty()).then_some(Stays::With(names))
+                    })
+                }
+                Ok(None) => Ok(None),
+                Ok(Some(_)) => Ok(Some(Stays::Because(NO_DIRECTORY.to_owned()))),
+                Err(error) => Err(error),
+            },
+            _ => self.is_left(look).map(|why| why.map(Stays::Because)),
+        };
+        found.unwrap_or_else(|error| Some(Stays::Untold(error.0)))
+    }
+
+    /// The file or directory that an undo takes away, if it does not leave it.
+    pub(super) fn takes(&self, look: &dyn Look) -> Option<&str> {
+        match self {
+            Self::Runtime { path, entry } => {
+                let now = configuration(look, path).ok()?;
+                let is_all = now
+                    .is_none_or(|(text, _)| entry::take_out(&text, entry) == Ok(Without::Nothing));
+                is_all.then_some(path)
+            }
+            Self::Directory { path, .. } | Self::File { path, .. } | Self::Key { path, .. } => {
+                Some(path)
+            }
+            _ => None,
+        }
+    }
+
+    /// Why an undo leaves this, unless it is a directory, which stays with what is in it.
+    fn is_left(&self, look: &dyn Look) -> Result<Option<String>, HostError> {
+        Ok(match self {
+            Self::Runtime { path, entry } => match still_needed(look, path, entry)? {
+                Some(why) => Some(why),
+                None => match configuration(look, path) {
+                    Ok(None) => None,
+                    Ok(Some((text, _))) => entry::take_out(&text, entry).err(),
+                    Err(error) => Some(error.0),
+                },
+            },
+            Self::File {
+                path, text, before, ..
+            } => {
+                let is_own = |file: &FileAt| {
+                    let old = before.as_ref().map(String::as_bytes);
+                    file.bytes == text.as_bytes() || Some(file.bytes.as_slice()) == old
+                };
+                match look.find(path)? {
+                    Found::Nothing => None,
+                    Found::File(file) if is_own(&file) => None,
+                    _ => Some("it was changed since".to_owned()),
+                }
+            }
+            Self::Key { path, owner, .. } => match look.about(path)? {
+                None => None,
+                Some(there) if is_key_as_written(look, &there, owner)? => None,
+                Some(_) => Some(
+                    "it is not as setup wrote it, so hostmux does not delete it. Delete that file \
+                     yourself if nothing else needs it"
+                        .to_owned(),
+                ),
+            },
+            Self::User {
+                name,
+                home,
+                joins_group,
+            } => {
+                let own = group(look, name)?;
+                if let Some(there) = user(look, name)? {
+                    if !is_setups(look, &there, own.as_ref(), home, *joins_group)? {
+                        return Ok(Some(NOT_AS_MADE.to_owned()));
+                    }
+                }
+                let is_shared = own.is_some_and(|group| !group.members.is_empty());
+                (!*joins_group && is_shared).then(|| {
+                    format!(
+                        "the user goes, and its group stays, because other users are in it. Take \
+                         them out with `gpasswd --delete <user> {name}`"
+                    )
+                })
+            }
+            Self::Listing(_) => Some("hostmux ends no listing".to_owned()),
+            Self::Directory { .. } | Self::Service { .. } | Self::Holds => None,
+        })
+    }
+
     /// Undoes the change if it is there.
     ///
     /// # Errors
@@ -602,44 +713,26 @@ impl Change {
             Self::Directory { path, .. } => Ok(match act.find(path)? {
                 Found::Nothing => Undone::Yes,
                 Found::Directory { .. } if act.remove_directory(path)? => Undone::Yes,
-                Found::Directory { .. } => Undone::Left("something is in it".to_owned()),
-                _ => Undone::Left("it is no directory any more".to_owned()),
+                Found::Directory { .. } => Undone::Left(NOT_EMPTY.to_owned()),
+                _ => Undone::Left(NO_DIRECTORY.to_owned()),
             }),
-            Self::File {
-                path,
-                text,
-                before,
-                reload,
-                ..
-            } => {
-                let is_own = |file: &FileAt| {
-                    let old = before.as_ref().map(String::as_bytes);
-                    file.bytes == text.as_bytes() || Some(file.bytes.as_slice()) == old
-                };
-                match act.find(path)? {
-                    // Also what a run that was stopped left beside it.
-                    Found::Nothing => act.remove_file(path)?,
-                    Found::File(file) if is_own(&file) => act.remove_file(path)?,
-                    _ => return Ok(Undone::Left("it was changed since".to_owned())),
+            Self::File { path, reload, .. } => {
+                if let Some(why) = self.is_left(act.as_look())? {
+                    return Ok(Undone::Left(why));
                 }
+                // Also what a run that was stopped left beside it.
+                act.remove_file(path)?;
                 if *reload == Reload::Systemd {
                     act.reload(Reload::Systemd)?;
                 }
                 Ok(Undone::Yes)
             }
-            Self::Key { path, owner, .. } => match act.about(path)? {
+            Self::Key { path, .. } => match self.is_left(act.as_look())? {
                 None => act.remove_file(path).map(|()| Undone::Yes),
-                Some(there) if is_key_as_written(act.as_look(), &there, owner)? => {
-                    act.remove_file(path).map(|()| Undone::Yes)
-                }
-                Some(_) => {
+                Some(why) => {
                     // What a run that was stopped left beside it holds the key.
                     act.clear_beside(path)?;
-                    Ok(Undone::Left(
-                        "it is not as setup wrote it, so hostmux does not delete it. Delete that \
-                         file yourself if nothing else needs it"
-                            .to_owned(),
-                    ))
+                    Ok(Undone::Left(why))
                 }
             },
             Self::User {
@@ -649,18 +742,10 @@ impl Change {
             } => {
                 if let Some(there) = user(act.as_look(), name)? {
                     let own = group(act.as_look(), name)?;
-                    let is_in_own = own.as_ref().is_some_and(|group| group.gid == there.gid);
-                    let has_left = *joins_group
-                        && group(act.as_look(), "nogroup")?.is_some_and(|it| it.gid == there.gid);
-                    // One that was made in part has no group yet, and one that is
-                    // half undone has left it.
-                    let is_setups = is_locked(&there)
-                        && there.home == *home
-                        && (is_in_own || own.is_none() || has_left);
-                    if !is_setups {
-                        return Ok(Undone::Left("it is not as setup makes it".to_owned()));
+                    if !is_setups(act.as_look(), &there, own.as_ref(), home, *joins_group)? {
+                        return Ok(Undone::Left(NOT_AS_MADE.to_owned()));
                     }
-                    if *joins_group && is_in_own {
+                    if *joins_group && own.is_some_and(|group| group.gid == there.gid) {
                         act.leave_group(name)?;
                     }
                     act.remove_user(name)?;
@@ -888,6 +973,21 @@ pub fn fits(user: Option<&User>, group: Option<&Group>) -> bool {
         (Some(user), Some(group)) => is_locked(user) && user.gid == group.gid,
         _ => false,
     }
+}
+
+/// Whether a user that is there is as setup makes it.
+fn is_setups(
+    look: &dyn Look,
+    there: &User,
+    own: Option<&Group>,
+    home: &str,
+    joins_group: bool,
+) -> Result<bool, HostError> {
+    let is_in_own = own.is_some_and(|group| group.gid == there.gid);
+    let has_left =
+        joins_group && group(look, "nogroup")?.is_some_and(|group| group.gid == there.gid);
+    // One that was made in part has no group yet, and one that is half undone has left it.
+    Ok(is_locked(there) && there.home == home && (is_in_own || own.is_none() || has_left))
 }
 
 /// Docker's configuration as text, and the file. `None` if there is none.

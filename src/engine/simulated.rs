@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::Value;
 
-use super::host::{About, Act, FileAt, Found, HostError, Kind, LONGEST, Look, Reload, Service};
+use super::host::{
+    About, Act, BESIDE, FileAt, Found, HostError, Kind, LONGEST, Look, Reload, Service,
+};
 use super::program::PROGRAM;
 use crate::coordinator::book;
 use crate::digest::sha256;
@@ -655,7 +657,7 @@ fn parent(path: &str) -> &str {
 
 /// Where a file is written before it takes its place.
 fn beside(path: &str) -> String {
-    format!("{path}.hostmux-new")
+    format!("{path}{BESIDE}")
 }
 
 /// The number that the system gives the next user of its own: from 997 down.
@@ -848,6 +850,22 @@ impl Look for SimulatedHost {
 
     fn free_space(&self, _: &str) -> Result<u64, HostError> {
         self.look("free space", |inner| Ok(inner.free))
+    }
+
+    fn entries(&self, path: &str) -> Result<Vec<String>, HostError> {
+        self.look(path, |inner| {
+            may_reach(inner, path)?;
+            let items = &inner.content.items;
+            if items
+                .get(path)
+                .is_some_and(|it| !matches!(it, Item::Directory(..)))
+            {
+                return Err("it is no directory".to_owned());
+            }
+            let inside = items.keys().filter(|inside| parent(inside) == path);
+            let name = |inside: &String| inside.rsplit('/').next().unwrap_or_default().to_owned();
+            Ok(inside.map(name).collect())
+        })
     }
 
     fn is_this_program(&self, path: &str) -> Result<bool, HostError> {

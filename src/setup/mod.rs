@@ -39,7 +39,7 @@ pub use self::verify::verify;
 use crate::cli::{Exit, Session};
 use crate::clock::{Clock, SystemClock};
 use crate::coordinator::book::{self, Book};
-use crate::engine::change::{Change, Keys, SETTINGS_DIRECTORY};
+use crate::engine::change::{Change, Keys, NOT_EMPTY, SETTINGS_DIRECTORY, Stays};
 use crate::engine::host::{Act, Found, HostError, Look};
 use crate::engine::listing::{Market, NotMade, Offer};
 use crate::engine::record::{self, Elsewhere, Left, Record, RecordError};
@@ -55,6 +55,7 @@ use crate::recipe::{
 use crate::release::Version;
 use crate::secret::{Secret, keep_out_of_dumps};
 use crate::service;
+use crate::text::printable;
 use crate::{FIRST_SCREEN_CREDIT, VERSION};
 
 /// How this process reaches the machine.
@@ -1961,10 +1962,73 @@ pub fn uninstall(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Res
     }
 }
 
-/// The host's own file for alerts, if it is there. Setup never writes it.
-fn own_alerts(look: &dyn Look) -> Option<String> {
-    let path = format!("{}/{}", SETTINGS_DIRECTORY, service::alerts::FILE);
-    matches!(look.about(&path), Ok(Some(_))).then_some(path)
+/// The host's own file for alerts. Setup never writes it.
+fn own_alerts() -> String {
+    format!("{SETTINGS_DIRECTORY}/{}", service::alerts::FILE)
+}
+
+/// What an uninstall would leave of a change, for the host.
+fn would_stay(place: &str, stays: &Stays) -> String {
+    match stays {
+        Stays::Because(why) => format!("{place} stays as it is now: {why}"),
+        Stays::Untold(why) => {
+            format!("{place}, unless it has to stay, which cannot be told: {why}")
+        }
+        Stays::With(names) => {
+            let is_alerts =
+                |name: &String| place == SETTINGS_DIRECTORY && name == service::alerts::FILE;
+            let own = names.iter().any(is_alerts).then(|| {
+                format!(
+                    "{place} stays as long as your own {} is in it, which hostmux did not write \
+                     and does not remove. Remove that file first if you do not need it",
+                    own_alerts()
+                )
+            });
+            let others: Vec<String> = names
+                .iter()
+                .filter(|name| !is_alerts(name))
+                .map(|name| printable(name))
+                .collect();
+            let shown = others[..others.len().min(SHOWN)].join(", ");
+            let more = match others.len().saturating_sub(SHOWN) {
+                0 => String::new(),
+                more => format!(" and {more} more"),
+            };
+            match (own, others.is_empty()) {
+                (Some(own), true) => own,
+                (Some(own), false) => format!("{own}. This stays in it too: {shown}{more}"),
+                (None, _) => {
+                    format!("{place} stays, because this stays in it: {shown}{more}")
+                }
+            }
+        }
+    }
+}
+
+/// How many names of what is in a directory are shown.
+const SHOWN: usize = 5;
+
+/// What is said of setup's directory if the host's own file for alerts keeps it, or if nobody can
+/// tell whether it does.
+fn own_alerts_inside(look: &dyn Look) -> Option<String> {
+    let path = own_alerts();
+    match look.entries(SETTINGS_DIRECTORY) {
+        Ok(names) => {
+            let mut names = names.iter();
+            names.any(|name| name == service::alerts::FILE).then(|| {
+                format!(
+                    "your own {path} is in it, which hostmux did not write and does not remove. \
+                     Remove it if you do not need it. If anything else is there, look what it is, \
+                     which may be a key"
+                )
+            })
+        }
+        Err(error) => Some(format!(
+            "{NOT_EMPTY}, and what cannot be told: {error}. It may be your own {path}, which \
+             hostmux did not write and does not remove, or a key. Look what it is, and remove what \
+             you do not need"
+        )),
+    }
 }
 
 /// Names each thing that is left once. What could not be undone is named with its reason, and with
@@ -1974,6 +2038,15 @@ fn named_once(
     mut left: Vec<String>,
     mut traces: Vec<String>,
 ) -> (Vec<String>, Vec<String>) {
+    let stays = format!("{SETTINGS_DIRECTORY}: {NOT_EMPTY}");
+    if let Some(named) = left.iter_mut().find(|it| **it == stays) {
+        if let Some(why) = own_alerts_inside(look) {
+            *named = format!("{SETTINGS_DIRECTORY}: {why}");
+            // Also that it could not be looked at, which this says.
+            let of = [":", " "].map(|next| format!("{SETTINGS_DIRECTORY}{next}"));
+            traces.retain(|trace| !of.iter().any(|of| trace.starts_with(of)));
+        }
+    }
     let the_group = format!("the group {NAME}");
     traces.retain(|trace| {
         let Some((place, how)) = trace.split_once(": ") else {
@@ -1987,16 +2060,6 @@ fn named_once(
         let Some(named) = left.iter_mut().find(|it| it.starts_with(&of)) else {
             return true;
         };
-        if place == SETTINGS_DIRECTORY {
-            if let Some(path) = own_alerts(look) {
-                *named = format!(
-                    "{of}your own {path} is in it, which hostmux did not write and does not remove. \
-                     Remove it if you do not need it. If anything else is there, look what it is, \
-                     which may be a key"
-                );
-                return false;
-            }
-        }
         // Why Docker's entry stays says what has to be done first.
         if place != the_group && !place.starts_with("the runtime ") {
             named.push_str(". By hand: ");
@@ -2106,18 +2169,13 @@ fn plan_uninstall(
     let is_known = |row: &&record::Row| {
         row.is_listing() && row.state == record::State::Done || row.change == Change::Holds
     };
-    for row in record.changes.iter().rev().filter(|row| !is_known(row)) {
+    let stays = engine::stays(look, &record);
+    let rows = record.changes.iter().enumerate().rev();
+    for (at, row) in rows.filter(|(_, row)| !is_known(row)) {
         let place = row.change.place();
-        if place == SETTINGS_DIRECTORY {
-            if let Some(path) = own_alerts(look) {
-                let text = format!(
-                    "{place} stays as long as your own {path} is in it, which hostmux did not write \
-                     and does not remove. Then this command exits with 4. Remove that file first if \
-                     you do not need it"
-                );
-                show::wrapped(session.out, "  - ", &text)?;
-                continue;
-            }
+        if let Some(stays) = stays.get(&at) {
+            show::wrapped(session.out, "  - ", &would_stay(&place, stays))?;
+            continue;
         }
         match &row.cannot_be_undone {
             None => show::wrapped(session.out, "  - ", &place)?,
@@ -2133,6 +2191,10 @@ fn plan_uninstall(
     }
     if !kept.is_empty() {
         show::wrapped(session.out, "  - ", &of_an_upgrade)?;
+    }
+    if !stays.is_empty() {
+        let text = "If something of this stays, this command exits with 4 and says so again.";
+        show::wrapped(session.out, "", text)?;
     }
     for listing in &record.listings {
         show::listing(session.out, listing, &record)?;

@@ -5,7 +5,7 @@ sudo hostmux uninstall --dry-run
 sudo hostmux uninstall
 ```
 
-The first shows what would be undone and stops. The second asks for a typed `yes` and does it. `--yes` says it for you.
+The first shows what would be undone and stops. It also says what would stay and why, as far as it can see: a runtime that a container was made with, for example, or a directory with a file of yours in it. What it cannot tell, it names as that. If something stays, the uninstall exits with `4`. The second asks for a typed `yes` and does it. `--yes` says it for you.
 
 To stop with one marketplace and go on with the others, use [`hostmux remove`](add-and-remove.md#remove).
 
@@ -37,7 +37,7 @@ It undoes each change in `/var/lib/hostmux-setup/changes.json`, in the order tha
 - `/var/lib/hostmux`, the coordinator's own records. Remove it if you do not want to use hostmux again. A later setup goes on with it, or makes it anew. It belonged to the user `hostmux`, whose number is free once that user is gone. The next system user that is made on this machine can get the number, and could then read and change these files.
 - In Docker's memory, the runtime `nvidia-stock`, if Docker's configuration names no other runtime. Docker keeps what it has when its file no longer speaks of runtimes. Nothing uses it, unless Docker had it as its `default-runtime`: then new containers still start with it. It goes when Docker starts the next time, and it is in no setup's way.
 - Whatever was changed since setup made it. It is named, it stays in the record, and the command exits with `4`. Put it right and run the command again. Settings that you edited stay in this way, but a key that they name goes all the same.
-- `/etc/hostmux/alerts.json`, if you made one to [have a command given the alerts](status.md#a-command-of-your-own), and with it the directory `/etc/hostmux`. The dry run says so too. The file is yours, so hostmux does not delete it. The command exits with `4` all the same: the directory is setup's, and stays in the record. If you do not need the file, remove it first. If you removed it afterwards, run the command again.
+- `/etc/hostmux/alerts.json`, if you made one to [have a command given the alerts](status.md#a-command-of-your-own), and with it the directory `/etc/hostmux`. The file is yours, so hostmux does not delete it. The command exits with `4` all the same: the directory is setup's, and stays in the record. If you do not need the file, remove it first. If you removed it afterwards, run the command again.
 - The runtime `nvidia-stock`, as long as a container that was made with it is there, running or stopped. Docker looks the runtime up each time it starts a container, so without it that container would never start again, and it may be a renter's. `uninstall` names each one and exits with `4`. Run it again once they are gone. It does the same if Docker does not run, because nobody can tell then.
 - The runtime `nvidia-stock`, if Docker's configuration names it as `default-runtime`. Docker refuses a file whose default runtime is missing. Name another one there first.
 - A step that cannot be undone. The plan said so before you confirmed it, and `uninstall` says so again.

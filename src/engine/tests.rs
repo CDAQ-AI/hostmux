@@ -190,11 +190,20 @@ fn files_are_put_in_place_as_a_whole_and_links_are_not_followed() {
         assert!(!beside.exists());
     }
 
+    let hidden = directory.path().join("etc/.a");
+    fs::write(&hidden, "hidden").expect("a file");
+    let names = [".a", "x"].map(str::to_owned).to_vec();
+    assert_eq!(host.entries("/etc"), Ok(names));
+    assert_eq!(host.entries("/nothing"), Ok(Vec::new()));
+    assert!(host.entries("/etc/x").is_err());
+    fs::remove_file(hidden).expect("removed");
+
     // A link is told, not read, and replaced as itself.
     let outside = directory.path().join("outside");
     fs::write(&outside, "outside").expect("a file");
     symlink(&outside, directory.path().join("etc/link")).expect("a link");
     assert_eq!(host.find("/etc/link"), Ok(Found::Other));
+    assert!(host.entries("/etc/link").is_err());
     host.write("/etc/link", &file("new", 0o600))
         .expect("written");
     assert_eq!(fs::read_to_string(&outside).expect("text"), "outside");
@@ -483,6 +492,10 @@ impl Look for AsRoots<'_> {
 
     fn free_space(&self, path: &str) -> Result<u64, HostError> {
         self.0.free_space(path).map(|_| 1 << 40)
+    }
+
+    fn entries(&self, path: &str) -> Result<Vec<String>, HostError> {
+        self.0.entries(path)
     }
 
     fn is_this_program(&self, path: &str) -> Result<bool, HostError> {

@@ -148,6 +148,10 @@ impl Look for Heard<'_> {
         self.look.free_space(path)
     }
 
+    fn entries(&self, path: &str) -> Result<Vec<String>, HostError> {
+        self.look.entries(path)
+    }
+
     fn is_this_program(&self, path: &str) -> Result<bool, HostError> {
         self.look.is_this_program(path)
     }

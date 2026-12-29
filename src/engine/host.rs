@@ -100,6 +100,9 @@ impl About {
     }
 }
 
+/// What the name of a new file ends with until the file is whole and takes its place.
+pub(super) const BESIDE: &str = ".hostmux-new";
+
 /// A service of the system, as systemd shows it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Service {
@@ -151,6 +154,14 @@ pub trait Look: Send + Sync {
     ///
     /// Fails if it cannot be told.
     fn free_space(&self, path: &str) -> Result<u64, HostError>;
+
+    /// The names of what is in a directory, hidden ones too, in their order. None if it is not
+    /// there.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it cannot be read or is no directory.
+    fn entries(&self, path: &str) -> Result<Vec<String>, HostError>;
 
     /// Whether the file at `path` is the program that runs now, byte for byte.
     ///

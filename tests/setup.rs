@@ -2290,6 +2290,156 @@ fn a_runtime_stays_as_long_as_a_container_was_made_with_it() {
     assert_eq!(host.text(CONFIGURATION).as_deref(), Some(DOCKER));
 }
 
+/// What a dry run of an uninstall can see that the uninstall would leave, it says. The uninstall
+/// then exits with 4, and only then.
+#[test]
+fn a_dry_run_says_what_an_uninstall_would_leave() {
+    const ALERTS: &str = "/etc/hostmux/alerts.json";
+    const NOTES: &str = "/etc/hostmux/notes\u{202e}";
+    let kit = kit(false);
+    let says: &[(&str, &[&str])] = &[
+        ("nothing", &[]),
+        ("container", &["these were made with this one: renter."]),
+        (
+            "docker is stopped",
+            &["whether a container needs it cannot be told"],
+        ),
+        ("default", &["its `default-runtime` names nvidia-stock"]),
+        (
+            "entry",
+            &["the entry was changed since. By hand: once no container was made with it"],
+        ),
+        ("no JSON", &["it is not JSON"]),
+        (
+            "notes",
+            &["/etc/hostmux stays, because this stays in it: notes "],
+        ),
+        ("alerts", &["your own /etc/hostmux/alerts.json is in it"]),
+        (
+            "alerts unread",
+            &["your own /etc/hostmux/alerts.json is in it"],
+        ),
+        (
+            "both",
+            &[
+                "your own /etc/hostmux/alerts.json is in it",
+                "This stays in it too: notes ",
+            ],
+        ),
+        (
+            "settings",
+            &[
+                "coordinator.json stays as it is now: it was changed since",
+                "/etc/hostmux stays, because this stays in it: coordinator.json",
+            ],
+        ),
+        ("group", &["its group stays, because other users are in it"]),
+    ];
+    for (case, says) in says {
+        let host = host();
+        set_up(&host, &kit);
+        match *case {
+            "nothing" => {}
+            "container" => host.change(|content| {
+                let renter = ("renter".to_owned(), "nvidia-stock".to_owned());
+                content.containers.extend([renter]);
+            }),
+            "docker is stopped" => host.change(|content| {
+                content.services.get_mut("docker").expect("it").is_active = false;
+            }),
+            "default" => edit(
+                &host,
+                CONFIGURATION,
+                "\"live-restore\"",
+                "\"default-runtime\": \"nvidia-stock\",\n    \"live-restore\"",
+            ),
+            "entry" => edit(&host, CONFIGURATION, "nvidia-container-runtime", "other"),
+            "no JSON" => host.put(CONFIGURATION, "{"),
+            "notes" => host.put(NOTES, "mine"),
+            "alerts" => host.put(ALERTS, "{}"),
+            "alerts unread" => {
+                host.put(ALERTS, "{}");
+                host.break_down(ALERTS);
+            }
+            "both" => {
+                host.put(ALERTS, "{}");
+                host.put(NOTES, "mine");
+            }
+            "settings" => edit(&host, SETTINGS, "never_displace", "on_demand_first"),
+            "group" => edit(
+                &host,
+                "/etc/group",
+                "hostmux:x:997:",
+                "hostmux:x:997:somebody",
+            ),
+            _ => unreachable!("{case}"),
+        }
+        let before = host.content();
+        let dry = run(&host, &kit, &["uninstall", "--dry-run"]);
+        assert_eq!(dry.exit, Exit::Ok, "{case}: {}", dry.text());
+        assert_same(&host.content(), &before, case);
+        for text in *says {
+            dry.says(text);
+        }
+        assert!(!dry.text().contains('\u{202e}'));
+        let stays = "If something of this stays, this command exits with 4";
+        assert_eq!(dry.text().contains(stays), !says.is_empty(), "{case}");
+        let real = run(&host, &kit, UNINSTALL);
+        let exit = if says.is_empty() {
+            Exit::Ok
+        } else {
+            Exit::Attention
+        };
+        assert_eq!(real.exit, exit, "{case}: {}", real.text());
+        if *case == "entry" {
+            real.says("By hand: once no container was made with it, take the entry out");
+            host.put(CONFIGURATION, DOCKER);
+            let again = run(&host, &kit, UNINSTALL);
+            assert_eq!(again.exit, Exit::Ok, "{}", again.text());
+        }
+    }
+}
+
+/// No answer to a look is no word that nothing is there.
+#[test]
+fn what_an_uninstall_cannot_look_at_is_not_taken_for_gone() {
+    const ALERTS: &str = "/etc/hostmux/alerts.json";
+    let kit = kit(false);
+    let machine = || {
+        let host = host();
+        set_up(&host, &kit);
+        host.put(ALERTS, "{}");
+        host.restart();
+        host
+    };
+    let host = machine();
+    host.break_down("/etc/hostmux");
+    let dry = run(&host, &kit, &["uninstall", "--dry-run"]);
+    assert_eq!(dry.exit, Exit::Ok, "{}", dry.text());
+    dry.says("/etc/hostmux, unless it has to stay, which cannot be told:");
+
+    let reads = {
+        let host = machine();
+        host.set_silent_read(usize::MAX);
+        run(&host, &kit, UNINSTALL);
+        host.reads()
+    };
+    let mut was_untold = false;
+    for read in 0..reads {
+        let host = machine();
+        host.set_silent_read(read);
+        let undone = run(&host, &kit, UNINSTALL);
+        assert_ne!(undone.exit, Exit::Ok, "{read}: {}", undone.text());
+        let text = undone.text();
+        let Some((_, end)) = text.split_once("This is left:") else {
+            continue;
+        };
+        assert!(end.contains(ALERTS), "{read}: {text}");
+        was_untold |= end.contains("something is in it, and what cannot be told");
+    }
+    assert!(was_untold);
+}
+
 /// The documents have the host make this file. It is theirs, and it is named before and after.
 #[test]
 fn the_hosts_own_file_for_alerts_is_named_and_stays() {
@@ -2301,7 +2451,6 @@ fn the_hosts_own_file_for_alerts_is_named_and_stays() {
     let dry = run(&host, &kit, &["uninstall", "--dry-run"]);
     assert_eq!(dry.exit, Exit::Ok, "{}", dry.text());
     dry.says("/etc/hostmux stays as long as your own /etc/hostmux/alerts.json is in it");
-    dry.says("this command exits with 4");
     let undone = run(&host, &kit, UNINSTALL);
     assert_eq!(undone.exit, Exit::Attention, "{}", undone.text());
     undone.says("your own /etc/hostmux/alerts.json is in it");

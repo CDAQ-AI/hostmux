@@ -16,7 +16,9 @@ use nix::sys::statvfs::statvfs;
 use serde_json::Value;
 
 use super::change::SHELL;
-use super::host::{About, Act, FileAt, Found, HostError, Kind, LONGEST, Look, Reload, Service};
+use super::host::{
+    About, Act, BESIDE, FileAt, Found, HostError, Kind, LONGEST, Look, Reload, Service,
+};
 use crate::digest::sha256;
 use crate::file::flush;
 use crate::local::client::{self, Silence};
@@ -98,7 +100,7 @@ impl<E: Exec> Rooted<E> {
 /// Where a file is written before it takes its place.
 fn beside(path: &Path) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_owned();
-    name.push(".hostmux-new");
+    name.push(BESIDE);
     path.with_file_name(name)
 }
 
@@ -294,6 +296,23 @@ impl<E: Exec> Look for Rooted<E> {
         #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
         let free = u64::from(about.blocks_available()).saturating_mul(about.fragment_size() as u64);
         Ok(free)
+    }
+
+    fn entries(&self, path: &str) -> Result<Vec<String>, HostError> {
+        let failed = |error: io::Error| HostError(format!("it cannot be read: {error}"));
+        let at = self.at(path)?;
+        // A link is not followed: what it leads to is somebody else's.
+        match fs::symlink_metadata(&at) {
+            Ok(about) if about.is_dir() => {}
+            Ok(_) => return Err(HostError("it is no directory".to_owned())),
+            Err(error) if is_missing(&error) => return Ok(Vec::new()),
+            Err(error) => return Err(failed(error)),
+        }
+        let names = fs::read_dir(&at).map_err(failed)?;
+        let names = names.map(|name| Ok(name?.file_name().to_string_lossy().into_owned()));
+        let mut names: Vec<String> = names.collect::<io::Result<_>>().map_err(failed)?;
+        names.sort();
+        Ok(names)
     }
 
     fn is_this_program(&self, path: &str) -> Result<bool, HostError> {
