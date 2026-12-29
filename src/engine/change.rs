@@ -35,6 +35,9 @@ pub const NAME: &str = "hostmux";
 pub const SETTINGS_DIRECTORY: &str = "/etc/hostmux";
 /// systemd's file for the service.
 pub const UNIT: &str = "/etc/systemd/system/hostmux.service";
+/// What the host said to `status` looking for a newer version of hostmux. The coordinator
+/// does not read it.
+pub const NEWER: &str = "/etc/hostmux/look-for-newer-version";
 /// What starts when the user logs in: nothing.
 pub(super) const SHELL: &str = "/usr/sbin/nologin";
 
@@ -248,7 +251,8 @@ impl Change {
     #[must_use]
     pub fn restarts(&self) -> bool {
         match self {
-            Self::Key { .. } | Self::File { .. } => true,
+            Self::Key { .. } => true,
+            Self::File { path, .. } => path != NEWER,
             // Its user is there before it is.
             Self::User { .. }
             | Self::Runtime { .. }

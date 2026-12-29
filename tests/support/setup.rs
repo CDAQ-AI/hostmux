@@ -208,6 +208,26 @@ impl Person for Typist {
 /// The simulated machine as the tool reaches it.
 struct Machines(SimulatedHost, bool);
 
+/// The hostmux that a release has, which a test plays in its own process.
+type Release<'a> = &'a dyn Fn(&[u8], &[String]) -> io::Result<Option<i32>>;
+
+/// The same with somebody who runs a release's program.
+struct WithRelease<'a>(Machines, Release<'a>);
+
+impl Hosts for WithRelease<'_> {
+    fn look(&self) -> Box<dyn Look> {
+        self.0.look()
+    }
+
+    fn act(&self) -> Option<Box<dyn Act>> {
+        self.0.act()
+    }
+
+    fn run(&self, program: &[u8], args: &[String]) -> io::Result<Option<i32>> {
+        (self.1)(program, args)
+    }
+}
+
 impl Hosts for Machines {
     fn look(&self) -> Box<dyn Look> {
         Box::new(self.0.clone())
@@ -215,6 +235,10 @@ impl Hosts for Machines {
 
     fn act(&self) -> Option<Box<dyn Act>> {
         self.1.then(|| Box::new(self.0.clone()) as Box<dyn Act>)
+    }
+
+    fn run(&self, _: &[u8], _: &[String]) -> io::Result<Option<i32>> {
+        Err(io::Error::other("there is no release here"))
     }
 }
 
@@ -290,16 +314,39 @@ pub fn run_by(
     host: &SimulatedHost,
     kit: &Kit,
     args: &[&str],
-    mut person: Typist,
+    person: Typist,
     can_change: bool,
 ) -> Run {
-    let (out, err) = (Paper::default(), Paper::default());
     let machines = Machines(host.clone(), can_change);
+    run_on(clock, &machines, kit, args, person)
+}
+
+/// The same for an upgrade, which runs another program.
+pub fn run_with_release(
+    clock: &dyn Clock,
+    host: &SimulatedHost,
+    kit: &Kit,
+    args: &[&str],
+    person: Typist,
+    release: Release<'_>,
+) -> Run {
+    let machines = WithRelease(Machines(host.clone(), true), release);
+    run_on(clock, &machines, kit, args, person)
+}
+
+fn run_on(
+    clock: &dyn Clock,
+    machines: &dyn Hosts,
+    kit: &Kit,
+    args: &[&str],
+    mut person: Typist,
+) -> Run {
+    let (out, err) = (Paper::default(), Paper::default());
     let mut session = Session {
         out: &mut out.clone(),
         err: &mut err.clone(),
         person: &mut person,
-        hosts: &machines,
+        hosts: machines,
         clock: Some(clock),
     };
     let exit = match args[0] {
@@ -315,6 +362,7 @@ pub fn run_by(
         "status" => setup::status(&args[1..], kit, &mut session),
         "release" => setup::release(&args[1..], kit, &mut session),
         "repair" => setup::repair(&args[1..], kit, &mut session),
+        "upgrade" => setup::upgrade(&args[1..], kit, &mut session),
         other => panic!("{other}"),
     };
     let run = Run {

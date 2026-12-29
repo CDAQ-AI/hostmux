@@ -4,6 +4,7 @@
 //! something goes wrong, and what happens then.
 
 #[path = "support/setup.rs"]
+#[allow(dead_code)]
 mod support;
 
 use hostmux::clock::ManualClock;

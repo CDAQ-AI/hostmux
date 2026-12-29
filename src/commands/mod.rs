@@ -123,10 +123,11 @@ The answers file is YAML. Only `format` and `marketplaces` are always needed:
   accept_risks: []                  # each risk by its id
 
 `machine`, beside `listing`, is for a marketplace's number for this machine that setup
-cannot find. `installer_may_report` and `look_for_newer_version` are read and do
-nothing in this build. `hostmux check --json` says of each marketplace whether this
-build `connects` it and `lists` there. Where it does not list, setup shows every value
-and where you enter it.
+cannot find. `installer_may_report` is read and does nothing in this build. With
+`look_for_newer_version: true`, `status` asks GitHub each time whether there is a newer
+version, in a build that can fetch one. `hostmux check --json` says of each marketplace
+whether this build `connects` it and `lists` there. Where it does not list, setup shows
+every value and where you enter it.
 
 Exit status:
   0  It is set up, as the answers say
@@ -145,7 +146,7 @@ sharing was shown to work, and the last alerts. It names each step of setup that
 longer holds, with the command that puts it right. It needs root, and changes
 nothing. It asks the coordinator and no marketplace. If the coordinator does not
 answer, it looks at the machine by itself, and shows the holds that were written down
-last.
+last. If you said in setup that it may, it asks GitHub whether there is a newer version.
 
 Exit status:
   0  Ready: nothing needs you
@@ -361,6 +362,34 @@ Exit status:
      you is left on a marketplace, or that cannot be told
   1  Failed: it stopped on the way, or something could not be read";
 
+const UPGRADE: &str = "\
+Options:
+  --to <version>    That version, and not the newest one. The only way to an older one
+  --answers <file>  Take the risks that you accept from this file's `accept_risks`.
+                    Nothing else of the file is used
+  --yes             Say yes to the plan as it is at that moment. It accepts no risk
+  --dry-run         Fetch and check the release, show the plan and stop
+
+It fetches a release from the project's page on GitHub and checks its signature, its
+version and its checksum. Nothing of it is run or written before that. The new hostmux
+then looks whether it would come up on this machine, and shows its own plan: usually its
+program alone, and the files of setup that it has otherwise. A risk that the installed one
+did not name needs a yes of its own: typed, or in the file.
+
+The coordinator starts again with the new program, which keeps every hold and touches no
+renter. If it does not stay up, the old program is put back. One that is stopped is not
+started. A run that was stopped goes on when you run it again.
+
+It needs root, also with --dry-run. hostmux never does this by itself.
+
+Exit status:
+  0  It is installed, or there is nothing newer
+  4  Needs attention: something has to be put right or accepted first, there was no yes,
+     or it is installed and something is left for you to do
+  1  Failed: the release could not be fetched or is not the signed one, the old program
+     was put back, or something could not be read
+  3  This build cannot fetch a release, or has no key to check one with";
+
 const VERIFY: &str = "\
 Options:
   --json      Print the answers for a program
@@ -454,10 +483,11 @@ pub const COMMANDS: &[Command] = &[
         false,
     ),
     planned("ui", "Serve setup and status as a local web page", true),
-    planned(
+    available(
         "upgrade",
         "Fetch a signed release and apply its new steps",
         true,
+        UPGRADE,
     ),
     available(
         "uninstall",

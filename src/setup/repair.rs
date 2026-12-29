@@ -7,14 +7,15 @@
 use std::io;
 
 use super::one::{connected_now, is_not_half_gone};
+use super::upgrade::stopped_on_its_way;
 use super::{
     Options, attention, connected, exit_of, failed, left_untold, lock, lost, options, says_yes,
     show, to_change, usage, with_hands,
 };
 use crate::cli::{Exit, Session};
-use crate::clock::SystemClock;
+use crate::clock::{Clock, SystemClock};
 use crate::engine::change::{Change, Keys};
-use crate::engine::host::{Found, HostError, Look};
+use crate::engine::host::{Act, Found, HostError, Look};
 use crate::engine::record::{Record, RecordError, State};
 use crate::engine::{self, Coordinator, Plan, Probe, Step, Stop};
 use crate::recipe::goes_by::GoesBy;
@@ -108,8 +109,14 @@ pub fn repair(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result
                         coordinator(kit, &*look, &planned.record, &planned.seen, session)?;
                     standing = standing.max(coordinator);
                 }
-                let not_repaired =
-                    not_repaired(kit, &*look, &planned.record, &planned.seen, session)?;
+                let not_repaired = not_repaired(
+                    kit,
+                    &*look,
+                    &planned.record,
+                    &planned.seen,
+                    After::Repair,
+                    session,
+                )?;
                 standing = standing.max(not_repaired);
                 writeln!(session.out, "This was a dry run. Nothing was changed.")?;
                 exit_of(standing)
@@ -129,7 +136,7 @@ pub fn repair(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result
     if planned.plan.missing().next().is_none() {
         let (record, seen) = (&planned.record, &planned.seen);
         let coordinator = coordinator(kit, act.as_look(), record, seen, session)?;
-        let not_repaired = not_repaired(kit, act.as_look(), record, seen, session)?;
+        let not_repaired = not_repaired(kit, act.as_look(), record, seen, After::Repair, session)?;
         return Ok(exit_of(planned.standing.max(coordinator).max(not_repaired)));
     }
     if let Some(exit) = has_no_yes(&options, session)? {
@@ -142,7 +149,7 @@ pub fn repair(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result
         Ok(None) => return attention(session, "a setup, repair or uninstall is running"),
         Err(error) => return failed(session, &error.0),
     };
-    let mut record = match Record::read(act.as_look()) {
+    let record = match Record::read(act.as_look()) {
         Ok(record) if record == planned.record => record,
         Ok(_) => {
             let why = "another run changed this machine meanwhile. Run this again to see what is \
@@ -153,6 +160,19 @@ pub fn repair(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result
     };
     let clock = SystemClock::default();
     let clock = session.clock.unwrap_or(&clock);
+    put_right(act, clock, Planned { record, ..planned }, kit, session)
+}
+
+/// Does what is missing, and says how the machine is then. Whoever calls this keeps every other
+/// run out.
+pub(super) fn put_right(
+    act: &dyn Act,
+    clock: &dyn Clock,
+    planned: Planned,
+    kit: &Kit,
+    session: &mut Session<'_>,
+) -> io::Result<Exit> {
+    let mut record = planned.record;
     let keys = Keys::new();
     writeln!(session.out)?;
     // Each step is repaired by itself: one that fails, or that has to be done by hand, keeps
@@ -215,26 +235,41 @@ pub fn repair(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result
                     status` says what it knows.";
         show::wrapped(session.out, "", text)?;
     }
-    let not_repaired = not_repaired(kit, act.as_look(), &record, &seen, session)?;
+    let not_repaired = not_repaired(kit, act.as_look(), &record, &seen, planned.after, session)?;
     Ok(match stops.is_empty() {
         true => exit_of(standing(&now, false).max(coordinator).max(not_repaired)),
         false => Exit::Failed,
     })
 }
 
+/// What puts steps of setup right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum After {
+    /// A repair, which says that an upgrade was stopped.
+    Repair,
+    /// An upgrade, whose own note is still there.
+    Upgrade,
+}
+
 /// Says what a repair does not end, because it is no step that the settings name: what a `remove`
 /// left behind, and settings that are not those that setup wrote last or that the coordinator
 /// goes by.
-fn not_repaired(
+pub(super) fn not_repaired(
     kit: &Kit,
     look: &dyn Look,
     record: &Record,
     seen: &Seen,
+    after: After,
     session: &mut Session<'_>,
 ) -> io::Result<Standing> {
     let attention = |why| (Standing::NeedsAttention, why);
+    let stopped = match after {
+        After::Repair => stopped_on_its_way(look),
+        After::Upgrade => None,
+    };
     let mut left: Vec<_> = other_settings(kit, look, record, seen)
         .into_iter()
+        .chain(stopped)
         .collect();
     match connected(look) {
         Ok(Some(connected)) => {
@@ -324,7 +359,7 @@ fn is_as_written(seen: &Seen) -> bool {
 
 /// The same for a run that has the coordinator start again, which looks by itself whether it
 /// stays up. That one answers only after its first look, and is not waited for.
-fn after_a_start(seen: Seen) -> Seen {
+pub(super) fn after_a_start(seen: Seen) -> Seen {
     seen.map(|settings| {
         settings.map(|it| Settings {
             goes_by: match it.goes_by {
@@ -637,12 +672,28 @@ pub(super) fn has_no_yes(options: &Options, session: &mut Session<'_>) -> io::Re
     Ok(None)
 }
 
-struct Planned {
-    record: Record,
+/// What is missing, and how it is put right.
+pub(super) struct Planned {
+    pub(super) record: Record,
     steps: Vec<Step>,
-    plan: Plan,
+    pub(super) plan: Plan,
     standing: Standing,
     seen: Seen,
+    after: After,
+}
+
+impl Planned {
+    /// Steps that an upgrade looked at.
+    pub(super) fn new(record: Record, steps: Vec<Step>, plan: Plan) -> Self {
+        Self {
+            record,
+            steps,
+            plan,
+            standing: Standing::Ready,
+            seen: Ok(None),
+            after: After::Upgrade,
+        }
+    }
 }
 
 /// How the machine stands. With `can_repair`, what is only missing is no trouble yet.
@@ -761,5 +812,6 @@ fn plan(
         plan,
         standing,
         seen,
+        after: After::Repair,
     }))
 }

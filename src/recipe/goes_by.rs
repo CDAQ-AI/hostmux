@@ -149,6 +149,14 @@ impl Look for Heard<'_> {
         self.look.is_this_program(path)
     }
 
+    fn digest(&self, path: &str) -> Result<Option<String>, HostError> {
+        self.look.digest(path)
+    }
+
+    fn is_locked(&self, directory: &str) -> Result<bool, HostError> {
+        self.look.is_locked(directory)
+    }
+
     fn variable(&self, name: &str) -> Option<String> {
         self.look.variable(name)
     }

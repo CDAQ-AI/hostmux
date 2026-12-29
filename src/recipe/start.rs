@@ -14,6 +14,7 @@ use crate::coordinator::book;
 use crate::engine::Probe;
 use crate::engine::change::{Change, SETTINGS_DIRECTORY, fits};
 use crate::engine::host::{ENTER, Found, HostError, Kind, Look, READ, Runner, WRITE, group, user};
+use crate::engine::record::Record;
 use crate::names::Marketplace;
 use crate::secret::Secret;
 use crate::service::{self, SETTINGS};
@@ -36,7 +37,13 @@ pub(super) fn gone(at: &str) -> String {
 }
 
 /// Said of one that is damaged.
-pub(super) fn damaged(at: &str, why: &str) -> String {
+pub(super) fn unusable(at: &str, bytes: &[u8], why: &str) -> String {
+    if book::is_newer(bytes) {
+        return format!(
+            "{at}, which has every hold, is a newer hostmux's: {why}. It is not damaged. Leave it, \
+             and put a hostmux in place that reads it, with `hostmux upgrade`"
+        );
+    }
     format!("{at}, which has every hold, cannot be used: {why}. {HOLDS_ANEW}")
 }
 
@@ -62,6 +69,9 @@ struct After<'a> {
     /// Whom the service runs as. `None` if a change makes that user, who has no number yet.
     /// What belongs to whom is then looked at once the user is there.
     runner: Option<Runner>,
+    /// Setup's record, for a program that is to take the installed one's place. What setup
+    /// wrote for that one is no hindrance then: it is replaced right after the start.
+    record: Option<&'a Record>,
 }
 
 impl After<'_> {
@@ -218,7 +228,8 @@ impl After<'_> {
         match self.look.find(holds) {
             Ok(Found::File(file)) => {
                 let book = book::read_book(&file.bytes);
-                book.map(drop).map_err(|why| damaged(holds, &why))
+                book.map(drop)
+                    .map_err(|why| unusable(holds, &file.bytes, &why))
             }
             // It would know of nobody who has a GPU, so it does not start.
             Ok(Found::Nothing) => Err(gone(holds)),
@@ -236,12 +247,36 @@ impl Kit {
     ///
     /// Says what is in the way, or what cannot be told.
     pub fn comes_up(&self, look: &dyn Look, changes: &[&Change]) -> Result<(), String> {
+        self.would_come_up(look, changes, None)
+    }
+
+    /// The same if this program was in the place of the one that is installed, with the files
+    /// that are there.
+    ///
+    /// # Errors
+    ///
+    /// Says what is in the way, or what cannot be told.
+    pub fn takes_over(&self, look: &dyn Look, record: &Record) -> Result<(), String> {
+        self.would_come_up(look, &[], Some(record))
+    }
+
+    fn would_come_up(
+        &self,
+        look: &dyn Look,
+        changes: &[&Change],
+        record: Option<&Record>,
+    ) -> Result<(), String> {
         // Only of this very program is it known what it makes of the files.
-        match machine::program(look) {
+        let program = match record {
+            None => machine::program(look),
+            Some(_) => machine::place(look),
+        };
+        match program {
             Probe::Blocked(why) | Probe::Unknown(why) => return Err(why),
             Probe::Satisfied | Probe::Needed(_) => {}
         }
-        let after = After::new(look, changes)?;
+        let mut after = After::new(look, changes)?;
+        after.record = record;
         let program = machine::PROGRAM;
         let way_out = format!("`chmod 755 {program}` lets everybody run it");
         after.may(ENTER, program, program, &way_out)?;
@@ -298,6 +333,7 @@ impl<'a> After<'a> {
             look,
             changes,
             runner: None,
+            record: None,
         };
         let failed = |error: HostError| error.0;
         if group(look, "docker").map_err(failed)?.is_none() {
@@ -332,6 +368,13 @@ impl<'a> After<'a> {
         let failed = |error: HostError| format!("{UNIT}: {error}");
         match self.look.find(UNIT).map_err(failed)? {
             Found::File(file) if file.bytes == machine::UNIT_TEXT.as_bytes() => Ok(()),
+            Found::File(file)
+                if self
+                    .record
+                    .is_some_and(|record| record.wrote(UNIT, &file.bytes)) =>
+            {
+                Ok(())
+            }
             Found::Nothing => Err(format!("{UNIT} is not there. `{REPAIR}` writes it")),
             _ => Err(format!(
                 "{UNIT} is not as this build of hostmux writes it, so what the service does cannot \

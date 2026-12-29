@@ -42,6 +42,10 @@ impl Hosts for Nobody {
     fn act(&self) -> Option<Box<dyn Act>> {
         None
     }
+
+    fn run(&self, _: &[u8], _: &[String]) -> io::Result<Option<i32>> {
+        Err(io::Error::other("nobody runs anything"))
+    }
 }
 
 fn run_with(args: &[&str], out: &mut dyn Write, err: &mut dyn Write) -> Exit {

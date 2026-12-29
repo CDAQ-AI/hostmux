@@ -159,6 +159,22 @@ pub trait Look: Send + Sync {
     /// Fails if either cannot be read.
     fn is_this_program(&self, path: &str) -> Result<bool, HostError>;
 
+    /// The SHA-256 of a program, which can be far larger than any file that setup reads. `None`
+    /// if nothing is there.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it cannot be read.
+    fn digest(&self, path: &str) -> Result<Option<String>, HostError>;
+
+    /// Whether another process keeps this directory locked, as [`Act::lock`] does. It takes no
+    /// lock itself.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it cannot be told.
+    fn is_locked(&self, directory: &str) -> Result<bool, HostError>;
+
     /// A variable of this process's environment. It may be a key.
     fn variable(&self, name: &str) -> Option<String>;
 
@@ -226,6 +242,21 @@ pub trait Act: Look {
     ///
     /// The file is then the old one or the new one.
     fn write(&self, path: &str, file: &FileAt) -> Result<(), HostError>;
+
+    /// Puts the program that runs now at a path, as root's, for everybody to run. When it
+    /// returns, it survives a loss of power.
+    ///
+    /// # Errors
+    ///
+    /// The program there is then the old one or the new one, and whole.
+    fn install_this_program(&self, path: &str) -> Result<(), HostError>;
+
+    /// The same for a program that is at another path.
+    ///
+    /// # Errors
+    ///
+    /// The program at `to` is then the old one or the new one, and whole.
+    fn copy_program(&self, from: &str, to: &str) -> Result<(), HostError>;
 
     /// Removes what a write that was stopped left beside a file, and not the
     /// file.

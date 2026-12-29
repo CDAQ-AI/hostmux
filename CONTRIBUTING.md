@@ -16,7 +16,7 @@ make check
 
 hostmux also builds and passes its tests on Rust 1.85, the oldest version it supports. `make msrv` checks that, after `rustup toolchain install 1.85.0`.
 
-No GPU, Docker or marketplace account is needed for any test. Those of `install.sh` need `openssl`, and make a throwaway key with it.
+No GPU, Docker or marketplace account is needed for any test. Those of `hostmux upgrade` and `install.sh` need `openssl`, and make a throwaway key with it.
 
 ## What makes a good change
 

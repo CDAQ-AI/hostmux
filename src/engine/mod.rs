@@ -8,6 +8,7 @@ pub mod change;
 pub mod entry;
 pub mod host;
 pub mod listing;
+pub mod program;
 pub mod record;
 pub mod rooted;
 pub mod simulated;

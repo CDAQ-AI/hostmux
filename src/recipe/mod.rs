@@ -30,6 +30,7 @@ use crate::engine::host::{Found, Look};
 use crate::engine::listing::{NotMade, Offer, Term};
 use crate::engine::record::{Listing, Record};
 use crate::engine::{Phase, Probe, Step};
+use crate::release::Place;
 use crate::service;
 
 /// What happens when an on-demand renter wants a GPU that an interruptible
@@ -456,6 +457,8 @@ pub struct Kit {
     /// The marketplaces that could be chosen if this build was not made without
     /// them.
     pub left_out: BTreeSet<String>,
+    /// Where this build finds a newer one, or why it can use none.
+    pub releases: Result<Place, String>,
 }
 
 impl Kit {
@@ -467,11 +470,15 @@ impl Kit {
     #[must_use]
     pub fn of_this_build() -> Self {
         let list = list::read(include_str!("../../marketplaces.yaml"));
-        Self::new(
+        let kit = Self::new(
             list.expect("the list is read by a test"),
             is_in_this_build,
             recipes(),
-        )
+        );
+        Self {
+            releases: Place::of_this_build(),
+            ..kit
+        }
     }
 
     /// A kit from a list, what a build leaves in, and its recipes.
@@ -494,6 +501,8 @@ impl Kit {
             recipes,
             can_displace: cfg!(feature = "priority"),
             left_out,
+            // Only the build itself knows the real ones. A kit that is made up never asks them.
+            releases: Err("this kit knows no releases".to_owned()),
         }
     }
 
@@ -561,6 +570,7 @@ impl Kit {
                 .collect(),
             settings: settings.collect(),
             checks: Vec::new(),
+            can_look: self.releases.is_ok(),
         };
         machine.checks = machine.checks();
         for (_, recipe, _) in &connected {

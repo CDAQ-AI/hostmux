@@ -669,6 +669,53 @@ fn the_program_is_on_the_disk_before_and_after_it_has_its_name() {
     );
 }
 
+/// The page's check by hand works with the installer of a release that brings a new key.
+#[test]
+fn the_check_by_hand_finds_every_key() {
+    let page = include_str!("../docs/upgrade.md");
+    let (_, rest) = page.split_once("```sh\nawk ").expect("the commands");
+    let (commands, _) = rest.split_once("```").expect("their end");
+    let world = World::new();
+    let both = [world.keys.public("next"), world.keys.public("ours")].concat();
+    let by_hand = |shell: &str, signer: &str| {
+        let at = TempDir::new();
+        for (name, bytes) in world.release(signer, "1.1.0") {
+            fs::write(at.path().join(name), bytes).expect("a file");
+        }
+        let script = world.script_with(both.trim_end());
+        fs::write(at.path().join("install.sh"), script).expect("the installer");
+        let path = std::env::var("PATH").expect("a path");
+        let output = Command::new(shell)
+            .args(["-c", &format!("awk {commands}")])
+            .current_dir(at.path())
+            .env("PATH", format!("{path}:{}", world.at("bin").display()))
+            .output()
+            .ok()?;
+        // One file for each key, and every one is a key.
+        let keys = |it: &fs::DirEntry| it.file_name().to_string_lossy().starts_with("key-");
+        let files = fs::read_dir(at.path()).expect("the directory");
+        assert_eq!(files.flatten().filter(keys).count(), 2, "{shell}");
+        let said = [output.stdout, output.stderr].concat();
+        assert!(!String::from_utf8_lossy(&said).contains("key from"));
+        Some(String::from_utf8_lossy(&said).into_owned())
+    };
+    for shell in ["sh", "bash", "zsh"] {
+        for (signer, good) in [("ours", 1), ("next", 1), ("theirs", 0)] {
+            let Some(said) = by_hand(shell, signer) else {
+                assert_ne!(shell, "sh");
+                continue;
+            };
+            assert_eq!(said.matches("Verified OK").count(), good, "{shell}: {said}");
+            assert_eq!(
+                said.to_lowercase().matches("verification failure").count(),
+                2 - good
+            );
+            assert!(said.contains("# version 1.1.0"), "{said}");
+            assert!(said.contains("linux-musl: OK"), "{said}");
+        }
+    }
+}
+
 /// The program and the script read the keys by the same rules: one block that is no key that can
 /// be used makes all of them useless, also beside a good one.
 #[cfg(feature = "upgrade")]

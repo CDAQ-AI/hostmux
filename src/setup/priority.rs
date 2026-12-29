@@ -200,7 +200,7 @@ pub(super) fn by_hand(kit: &Kit, record: &Record, plan: &Plan, whole: &Choices) 
 }
 
 /// Asks for a yes to each risk, and says why nothing is done without one.
-fn refuses(risks: &[&Risk], session: &mut Session<'_>) -> io::Result<Option<Exit>> {
+pub(super) fn refuses(risks: &[&Risk], session: &mut Session<'_>) -> io::Result<Option<Exit>> {
     for risk in risks {
         writeln!(session.out)?;
         show::risk(session.out, risk)?;
@@ -218,7 +218,7 @@ fn refuses(risks: &[&Risk], session: &mut Session<'_>) -> io::Result<Option<Exit
 
 /// Says which risks an answers file does not accept, if there is one. Nothing else of the file
 /// is used.
-fn lacks(
+pub(super) fn lacks(
     look: &dyn Look,
     kit: &Kit,
     file: &str,

@@ -212,6 +212,12 @@ impl Record {
         parse(&file.bytes).map_err(RecordError::Unusable)
     }
 
+    /// Whether the file has an older form than the one that this build writes.
+    #[must_use]
+    pub fn is_in_an_older_form(&self) -> bool {
+        self.format != FORMAT
+    }
+
     /// Whether nothing is in it.
     #[must_use]
     pub fn is_empty(&self) -> bool {

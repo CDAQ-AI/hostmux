@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use super::repair::{
     A_MINUTE, Seen, Settings, applied, does_not_run, other_settings, troubles_of_a_running,
 };
+use super::upgrade::{newer, stopped_on_its_way};
 use super::verify::in_words;
 use super::{book_of, exit_of, failed, half_done, kept_for_nobody, options, show, usage};
 use crate::cli::{Exit, Session};
@@ -161,7 +162,8 @@ pub fn status(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result
     }
     let clock = SystemClock::default();
     let now = session.clock.unwrap_or(&clock).now();
-    let picture = look_at(&*look, kit, now);
+    let mut picture = look_at(&*look, kit, now);
+    picture.notes.extend(newer(&*look, kit));
     let worst = picture.problems.iter().map(|it| it.0).max();
     let standing = worst.unwrap_or(Standing::Ready);
     if options.json {
@@ -245,6 +247,9 @@ fn look_at(look: &dyn Look, kit: &Kit, now: Timestamp) -> Picture {
         Err(error) => Some((Standing::Failed, format!("{settings}: {error}{hint}"))),
     };
     picture.problems.extend(problem);
+    if look.is_root() {
+        picture.problems.extend(stopped_on_its_way(look));
+    }
     picture
 }
 

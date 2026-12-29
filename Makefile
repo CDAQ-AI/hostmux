@@ -22,6 +22,7 @@ MANIFEST := --manifest-path "$(CURDIR)/Cargo.toml"
 # How many random histories `make model` plays. SEED=<number> plays one alone.
 HISTORIES ?= 200000
 VAST_HISTORIES ?= 4000
+UPGRADES ?= 40000
 
 .PHONY: help check fmt lint test model vast-model msrv deny vendor vendor-check update build
 
@@ -38,7 +39,7 @@ check: ## Format check, lint and test, as CI does
 	cargo test --workspace --locked
 	cargo test --workspace --locked $(PRIORITY)
 	cargo test --locked $(VAST) --lib --bins --test adapters --test service --test vast --test vast_model --test setup_vast --test one --test rehearsal --test rehearsal_cases --test docs
-	cargo test --locked $(UPGRADE) --lib --bins --test install --test docs --test destinations
+	cargo test --locked $(UPGRADE) --lib --bins --test upgrade --test docs --test destinations
 	cargo test --workspace --locked $(FULL)
 
 fmt: ## Format the code
@@ -55,13 +56,15 @@ test: ## Run every test
 	cargo test --workspace --locked
 	cargo test --workspace --locked $(PRIORITY)
 	cargo test --locked $(VAST) --lib --bins --test adapters --test service --test vast --test vast_model --test setup_vast --test one --test rehearsal --test rehearsal_cases --test docs
-	cargo test --locked $(UPGRADE) --lib --bins --test install --test docs --test destinations
+	cargo test --locked $(UPGRADE) --lib --bins --test upgrade --test docs --test destinations
 	cargo test --workspace --locked $(FULL)
 
 model: ## Play many random histories (HISTORIES=<number>), or one again with all that happens (SEED=<number>)
 	HISTORIES=$(HISTORIES) SEED=$(SEED) cargo test --release --locked --test model -- --nocapture
 	HISTORIES=$(HISTORIES) SEED=$(SEED) cargo test --release --locked $(PRIORITY) --test model -- --nocapture
 	CASES=all cargo test --release --locked $(VAST) --test rehearsal_cases -- --nocapture
+	CASES=all cargo test --release --locked $(UPGRADE) --test upgrade two_runs -- --nocapture
+	UPGRADES=$(UPGRADES) SEED=$(SEED) cargo test --release --locked $(UPGRADE) --test upgrade no_history -- --nocapture
 
 vast-model: ## Play many random histories of the adapter for Vast, or one with SEED=<number>
 	HISTORIES=$(VAST_HISTORIES) SEED=$(SEED) cargo test --release --locked $(VAST) --test vast --test vast_model -- --nocapture
@@ -71,7 +74,7 @@ msrv: ## Test on the oldest supported Rust (rustup toolchain install $(MSRV))
 	cargo +$(MSRV) test --workspace --locked
 	cargo +$(MSRV) test --workspace --locked $(PRIORITY)
 	cargo +$(MSRV) test --locked $(VAST) --lib --bins --test adapters --test service --test vast --test setup_vast --test one --test rehearsal --test rehearsal_cases --test docs
-	cargo +$(MSRV) test --locked $(UPGRADE) --lib --bins --test install --test docs --test destinations
+	cargo +$(MSRV) test --locked $(UPGRADE) --lib --bins --test upgrade --test docs --test destinations
 	cargo +$(MSRV) test --workspace --locked $(FULL)
 
 # Without the registry's index, cargo-deny only warns that it cannot tell which

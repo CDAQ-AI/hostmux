@@ -13,7 +13,7 @@ use super::entry::{Standing, Without, put_in, runtimes, standing, take_out};
 use super::host::{About, Act, FileAt, Found, HostError, Look, Reload, Service};
 use super::listing::{Market, NotMade, Offer};
 use super::record::{Record, Row, State};
-use super::rooted::{Rooted, is_still_at, lock_open};
+use super::rooted::{Locked, Rooted, device_of, is_anothers_lock, is_still_at, lock_open};
 use super::simulated::{DOCKER, Fault, Item, SimulatedHost};
 use super::{Coordinator, Hands, Phase, Plan, Probe, Step, Stop, apply, record};
 use crate::clock::{Clock, ManualClock};
@@ -212,6 +212,40 @@ fn files_are_put_in_place_as_a_whole_and_links_are_not_followed() {
     assert!(notes.all().is_empty());
 }
 
+/// Only root can give a file to root. Whoever else tries leaves the old one, and nothing beside
+/// it.
+#[test]
+fn a_program_is_put_in_place_as_a_whole_or_not_at_all() {
+    let directory = TempDir::new();
+    let notes = Notes::default();
+    let host = Rooted::under(directory.path(), &notes, &notes).expect("a machine");
+    let at = |name: &str| directory.path().join(name);
+    let this = fs::read(std::env::current_exe().expect("a path")).expect("a program");
+    let is_root = geteuid().is_root();
+    for (name, new) in [("this", &this), ("copy", &b"another".to_vec())] {
+        fs::write(at("program"), "the old one").expect("a file");
+        fs::write(at("other"), "another").expect("a file");
+        let done = match name {
+            "this" => host.install_this_program("/program"),
+            _ => host.copy_program("/other", "/program"),
+        };
+        assert_eq!(done.is_ok(), is_root, "{name}: {done:?}");
+        let now = fs::read(at("program")).expect("a program");
+        match is_root {
+            true => assert!(now == *new, "{name}"),
+            false => assert_eq!(now, b"the old one", "{name}"),
+        }
+        let count = fs::read_dir(directory.path()).expect("a directory").count();
+        assert_eq!(count, 2, "{name}");
+    }
+    assert!(host.copy_program("/gone", "/program").is_err());
+    fs::write(at("other"), "").expect("a file");
+    assert!(
+        host.copy_program("/other", "/program").is_err(),
+        "it is empty"
+    );
+}
+
 #[test]
 fn no_path_leads_out_of_the_machine_or_into_a_message() {
     let directory = TempDir::new();
@@ -261,6 +295,80 @@ fn only_one_run_has_the_lock() {
     assert!(lock_open(open, &state).expect("no error").is_none());
     let open = fs::File::open(&state).expect("a directory");
     assert!(lock_open(open, &state).expect("no error").is_some());
+}
+
+/// Whether another run is at work is read from the system's own list, and nobody is turned away
+/// by whoever looks.
+#[test]
+fn the_lock_of_another_run_is_seen() {
+    let locks = "\
+1: POSIX  ADVISORY  WRITE 700 08:02:41 0 EOF
+2: FLOCK  ADVISORY  WRITE 800 08:02:42 0 EOF
+2: -> FLOCK  ADVISORY  WRITE 801 08:02:43 0 EOF
+3: FLOCK  ADVISORY  READ 802 08:02:44 0 EOF
+4: FLOCK
+";
+    let on = |device, inode| Locked { inode, device };
+    let here = Some((8, 2));
+    for device in [here, None] {
+        assert!(is_anothers_lock(locks, on(device, 42), 1));
+        // Its own, one that waits, one of another kind, and one on another file.
+        assert!(!is_anothers_lock(locks, on(device, 42), 800));
+        for inode in [41, 43, 44, 4] {
+            assert!(!is_anothers_lock(locks, on(device, inode), 1), "{inode}");
+        }
+    }
+    // A file of the same number on another file system.
+    assert!(!is_anothers_lock(locks, on(Some((8, 3)), 42), 1));
+    // The numbers are written to the base of sixteen there, and of ten in the list of mounts.
+    let locks = locks.replace("08:02:42", "103:1a:42");
+    let mounts = "\
+25 1 0:23 / /proc rw - proc proc rw
+31 1 259:26 / /var rw,relatime shared:1 - btrfs /dev/one rw
+";
+    let device = device_of("pos:\t0\nflags:\t0100000\nmnt_id:\t31\nino:\t42\n", mounts);
+    assert_eq!(device, Some((259, 26)));
+    assert!(is_anothers_lock(&locks, on(device, 42), 1));
+    assert_eq!(device_of("mnt_id:\t3\n", mounts), None);
+    assert_eq!(device_of("", ""), None);
+
+    let directory = TempDir::new();
+    let notes = Notes::default();
+    let host = Rooted::under(directory.path(), &notes, &notes).expect("a machine");
+    assert_eq!(host.is_locked("/state"), Ok(false));
+    fs::create_dir(directory.path().join("state")).expect("a directory");
+    assert_eq!(host.is_locked("/state"), Ok(false));
+    if cfg!(target_os = "linux") {
+        let state = directory.path().join("state");
+        let mut other = std::process::Command::new("flock")
+            .arg(&state)
+            .args(["-c", "echo has it; read line"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("flock is there");
+        let mut said = [0; 7];
+        let out = other.stdout.as_mut().expect("its words");
+        std::io::Read::read_exact(out, &mut said).expect("it has the lock");
+        // It is the process that took it, or a child that has it from there.
+        assert_eq!(host.is_locked("/state"), Ok(true));
+        drop(other.stdin.take());
+        other.wait().expect("it ends");
+        assert_eq!(host.is_locked("/state"), Ok(false));
+    }
+}
+
+#[test]
+fn a_program_is_told_by_its_digest() {
+    let directory = TempDir::new();
+    let notes = Notes::default();
+    let host = Rooted::under(directory.path(), &notes, &notes).expect("a machine");
+    assert_eq!(host.digest("/program"), Ok(None));
+    fs::write(directory.path().join("program"), "abc").expect("a file");
+    let digest = crate::digest::sha256(b"abc");
+    assert_eq!(host.digest("/program"), Ok(Some(digest)));
+    fs::create_dir(directory.path().join("other")).expect("a directory");
+    assert!(host.digest("/other").is_err());
 }
 
 #[test]
@@ -379,6 +487,14 @@ impl Look for AsRoots<'_> {
 
     fn is_this_program(&self, path: &str) -> Result<bool, HostError> {
         self.0.is_this_program(path)
+    }
+
+    fn digest(&self, path: &str) -> Result<Option<String>, HostError> {
+        self.0.digest(path)
+    }
+
+    fn is_locked(&self, directory: &str) -> Result<bool, HostError> {
+        self.0.is_locked(directory)
     }
 
     fn variable(&self, _: &str) -> Option<String> {

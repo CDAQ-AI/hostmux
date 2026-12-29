@@ -57,8 +57,8 @@ const CLIENTS: &[(&str, &str)] = &[
     ("src/adapter/vast/client.rs", "ureq"),
     ("src/adapter/vast/client.rs", "://console.vast.ai"),
     ("src/adapter/mod.rs", "console.vast.ai"),
-    // The project's own releases. The first is asked, and sends whoever asks on to one of the
-    // others.
+    // The project's own releases, for `hostmux upgrade` and for `status` if the host allowed
+    // it. The first is asked, and sends whoever asks on to one of the others.
     ("src/release/client.rs", "ureq"),
     ("src/release/mod.rs", "://github.com"),
     ("src/release/mod.rs", "release-assets.githubusercontent.com"),
@@ -273,6 +273,29 @@ fn only_setup_knows_the_recipes() {
         let text = fs::read_to_string(&file).expect("readable code");
         assert!(!text.contains("crate::recipe"), "{}", file.display());
     }
+}
+
+/// Only the two commands that may ask for a release know how to: the coordinator, the adapters
+/// and the recipes never do.
+#[test]
+fn only_upgrade_and_status_ask_for_a_release() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    code_under(&root, &mut files);
+    for file in files {
+        let text = fs::read_to_string(&file).expect("readable code");
+        let name = file.strip_prefix(&root).expect("a file of ours");
+        // What fetches: `Place::list` and `Place::program`.
+        let fetches = text.contains("place.list(") || text.contains("place.program(");
+        let may = name == Path::new("setup/upgrade.rs");
+        assert_eq!(fetches, may, "{}", name.display());
+        let knows = text.contains("release::Place") || text.contains("release::{Place");
+        let may = may || name == Path::new("recipe/mod.rs");
+        assert_eq!(knows, may, "{}", name.display());
+    }
+    // `status` asks through one function, which looks first whether the host allowed it.
+    let status = fs::read_to_string(root.join("setup/status.rs")).expect("readable code");
+    assert_eq!(status.matches("newer(&*look, kit)").count(), 1);
 }
 
 #[test]

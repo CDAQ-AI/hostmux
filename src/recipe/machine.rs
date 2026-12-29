@@ -9,7 +9,9 @@ use super::goes_by::GoesBy;
 use super::{At, Choices, Kept, REPAIR, Recipe, Setting, start};
 use crate::coordinator::book;
 use crate::engine::change::{Change, DOCKER_DIRECTORY, configuration, fits};
-pub use crate::engine::change::{DOCKER, NAME, RUNTIME, RUNTIME_PROGRAM, SETTINGS_DIRECTORY, UNIT};
+pub use crate::engine::change::{
+    DOCKER, NAME, NEWER, RUNTIME, RUNTIME_PROGRAM, SETTINGS_DIRECTORY, UNIT,
+};
 use crate::engine::entry::{self, Standing};
 use crate::engine::host::{Found, HostError, Kind, Look, Reload, group, user};
 use crate::engine::record::{Record, State};
@@ -17,8 +19,7 @@ use crate::engine::{Phase, Probe, SERVICE_STEP, Step};
 use crate::machine::PATH;
 use crate::service::{self, CheckSetting};
 
-/// The program that the service starts.
-pub const PROGRAM: &str = "/usr/local/bin/hostmux";
+pub use crate::engine::program::PROGRAM;
 
 /// What that file holds.
 pub(super) const UNIT_TEXT: &str = include_str!("../../packaging/hostmux.service");
@@ -45,7 +46,12 @@ pub struct Machine {
     pub settings: Vec<Setting>,
     /// The steps that the coordinator looks at again.
     pub checks: Vec<CheckSetting>,
+    /// Whether this build can look for a newer version of itself.
+    pub can_look: bool,
 }
+
+/// What that file holds if it may.
+pub const MAY_LOOK: &str = "yes\n";
 
 const RUNTIME_STEP: &str = "machine-runtime";
 const USER_STEP: &str = "machine-user";
@@ -85,6 +91,33 @@ pub fn kept() -> Vec<Kept> {
 }
 
 impl Machine {
+    /// The step that keeps what the host said to a look for a newer version, if they were
+    /// asked.
+    fn newer(&self, choices: &Choices) -> Option<Step> {
+        let may_look = choices.look_for_newer_version.filter(|_| self.can_look)?;
+        let (says, text) = match may_look {
+            true => (
+                "Keep that `status` may ask GitHub whether there is a newer version",
+                MAY_LOOK,
+            ),
+            false => ("Keep that `status` looks for no newer version", "no\n"),
+        };
+        Some(step(
+            "machine-newer",
+            Phase::Settings,
+            says,
+            move |look, record| {
+                // It does not look without the file.
+                if !may_look && look.find(NEWER) == Ok(Found::Nothing) {
+                    return Probe::Satisfied;
+                }
+                // The coordinator never reads it.
+                let file = file(NEWER, text, 0o644, "root", Reload::Coordinator);
+                needed(own_file(look, record, &file).map(|it| it.into_iter().collect()))
+            },
+        ))
+    }
+
     /// Its own steps that these choices need.
     fn needed(&self) -> impl Iterator<Item = Kept> {
         let needs_runtime = !self.need_runtime.is_empty();
@@ -193,6 +226,7 @@ impl Recipe for Machine {
             ),
             step(SERVICE_STEP, Phase::Start, "Start the coordinator", running),
         ]);
+        steps.extend(self.newer(choices));
         steps
     }
 
@@ -357,10 +391,28 @@ fn free_ports(look: &dyn Look, needed: &BTreeMap<u16, Option<String>>) -> Probe 
 }
 
 pub(crate) fn program(look: &dyn Look) -> Probe {
-    let fix = format!(
+    match place(look) {
+        Probe::Satisfied => {}
+        other => return other,
+    }
+    match look.is_this_program(PROGRAM) {
+        Ok(true) => Probe::Satisfied,
+        Ok(false) => Probe::Blocked(format!("{PROGRAM} is another build of hostmux. {}", fix())),
+        Err(error) => Probe::Unknown(error.0),
+    }
+}
+
+fn fix() -> String {
+    format!(
         "Put it there with `install -o root -g root -m 755 <this program> {PROGRAM}` and run it \
          from there"
-    );
+    )
+}
+
+/// Whether a hostmux, this one or another, is where the service starts it, and only root can
+/// change it.
+pub(crate) fn place(look: &dyn Look) -> Probe {
+    let fix = fix();
     for path in ABOVE_PROGRAM {
         match look.about(path) {
             Err(error) => return Probe::Unknown(format!("{path}: {error}")),
@@ -379,15 +431,7 @@ pub(crate) fn program(look: &dyn Look) -> Probe {
         Ok(Some(it)) if it.kind == Kind::File && !it.is_roots_alone() => {
             Probe::Blocked(format!("others than root can change {PROGRAM}. {fix}"))
         }
-        Ok(Some(it)) if it.kind == Kind::File && it.mode & 0o111 == 0o111 => {
-            match look.is_this_program(PROGRAM) {
-                Ok(true) => Probe::Satisfied,
-                Ok(false) => {
-                    Probe::Blocked(format!("{PROGRAM} is another build of hostmux. {fix}"))
-                }
-                Err(error) => Probe::Unknown(error.0),
-            }
-        }
+        Ok(Some(it)) if it.kind == Kind::File && it.mode & 0o111 == 0o111 => Probe::Satisfied,
         Ok(_) => Probe::Blocked(format!("this program is not at {PROGRAM}. {fix}")),
     }
 }
@@ -697,7 +741,7 @@ fn holds(look: &dyn Look, record: &Record) -> Probe {
         },
         Ok(Found::File(file)) => match book::read_book(&file.bytes) {
             Ok(_) => Probe::Satisfied,
-            Err(why) => Probe::Blocked(start::damaged(&at, &why)),
+            Err(why) => Probe::Blocked(start::unusable(&at, &file.bytes, &why)),
         },
         Ok(_) => Probe::Blocked(start::no_file(&at)),
     }

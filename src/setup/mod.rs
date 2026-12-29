@@ -15,6 +15,7 @@ mod show;
 mod status;
 #[cfg(test)]
 mod tests;
+mod upgrade;
 mod verify;
 
 use std::cell::RefCell;
@@ -33,6 +34,7 @@ use self::repair::has_not_said;
 pub use self::repair::repair;
 pub use self::reserve::reserve;
 pub use self::status::status;
+pub use self::upgrade::upgrade;
 pub use self::verify::verify;
 use crate::cli::{Exit, Session};
 use crate::clock::{Clock, SystemClock};
@@ -50,6 +52,7 @@ use crate::recipe::{
     Advanced, At, ByHand, Choice, Choices, Kit, ListingChoice, Priority, Recipe, SETTINGS_ANEW,
     Setting, Standing,
 };
+use crate::release::Version;
 use crate::secret::{Secret, keep_out_of_dumps};
 use crate::service;
 use crate::{FIRST_SCREEN_CREDIT, VERSION};
@@ -61,6 +64,14 @@ pub trait Hosts {
 
     /// The machine, to change. `None` in a build that cannot change one.
     fn act(&self) -> Option<Box<dyn Act>>;
+
+    /// Runs another hostmux, whose bytes were checked, with these arguments, at the same
+    /// terminal. Gives its exit status, or `None` if something ended it.
+    ///
+    /// # Errors
+    ///
+    /// It did not run then.
+    fn run(&self, program: &[u8], args: &[String]) -> io::Result<Option<i32>>;
 }
 
 /// What was asked for on the command line.
@@ -75,6 +86,14 @@ struct Options {
     rehearse: bool,
     changes: bool,
     lost_holds: bool,
+    /// The version that an upgrade is to.
+    to: Option<Version>,
+    /// That version was asked for by the host.
+    exactly: bool,
+    /// The risks that the installed hostmux names.
+    knows: Option<String>,
+    /// The digest of the installed hostmux that this one takes over from.
+    over: Option<String>,
 }
 
 /// Reads the options. `None` if one is not known. It is not repeated: it may be a
@@ -94,17 +113,37 @@ fn options(args: &[&str], known: &[&str]) -> Option<Options> {
                 }
                 continue;
             }
-            "--plan" => {
+            "--plan" | "--over" => {
                 let is_digest = |text: &str| {
                     text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
                 };
                 let digest = args.next().filter(|digest| is_digest(digest))?;
                 let digest = digest.to_ascii_lowercase();
-                if options.plan.replace(digest).is_some() {
+                let of = match *arg {
+                    "--plan" => &mut options.plan,
+                    _ => &mut options.over,
+                };
+                if of.replace(digest).is_some() {
                     return None;
                 }
                 continue;
             }
+            "--to" => {
+                let version = args.next().and_then(|it| Version::read(it))?;
+                if options.to.replace(version).is_some() {
+                    return None;
+                }
+                continue;
+            }
+            "--knows" => {
+                let is_id = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ',');
+                let risks = args.next().filter(|it| it.chars().all(is_id))?;
+                if options.knows.replace((*risks).to_owned()).is_some() {
+                    return None;
+                }
+                continue;
+            }
+            "--exactly" => &mut options.exactly,
             "--yes" => &mut options.yes,
             "--dry-run" => &mut options.dry_run,
             "--json" => &mut options.json,
@@ -763,6 +802,13 @@ const REHEARSAL: &str = "At the end, show that sharing works? hostmux takes one 
                          that each marketplace that it watches offers nothing of the machine \
                          meanwhile, gives it back, and looks that all is offered again.";
 
+/// Asked once by setup.
+const LOOKS_FOR_NEWER: &str = "May `hostmux status` ask GitHub each time whether there is a newer \
+                               version of hostmux? GitHub then sees this machine's address and the \
+                               version that it has. It is the only thing that hostmux asks of \
+                               anybody but a marketplace unless you run `hostmux upgrade`, and \
+                               nothing is ever installed by it. `yes`, or `no` (press Enter)?";
+
 /// Said when the person gave up.
 const LEFT: &str = "setup was left";
 
@@ -809,6 +855,12 @@ fn ask(
             return Ok(Err(LEFT.to_owned()));
         };
         choices.priority = priority;
+    }
+    if kit.releases.is_ok() {
+        choices.look_for_newer_version = ask_yes(session, LOOKS_FOR_NEWER)?;
+        if choices.look_for_newer_version.is_none() {
+            return Ok(Err(LEFT.to_owned()));
+        }
     }
     let whole = choices.clone();
     Ok(
@@ -1783,8 +1835,8 @@ pub fn uninstall(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Res
         Err(exit) => return Ok(exit),
     };
     let act = &*act;
-    let before = match plan_uninstall(act.as_look(), kit, session)? {
-        Ok(record) => record,
+    let (before, kept) = match plan_uninstall(act.as_look(), kit, session)? {
+        Ok(planned) => planned,
         Err(Exit::Ok) => {
             sweep(act);
             return Ok(Exit::Ok);
@@ -1842,10 +1894,29 @@ pub fn uninstall(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Res
     let elsewhere = elsewhere.into_inner();
     match result {
         Ok(left) => {
+            // Of an upgrade that was stopped. It goes last: until then an uninstall that is
+            // stopped can be gone on with.
+            let mut stays = None;
+            if record.changes.is_empty() && !kept.is_empty() {
+                stays = engine::program::finish(act).err();
+            }
             let mut traces = machine::traces(act.as_look());
             traces.extend(machine::remembered(act.as_look()));
+            if let Some(error) = &stays {
+                traces.push(format!(
+                    "what an upgrade that was stopped had kept, {}: remove it. {error}",
+                    kept.join(" and ")
+                ));
+            }
             show::left(session.out, &left, &traces, &before, &elsewhere)?;
             if record.changes.is_empty() {
+                if stays.is_some() {
+                    writeln!(
+                        session.err,
+                        "hostmux: not all of it could be removed. Run `hostmux uninstall` again."
+                    )?;
+                    return Ok(Exit::Attention);
+                }
                 writeln!(session.out, "hostmux is uninstalled.")?;
                 if elsewhere.is_empty() {
                     let mut removed = before.removed.iter();
@@ -1901,12 +1972,13 @@ fn sweep(act: &dyn Act) {
     }
 }
 
-/// Shows what an uninstall would undo. What comes back can be undone.
+/// Shows what an uninstall would undo. What comes back can be undone: the record, and what an
+/// upgrade that was stopped had kept.
 fn plan_uninstall(
     look: &dyn Look,
     kit: &Kit,
     session: &mut Session<'_>,
-) -> io::Result<Result<Record, Exit>> {
+) -> io::Result<Result<(Record, Vec<&'static str>), Exit>> {
     let record = match Record::read(look) {
         Ok(record) => record,
         Err(error @ RecordError::Unknown(_)) => {
@@ -1917,9 +1989,25 @@ fn plan_uninstall(
             return Ok(Err(Exit::Attention));
         }
     };
+    let kept = match engine::program::left(look) {
+        Ok(kept) => kept,
+        Err(error) => {
+            let why = format!("whether an upgrade was stopped on its way cannot be told: {error}");
+            return failed(session, &why).map(Err);
+        }
+    };
+    let of_an_upgrade = format!(
+        "{}, which an upgrade that was stopped had kept",
+        kept.join(" and ")
+    );
     if record.is_empty() {
         let traces = machine::traces(look);
         let own = |trace: &String| trace.starts_with(service::STATE_DIRECTORY);
+        if traces.iter().all(own) && !kept.is_empty() {
+            writeln!(session.out, "This is undone, in this order:")?;
+            show::wrapped(session.out, "  - ", &of_an_upgrade)?;
+            return Ok(Ok((record, kept)));
+        }
         if traces.iter().all(own) {
             writeln!(session.out, "There is nothing to undo.")?;
             let remembered = machine::remembered(look).into_iter();
@@ -1981,6 +2069,9 @@ fn plan_uninstall(
             }
         }
     }
+    if !kept.is_empty() {
+        show::wrapped(session.out, "  - ", &of_an_upgrade)?;
+    }
     for listing in &record.listings {
         show::listing(session.out, listing, &record)?;
     }
@@ -2003,7 +2094,7 @@ fn plan_uninstall(
     }
     // An earlier setup may have been cut off before it said so.
     say_what_to_revoke(kit, &Keys::new(), &record, false, session)?;
-    Ok(Ok(record))
+    Ok(Ok((record, kept)))
 }
 
 /// What an earlier run found, if it still says how it is now. That something is there does. That

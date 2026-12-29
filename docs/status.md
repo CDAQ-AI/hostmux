@@ -8,7 +8,7 @@ How to see what hostmux is doing, put right what no longer holds, and be told wh
 sudo hostmux status
 ```
 
-It changes nothing and asks no marketplace. It asks the coordinator, and shows:
+It changes nothing and asks no marketplace. If you said in setup that it may, it asks GitHub [whether there is a newer version](upgrade.md#whether-there-is-a-newer-version). It asks the coordinator, and shows:
 
 - **each marketplace,** and what is wrong with it if something is;
 - **each GPU,** who has it and since when;

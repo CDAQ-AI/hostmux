@@ -54,7 +54,7 @@ At its end, setup says for each marketplace whether the machine can be rented th
 
 **The service's user can do what root can.** The coordinator runs as `hostmux` in the group `docker`, because it reads from Docker which containers run. Docker lets everyone in that group start a container with the whole machine in it. So whoever gets control of the coordinator has the machine.
 
-**Setup does not notice a new program by itself.** After you put a newer `hostmux` in the place of the old one, the coordinator goes on with the old one until it starts again. Run `sudo hostmux status` first: it says if the coordinator would not come up again, or would lose its holds. If it names nothing of that kind, `sudo systemctl restart hostmux` keeps every hold.
+**Setup does not notice a new program by itself.** [`hostmux upgrade`](upgrade.md) puts one in place and starts the coordinator with it, once there is a release. By hand it is yours to do: after you put a newer `hostmux` in the place of the old one, the coordinator goes on with the old one until it starts again. Run `sudo hostmux status` first: it says if the coordinator would not come up again, or would lose its holds. If it names nothing of that kind, `sudo systemctl restart hostmux` keeps every hold.
 
 **If nothing is missing, setup still has to know that the coordinator goes by the settings.** If it runs and does not answer, setup says so and exits with `1`, and so does `check`. One that has just started may need a minute. If it answers and does not say it, as an older one, they name the restart and exit with `4`.
 
@@ -129,10 +129,10 @@ accept_risks:            # each by its id
 | `priority` | Whether an on-demand renter may take a GPU from another marketplace's interruptible renter. The default is `never_displace`. A build can lack the other one. [`hostmux set priority`](priority-and-reserve.md) changes it later |
 | `rehearse` | Whether setup shows at its end that sharing works, by a [rehearsal](how-it-works.md#whether-sharing-works-here). Not again on a machine on which one has passed. After a hold that ended well it is still offered |
 | `installer_may_report` | Whether CDAQ's installer may report its steps to CDAQ |
-| `look_for_newer_version` | Whether `status` may look for a newer version |
+| `look_for_newer_version` | Whether `status` may [ask GitHub for a newer version](upgrade.md#whether-there-is-a-newer-version). Without `true` it does not |
 | `accept_risks` | The risks that you accept. A run that meets another one changes nothing and shows it |
 
-**No build uses `installer_may_report` or `look_for_newer_version` yet.** They are read and checked, and nothing acts on them. Vast is known only to a build made with `--features vast`.
+**No build uses `installer_may_report` yet.** It is read and checked, and nothing acts on it. `look_for_newer_version` does something only in a build that can fetch a release. Vast is known only to a build made with `--features vast`.
 
 **The keys are read before the plan,** also in a dry run and in `check --answers`, because Vast has to say what a key can do and what is listed. That takes some seconds. Nothing is written to Vast by it.
 

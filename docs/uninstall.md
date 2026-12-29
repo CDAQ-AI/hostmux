@@ -33,7 +33,7 @@ It undoes each change in `/var/lib/hostmux-setup/changes.json`, in the order tha
 
 ## What it leaves
 
-- The program, `/usr/local/bin/hostmux`.
+- The program, `/usr/local/bin/hostmux`. What an [upgrade](upgrade.md) that was stopped had kept beside the record goes.
 - `/var/lib/hostmux`, the coordinator's own records. Remove it if you do not want to use hostmux again. A later setup goes on with it, or makes it anew. It belonged to the user `hostmux`, whose number is free once that user is gone. The next system user that is made on this machine can get the number, and could then read and change these files.
 - In Docker's memory, the runtime `nvidia-stock`, if Docker's configuration names no other runtime. Docker keeps what it has when its file no longer speaks of runtimes. Nothing uses it, unless Docker had it as its `default-runtime`: then new containers still start with it. It goes when Docker starts the next time, and it is in no setup's way.
 - Whatever was changed since setup made it. It is named, it stays in the record, and the command exits with `4`. Put it right and run the command again. Settings that you edited stay in this way, but a key that they name goes all the same.
