@@ -27,6 +27,8 @@ No GPU, Docker or marketplace account is needed for any test. Those of `hostmux 
 
 [AGENTS.md](AGENTS.md) has the layout of the code and the rules a change must keep.
 
+A change that a host notices gets a line under "Unreleased" in [CHANGELOG.md](CHANGELOG.md). [Making a release](docs/releasing.md) is for the project's owner, who alone has the signing key.
+
 ## Asking for a marketplace
 
 Open an issue with the "Marketplace request" form. A marketplace is added in two steps: first a test on a real machine that shows it can share one, then its adapter. Until its adapter is released it is shown as coming soon.

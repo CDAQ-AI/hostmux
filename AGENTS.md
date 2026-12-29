@@ -44,6 +44,8 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 | `docs/` | What a host, an agent or a contributor reads | Design drafts, run notes, screenshots |
 | `assets/` | The graphics the README shows | Anything a build needs |
 | `scripts/ci/` | Checks that CI runs on a pull request | |
+| `scripts/release/` | The build of a release, and the check of its tag. [docs/releasing.md](docs/releasing.md) says who does what | Signing or publishing |
+| `CHANGELOG.md` | What changed for a host, by version | |
 
 ## Commands
 
@@ -53,6 +55,7 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 | Format | `make fmt` |
 | Play many random histories against the coordinator, or one again, and every case of a rehearsal and of an upgrade that is cut twice, and random histories of upgrades | `make model`, with `HISTORIES=<number>`, `UPGRADES=<number>` or `SEED=<number>` |
 | The same for the adapter for Vast against its double | `make vast-model`, for a change to that adapter, with `VAST_HISTORIES=<number>` or `SEED=<number>` |
+| Build what a release has, unsigned | `make release`, on Linux with Rust's `x86_64-unknown-linux-musl` target |
 | Test on the oldest supported Rust | `make msrv` |
 | Check dependencies | `make deny` |
 | Update `Cargo.lock` and `vendor/` after changing `Cargo.toml` | `make vendor` |

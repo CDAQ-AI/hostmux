@@ -1,0 +1,20 @@
+# Changelog
+
+What changed for a host in each version of hostmux. The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versions follow [Semantic Versioning](https://semver.org).
+
+## [Unreleased]
+
+There is no release yet. This is what the first one will have.
+
+### Added
+
+- A coordinator that keeps one holder for each GPU, writes every hold down before it counts, and grants nothing when it is in doubt.
+- The local interface, through which a marketplace's own agent asks for a GPU before it starts a renter.
+- `check` and `setup`: read the machine, show every change and every risk, and apply them after a yes, also from a file of answers.
+- Vast as a marketplace that hostmux watches: it sees rentals there, and blocks the machine while another marketplace's renter has a GPU.
+- `list`, `add` and `remove` for one marketplace at a time on a machine that is set up.
+- `verify`, which says whether each marketplace can rent the machine, and `verify --rehearse`, which shows that sharing works.
+- `status` with alerts to a command of the host's, `repair` for what somebody undid, and `repair --lost-holds` for a file of holds that is gone.
+- `reserve` and `release`: GPUs that are kept for one marketplace, and a hold that nobody ends.
+- `upgrade` and `install.sh`: signed releases, checked before anything of them runs, with the way back to the old program.
+- `uninstall`, which undoes every change on record and says what is left.

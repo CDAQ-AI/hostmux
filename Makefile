@@ -12,6 +12,10 @@ VAST := --features vast
 UPGRADE := --features upgrade
 FULL := --features priority,vast,vast-listing,upgrade
 
+# The features of a released program, here and nowhere else. A release leaves out the
+# listing on Vast and the option to displace a renter.
+RELEASE := vast,upgrade
+
 # Cargo builds from vendor/ and not from the registry (.cargo/config.toml), so
 # whatever has to see the registry runs from outside the repository, with the
 # toolchain that the repository pins.
@@ -24,10 +28,10 @@ HISTORIES ?= 200000
 VAST_HISTORIES ?= 4000
 UPGRADES ?= 40000
 
-.PHONY: help check fmt lint test model vast-model msrv deny vendor vendor-check update build
+.PHONY: help check fmt lint test model vast-model msrv deny vendor vendor-check update build release release-check
 
 help: ## List the targets
-	@awk -F':.*## ' '/^[a-z-]+:.*## /{printf "  %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+	@awk -F':.*## ' '/^[a-z-]+:.*## /{printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 check: ## Format check, lint and test, as CI does
 	cargo fmt --all -- --check
@@ -98,3 +102,10 @@ update: ## Update every dependency, or one with CRATE=<name>, and vendor/ (needs
 
 build: ## Build the release binary
 	cargo build --release --locked
+
+release: ## Build what a release has into target/dist, unsigned (docs/releasing.md)
+	scripts/release/build.sh $(RELEASE)
+
+release-check: export TAG := $(value TAG)
+release-check: ## Check that TAG=<tag> agrees with the version and the changelog, and is on main
+	scripts/release/check.sh "$$TAG"
