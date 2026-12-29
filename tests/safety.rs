@@ -88,6 +88,24 @@ fn a_machine_under_a_directory_gets_no_command_of_the_real_one() {
     assert!(naming.len() > 3, "{naming:?}");
 }
 
+/// A test's files go with it, also if it fails: each is in a directory that removes itself.
+#[test]
+fn tests_write_only_into_directories_that_remove_themselves() {
+    // Put together, so that this file does not hold what it looks for.
+    let own = format!("temp_{}()", "dir");
+    let code = all_code();
+    let naming = code.iter().filter(|(_, text)| text.contains(&own));
+    let mut names: Vec<&str> = naming.map(|(name, _)| name.as_str()).collect();
+    names.sort_unstable();
+    // The first two only look where it is.
+    let known = [
+        "src/engine/rooted.rs",
+        "src/engine/tests.rs",
+        "tests/support/temp.rs",
+    ];
+    assert_eq!(names, known);
+}
+
 /// The manifest may not switch the assertions off for the builds that tests use.
 #[test]
 fn a_test_build_has_debug_assertions() {

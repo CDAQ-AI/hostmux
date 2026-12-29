@@ -35,6 +35,8 @@
 
 #![cfg(feature = "vast")]
 
+#[path = "support/temp.rs"]
+mod temp;
 #[path = "support/vast_host.rs"]
 #[allow(dead_code)]
 mod vast_host;

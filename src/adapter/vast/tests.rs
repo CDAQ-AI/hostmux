@@ -15,6 +15,7 @@ use super::{
 
 use crate::machine::Gpu;
 use crate::names::GpuId;
+use crate::temp::TempDir;
 
 const SECRET: &str = "invented-secret-0123456789";
 
@@ -265,9 +266,8 @@ fn a_block_that_is_never_listed_is_given_up_and_names_whom_it_may_have_paused() 
 #[test]
 fn what_one_block_excuses_ends_with_it() {
     for (is_destroyed, restarts) in [(true, false), (false, false), (true, true)] {
-        let name = format!("hostmux-behind-{}.json", std::process::id());
-        let file = std::env::temp_dir().join(name);
-        let _ = fs::remove_file(&file);
+        let directory = TempDir::new();
+        let file = directory.path().join("proofs.json");
         let mut memory = Memory::new(Some(file.clone()), 7);
         let mut before = look_at(0, &[], &[(5, 1)]);
         before.contracts[0].state = Some("running".to_owned());
@@ -484,9 +484,8 @@ fn what_excuses_a_renter_at_one_request_alone_is_no_excuse() {
 #[test]
 fn a_block_that_is_listed_late_does_not_take_the_evidence_of_a_later_request() {
     for (is_late, restarts) in [(true, false), (true, true), (false, false)] {
-        let name = format!("hostmux-late-{}.json", std::process::id());
-        let file = std::env::temp_dir().join(name);
-        let _ = fs::remove_file(&file);
+        let directory = TempDir::new();
+        let file = directory.path().join("proofs.json");
         let mut memory = Memory::new(Some(file.clone()), 7);
         take_in(&mut memory, &runs(look_at(0, &[], &[(5, 1)]), &[5]));
         if is_late {
@@ -546,8 +545,8 @@ fn a_new_start_ends_no_proof_and_forgets_nobody() {
     for reason in ["a renter", "a block"] {
         for file_is_old in [false, true] {
             for missed in ["nothing", "the reason", "the renter"] {
-                let name = format!("hostmux-start-{}.json", std::process::id());
-                let file = std::env::temp_dir().join(name);
+                let directory = TempDir::new();
+                let file = directory.path().join("proofs.json");
                 let kept = match (reason, file_is_old) {
                     ("a renter", false) => r#""proved":{"10":[5]},"behind":{"10":{"5":[6]}}"#,
                     ("a renter", true) => r#""proved":{"10":[5]}"#,
@@ -599,9 +598,8 @@ fn a_new_start_ends_no_proof_and_forgets_nobody() {
 #[test]
 fn a_reason_that_went_while_no_process_ran_leaves_vast_the_time_to_resume() {
     for is_resumed in [true, false] {
-        let name = format!("hostmux-went-{}.json", std::process::id());
-        let file = std::env::temp_dir().join(name);
-        let _ = fs::remove_file(&file);
+        let directory = TempDir::new();
+        let file = directory.path().join("proofs.json");
         let mut memory = Memory::new(Some(file.clone()), 7);
         let both = |begun, blocks: &[u64]| runs(look_at(begun, blocks, &[(5, 1), (6, 1)]), &[6]);
         for begun in [0, 13] {
@@ -637,8 +635,8 @@ fn a_reason_that_went_while_no_process_ran_leaves_vast_the_time_to_resume() {
 #[test]
 fn no_proof_ends_before_docker_was_read() {
     for is_elsewhere in [true, false] {
-        let name = format!("hostmux-docker-{}.json", std::process::id());
-        let file = std::env::temp_dir().join(name);
+        let directory = TempDir::new();
+        let file = directory.path().join("proofs.json");
         let text = r#"{"format":1,"machine":7,"proved":{"10":[5]},"asked":null}"#;
         fs::write(&file, text).expect("a file");
         let (gpus, [first, second]) = two_gpus();
@@ -828,8 +826,8 @@ fn a_block_has_the_gpus_that_docker_shows() {
     assert_eq!(doomed(&memory), [10].into());
 
     // Nobody writes such a file, and nobody believes it.
-    let name = format!("hostmux-covered-{}.json", std::process::id());
-    let file = std::env::temp_dir().join(name);
+    let directory = TempDir::new();
+    let file = directory.path().join("proofs.json");
     let text = r#"{"format": 1, "machine": 7, "proved": {}, "asked":
         {"stopped": [], "running": [5], "covered": ["GPU-0"]}}"#;
     fs::write(&file, text).expect("a file");
@@ -904,8 +902,8 @@ fn a_block_that_stopped_goes_although_someone_has_its_gpu() {
 /// changed hands. A block that went while no process ran is forgotten.
 #[test]
 fn the_file_keeps_no_gpus_and_no_block_that_went() {
-    let name = format!("hostmux-memory-{}.json", std::process::id());
-    let file = std::env::temp_dir().join(name);
+    let directory = TempDir::new();
+    let file = directory.path().join("proofs.json");
     let (gpus, [_, second]) = two_gpus();
     let mut memory = Memory::new(Some(file.clone()), 7);
     memory.gpus = gpus.gpus;
@@ -1091,8 +1089,8 @@ fn the_key_is_never_shown() {
 
 #[test]
 fn a_key_that_others_can_read_is_refused() {
-    let dir = std::env::temp_dir().join(format!("hostmux-key-{}", std::process::id()));
-    fs::create_dir_all(&dir).expect("a directory");
+    let directory = TempDir::new();
+    let dir = directory.path();
     let path = dir.join("vast.key");
     fs::write(&path, format!("{SECRET}\n")).expect("a file");
     for (mode, is_right) in [(0o600, true), (0o400, true), (0o640, false), (0o604, false)] {
@@ -1108,7 +1106,7 @@ fn a_key_that_others_can_read_is_refused() {
             );
         }
     }
-    assert!(Key::read(&dir).is_err());
+    assert!(Key::read(dir).is_err());
     let missing = Key::read(&dir.join("none")).expect_err("no file");
     assert!(
         missing.contains("must belong to the coordinator's user"),
@@ -1120,7 +1118,6 @@ fn a_key_that_others_can_read_is_refused() {
         wrong.contains("absolute path") && !wrong.contains(SECRET),
         "{wrong}"
     );
-    fs::remove_dir_all(&dir).expect("removed");
 }
 
 #[test]

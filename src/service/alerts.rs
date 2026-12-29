@@ -266,6 +266,7 @@ mod tests {
     use super::*;
     use crate::engine::simulated::{Item, SimulatedHost};
     use crate::names::Marketplace;
+    use crate::temp::TempDir;
 
     const FILE: &str = "/etc/hostmux/alerts.json";
 
@@ -278,13 +279,12 @@ mod tests {
     }
 
     /// A shell script in a directory of its own, which goes with the value.
-    struct Script(PathBuf);
+    struct Script(TempDir);
 
     impl Script {
-        fn new(name: &str, text: &str) -> Self {
-            let directory = format!("hostmux-alerts-{}-{name}", std::process::id());
-            let directory = std::env::temp_dir().join(directory);
-            fs::create_dir_all(&directory).expect("a directory");
+        fn new(text: &str) -> Self {
+            let temp = TempDir::new();
+            let directory = temp.path();
             // Another process writes it, so that no child of this one can hold it open for
             // writing while it is run.
             let made = Command::new("/bin/sh")
@@ -299,28 +299,21 @@ mod tests {
             assert!(made.expect("a shell").success());
             let mode = Permissions::from_mode(0o755);
             fs::set_permissions(directory.join("run"), mode).expect("a program");
-            Self(directory)
+            Self(temp)
         }
 
         fn program(&self) -> PathBuf {
-            self.0.join("run")
+            self.0.path().join("run")
         }
 
         fn read(&self, name: &str) -> String {
-            fs::read_to_string(self.0.join(name)).unwrap_or_default()
-        }
-    }
-
-    impl Drop for Script {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+            fs::read_to_string(self.0.path().join(name)).unwrap_or_default()
         }
     }
 
     #[test]
     fn a_command_is_given_the_alert_and_nothing_of_the_service() {
         let script = Script::new(
-            "given",
             "d=${0%/*}; cat > $d/alert; env > $d/env; echo $# > $d/count; pwd > $d/pwd",
         );
         let note = note();
@@ -342,10 +335,10 @@ mod tests {
 
     #[test]
     fn a_command_that_fails_or_is_not_there_says_so() {
-        let script = Script::new("fails", "exit 3");
+        let script = Script::new("exit 3");
         let why = run(&script.program(), &note(), LIMIT).expect_err("it failed");
         assert!(why.contains("exit status: 3"), "{why}");
-        let why = run(&script.0.join("nothing"), &note(), LIMIT).expect_err("nothing there");
+        let why = run(&script.0.path().join("nothing"), &note(), LIMIT).expect_err("nothing there");
         assert!(why.contains("cannot be run"), "{why}");
     }
 
@@ -358,7 +351,7 @@ mod tests {
                 "sleep 600 & echo $! > ${0%/*}/child; exec cat /dev/zero",
             ),
         ] {
-            let script = Script::new(name, text);
+            let script = Script::new(text);
             let start = Instant::now();
             let limit = Duration::from_secs(2);
             let why = run(&script.program(), &note(), limit).expect_err("it was ended");
