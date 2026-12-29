@@ -205,9 +205,9 @@ fn hand_over(
     args.push(version_of(kit).to_string());
     args.extend(["--over", over].map(str::to_owned));
     // What the host lives with already. Anything else needs a yes of its own.
-    let known = connected_now(kit, look).unwrap_or_default();
-    let known: Vec<&str> = kit.risks(&known).iter().map(|it| it.id.as_str()).collect();
-    if !known.is_empty() {
+    // Without `--knows` the new one takes it that nobody could tell, as from the installer.
+    if let Ok(known) = connected_now(kit, look) {
+        let known: Vec<&str> = kit.risks(&known).iter().map(|it| it.id.as_str()).collect();
         args.extend(["--knows".to_owned(), known.join(",")]);
     }
     if options.to.is_some() {
@@ -1040,8 +1040,16 @@ fn take_over(
     let mut risks: Vec<&Risk> = kit.risks(&choices);
     risks.retain(|risk| !known.contains(&risk.id.as_str()));
     if !risks.is_empty() {
-        let text = "This hostmux names risks that the installed one did not. Each needs a yes of \
-                    its own.";
+        let text = match options.knows {
+            Some(_) => {
+                "This hostmux names risks that the installed one did not. Each needs a yes of its \
+                 own."
+            }
+            None => {
+                "This hostmux was not told which risks the installed one names. So it asks for each \
+                 of them, also for those that you have accepted before."
+            }
+        };
         writeln!(session.out)?;
         show::wrapped(session.out, "", text)?;
     }

@@ -1080,6 +1080,20 @@ fn typing(lines: &[&str]) -> impl Fn() -> Typist {
     }
 }
 
+/// The installer does not know which risks the installed one names. So each is asked for, and
+/// nobody is told that it is a new one.
+#[test]
+fn risks_that_the_installer_cannot_tell_are_not_called_new() {
+    let world = World::set_up();
+    let new = world.host.as_build(NEW);
+    let args = ["upgrade", "--take-over", "1.0.0", "--yes"];
+    let ran = run(&new, &world.kit("1.1.0"), &args);
+    assert_eq!(ran.exit, Exit::Attention, "{}", ran.text());
+    ran.says("was not told which risks the installed one names");
+    assert!(!ran.text().contains("did not. Each"), "{}", ran.text());
+    assert_eq!(world.installed(), world.old);
+}
+
 /// The new hostmux names a risk that the old one did not.
 #[test]
 fn a_new_risk_is_not_accepted_by_a_yes_to_the_plan() {
@@ -1393,6 +1407,7 @@ fn plans(ran: &Run) -> Vec<String> {
         "Fetching hostmux",
         "hostmux 1.0.0 is back in place",
         "This hostmux names risks",
+        "This hostmux was not told",
         "hostmux:",
     ];
     let shown = plans.map(|plan| {

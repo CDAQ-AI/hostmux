@@ -365,6 +365,11 @@ const KNOWN: &[(&str, Check)] = &[
         "This hostmux names risks that the installed one did not. Each needs a yes of its own.",
         ANY,
     ),
+    (
+        "This hostmux was not told which risks the installed one names. So it asks for each of \
+         them, also for those that you have accepted before.",
+        ANY,
+    ),
     ("This was a dry run. Nothing was changed.", NO_CALL),
     // What is done.
     ("- Putting hostmux {v} in place", ANY),

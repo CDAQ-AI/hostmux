@@ -90,7 +90,8 @@ struct Options {
     to: Option<Version>,
     /// That version was asked for by the host.
     exactly: bool,
-    /// The risks that the installed hostmux names.
+    /// The risks that the installed hostmux names. `None` if that was not told, as by the
+    /// installer.
     knows: Option<String>,
     /// The digest of the installed hostmux that this one takes over from.
     over: Option<String>,
