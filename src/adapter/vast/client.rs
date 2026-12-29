@@ -27,18 +27,21 @@ pub(super) const ADDRESS: &str = "https://console.vast.ai";
 /// Every call: the method, the path and what it is for. `{machine}` is always
 /// this machine, and `{instance}` always one that carries hostmux's label.
 ///
+/// Each path ends in a slash. Vast answers some without one with a redirect, and hostmux
+/// follows none, because the key would go with it.
+///
 /// The last two name machine 0 and instance 0, which do not exist. So they can
 /// change nothing, whatever the key may do, and Vast's refusal tells which
 /// permission the key lacks.
 pub const CALLS: &[(&str, &str, &str)] = &[
     (
         "GET",
-        "/api/v0/machines/{machine}",
+        "/api/v0/machines/{machine}/",
         "Whether this machine is listed, and how many GPUs Vast counts on it",
     ),
     (
         "GET",
-        "/api/v0/machines/{machine}/contracts",
+        "/api/v0/machines/{machine}/contracts/",
         "Its renters, running and stored, and the GPUs of each",
     ),
     (
@@ -561,6 +564,10 @@ impl Client {
             403 if missing_permission(answer.text()).is_some() => AdapterError::Denied(why),
             // It is counted as a word against the key. Whether it is one, it does not say.
             403 => AdapterError::Denied(format!("{UNEXPLAINED} {why}")),
+            status @ 300..=399 => AdapterError::Failed(format!(
+                "Vast answered {status}: it has moved an address that hostmux asks. That needs a newer \
+                 version of hostmux, and no other key"
+            )),
             status if status >= 500 => {
                 AdapterError::Unreachable(format!("Vast answered {status} {why}"))
             }

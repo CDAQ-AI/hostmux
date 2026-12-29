@@ -966,6 +966,14 @@ fn the_pause_that_vast_names_is_understood() {
     assert_eq!(named("API requests too frequent"), None);
 }
 
+/// Vast answers some addresses without it with a redirect, which hostmux does not follow.
+#[test]
+fn every_address_ends_in_a_slash() {
+    for (method, path, _) in CALLS.iter().chain(LISTING_CALLS) {
+        assert!(path.ends_with('/'), "{method} {path}");
+    }
+}
+
 #[test]
 fn a_page_token_cannot_change_the_address() {
     let after = Some("a=&b/#".to_owned());

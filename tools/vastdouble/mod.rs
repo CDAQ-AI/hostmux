@@ -524,6 +524,14 @@ fn spawn(work: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
 
 struct Reply(u16, Value);
 
+/// The same address with a slash at the end of its path.
+fn slashed(target: &str) -> String {
+    match target.split_once('?') {
+        Some((path, query)) => format!("{path}/?{query}"),
+        None => format!("{target}/"),
+    }
+}
+
 fn refusal(status: u16, words: &str) -> Reply {
     Reply(
         status,
@@ -984,9 +992,13 @@ impl Double {
             return Ok(false);
         };
         let text = answer.to_string();
+        let location = match status {
+            301 => format!("Location: {}\r\n", slashed(&target)),
+            _ => String::new(),
+        };
         // In one piece, or the system waits between the parts.
         let answer = format!(
-            "HTTP/1.1 {status} Answer\r\nContent-Type: application/json\r\n\
+            "HTTP/1.1 {status} Answer\r\nContent-Type: application/json\r\n{location}\
              Content-Length: {}\r\n\r\n{text}",
             text.len()
         );
@@ -1016,6 +1028,10 @@ impl Double {
                 *left = left.checked_sub(1)?;
             }
             state.log.push((method.to_owned(), path.to_owned()));
+            // As Vast answers these two.
+            if matches!(kind, "machine" | "contracts") && !path.ends_with('/') {
+                return Some(Reply(301, Value::Null));
+            }
             if let ("create", (1.., wait)) = (kind, state.faults.too_soon) {
                 state.faults.too_soon.0 -= 1;
                 let words = "API requests too frequent";

@@ -37,8 +37,8 @@ These are all the calls that the coordinator, setup, `verify` and `uninstall` ma
 <!-- calls:start -->
 | Call | What for |
 | --- | --- |
-| `GET /api/v0/machines/{machine}` | Whether this machine is listed, and how many GPUs Vast counts on it |
-| `GET /api/v0/machines/{machine}/contracts` | Its renters, running and stored, and the GPUs of each |
+| `GET /api/v0/machines/{machine}/` | Whether this machine is listed, and how many GPUs Vast counts on it |
+| `GET /api/v0/machines/{machine}/contracts/` | Its renters, running and stored, and the GPUs of each |
 | `GET /api/v1/instances/` | Your own instances, to find hostmux's blocks |
 | `POST /api/v0/bundles/` | The offers of this machine, to make a block from |
 | `PUT /api/v0/asks/{offer}/` | Make a block: rent this machine to yourself, unbilled |
@@ -46,6 +46,8 @@ These are all the calls that the coordinator, setup, `verify` and `uninstall` ma
 | `PUT /api/v0/machines/0/minbid/` | Check that the key cannot list or price |
 | `DELETE /api/v0/instances/0/` | Check that the key can make and remove a block |
 <!-- calls:end -->
+
+Vast answers the first two with a redirect unless they end in a slash. hostmux follows no redirect, because your key would go with it. If Vast moves an address, hostmux says so and that it needs a newer version.
 
 Setup makes one more, in a build that can list, with the [setup key](../listing.md#the-two-keys) and after your yes. The call that sets a price for machine 0 is sent with that key too, to see that it can list.
 

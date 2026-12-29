@@ -281,6 +281,24 @@ fn a_hold_is_refused_while_vast_cannot_be_reached() {
     assert_eq!((host.creates(), host.blocks()), (0, 0));
 }
 
+/// A redirect is not followed, because the key would go with it. It says nothing against the
+/// key, and Vast can be reached.
+#[test]
+fn an_address_that_vast_moved_needs_a_newer_hostmux() {
+    let host = Host::new(1);
+    let adapter = host.adapter();
+    for status in [301, 302, 307, 308] {
+        host.vast.fault(|faults| faults.status = Some(status));
+        let before = host.count("");
+        let Err(AdapterError::Failed(why)) = adapter.health() else {
+            panic!("{status} is a failure");
+        };
+        assert!(why.contains("moved an address"), "{why}");
+        assert!(why.contains("a newer version of hostmux"), "{why}");
+        assert_eq!(host.count(""), before + 1, "{status}");
+    }
+}
+
 #[test]
 fn a_release_is_tried_again_until_vast_can_be_reached() {
     let host = Host::new(1);
