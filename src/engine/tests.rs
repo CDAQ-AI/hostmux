@@ -15,7 +15,7 @@ use super::rooted::{Rooted, is_still_at, lock_open};
 use super::simulated::{DOCKER, Item, SimulatedHost};
 use super::{Plan, Probe};
 use crate::local::client::Silence;
-use crate::machine::{Exec, Gpu, MachineError};
+use crate::machine::{Container, Exec, Gpu, MachineError, Reading};
 use crate::recipe::machine::Machine;
 use crate::recipe::{At, Choices, Recipe};
 use crate::temp::TempDir;
@@ -386,6 +386,10 @@ impl Look for AsRoots<'_> {
 
     fn gpus(&self) -> Result<Vec<Gpu>, HostError> {
         self.0.gpus()
+    }
+
+    fn on_gpus(&self) -> Result<(Reading, Vec<Container>), HostError> {
+        self.0.on_gpus()
     }
 
     fn docker_runtimes(&self) -> Result<BTreeSet<String>, HostError> {

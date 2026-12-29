@@ -95,7 +95,7 @@ fn fit(value: Value) -> Value {
 }
 
 /// A text of the coordinator's, fit to be shown.
-fn text(value: &Value) -> String {
+pub(super) fn text(value: &Value) -> String {
     printable(value.as_str().unwrap_or_default())
 }
 
@@ -112,6 +112,16 @@ fn title(kit: &Kit, name: &str) -> String {
 
 fn time(value: &Value) -> Option<Timestamp> {
     serde_json::from_value(value.clone()).ok()
+}
+
+/// Where the coordinator answers, by its settings, or by setup's if they cannot be read.
+pub(super) fn socket(look: &dyn Look) -> String {
+    let settings: Option<Value> = match look.find(service::SETTINGS) {
+        Ok(Found::File(file)) => serde_json::from_slice(&file.bytes).ok(),
+        _ => None,
+    };
+    let socket = settings.as_ref().and_then(|it| it["socket"].as_str());
+    socket.unwrap_or(service::SOCKET).to_owned()
 }
 
 /// How long ago that was, for a person.
@@ -200,9 +210,7 @@ fn look_at(look: &dyn Look, kit: &Kit, now: Timestamp) -> Picture {
     let problem = match look.find(settings) {
         Ok(Found::File(file)) => match service::entries(&file.bytes) {
             Ok(entries) => {
-                let socket = serde_json::from_slice::<Value>(&file.bytes).unwrap_or_default();
-                let socket = socket["socket"].as_str().unwrap_or(service::SOCKET);
-                picture.see(look, kit, now, socket, &entries);
+                picture.see(look, kit, now, &socket(look), &entries);
                 None
             }
             Err(why) => Some((Standing::NeedsAttention, format!("{settings}: {why}"))),
@@ -494,7 +502,7 @@ fn write(out: &mut dyn Write, kit: &Kit, picture: &Picture, now: Timestamp) -> i
             (false, false) => writeln!(out, "\nHolds that the coordinator wrote down last:")?,
         }
         for hold in holds {
-            write_hold(out, kit, hold, now)?;
+            show::wrapped(out, "  - ", &as_line(kit, hold, now))?;
         }
     }
     if let Some(sharing) = picture.sharing {
@@ -606,7 +614,8 @@ fn write_gpus(out: &mut dyn Write, kit: &Kit, report: &Value, now: Timestamp) ->
     Ok(())
 }
 
-fn write_hold(out: &mut dyn Write, kit: &Kit, hold: &Value, now: Timestamp) -> io::Result<()> {
+/// A hold on one line: whose it is, since when and on which GPUs.
+pub(super) fn as_line(kit: &Kit, hold: &Value, now: Timestamp) -> String {
     let gpus: Vec<String> = list(&hold["gpus"]).iter().map(text).collect();
     let what = match hold["kind"].as_str() {
         Some("rehearsal") => "a rehearsal of hostmux's".to_owned(),
@@ -624,13 +633,12 @@ fn write_hold(out: &mut dyn Write, kit: &Kit, hold: &Value, now: Timestamp) -> i
         ),
         None => String::new(),
     };
-    let line = format!(
+    format!(
         "{}: {what}{phase}, {}, on {}{conflict}",
         text(&hold["id"]),
         ago(time(&hold["since"]), now),
         gpus.join(" and ")
-    );
-    show::wrapped(out, "  - ", &line)
+    )
 }
 
 /// One change, for a program.

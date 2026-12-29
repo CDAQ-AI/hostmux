@@ -217,6 +217,14 @@ fn the_page_on_the_local_interface_lists_its_operations() {
     }
 }
 
+/// Whoever tries the interface by hand begins with the file that setup writes.
+#[test]
+fn the_page_on_the_local_interface_shows_the_first_file_of_holds() {
+    let first = hostmux::coordinator::book::first();
+    let first = String::from_utf8(first).expect("text");
+    assert!(read("docs/local-interface.md").contains(&format!("echo '{first}'")));
+}
+
 #[test]
 fn the_interfaces_document_has_a_licence_of_its_own() {
     assert!(read("api/local/openapi.yaml").contains("name: Apache-2.0"));

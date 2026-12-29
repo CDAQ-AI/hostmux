@@ -1326,7 +1326,7 @@ mod listing {
         let run = scene.setup();
         assert_eq!(run.exit, Exit::Ok, "{}", run.text());
         assert_eq!(scene.vast.listings(), [sent()]);
-        run.says("Done. 6 changes of this machine");
+        run.says("Done. 7 changes of this machine");
         run.says("The key `setup` for Vast: hostmux needs it no more. Revoke it now");
         run.says("https://cloud.vast.ai/manage-keys/");
         run.says("A renter on Vast can rent 2 of its 2 GPUs now");
@@ -1976,15 +1976,33 @@ fn installs_the_program(scene: &Scene) {
     });
 }
 
-/// `systemctl stop hostmux`, the file away, `hostmux repair`, `systemctl start hostmux`.
-fn starts_without_holds(scene: &Scene) {
-    let host = &scene.host;
-    host.run("hostmux", false).expect("it stops");
-    host.change(|content| drop(content.items.remove(HOLDS)));
+/// The coordinator that runs is left until it stops by itself, or the host stops it.
+fn begins_anew(scene: &Scene) {
+    let recovers = || {
+        let person = Typist {
+            is_there: true,
+            lines: ["yes".to_owned()].into(),
+            ..Typist::default()
+        };
+        let args = &["repair", "--lost-holds"];
+        run_at(&scene.clock, &scene.host, &scene.kit(), args, person, true)
+    };
+    let run = recovers();
+    assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+    run.says("Leave it running");
+    assert!(is_up(&scene.host));
+    scene.host.run("hostmux", false).expect("it stops");
+    // The service's own file is gone as well, which is another command's to put right.
+    let run = recovers();
+    assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+    run.says("The new file is there");
+    run.says("the coordinator does not run yet");
+    run.says("`hostmux repair` writes it");
+    assert!(!run.text().contains("Nothing was changed"));
     scene
         .run(REPAIR)
         .says("`systemctl start hostmux` starts it");
-    host.run("hostmux", true).expect("it starts");
+    scene.host.run("hostmux", true).expect("it starts");
 }
 
 /// What keeps a coordinator that runs from coming up again, what the host is told, the way
@@ -2097,15 +2115,15 @@ const BREAKS: &[Break] = &[
         what: "damaged holds",
         breaks: |it| alter(it, HOLDS, |file| file.bytes = b"{ damaged".to_vec()),
         says: "holds.json, which has every hold, cannot be used",
-        way_out: "stop the coordinator with `systemctl stop hostmux`, move the file away",
-        takes_it: starts_without_holds,
+        way_out: "While a coordinator runs, leave it running",
+        takes_it: begins_anew,
     },
     Break {
         what: "no holds",
         breaks: |it| drop(it.items.remove(HOLDS)),
-        says: "holds.json, which has every hold, is not there although the coordinator runs",
-        way_out: "stop the coordinator with `systemctl stop hostmux`, move the file away",
-        takes_it: starts_without_holds,
+        says: "holds.json, which has every hold, is not there",
+        way_out: "While a coordinator runs, leave it running",
+        takes_it: begins_anew,
     },
     Break {
         what: "a lock of root's",
@@ -2209,6 +2227,25 @@ fn a_repair_never_stops_a_coordinator_that_could_not_come_back() {
     let run = scene.run(REPAIR);
     assert_eq!(run.exit, Exit::Attention, "{}", run.text());
     assert!(scene.host.text(UNIT).is_some(), "{}", run.text());
+}
+
+/// Vast still says who rents there, and how much hostmux blocks.
+#[test]
+fn a_way_back_shows_what_vast_says() {
+    let scene = Scene::new();
+    scene.is_set_up("later");
+    scene.host.run("hostmux", false).expect("it stops");
+    scene
+        .host
+        .change(|content| drop(content.items.remove(HOLDS)));
+    scene.vast.list(false);
+    scene.vast.rent_through(1, Class::OnDemand);
+    let args = &["repair", "--lost-holds", "--dry-run"];
+    let run = scene.run(args);
+    assert_eq!(run.exit, Exit::Ok, "{}", run.text());
+    run.says("Vast: 1 of 2 GPUs have a renter there, and hostmux blocks 0");
+    scene.vast.fault(|faults| faults.status = Some(500));
+    scene.run(args).says("Vast: it cannot be told");
 }
 
 /// A build without Vast would refuse the settings that the running one reads.

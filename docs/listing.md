@@ -103,7 +103,7 @@ It asks each marketplace that setup connected, and changes nothing. With `--rehe
 
 With several of these at once, the exit status is `3` before `1`, and `1` before `4`.
 
-`hostmux verify --json` prints one line: `status`, `problem`, `coordinator_runs`, and `marketplaces[]` with `state` (`ready`, `needs_attention`, `failed` or `not_in_this_build`), `says`, `listed`, `terms`, `waits[]` (`what` and `who`) and `notes`. `sharing` has the `state` (`not_yet_proven`, `proven` or `failed`) and `since`, and `rehearsal_left_a_hold` says whether one that was cut off still holds a GPU. After `--rehearse`, `rehearsal` has its `state` (`passed`, `deferred`, `failed` or `unclear`), `says`, and `marketplaces[]` with `listed`, `gone_after_s` and `back_after_s`. What it does meanwhile goes to the error stream.
+`hostmux verify --json` prints one line: `status`, `problem`, `coordinator_runs`, and `marketplaces[]` with `state` (`ready`, `needs_attention`, `failed` or `not_in_this_build`), `says`, `listed`, `terms`, `waits[]` (`what` and `who`) and `notes`. `sharing` has the `state` (`not_yet_proven`, `proven` or `failed`), `since` and, once it is proven, `shown_by` (`hold` or `rehearsal`), and `rehearsal_left_a_hold` says whether one that was cut off still holds a GPU. After `--rehearse`, `rehearsal` has its `state` (`passed`, `deferred`, `failed` or `unclear`), `says`, and `marketplaces[]` with `listed`, `gone_after_s` and `back_after_s`. What it does meanwhile goes to the error stream.
 
 It needs your attention too if Vast counts another number of GPUs than the driver here, or none, and if your own instances on the machine have every GPU that is left.
 

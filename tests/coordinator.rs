@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use hostmux::adapter::fake::{Call, Faults};
 use hostmux::adapter::{AdapterError, Scope};
-use hostmux::coordinator::book::{Book, Kind, Phase, Proof};
+use hostmux::coordinator::book::{Book, Evidence, Kind, Phase, Proof};
 use hostmux::coordinator::view::{Occupancy, Repair};
 use hostmux::coordinator::{Alert, Caller, Coordinator, HoldRequest, Outcome, Refusal, TICK};
 use hostmux::names::Class;
@@ -856,6 +856,8 @@ fn the_first_hold_granted_and_released_proves_sharing() {
     assert_eq!(sharing.state, Proof::Proven);
     let since = sharing.since.expect("a date");
     assert_eq!(since.to_string(), "2026-01-01T00:00:05Z");
+    assert_eq!(sharing.shown_by, Some(Evidence::Hold));
+    assert!(!sharing.is_rehearsed());
 }
 
 #[test]

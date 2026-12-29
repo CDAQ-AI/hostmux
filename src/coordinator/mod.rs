@@ -38,7 +38,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use blocks::{Desk, Need};
-use book::{Book, Hold, Kind, Phase, Proof, Rental, Sharing, Storage};
+use book::{Book, Evidence, Hold, Kind, Phase, Proof, Rental, Sharing, Storage};
 use drift::{Check, Looks};
 use note::Recent;
 use view::{HoldView, Report, View};
@@ -1539,7 +1539,7 @@ impl Coordinator {
                 if outcome == Some(Outcome::Failed) {
                     // Before the look, which takes long enough to be cut off.
                     let mut state = self.state();
-                    self.prove(&mut state, Proof::Failed);
+                    self.prove(&mut state, Proof::Failed, None);
                     let _ = self.save(&mut state);
                 }
                 self.learn(&mut desk, &hold, outcome);
@@ -1575,7 +1575,7 @@ impl Coordinator {
         let hold = state.book.holds.remove(at);
         let sharing = state.book.sharing;
         if hold.kind == Kind::Rehearsal && (hold.block_failed || outcome == Some(Outcome::Failed)) {
-            self.prove(state, Proof::Failed);
+            self.prove(state, Proof::Failed, None);
         }
         if let Err(refusal) = self.save(state) {
             state.book.holds.insert(at, hold);
@@ -1621,7 +1621,11 @@ impl Coordinator {
             let mut state = self.state();
             self.absorb(desk, &mut state, &seen);
             if let Some(proof) = proof {
-                self.prove(&mut state, proof);
+                let by = match rehearsal {
+                    true => Evidence::Rehearsal,
+                    false => Evidence::Hold,
+                };
+                self.prove(&mut state, proof, (proof == Proof::Proven).then_some(by));
             }
             if rehearsal {
                 let is_open = outcome.is_none() && proof.is_none();
@@ -1680,10 +1684,11 @@ impl Coordinator {
         end
     }
 
-    fn prove(&self, state: &mut State, proof: Proof) {
+    fn prove(&self, state: &mut State, proof: Proof, shown_by: Option<Evidence>) {
         state.book.sharing = Sharing {
             state: proof,
             since: Some(self.parts.clock.now()),
+            shown_by,
         };
         state.unsaved = true;
     }

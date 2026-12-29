@@ -16,8 +16,8 @@ pub const DIRECTORY: &str = "/var/lib/hostmux-setup";
 pub const FILE: &str = "/var/lib/hostmux-setup/changes.json";
 
 /// The version of the file's format. Version 1 had no listing among the changes, and
-/// not what an uninstall found. It is read as well.
-const FORMAT: u32 = 2;
+/// not what an uninstall found. Version 2 had no first file of holds. Both are read as well.
+const FORMAT: u32 = 3;
 
 /// How far a change has come.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

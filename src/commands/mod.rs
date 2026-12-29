@@ -142,8 +142,10 @@ Exit status:
 
 const REPAIR: &str = "\
 Options:
-  --yes      Say yes to the plan as it is at that moment, for a scheduler of yours
-  --dry-run  Show the plan and stop
+  --yes         Say yes to the plan as it is at that moment, for a scheduler of yours
+  --dry-run     Show the plan and stop
+  --lost-holds  Begin with a new file of holds, if the one of the coordinator is gone or
+                damaged and it does not start. Not with --yes
 
 It looks at each step of setup that the marketplaces need, shows what no longer holds
 and what it would do, and does it after a yes. It needs root, also with --dry-run. Each
@@ -153,12 +155,35 @@ that would not come up again, such a step is left and the coordinator goes on. O
 is stopped is not started: it says so. What only you can put right, such as a key that
 is gone, it names with what to do.
 
+With --lost-holds it does nothing of that. It shows what is still known of who has a
+GPU, and what is not. A renter whom nobody knows could then be double-booked, so only
+a yes that you type goes on. What could be read stays, the damaged file is kept, and
+the coordinator is started.
+
 The coordinator never repairs anything by itself.
 
 Exit status:
   0  Every step holds, or with --dry-run the plan would put all of it right
   4  Needs attention: there was no yes, or something is left for you to do
   1  Failed: a step could not be repaired, or something could not be read";
+
+const RELEASE: &str = "\
+Usage: hostmux release <hold>
+
+`hostmux status` shows each hold with its name. This is for one that nobody ends, for
+example because the marketplace's agent lost its memory of it.
+
+It shows the hold, who has it and since when, and asks for a typed yes. Clearing a hold
+frees its GPUs on every marketplace. A renter still running there would then be
+double-booked. So if a process or a container is on the GPUs, or that cannot be told,
+it asks for a second yes. It needs root and a person at a terminal: nothing says yes
+to it in advance.
+
+Exit status:
+  0  The hold is cleared
+  4  Needs attention: there is no such hold, it is not granted yet, there was no yes, or
+     the coordinator does not run
+  1  Failed: the coordinator did not clear it, or that cannot be told";
 
 const UNINSTALL: &str = "\
 Options:
@@ -231,6 +256,12 @@ pub const COMMANDS: &[Command] = &[
         "Re-apply a setup step that no longer holds",
         true,
         REPAIR,
+    ),
+    available(
+        "release",
+        "Clear a hold whose renter has gone",
+        true,
+        RELEASE,
     ),
     planned("list", "Create or change a listing on a marketplace", true),
     planned("add", "Add a marketplace to a machine that is set up", true),

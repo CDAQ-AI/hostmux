@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use hostmux::coordinator::book::first;
 use serde_json::{Value, json};
 use temp::TempDir;
 
@@ -44,6 +45,7 @@ impl Host {
             "socket": host.path("s"),
         });
         fs::write(host.path("settings"), settings.to_string()).expect("the settings");
+        host.prepare("state");
         host.set_gpus("0, GPU-aaaa, Model\n");
         fs::write(host.path("busy"), "").expect("no process");
         // Another process writes the program, so that no child of this one can
@@ -61,6 +63,12 @@ impl Host {
             .expect("a shell");
         assert!(made.success());
         host
+    }
+
+    /// As setup does it before the first start.
+    fn prepare(&self, state: &str) {
+        fs::create_dir(self.path(state)).expect("a directory");
+        fs::write(self.path(state).join("holds.json"), first()).expect("the first file");
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -212,7 +220,6 @@ fn a_command_that_root_did_not_put_there_is_not_run() {
 #[test]
 fn a_service_that_cannot_start_says_why_and_exits() {
     let host = Host::new();
-    fs::create_dir(host.path("state")).expect("a directory");
     fs::write(host.path("state/holds.json"), "{}").expect("a damaged file");
     let run = host.command().output().expect("the service ends");
     assert_eq!(run.status.code(), Some(1));
@@ -222,6 +229,19 @@ fn a_service_that_cannot_start_says_why_and_exits() {
         "{said}"
     );
     assert!(!host.path("s").exists());
+
+    // The file is gone, and then the whole directory. None is made up, at no start.
+    fs::remove_file(host.path("state/holds.json")).expect("the file goes");
+    for _ in 0..2 {
+        for _ in 0..2 {
+            let run = host.command().output().expect("the service ends");
+            assert_eq!(run.status.code(), Some(1));
+            let said = String::from_utf8_lossy(&run.stderr);
+            assert!(said.contains("hostmux repair --lost-holds"), "{said}");
+            assert!(!host.path("s").exists() && !host.path("state/holds.json").exists());
+        }
+        fs::remove_dir_all(host.path("state")).expect("the directory goes");
+    }
 
     fs::write(
         host.path("settings"),
@@ -264,6 +284,7 @@ fn a_directory_or_a_socket_that_cannot_be_used_is_not_repeated() {
             "format": 1, "state_directory": host.path(SECRET), "socket": host.path("s"),
         });
         fs::write(host.path("settings"), settings.to_string()).expect("the settings");
+        host.prepare(SECRET);
         host.start()
     };
     let run = host.command().output().expect("the second one ends");

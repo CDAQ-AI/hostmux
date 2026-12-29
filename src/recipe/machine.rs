@@ -5,11 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
-use super::{At, Choices, Kept, REPAIR, Recipe, Setting};
+use super::{At, Choices, Kept, REPAIR, Recipe, Setting, start};
+use crate::coordinator::book;
 use crate::engine::change::{Change, DOCKER_DIRECTORY, configuration, fits};
 pub use crate::engine::change::{DOCKER, NAME, RUNTIME, RUNTIME_PROGRAM, SETTINGS_DIRECTORY, UNIT};
 use crate::engine::entry::{self, Standing};
-use crate::engine::host::{Found, Kind, Look, Reload, group, user};
+use crate::engine::host::{Found, HostError, Kind, Look, Reload, group, user};
 use crate::engine::record::{Record, State};
 use crate::engine::{Phase, Probe, Step};
 use crate::machine::PATH;
@@ -162,6 +163,14 @@ impl Recipe for Machine {
         ];
         steps.extend(self.needed().map(|kept| kept.as_step(None)));
         steps.extend([
+            // Before the settings, without which no coordinator starts. So if there are
+            // settings, there was a file of holds.
+            step(
+                "machine-holds",
+                Phase::Coexist,
+                "Make the file in which the coordinator keeps who has each GPU",
+                holds,
+            ),
             // After the keys: a coordinator that starts again finds each file that
             // its settings name.
             step(
@@ -349,7 +358,7 @@ fn free_ports(look: &dyn Look, needed: &BTreeMap<u16, Option<String>>) -> Probe 
     }
 }
 
-pub(super) fn program(look: &dyn Look) -> Probe {
+pub(crate) fn program(look: &dyn Look) -> Probe {
     let fix = format!(
         "Put it there with `install -o root -g root -m 755 <this program> {PROGRAM}` and run it \
          from there"
@@ -606,6 +615,44 @@ fn service_files(look: &dyn Look, record: &Record) -> Probe {
         changes.extend(unit);
         changes
     }))
+}
+
+/// Whether a coordinator can have run here before, by what survives the loss of its
+/// directory: the settings, which are written after the first file of holds, and setup's
+/// record that it started the service. An uninstall removes both, once nobody has a GPU.
+///
+/// # Errors
+///
+/// Fails if it cannot be told.
+pub(crate) fn has_run(look: &dyn Look, record: &Record) -> Result<bool, HostError> {
+    Ok(record.service(NAME).is_some() || look.about(service::SETTINGS)?.is_some())
+}
+
+/// The coordinator's file of holds. The first one is written here and nowhere else. One that
+/// was there and is gone or damaged is never made up for by setup: it said who has a GPU.
+fn holds(look: &dyn Look, record: &Record) -> Probe {
+    let at = Change::Holds.place();
+    let unknown = |error: HostError| Probe::Unknown(format!("{at}: {error}"));
+    // One that runs has every hold in memory. Whether another would come up is asked before
+    // each new start.
+    match look.service(NAME) {
+        Ok(service) if service.is_active => return Probe::Satisfied,
+        Ok(_) => {}
+        Err(error) => return Probe::Unknown(format!("the service {NAME}: {error}")),
+    }
+    match look.find(&at) {
+        Err(error) => unknown(error),
+        Ok(Found::Nothing) => match has_run(look, record) {
+            Err(error) => unknown(error),
+            Ok(false) => Probe::Needed(vec![Change::Holds]),
+            Ok(true) => Probe::Blocked(start::gone(&at)),
+        },
+        Ok(Found::File(file)) => match book::read_book(&file.bytes) {
+            Ok(_) => Probe::Satisfied,
+            Err(why) => Probe::Blocked(start::damaged(&at, &why)),
+        },
+        Ok(_) => Probe::Blocked(start::no_file(&at)),
+    }
 }
 
 fn running(look: &dyn Look, record: &Record) -> Probe {

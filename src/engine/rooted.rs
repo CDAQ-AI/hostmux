@@ -18,7 +18,7 @@ use super::change::SHELL;
 use super::host::{About, Act, FileAt, Found, HostError, Kind, LONGEST, Look, Reload, Service};
 use crate::file::flush;
 use crate::local::client::{self, Silence};
-use crate::machine::{Exec, Gpu, Machine, PATH, RealMachine, SystemExec};
+use crate::machine::{Container, Exec, Gpu, Machine, PATH, Reading, RealMachine, SystemExec};
 
 /// How long a command that changes the machine may take. systemd itself gives a
 /// service 90 seconds to stop.
@@ -260,6 +260,15 @@ impl<E: Exec> Look for Rooted<E> {
     fn gpus(&self) -> Result<Vec<Gpu>, HostError> {
         let reading = RealMachine::new(&self.look).read();
         Ok(reading.map_err(|error| HostError(error.0))?.gpus)
+    }
+
+    fn on_gpus(&self) -> Result<(Reading, Vec<Container>), HostError> {
+        let machine = RealMachine::new(&self.look);
+        let read = machine.read().and_then(|reading| {
+            let containers = machine.containers()?.containers;
+            Ok((reading, containers))
+        });
+        read.map_err(|error| HostError(error.0))
     }
 
     fn docker_runtimes(&self) -> Result<BTreeSet<String>, HostError> {

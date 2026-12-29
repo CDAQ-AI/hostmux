@@ -1,8 +1,10 @@
 //! `check`, `setup`, `status`, `repair`, `verify` and `uninstall`: what each asks, shows and does.
 
 pub mod answers;
+mod lost;
 pub mod person;
 mod rehearsal;
+mod release;
 mod repair;
 mod show;
 mod status;
@@ -18,6 +20,7 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::Value;
 
 use self::answers::{cannot_choose, date, missing, price};
+pub use self::release::release;
 pub use self::repair::repair;
 pub use self::status::status;
 pub use self::verify::verify;
@@ -57,6 +60,7 @@ struct Options {
     json: bool,
     rehearse: bool,
     changes: bool,
+    lost_holds: bool,
 }
 
 /// Reads the options. `None` if one is not known. It is not repeated: it may be a
@@ -92,6 +96,7 @@ fn options(args: &[&str], known: &[&str]) -> Option<Options> {
             "--json" => &mut options.json,
             "--rehearse" => &mut options.rehearse,
             "--changes" => &mut options.changes,
+            "--lost-holds" => &mut options.lost_holds,
             _ => return None,
         };
         if std::mem::replace(set, true) {
@@ -575,7 +580,9 @@ fn ask(
         };
         choices.priority = priority;
     }
-    if kit.watches(&choices, At { look, keys }) {
+    // What an ordinary hold showed is less: nobody looked at what was offered meanwhile.
+    let has_passed = book_of(look).is_ok_and(|book| book.sharing.is_rehearsed());
+    if !has_passed && kit.watches(&choices, At { look, keys }) {
         let question = format!(
             "{REHEARSAL} {}. That is some seconds, and can be some minutes. If it is cut off, all of \
              that stays so until `sudo hostmux verify --rehearse` ends it. `yes`, or `no` (press \
@@ -1180,14 +1187,21 @@ fn book_of(look: &dyn Look) -> Result<Book, String> {
     };
     let what = "holds.json in the coordinator's directory";
     match look.find(&format!("{directory}/{}", book::FILE)) {
-        // The coordinator writes its file when it starts, before it answers anyone.
+        // Setup writes the first one before it starts the coordinator.
         Ok(Found::Nothing) => match look.service(NAME) {
             Ok(service) if service.is_active || service.is_changing => Err(unknown(
                 what,
                 "the coordinator runs or is being started, and the file is not there. If nobody can \
                  have a GPU through it, stop it with `systemctl stop hostmux` and run this again",
             )),
-            Ok(_) => Ok(Book::default()),
+            Ok(_) => match Record::read(look) {
+                Ok(record) if record.service(NAME).is_some() => Err(unknown(
+                    what,
+                    "it is not there, although setup started the coordinator, so it was lost. \
+                     `hostmux repair --lost-holds` shows what is still known",
+                )),
+                _ => Ok(Book::default()),
+            },
             Err(error) => Err(unknown(what, &error.0)),
         },
         Ok(Found::File(file)) => book::read_book(&file.bytes).map_err(|why| unknown(what, &why)),
@@ -1422,7 +1436,10 @@ fn plan_uninstall(
     }
     writeln!(session.out, "This is undone, in this order:")?;
     // The host is told of the listings that are there below.
-    let is_known = |row: &&record::Row| row.is_listing() && row.state == record::State::Done;
+    // The coordinator's own records stay, which its end says.
+    let is_known = |row: &&record::Row| {
+        row.is_listing() && row.state == record::State::Done || row.change == Change::Holds
+    };
     for row in record.changes.iter().rev().filter(|row| !is_known(row)) {
         let place = row.change.place();
         match &row.cannot_be_undone {

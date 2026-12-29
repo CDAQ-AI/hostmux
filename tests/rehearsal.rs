@@ -26,12 +26,12 @@ use std::time::Duration;
 use hostmux::Exit;
 use hostmux::adapter::vast::{Key, Pace, Parts, Vast};
 use hostmux::clock::{Clock, ManualClock};
-use hostmux::coordinator::book::{Book, Kind, Proof, Storage, read_book};
-use hostmux::coordinator::{self, Caller, Coordinator, Priority, TICK};
+use hostmux::coordinator::book::{Book, Evidence, Kind, Proof, Storage, read_book};
+use hostmux::coordinator::{self, Caller, Coordinator, HoldRequest, Priority, TICK};
 use hostmux::engine::simulated::{Fault, Item, SimulatedHost};
 use hostmux::local::{self, Limits, Server as Door, client};
 use hostmux::machine::Gpu;
-use hostmux::names::Class;
+use hostmux::names::{Class, Reference};
 use hostmux::recipe::vast::{NUMBER_FILE, VastRecipe};
 use hostmux::recipe::{Kit, list};
 use serde_json::{Value, json};
@@ -70,6 +70,8 @@ struct Scene {
     directory: TempDir,
     /// What happens right before the n-th request that ends with these words.
     before: Arc<Mutex<Vec<Due>>>,
+    /// The coordinator, once it was asked for the first time.
+    there: Arc<Mutex<Option<Arc<Coordinator>>>>,
 }
 
 impl Scene {
@@ -118,6 +120,7 @@ impl Scene {
             clock,
             directory: TempDir::new(),
             before: Arc::default(),
+            there: Arc::default(),
         };
         scene.starts();
         scene
@@ -140,7 +143,7 @@ impl Scene {
     fn starts(&self) {
         let socket: PathBuf = self.directory.path().join("s");
         let parts = Mutex::new(Some(self.parts()));
-        let slot = Mutex::new(None::<Arc<Coordinator>>);
+        let slot = self.there.clone();
         let host = self.host.clone();
         let clock = self.clock.clone();
         let before = self.before.clone();
@@ -296,7 +299,8 @@ fn none_is_made_unasked_or_without_a_free_gpu() {
     let run = scene.run(&["verify"]);
     assert_eq!(run.exit, Exit::Ok, "{}", run.text());
     run.says("Sharing: not shown to work yet");
-    assert!(scene.host.calls().iter().all(|call| !call.contains("hold")));
+    let calls = scene.host.calls();
+    assert!(!calls.contains(&"ask for holds".to_owned()), "{calls:?}");
 
     for slot in [0, 1] {
         scene.vast.rent(slot, Class::OnDemand).expect("a renter");
@@ -442,7 +446,7 @@ fn setup_rehearses_once_and_only_if_it_is_asked_to() {
     assert_eq!(scene.proof(), Proof::Proven);
     let run = scene.run(support::SETUP);
     assert_eq!(run.exit, Exit::Ok, "{}", run.text());
-    run.says("was shown to work already");
+    run.says("A rehearsal has passed already");
     assert_eq!(scene.creates(), 1);
     scene.is_clear("setup");
 
@@ -461,6 +465,77 @@ fn setup_rehearses_once_and_only_if_it_is_asked_to() {
     let run = scene.run(support::SETUP);
     assert_eq!(run.exit, Exit::Attention, "{}", run.text());
     run.says("THE REHEARSAL FAILED");
+}
+
+/// Nobody looked at what was offered during an ordinary hold. So setup offers the rehearsal
+/// until one has passed, and never after that.
+#[test]
+fn a_hold_that_ended_well_does_not_take_the_place_of_a_rehearsal() {
+    const OFFER: &str = "At the end, show that sharing works?";
+    let asks = |scene: &Scene| {
+        let lines = ["vast", "", "", "yes", "no"].map(str::to_owned);
+        let person = Typist {
+            is_there: true,
+            lines: lines.into(),
+            unseen: [KEY.to_owned()].into(),
+            meanwhile: None,
+        };
+        let run = run_at(
+            &scene.clock,
+            &scene.host,
+            &scene.kit(),
+            &["setup"],
+            person,
+            true,
+        );
+        run.text().contains(OFFER)
+    };
+    let scene = Scene::ready();
+    assert!(asks(&scene));
+    // The coordinator is there from the first question on.
+    let run = scene.run(&["status"]);
+    run.says("Sharing: not shown to work yet");
+    let rents = || {
+        let coordinator = scene.there.lock().unwrap().clone().expect("it is there");
+        let another = Caller::Marketplace(name("another"));
+        let request = HoldRequest {
+            gpus: [Double::gpu(0)].into(),
+            disk_gb: 0,
+            reference: Reference::try_from("beside").expect("a reference"),
+            class: Class::OnDemand,
+            kind: Kind::Renter,
+            marketplace: None,
+            wait: Duration::ZERO,
+        };
+        let hold = coordinator.create_hold(&another, &request).expect("a hold");
+        let released = coordinator.release_hold(&another, &hold.id, None);
+        released.expect("a release");
+    };
+    rents();
+    let by = |scene: &Scene| scene.book().sharing.shown_by;
+    assert_eq!(
+        (scene.proof(), by(&scene)),
+        (Proof::Proven, Some(Evidence::Hold))
+    );
+    scene
+        .run(&["verify"])
+        .says("a hold was granted and ended well");
+    assert!(asks(&scene));
+
+    let answers = scene.host.text("/answers").expect("the answers");
+    scene
+        .host
+        .put("/answers", &format!("{answers}rehearse: true\n"));
+    let before = scene.creates();
+    let run = scene.run(support::SETUP);
+    assert_eq!(run.exit, Exit::Ok, "{}", run.text());
+    run.says("The rehearsal passed");
+    assert_eq!(scene.creates(), before + 1);
+    assert_eq!(by(&scene), Some(Evidence::Rehearsal));
+    assert!(!asks(&scene));
+    // An ordinary hold after it takes nothing away.
+    rents();
+    assert_eq!(by(&scene), Some(Evidence::Rehearsal));
 }
 
 /// Another marketplace's hold on a GPU.

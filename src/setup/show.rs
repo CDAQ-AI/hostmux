@@ -148,7 +148,7 @@ pub(super) fn plan(out: &mut dyn Write, kit: &Kit, survey: &Survey) -> io::Resul
             "At the end, a rehearsal: hostmux takes one free GPU, looks that each marketplace that it \
              watches offers nothing of the machine meanwhile, gives it back, and looks that all is \
              offered again. {}. If it is cut off, all of that stays so until `sudo hostmux verify \
-             --rehearse` ends it. If sharing was shown to work already, no GPU is free, or it could \
+             --rehearse` ends it. If one has passed already, no GPU is free, or it could \
              not be told now, none is taken.",
             super::rehearsal::MEANWHILE
         );

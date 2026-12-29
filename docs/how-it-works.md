@@ -73,10 +73,10 @@ A machine is in one of three states:
 | State | When | What the coordinator does |
 | --- | --- | --- |
 | Not yet proven | Nothing has shown it yet | Grants holds. Each one confirms its own blocks before it is granted. |
-| Proven | A rehearsal passed, its GPU's return included, or a hold was granted and released, stayed blocked everywhere else meanwhile and had no other renter seen on it | Grants holds. |
+| Proven | A rehearsal passed, its GPU's return included, or a hold was granted and released, stayed blocked everywhere else meanwhile and had no other renter seen on it. `status` says which of the two | Grants holds. |
 | Failed | A rehearsal ran and a block did nothing, was lost meanwhile, did not come off, or let a renter in | Refuses holds until a rehearsal passes, those that were already waiting for a renter to clear included. |
 
-A **rehearsal** takes one free GPU, looks that each marketplace that hostmux watches offers nothing of the machine meanwhile, gives the GPU back, and looks that everything is offered again. It says how long each took. Nobody can rent that GPU meanwhile. A marketplace that can only be blocked on every free GPU at once, as Vast, rents out none of the machine's free GPUs meanwhile. That is some seconds, and can be some minutes. Only you can start one: `sudo hostmux verify --rehearse`, or `rehearse` in setup.
+A **rehearsal** takes one free GPU, looks that each marketplace that hostmux watches offers nothing of the machine meanwhile, gives the GPU back, and looks that everything is offered again. It says how long each took. Nobody can rent that GPU meanwhile. A marketplace that can only be blocked on every free GPU at once, as Vast, rents out none of the machine's free GPUs meanwhile. That is some seconds, and can be some minutes. Only you can start one: `sudo hostmux verify --rehearse`, or `rehearse` in setup. Setup offers it until one has passed, also after a hold that ended well: such a hold shows that the blocks came and went, and nobody looked whether a marketplace stopped offering the GPU. No hold is refused because there was no rehearsal.
 
 It ends in one of four ways:
 
@@ -124,7 +124,7 @@ Each failure has a chosen direction, and the direction is always away from a dou
 | The machine's GPUs cannot be read, or the driver does not answer in time | Holds are refused, the service's log says so, and cooperating agents treat every GPU as taken. |
 | The coordinator cannot write to its disk | Nothing is granted or released, and agents are told that no holds can be taken. If the disk may have kept a grant that was refused, its block stays until the disk works again. |
 | What is known of the blocks on Vast is lost or damaged | The coordinator starts. If the file was there and could not be used, the service's log says so. Each block is looked at anew and none that a held GPU may rest on is removed. If one may have paused a renter, no new hold is granted until that is settled, and the service's log names the renter. |
-| The record of holds is damaged | The coordinator does not start, and leaves the file and every block as they are. Starting without it could free a GPU that has a renter. |
+| The record of holds is gone or damaged | The coordinator does not start, and leaves every block as it is. Starting without it could free a GPU that has a renter. Setup writes the first one, so one that is missing was lost, whatever else went with it. [`repair --lost-holds`](status.md#if-the-holds-are-lost) shows what is still known, and begins with a new one after your yes. |
 | A block is taken away by someone else while a GPU is held | The GPU is on offer there until it is blocked again. That comes before anything else that is open at that marketplace. |
 | A marketplace shows something that is wrong and can still be read | No new hold is granted and the service's log says why. Its renters are still seen, and keep their GPUs on every other marketplace. |
 | A marketplace fails in several ways, one after the other | The service's log tells you once when it starts and once when all of it is over. If it stopped no hold at first and then does, it tells you that too. |

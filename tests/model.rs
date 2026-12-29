@@ -21,7 +21,7 @@ use std::thread;
 use std::time::Duration;
 
 use hostmux::adapter::{Adapter, Scope};
-use hostmux::coordinator::book::{Kind, Proof};
+use hostmux::coordinator::book::{Evidence, Kind, Proof};
 use hostmux::coordinator::drift::SURE;
 use hostmux::coordinator::{Caller, Coordinator, HoldRequest, Outcome, Priority, Refusal, TICK};
 use hostmux::names::{Class, GpuId, Marketplace, Reference};
@@ -51,6 +51,8 @@ struct Play {
     words: Dice,
     /// Decides what becomes of the steps of setup, in the same way.
     drift: Dice,
+    /// Decides whether the coordinator's file is lost, in the same way.
+    losses: Dice,
     /// Whether the machine, or the disk, goes wrong in this history.
     machine_fails: bool,
     disk_fails: bool,
@@ -96,6 +98,7 @@ fn set_up(seed: u64) -> Play {
         requests: 0,
         untold: None,
         words: Dice::new(!seed),
+        losses: Dice::new(!seed.rotate_left(32)),
     }
 }
 
@@ -245,6 +248,11 @@ fn release(stage: &Stage, coordinator: &Coordinator, id: &str, outcome: Option<O
             && (stage.was_any_held() || stage.is_any_off() || !stage.has_all(&hold.gpus));
         let is_shown = stage.is_all_read() && (is_back || is_said);
         let may_show = is_rehearsal || before == Proof::NotYetProven;
+        let by = coordinator.view(&Caller::Host).status.sharing.shown_by;
+        let is_told = by.is_some_and(|by| (by == Evidence::Rehearsal) == is_rehearsal);
+        if !is_told {
+            stage.accuse("what proved sharing is not told as it was".to_owned());
+        }
         if has_failed || !is_shown || !may_show {
             stage.accuse("sharing is proven by a release that did not show it".to_owned());
         }
@@ -460,6 +468,9 @@ impl Play {
         match self.dice.roll(20) {
             0 => {
                 self.stage.begin("the coordinator starts again".to_owned());
+                if self.losses.once_in(4) {
+                    self.stage.lose_the_file(&mut self.losses);
+                }
                 self.coordinator = self.stage.start(self.priority);
             }
             1..=5 => {

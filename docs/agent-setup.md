@@ -149,6 +149,7 @@ Each of these builds a plan first. Rules 2 and 3 apply to every one.
 | --- | --- |
 | See what needs attention | `sudo hostmux status` |
 | Fix a setup step that no longer holds | `sudo hostmux repair` |
+| Clear a hold that nobody ends | `sudo hostmux release <hold>`, which the owner runs |
 | Change a listing or a price | `hostmux list` |
 | Add or drop a marketplace | `hostmux add`, `hostmux remove` |
 | Keep some GPUs for one marketplace | `hostmux reserve` |
@@ -158,6 +159,10 @@ Each of these builds a plan first. Rules 2 and 3 apply to every one.
 | Stop using hostmux | `hostmux uninstall` |
 
 To repair, run `sudo hostmux repair --dry-run`, show the owner what it prints, and get their yes before `sudo hostmux repair --yes`. That command has no digest either: it does what is needed at that moment, so do not wait long, and show the owner its output. `4` means that something is left which only the owner can do, or that the coordinator does not run. Do not start a coordinator that the owner stopped without asking.
+
+A hold can stay after its renter has gone, if the marketplace's agent forgot it. `sudo hostmux status` shows each with its name and its age. An old hold alone proves nothing: a renter can stay for months. Tell the owner which one it is, and that clearing it frees its GPUs on every marketplace, so that a renter still running there would be double-booked. **The owner alone runs `sudo hostmux release <hold>`** and types the yes, at a terminal of their own.
+
+If `status`, `setup` or `repair` says that `holds.json` is gone or damaged, nobody knows any more who has each GPU. Run `sudo hostmux repair --lost-holds --dry-run` and show the owner everything that it prints. Going on can give a renter's GPU to a second renter, so **the owner alone runs `sudo hostmux repair --lost-holds`** and types the yes, at a terminal of their own. It has no `--yes`. Do not remove, move or write that file. [If the holds are lost](status.md#if-the-holds-are-lost) explains it.
 
 Before `sudo hostmux uninstall --yes`, run `sudo hostmux uninstall --dry-run`, show the owner what it prints, and get their yes. If it exits with `4` and says that hostmux is uninstalled, something on a marketplace is left: show the owner the list, which names each block and where to destroy it. Do not destroy one for them. The command has no digest: if something else changes the machine in between, show it again.
 

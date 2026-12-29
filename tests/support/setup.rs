@@ -10,7 +10,7 @@ use hostmux::clock::ManualClock;
 use hostmux::engine::change::Change;
 use hostmux::engine::host::{Act, Found, Look};
 use hostmux::engine::record::{DIRECTORY, FILE, Record, State};
-use hostmux::engine::simulated::{Content, Item, SimulatedHost};
+use hostmux::engine::simulated::{Content, Fault, Item, SimulatedHost};
 use hostmux::engine::{Phase, Probe, Step};
 use hostmux::recipe::{At, Choices, Kit, ListingChoice, ReadsKey, Recipe, Setting, list};
 use hostmux::setup::person::Person;
@@ -296,6 +296,7 @@ pub fn run_at(
         "uninstall" => setup::uninstall(&args[1..], kit, &mut session),
         "verify" => setup::verify(&args[1..], kit, &mut session),
         "status" => setup::status(&args[1..], kit, &mut session),
+        "release" => setup::release(&args[1..], kit, &mut session),
         "repair" => setup::repair(&args[1..], kit, &mut session),
         other => panic!("{other}"),
     };
@@ -348,6 +349,15 @@ pub fn host() -> SimulatedHost {
     host.set_variable("ALPHA_KEY", KEY);
     host
 }
+
+/// Everything that can become of a call.
+pub const FAULTS: [Fault; 5] = [
+    Fault::FailsBefore,
+    Fault::FailsAfter,
+    Fault::EndsBefore,
+    Fault::EndsWithin,
+    Fault::EndsAfter,
+];
 
 pub const SETUP: &[&str] = &["setup", "--answers", "/answers", "--yes"];
 pub const UNINSTALL: &[&str] = &["uninstall", "--yes"];

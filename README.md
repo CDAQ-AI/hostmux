@@ -132,6 +132,7 @@ The guide is [docs/agent-setup.md](docs/agent-setup.md). It tells the agent what
 | `status` | Show each marketplace's state and who holds each GPU | No | Yes |
 | `verify` | Ask each marketplace whether the machine can be rented | No | Yes |
 | `repair` | Re-apply a setup step that no longer holds | After you confirm | Yes |
+| `release` | Clear a hold whose renter has gone | After you confirm | Yes |
 | `list` | Create or change a listing on a marketplace | After you confirm | Not yet |
 | `add` | Add a marketplace to a machine that is set up | After you confirm | Not yet |
 | `remove` | Stop sharing with one marketplace | After you confirm | Not yet |

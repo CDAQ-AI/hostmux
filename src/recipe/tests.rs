@@ -215,7 +215,13 @@ fn every_step_that_marketplaces_need_is_looked_at_again() {
     let steps = steps.iter().filter(|step| needs(step.phase));
     let mut steps: BTreeSet<&str> = steps.map(|step| step.id.as_str()).collect();
     // The coordinator is what these are for: without them it does not run.
-    steps.retain(|step| !matches!(*step, "machine-settings" | "machine-coordinator"));
+    // The coordinator writes its holds itself, and looks at them at each start.
+    steps.retain(|step| {
+        !matches!(
+            *step,
+            "machine-holds" | "machine-settings" | "machine-coordinator"
+        )
+    });
     let kept = super::machine::kept();
     assert_eq!(steps, kept.iter().map(|kept| kept.step).collect());
     // The coordinator is told of the runtime only for who needs it.

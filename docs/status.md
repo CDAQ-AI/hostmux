@@ -34,9 +34,9 @@ A single step that could not be looked at, or GPUs that could not be read, need 
 
 **Run as root, it also looks ahead.** A coordinator that runs has read its settings, its keys and its holds long ago. If it would not come up again with what is on the disk now, `status` says why and what to do, and so does `repair`. Only the hostmux in `/usr/local/bin` can tell: another copy says that it cannot. It says too if a setup was cut off before the coordinator had read what it wrote: `hostmux setup` goes on with it.
 
-**If `holds.json` is gone or damaged while the coordinator runs, do not start the coordinator again.** Only the running one still knows who has a GPU. The next one would know of nobody, and could give a renter's GPU to somebody else. `status` still shows who has one. Wait until no marketplace has a renter on this machine, and only then stop it, move the file away if it is there, and start it.
+**If `holds.json` is gone or damaged while the coordinator runs, leave the coordinator running.** It has every hold in memory, and writes the file again when a hold begins or ends. `status` still shows who has a GPU. A new start would fail: no coordinator starts without that file, because it would know of nobody, and could give a renter's GPU to somebody else. If the whole directory is gone, the coordinator that runs cannot write there and takes no new hold. Wait until no marketplace has a renter on this machine, stop it with `sudo systemctl stop hostmux`, and go on as below.
 
-**If the coordinator is stopped and `holds.json` is gone,** nobody on this machine knows any more who has a GPU, and `status` shows no holds. If the coordinator ever ran here, holds may be lost. `status` and `repair` say so. Make sure first that no marketplace has a renter on this machine, and only then start it. `hostmux setup` starts it too, and does not warn you.
+**If the coordinator is stopped and `holds.json` is gone or damaged,** it does not start, also not with the machine, and no GPU is protected from a double booking meanwhile. `status`, `repair` and `setup` say so, and none of them writes a new file. [`hostmux repair --lost-holds`](#if-the-holds-are-lost) does.
 
 `hostmux status --changes` lists what setup changed on this machine, from its record, and nothing else. `hostmux uninstall` undoes just that.
 
@@ -82,7 +82,41 @@ sudo hostmux repair
 
 Both need root. It exits with `0` if every step holds, or if the plan of a dry run would put all of it right, with `4` if there was no yes or something is left for you, and with `1` if a step could not be repaired or read.
 
+### If the holds are lost
+
+`/var/lib/hostmux/holds.json` says who has each GPU. For a marketplace whose agent asks hostmux, nothing else on the machine says it. Setup writes the first one, before anything else that the coordinator needs. So if the settings or setup's record are there and the file is not, it was lost, also if the whole directory or all of `/var` is gone.
+
+```sh
+sudo hostmux repair --lost-holds --dry-run
+sudo hostmux repair --lost-holds
+```
+
+It shows, and changes nothing until you type `yes`:
+
+- **what the damaged file still says.** A hold that can be read whole stays. One that can be read in part is named, and is lost;
+- **what runs on each GPU now:** processes that compute, and containers that were given it;
+- **what each marketplace says that hostmux can ask.** The coordinator finds those renters again by itself;
+- **which marketplaces it cannot ask.** Look there yourself whether you have a renter now.
+
+**The risk is a double booking.** The coordinator then gives out every GPU whose renter it does not know, and takes its blocks for them away. If a renter is still there, somebody else can get the same GPU. If you are not sure, wait until no marketplace has a renter on this machine.
+
+After your yes the damaged file is kept beside the new one, as `holds.json.damaged-` and some letters, and the coordinator is started. If it does not stay up, the file and the service are put back as they were. If something else is missing too, such as the settings, it is not started, and you are told so before the yes and what puts that right.
+
+There is no `--yes` for it, so no scheduler can do it. It refuses while the coordinator runs, and where nothing is lost. It exits with `0` once the coordinator runs, or if a dry run shows what it would do, with `4` if something is left for you, and with `1` if it failed.
+
 **The coordinator never repairs.** If you want repairs without being asked, `hostmux repair --yes` is for a scheduler of your own. It says yes to whatever the plan is at that moment, which can be to change Docker's configuration again after somebody changed it on purpose.
+
+## Clearing a hold
+
+```sh
+sudo hostmux release <hold>
+```
+
+A hold ends when the marketplace's agent releases it. If the agent forgot it, or was removed, the hold stays, and nobody else gets its GPUs. `hostmux status` shows each hold with its name, such as `cdaq-12`, and its age.
+
+`release` shows the hold, who has it and since when, and asks for a typed `yes`. **Clearing it frees the GPUs on every marketplace, and a renter still running there would then be double-booked.** So look at the marketplace first. After the yes hostmux looks at the machine. If a process computes on one of the GPUs, or a running container was given one, or that cannot be read, it says so and asks for a second `yes`. A machine that shows nothing is no proof that the renter has gone: one whose container is stopped can start it again.
+
+It needs root and somebody at a terminal, and has no `--yes`. It clears the hold through the coordinator, so the coordinator has to run. A rehearsal that was cut off is better ended by `hostmux verify --rehearse`, which then makes a new one.
 
 ## Alerts
 

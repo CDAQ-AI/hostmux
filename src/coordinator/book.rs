@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::clock::Timestamp;
 use crate::file::{flush, replace};
@@ -138,6 +140,17 @@ pub enum Proof {
     Failed,
 }
 
+/// What showed that sharing works.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Evidence {
+    /// A hold that was granted, released and ended well. Nobody looked at what the
+    /// marketplaces offered meanwhile.
+    Hold,
+    /// A rehearsal, which looked.
+    Rehearsal,
+}
+
 /// [`Proof`] and when it was reached.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -146,6 +159,17 @@ pub struct Sharing {
     pub state: Proof,
     /// Since when, once there is something to date.
     pub since: Option<Timestamp>,
+    /// What showed it, if it is proven. An older file does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown_by: Option<Evidence>,
+}
+
+impl Sharing {
+    /// Whether a rehearsal has passed, and none failed since.
+    #[must_use]
+    pub fn is_rehearsed(&self) -> bool {
+        self.state == Proof::Proven && self.shown_by == Some(Evidence::Rehearsal)
+    }
 }
 
 /// A step of setup that no longer holds.
@@ -186,6 +210,7 @@ impl Default for Book {
             sharing: Sharing {
                 state: Proof::NotYetProven,
                 since: None,
+                shown_by: None,
             },
             counts: BTreeMap::new(),
             holds: Vec::new(),
@@ -243,7 +268,13 @@ pub enum StorageError {
     Io(PathBuf, io::Error),
     /// The file is damaged, or from a version this build does not know.
     Unreadable(PathBuf, String),
+    /// The file is gone. Setup writes the first one, so there was one.
+    Lost(PathBuf),
 }
+
+/// What gives a coordinator a file again whose own is gone or damaged.
+pub const WAY_BACK: &str = "`sudo hostmux repair --lost-holds` shows what is still known, and \
+                            begins with a new file once you say yes";
 
 impl fmt::Display for StorageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -261,8 +292,14 @@ impl fmt::Display for StorageError {
                 f,
                 "holds.json in the directory that `state_directory` names cannot be understood: \
                  {why}. It says who holds each GPU, so the \
-                 coordinator does not start without it and nothing is unblocked. Once no \
-                 marketplace has a renter on this machine, move the file away and start again"
+                 coordinator does not start without it and nothing is unblocked. {WAY_BACK}"
+            ),
+            Self::Lost(_) => write!(
+                f,
+                "holds.json is not in the directory that `state_directory` names. It says who \
+                 holds each GPU. `hostmux setup` writes the first one, so it was lost, and the \
+                 coordinator does not start without it: it could give a renter's GPU to somebody \
+                 else. {WAY_BACK}"
             ),
         }
     }
@@ -272,7 +309,7 @@ impl std::error::Error for StorageError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(_, error) => Some(error),
-            Self::InUse(_) | Self::Unreadable(..) => None,
+            Self::InUse(_) | Self::Unreadable(..) | Self::Lost(_) => None,
         }
     }
 }
@@ -292,9 +329,12 @@ impl Directory {
     /// Opens the directory, making it if needed, and reads the book. Only this
     /// process's user can enter the directory.
     ///
+    /// No book is made here. Setup writes the first one, before there are settings to
+    /// start with, so one that is not there was lost, whatever else went with it.
+    ///
     /// # Errors
     ///
-    /// Fails if another coordinator has it, or if the book is there and cannot
+    /// Fails if another coordinator has it, or if the book is gone or cannot
     /// be read. A book that cannot be read is left as it is.
     pub fn open(path: &Path) -> Result<(Self, Book), StorageError> {
         let failed = |at: &Path| {
@@ -340,11 +380,7 @@ impl Directory {
                 read_book(&bytes).map_err(|why| StorageError::Unreadable(file.clone(), why))?
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                // It is there from the first moment, so that one that runs without it has
-                // lost it. The next save is tried again and tells the host if it fails.
-                let book = Book::default();
-                let _ = directory.save(&book);
-                book
+                return Err(StorageError::Lost(file));
             }
             Err(error) => return Err(StorageError::Io(file, error)),
         };
@@ -353,6 +389,164 @@ impl Directory {
 
     fn file(&self) -> PathBuf {
         self.path.join(FILE)
+    }
+}
+
+/// What the file of a coordinator holds that has never run: that nobody has a GPU.
+///
+/// # Panics
+///
+/// Never: a book can always be written as text.
+#[must_use]
+pub fn first() -> Vec<u8> {
+    written(&Book::default())
+}
+
+/// A book as the file holds it.
+///
+/// # Panics
+///
+/// Never: a book can always be written as text.
+#[must_use]
+pub fn written(book: &Book) -> Vec<u8> {
+    serde_json::to_vec(book).expect("a book is text")
+}
+
+/// Whether a file is from a newer hostmux, and so not damaged.
+#[must_use]
+pub fn is_newer(bytes: &[u8]) -> bool {
+    let value: Option<Value> = serde_json::from_slice(bytes).ok();
+    let format = value.and_then(|value| value.get("format")?.as_u64());
+    format.is_some_and(|format| format > u64::from(FORMAT))
+}
+
+/// What a damaged file still says.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Salvage {
+    /// Everything that could be read whole and can be true at once. A hold that nobody
+    /// was told of is not in it.
+    pub book: Book,
+    /// Holds of which only a part could be read, for the host.
+    pub partly: Vec<String>,
+    /// The file could be read to its end, so no hold is missing without a word.
+    pub is_whole: bool,
+}
+
+/// Reads what can be read of a damaged file. Nothing is guessed: a part counts only if it is
+/// there as a whole, and reading ends at the first place that makes no sense.
+#[must_use]
+pub fn salvage(bytes: &[u8]) -> Salvage {
+    let mut found = Salvage::default();
+    let mut rest = Rest(bytes);
+    if !rest.skip(b'{') {
+        return found;
+    }
+    while let Some(name) = rest
+        .next()
+        .and_then(|name| name.as_str().map(str::to_owned))
+    {
+        if !rest.skip(b':') {
+            break;
+        }
+        if matches!(name.as_str(), "holds" | "rentals") && rest.skip(b'[') {
+            // One by one, so that the first ones count if the last one was cut off.
+            while let Some(value) = rest.next() {
+                found.take(&name, value);
+                if !rest.skip(b',') {
+                    break;
+                }
+            }
+            if !rest.skip(b']') {
+                break;
+            }
+        } else {
+            match rest.next() {
+                Some(value) => found.take(&name, value),
+                None => break,
+            }
+        }
+        if !rest.skip(b',') {
+            found.is_whole = rest.skip(b'}');
+            break;
+        }
+    }
+    found
+}
+
+impl Salvage {
+    /// Has every marketplace whose count is lost begin at this many seconds since 1970. A
+    /// hold's name is a count, and an agent may still end one by its old name, which must not
+    /// be the name of a new one. Nobody was given as many holds as there were seconds.
+    pub fn count_from(&mut self, now: u64, names: impl IntoIterator<Item = Marketplace>) {
+        for name in names {
+            self.book.counts.entry(name).or_insert(now);
+        }
+    }
+
+    fn take(&mut self, name: &str, value: Value) {
+        fn read<T: DeserializeOwned>(value: Value, into: &mut T) {
+            if let Ok(value) = serde_json::from_value(value) {
+                *into = value;
+            }
+        }
+        let book = &mut self.book;
+        match name {
+            "sharing" => read(value, &mut book.sharing),
+            "counts" => read(value, &mut book.counts),
+            "drifted" => read(value, &mut book.drifted),
+            "rentals" => book.rentals.extend(serde_json::from_value::<Rental>(value)),
+            "holds" => match serde_json::from_value::<Hold>(value.clone()) {
+                Ok(hold) if hold.phase == Phase::Pending => {}
+                Ok(hold) => {
+                    book.holds.push(hold);
+                    if let Err(why) = book.check() {
+                        book.holds.pop();
+                        self.partly.push(format!("{}: {why}", in_part(&value)));
+                    }
+                }
+                Err(_) => self.partly.push(in_part(&value)),
+            },
+            _ => {}
+        }
+    }
+}
+
+/// Who has what, by a hold that cannot be read whole.
+fn in_part(hold: &Value) -> String {
+    let text = |value: &Value| value.as_str().map(printable);
+    let gpus = hold["gpus"].as_array().into_iter().flatten();
+    let gpus: Vec<String> = gpus.filter_map(text).collect();
+    let line = format!(
+        "{} on {}",
+        text(&hold["marketplace"]).unwrap_or_else(|| "an unknown marketplace".to_owned()),
+        match gpus.is_empty() {
+            true => "GPUs that it does not name".to_owned(),
+            false => gpus.join(" and "),
+        }
+    );
+    line.chars().take(LONGEST).collect()
+}
+
+/// What is left to read of a damaged file.
+struct Rest<'a>(&'a [u8]);
+
+impl Rest<'_> {
+    /// Goes on after this sign, if it comes next.
+    fn skip(&mut self, sign: u8) -> bool {
+        let rest = self.0.trim_ascii_start();
+        let is_next = rest.first() == Some(&sign);
+        if is_next {
+            self.0 = &rest[1..];
+        }
+        is_next
+    }
+
+    /// The next value, if it is there as a whole.
+    fn next(&mut self) -> Option<Value> {
+        let mut values = serde_json::Deserializer::from_slice(self.0).into_iter();
+        let value = values.next()?.ok()?;
+        self.0 = &self.0[values.byte_offset()..];
+        Some(value)
     }
 }
 
@@ -387,6 +581,6 @@ pub fn read_book(bytes: &[u8]) -> Result<Book, String> {
 
 impl Storage for Directory {
     fn save(&self, book: &Book) -> io::Result<()> {
-        replace(&self.file(), &serde_json::to_vec(book)?, self.flush)
+        replace(&self.file(), &written(book), self.flush)
     }
 }

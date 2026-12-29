@@ -694,7 +694,10 @@ pub fn undo(
             }
             continue;
         }
-        (hands.tell)(&format!("Undoing {place}"));
+        // It is the coordinator's by now, and stays.
+        if row.change != Change::Holds {
+            (hands.tell)(&format!("Undoing {place}"));
+        }
         let undone = row.change.undo(act, clock).map_err(failed)?;
         if matches!(row.change, Change::Service { .. }) {
             if let Err(why) = may_stop(act.as_look()) {

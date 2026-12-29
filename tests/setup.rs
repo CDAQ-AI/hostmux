@@ -18,13 +18,6 @@ use support::*;
 const CONFIGURATION: &str = "/etc/docker/daemon.json";
 const UNIT: &str = "/etc/systemd/system/hostmux.service";
 const SETTINGS: &str = "/etc/hostmux/coordinator.json";
-const FAULTS: [Fault; 5] = [
-    Fault::FailsBefore,
-    Fault::FailsAfter,
-    Fault::EndsBefore,
-    Fault::EndsWithin,
-    Fault::EndsAfter,
-];
 
 fn edit(host: &SimulatedHost, path: &str, from: &str, to: &str) {
     let text = host.text(path).expect("a file");
@@ -64,7 +57,7 @@ fn a_whole_run_is_recorded_and_undone_byte_for_byte() {
     let before = host.content();
     let run = run(&host, &kit, SETUP);
     assert_eq!(run.exit, Exit::Ok, "{}", run.text());
-    run.says("Done. 8 changes of this machine");
+    run.says("Done. 9 changes of this machine");
     run.says("You end it in Alpha's console");
 
     // What the plan showed, what is recorded and what is there are the same.
@@ -82,6 +75,7 @@ fn a_whole_run_is_recorded_and_undone_byte_for_byte() {
             "the user hostmux",
             "/etc/hostmux",
             UNIT,
+            BOOK,
             KEY_FILE,
             SETTINGS,
             LISTING,
@@ -179,7 +173,10 @@ fn a_run_that_goes_wrong_anywhere_can_be_continued_and_undone() {
                     assert_same(&apart_from_record(&host), &after, &when);
                     let is_done = |row: &hostmux::engine::record::Row| row.state == State::Done;
                     assert!(record(&host).changes.iter().all(is_done), "{when}");
-                    assert_eq!(record(&host).changes.len(), 8, "{when}");
+                    // The coordinator's first file stays, and is not made twice.
+                    let mut rows = record(&host).changes;
+                    rows.retain(|row| row.change != Change::Holds);
+                    assert_eq!(rows.len(), 8, "{when}");
                 }
                 let undone = run(&host, &kit, UNINSTALL);
                 assert_eq!(undone.exit, Exit::Ok, "{when}: {}", undone.text());
@@ -254,18 +251,18 @@ fn a_step_that_fails_is_undone_and_the_ones_before_it_stay() {
     failed.says("does not stay up");
     failed.says("What it had done of that step was undone");
     failed.says("Run `hostmux setup` again to go on, or `hostmux uninstall` to undo it all");
-    failed.says("machine-runtime, machine-user, machine-service, alpha-key, machine-settings");
+    failed.says("machine-runtime, machine-user, machine-service, machine-holds, alpha-key, machine-settings");
     assert!(!failed.text().contains("ran before this"));
     let service = host.content().services["hostmux"];
     assert!(!service.is_enabled && !service.is_active);
-    assert_eq!(record(&host).changes.len(), 6);
+    assert_eq!(record(&host).changes.len(), 7);
     // Nobody is invited to a machine that is not protected.
     assert_eq!(record(&host).listings.len(), 0);
     assert_eq!(host.text(support::LISTING), None);
 
     host.set_crashes(false);
     set_up(&host, &kit);
-    assert_eq!(record(&host).changes.len(), 8);
+    assert_eq!(record(&host).changes.len(), 9);
 }
 
 /// A6: what cannot be undone at once stays in the record and is named.
@@ -504,9 +501,9 @@ fn a_record_that_cannot_be_used_is_left_as_it_is() {
         ),
         (
             "newer",
-            good.replace("\"format\": 2", "\"format\": 3"),
+            good.replace("\"format\": 3", "\"format\": 4"),
             0o600,
-            "it has format 3 and this build reads formats 1 to 2",
+            "it has format 4 and this build reads formats 1 to 3",
         ),
         (
             "not root's alone",
@@ -539,7 +536,7 @@ fn a_record_that_cannot_be_used_is_left_as_it_is() {
     let host = host();
     set_up(&host, &kit);
     let text = host.text(FILE).expect("a record");
-    let old = text.replace("\"format\": 2", "\"format\": 1");
+    let old = text.replace("\"format\": 3", "\"format\": 1");
     let old: Vec<&str> = old.lines().filter(|it| !it.contains("elsewhere")).collect();
     host.change(|content| match content.items.get_mut(FILE) {
         Some(Item::File(file)) => file.bytes = old.join("\n").into_bytes(),
@@ -1015,7 +1012,7 @@ fn an_uninstall_refuses_while_a_marketplace_has_a_gpu() {
     refused.says("The service was started again");
     let service = host.content().services["hostmux"];
     assert!(service.is_active && service.is_enabled);
-    assert_eq!(record(&host).changes.len(), 8);
+    assert_eq!(record(&host).changes.len(), 9);
 }
 
 /// F1.
@@ -1501,6 +1498,7 @@ fn the_products_own_list_and_plan() {
         [
             "machine-user",
             "machine-service",
+            "machine-holds",
             "machine-settings",
             "machine-coordinator"
         ]
@@ -2317,9 +2315,10 @@ fn a_record_that_names_anything_else_is_refused() {
     }
 }
 
-/// E2: a coordinator that runs has its file, so one without it cannot be told.
+/// E2: a coordinator that setup started had its file, so without it nobody can tell who has
+/// a GPU, whether it runs or not.
 #[test]
-fn a_running_coordinator_without_its_book_cannot_be_told() {
+fn a_coordinator_without_its_book_cannot_be_told() {
     let kit = kit(false);
     let host = host();
     set_up(&host, &kit);
@@ -2342,7 +2341,10 @@ fn a_running_coordinator_without_its_book_cannot_be_told() {
     refused.says("stop it with `systemctl stop hostmux`");
     assert_eq!(host.calls(), [""; 0]);
     set(false);
-    assert_eq!(run(&host, &kit, UNINSTALL).exit, Exit::Ok);
+    let refused = run(&host, &kit, UNINSTALL);
+    assert_eq!(refused.exit, Exit::Attention, "{}", refused.text());
+    refused.says("`hostmux repair --lost-holds` shows what is still known");
+    assert_eq!(host.calls(), [""; 0]);
 }
 
 /// The record goes once, with the last change.

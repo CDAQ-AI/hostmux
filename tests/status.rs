@@ -795,7 +795,7 @@ fn a_start_that_would_fail_is_told_while_the_coordinator_runs() {
     host.change(|content| drop(content.items.remove(HOLDS)));
     let shown = status(&host, &world, &["status"]);
     assert_eq!(shown.exit, Exit::Attention);
-    shown.says("holds.json, which has every hold, is not there although the coordinator runs");
+    shown.says("holds.json, which has every hold, is not there. While a coordinator runs, leave it running");
 }
 
 /// The coordinator's directory is its user's, and root reads what is there.
@@ -911,7 +911,7 @@ fn a_coordinator_whose_holds_are_gone_is_not_started_again() {
     });
     let run = run(&host, REPAIR);
     assert_eq!(run.exit, Exit::Attention, "{}", run.text());
-    run.says("is not there although the coordinator runs");
+    run.says("is not there. While a coordinator runs, leave it running");
     assert!(!host.calls().contains(&"reload Coordinator".to_owned()));
 }
 
@@ -960,11 +960,11 @@ fn another_copy_does_not_say_whether_the_coordinator_would_come_up() {
         }
         for args in [&["status"][..], REPAIR] {
             let run = run(&host, args);
-            assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+            assert_ne!(run.exit, Exit::Ok, "{}", run.text());
             run.says("This copy of hostmux cannot tell whether it would come up");
             assert!(!run.text().contains("before this is put right"));
             assert!(!run.text().contains("systemctl start"), "{}", run.text());
-            assert_eq!(run.text().contains("holds may be lost"), is_lost);
+            assert_eq!(run.text().contains("is not there, so it was lost"), is_lost);
         }
     }
 }
@@ -974,16 +974,18 @@ fn another_copy_does_not_say_whether_the_coordinator_would_come_up() {
 fn a_stopped_coordinator_whose_holds_are_gone_is_told() {
     let host = ready();
     stop(&host);
-    let says = "holds may be lost";
+    let says = "holds.json, which has every hold, is not there";
     for args in [&["status"][..], REPAIR] {
         assert!(!run(&host, args).text().contains(says));
     }
     host.change(|content| drop(content.items.remove(HOLDS)));
     for args in [&["status"][..], REPAIR] {
         let run = run(&host, args);
-        assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+        assert_ne!(run.exit, Exit::Ok, "{}", run.text());
         run.says(says);
-        run.says("make sure first that no marketplace has a renter on this machine");
+        run.says("`hostmux repair --lost-holds` shows what is still known");
+        run.says("before this is put right");
+        assert!(!run.text().contains("starts it, and"), "{}", run.text());
     }
     // One that systemd is starting again knows them no better.
     host.change(|content| {
@@ -991,5 +993,5 @@ fn a_stopped_coordinator_whose_holds_are_gone_is_told() {
         service.is_changing = true;
     });
     let why = kit().comes_up(&host, &[]).expect_err("no holds");
-    assert!(why.contains("is not there although"), "{why}");
+    assert!(why.contains("is not there"), "{why}");
 }

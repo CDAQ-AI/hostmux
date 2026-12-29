@@ -15,6 +15,7 @@
 //! - it takes sharing for proven, or for failed, and nothing showed that;
 //! - it tells the host something twice, or something that is not so, or does
 //!   not tell of a block that stays missing or for which it refused a request;
+//! - it gives a hold the name of an earlier one, also after its file was lost;
 //! - it grants a hold that depends on a step of setup that is known not to hold, refuses
 //!   one for a step that does not concern it, forgets such a step at a restart, or takes a
 //!   look that could not tell for a yes or a no.
@@ -28,13 +29,13 @@ use std::time::Duration;
 use hostmux::adapter::fake::FakeAdapter;
 use hostmux::adapter::{Adapter, AdapterError, Block, Observation, Scope};
 use hostmux::clock::{Clock, ManualClock, Timestamp};
-use hostmux::coordinator::book::{Book, Hold, Kind, Phase, Storage};
+use hostmux::coordinator::book::{Book, Hold, Kind, Phase, Storage, read_book, salvage, written};
 use hostmux::coordinator::drift::{Check, Finding, SURE};
 use hostmux::coordinator::view::HoldView;
 use hostmux::coordinator::{Alert, Alerts, Coordinator, Parts, Priority, Refusal, TICK};
 use hostmux::machine::simulated::SimulatedMachine;
 use hostmux::machine::{Inventory, Machine, MachineError, Reading};
-use hostmux::names::{Class, GpuId, Marketplace};
+use hostmux::names::{Class, GpuId, Marketplace, REHEARSAL_HOLDER};
 use hostmux::service::alerts::Teller;
 
 pub type Gpus = BTreeSet<GpuId>;
@@ -222,6 +223,8 @@ struct Notes {
     markets: Vec<Market>,
     /// The holds that callers were given.
     holds: Vec<Held>,
+    /// The names of all holds that were ever granted.
+    names: BTreeSet<String>,
     /// The GPUs of the request that is being worked on.
     requested: Gpus,
     /// GPUs of a hold that is being released, or whose refusal may not be on
@@ -324,6 +327,42 @@ impl Stage {
 
     fn notes(&self) -> MutexGuard<'_, Notes> {
         self.notes.lock().expect("the observer does not panic")
+    }
+
+    /// The file is gone or damaged while no coordinator runs, and the host begins with what
+    /// is left of it. The observer expects no more than that: who was in the file alone is
+    /// known to nobody.
+    pub fn lose_the_file(&self, dice: &mut Dice) {
+        // A person has to say yes, which takes a while.
+        self.clock.advance(Duration::from_secs(60));
+        let mut notes = self.notes();
+        let mut bytes = written(&notes.book);
+        let length = dice.roll(bytes.len());
+        match dice.roll(3) {
+            0 => bytes.clear(),
+            1 => bytes.truncate(length),
+            // What was not written yet when the power went.
+            _ => bytes[length..].fill(0),
+        }
+        if read_book(&bytes).is_ok() {
+            notes.accuse("a coordinator starts with a damaged file".to_owned());
+        }
+        let mut left = salvage(&bytes);
+        let old = &notes.book.holds;
+        if !left.book.holds.iter().all(|hold| old.contains(hold)) {
+            notes.accuse("a hold is read that nobody had".to_owned());
+        }
+        let names = ["cdaq", "second", REHEARSAL_HOLDER];
+        let names = names.map(|name| Marketplace::try_from(name).expect("a name"));
+        left.count_from(self.clock.now().unix(), names);
+        let count = left.book.holds.len();
+        notes
+            .history
+            .push(format!("  the file is lost, and {count} holds are left"));
+        notes.book = left.book;
+        for index in 0..STEPS.len() {
+            notes.kept[index].is_known = notes.book.drifted.contains_key(STEPS[index].0);
+        }
     }
 
     /// Starts a coordinator from the text of what is on the disk.
@@ -845,6 +884,12 @@ impl Stage {
     pub fn granted(&self, hold: &HoldView, disk_gb: u64) {
         let hold = Held::new(hold, disk_gb);
         let mut notes = self.notes();
+        if !notes.names.insert(hold.id.clone()) {
+            notes.accuse(format!(
+                "a hold has the name of an earlier one: {}",
+                hold.id
+            ));
+        }
         for index in 0..self.markets.len() {
             let look = notes.markets[index].pass.look.as_ref();
             if look.is_some_and(|look| !look.busy.is_disjoint(&hold.gpus)) {

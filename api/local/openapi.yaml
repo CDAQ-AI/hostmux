@@ -160,6 +160,9 @@ paths:
         `unknown_hold` means that this caller has no such hold, which after a lost answer
         is what a finished release looks like. Only the host releases a standing hold.
 
+        The host can release any hold, and does so with `hostmux release` if its holder forgot
+        it. The holder then gets `unknown_hold` and no longer finds it in `listGpus`.
+
         The host can release a rehearsal without an `outcome`, look whether what left the
         offers comes back, and call this once more for the same hold with the outcome. That
         works once, for the last rehearsal, until the coordinator starts again. After that,
@@ -351,6 +354,13 @@ components:
               oneOf:
                 - $ref: "#/components/schemas/Time"
                 - type: "null"
+            shown_by:
+              type: string
+              description: |
+                With `proven`, what showed it. `rehearsal`: somebody looked that the
+                marketplaces offered nothing meanwhile. `hold`: nobody looked. Left out
+                if it is not proven, or an older version proved it. New in 1.1.0.
+              x-extensible-enum: [hold, rehearsal]
         other_marketplaces:
           type: array
           description: The names of the other marketplaces on the machine.

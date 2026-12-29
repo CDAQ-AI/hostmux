@@ -16,6 +16,7 @@ use super::host::{
 };
 use super::listing::Offer;
 use crate::clock::Clock;
+use crate::coordinator::book;
 use crate::secret::Secret;
 use crate::service::STATE_DIRECTORY;
 
@@ -114,6 +115,9 @@ pub enum Change {
         /// Its group is there already.
         joins_group: bool,
     },
+    /// The coordinator's first file of holds, with nobody in it, and the directory for it.
+    /// Both are the coordinator's from then on, so undoing it leaves them.
+    Holds,
     /// A service that runs, and starts with the machine.
     Service {
         /// Its name.
@@ -193,6 +197,10 @@ impl Change {
             Self::User { name, .. } => {
                 format!("makes the system user {name}, who cannot log in")
             }
+            Self::Holds => format!(
+                "writes {}, where the coordinator keeps who has each GPU, with nobody in it",
+                self.place()
+            ),
             Self::Service { name, .. } => {
                 format!("starts the service {name}, now and with the machine")
             }
@@ -213,6 +221,7 @@ impl Change {
             Self::User { .. }
             | Self::Runtime { .. }
             | Self::Directory { .. }
+            | Self::Holds
             | Self::Service { .. }
             | Self::Listing(_) => false,
         }
@@ -227,6 +236,7 @@ impl Change {
                 path.clone()
             }
             Self::User { name, .. } => format!("the user {name}"),
+            Self::Holds => format!("{STATE_DIRECTORY}/{}", book::FILE),
             Self::Service { name, .. } => format!("the service {name}"),
             Self::Listing(offer) => format!("the listing on {}", offer.title),
         }
@@ -254,7 +264,7 @@ impl Change {
             Self::User { name, home, .. } => name == NAME && home == STATE_DIRECTORY,
             Self::Service { name, .. } => name == NAME,
             // Undoing one does nothing to it.
-            Self::Listing(_) => true,
+            Self::Listing(_) | Self::Holds => true,
         }
     }
 
@@ -360,6 +370,7 @@ impl Change {
                 service = look.service(name)?;
                 false
             }
+            Self::Holds => look.about(&self.place())?.is_some(),
             Self::Listing(_) => false,
         };
         Ok(Before { is_there, service })
@@ -490,6 +501,20 @@ impl Change {
                     ))),
                 }
             }
+            Self::Holds => match act.find(&self.place())? {
+                // It may have holds in it by now.
+                Found::File(_) => Ok(()),
+                Found::Nothing => {
+                    let look = act.as_look();
+                    write_holds(
+                        act,
+                        book::first(),
+                        id_of(look, NAME)?,
+                        group_id(look, NAME)?,
+                    )
+                }
+                _ => Err(HostError(format!("{} is no plain file", self.place()))),
+            },
             Self::Service { name, .. } => {
                 act.enable(name, true)?;
                 act.run(name, true)?;
@@ -620,9 +645,35 @@ impl Change {
                 };
                 go_back(act, name, was).map(|()| Undone::Yes)
             }
+            // Nobody has a GPU by now. The host is told that the directory stays.
+            Self::Holds => {
+                act.clear_beside(&self.place())?;
+                Ok(Undone::Yes)
+            }
             Self::Listing(_) => Ok(Undone::Left("hostmux ends no listing".to_owned())),
         }
     }
+}
+
+/// Writes the coordinator's file of holds for this owner, and makes its directory if it is
+/// gone. systemd gives the directory the same owner and rights at each start.
+///
+/// # Errors
+///
+/// The file is then the old one or the new one.
+pub fn write_holds(act: &dyn Act, bytes: Vec<u8>, uid: u32, gid: u32) -> Result<(), HostError> {
+    match act.find(STATE_DIRECTORY)? {
+        Found::Nothing => act.make_directory(STATE_DIRECTORY, 0o700, uid, gid)?,
+        Found::Directory { .. } => {}
+        _ => return Err(HostError(format!("{STATE_DIRECTORY} is no directory"))),
+    }
+    let file = FileAt {
+        bytes,
+        mode: 0o600,
+        uid,
+        gid,
+    };
+    act.write(&Change::Holds.place(), &file)
 }
 
 /// A path that nothing but hostmux uses: its directory of settings, what is right
@@ -682,7 +733,11 @@ pub(super) fn start_again(act: &dyn Act, name: &str) {
 }
 
 /// Returns once a service was found running several times in a row.
-pub(super) fn stays_up(look: &dyn Look, clock: &dyn Clock, name: &str) -> Result<(), HostError> {
+///
+/// # Errors
+///
+/// It does not stay up, or that cannot be told.
+pub fn stays_up(look: &dyn Look, clock: &dyn Clock, name: &str) -> Result<(), HostError> {
     let mut steady = 0;
     for _ in 0..LOOKS {
         clock.sleep(Duration::from_secs(1));

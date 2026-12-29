@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use serde_json::Value;
 
 use super::host::{About, Act, FileAt, Found, HostError, Kind, LONGEST, Look, Reload, Service};
-use crate::coordinator::book::{self, Book};
+use crate::coordinator::book;
 use crate::local::client::Silence;
-use crate::machine::Gpu;
+use crate::machine::{Container, Gpu, Reading};
 use crate::names::GpuId;
 use crate::service::{SETTINGS, STATE_DIRECTORY};
 
@@ -118,6 +118,9 @@ struct Inner {
     meanwhile: BTreeMap<usize, Meanwhile>,
     /// Who answers at the coordinator's socket.
     coordinator: Option<Answers>,
+    /// The GPUs that a process computes on, and the running containers that have some.
+    busy: BTreeSet<GpuId>,
+    running: Vec<Container>,
 }
 
 /// The machine.
@@ -302,6 +305,12 @@ impl SimulatedHost {
     /// The driver shows these GPUs.
     pub fn set_gpus(&self, gpus: Vec<Gpu>) {
         self.inner().gpus = gpus;
+    }
+
+    /// A process computes on these GPUs, and these containers run.
+    pub fn set_on_gpus(&self, busy: BTreeSet<GpuId>, running: Vec<Container>) {
+        let mut inner = self.inner();
+        (inner.busy, inner.running) = (busy, running);
     }
 
     /// Leaves this much free space, in bytes.
@@ -524,8 +533,19 @@ fn lacks_a_key(content: &Content, settings: &str) -> bool {
     keys.any(|path| !content.items.contains_key(path))
 }
 
-/// systemd starts the coordinator: it makes the directory for its state, and the
-/// coordinator keeps its book there as soon as it answers.
+/// Whether the coordinator's file of holds is gone or damaged. It ends then.
+fn lacks_its_book(content: &Content) -> bool {
+    match content
+        .items
+        .get(&format!("{STATE_DIRECTORY}/{}", book::FILE))
+    {
+        Some(Item::File(file)) => book::read_book(&file.bytes).is_err(),
+        _ => true,
+    }
+}
+
+/// systemd starts the coordinator, and makes the directory for its state if it is gone. The
+/// coordinator ends at once without its book there.
 fn start_coordinator(inner: &mut Inner) -> Result<(), String> {
     let content = &mut inner.content;
     let settings = match content.items.get(SETTINGS) {
@@ -542,23 +562,12 @@ fn start_coordinator(inner: &mut Inner) -> Result<(), String> {
     known(inner, "hostmux")?.is_active = true;
     let crashes_on = inner.crashes_on.as_ref();
     inner.is_crashing = crashes_on.is_some_and(|text| settings.contains(text))
-        || lacks_a_key(&inner.content, &settings);
+        || lacks_a_key(&inner.content, &settings)
+        || lacks_its_book(&inner.content);
     inner.glances = 0;
     let items = &mut inner.content.items;
     let directory = Item::Directory(0o700, 997, 997);
     items.entry(STATE_DIRECTORY.to_owned()).or_insert(directory);
-    if !inner.is_crashing {
-        let book = serde_json::to_vec(&Book::default()).map_err(|error| error.to_string())?;
-        let book = Item::File(FileAt {
-            bytes: book,
-            mode: 0o600,
-            uid: 997,
-            gid: 997,
-        });
-        items
-            .entry(format!("{STATE_DIRECTORY}/{}", book::FILE))
-            .or_insert(book);
-    }
     Ok(())
 }
 
@@ -654,6 +663,14 @@ impl Look for SimulatedHost {
 
     fn gpus(&self) -> Result<Vec<Gpu>, HostError> {
         self.look("nvidia-smi", |inner| Ok(inner.gpus.clone()))
+    }
+
+    fn on_gpus(&self) -> Result<(Reading, Vec<Container>), HostError> {
+        let gpus = self.gpus()?;
+        self.look("docker", |inner| {
+            let busy = inner.busy.clone();
+            Ok((Reading { gpus, busy }, inner.running.clone()))
+        })
     }
 
     fn docker_runtimes(&self) -> Result<BTreeSet<String>, HostError> {

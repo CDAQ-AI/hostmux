@@ -25,9 +25,25 @@ const LONGEST_SOCKET: usize = 107;
 const SETTINGS_ANEW: &str = "`hostmux setup` writes the settings anew. If somebody changed them by \
                              hand, move the file away first";
 const KEY_ANEW: &str = "Remove it, and run `hostmux setup` again with the key";
-const HOLDS_ANEW: &str = "Once no marketplace has a renter on this machine, stop the coordinator \
-                          with `systemctl stop hostmux`, move the file away if it is there, run \
-                          this again, and start it with `systemctl start hostmux`";
+const HOLDS_ANEW: &str = "While a coordinator runs, leave it running: it has every hold in memory, \
+                          and writes the file again when a hold begins or ends. Once it is \
+                          stopped, `hostmux repair --lost-holds` shows what is still known and \
+                          begins with a new file";
+
+/// Said of a file of holds that is gone.
+pub(super) fn gone(at: &str) -> String {
+    format!("{at}, which has every hold, is not there. {HOLDS_ANEW}")
+}
+
+/// Said of one that is damaged.
+pub(super) fn damaged(at: &str, why: &str) -> String {
+    format!("{at}, which has every hold, cannot be used: {why}. {HOLDS_ANEW}")
+}
+
+/// Said of something else in its place.
+pub(super) fn no_file(at: &str) -> String {
+    format!("{at} is no plain file. Move it away first. {HOLDS_ANEW}")
+}
 
 /// The machine as it will be once some changes are made.
 struct After<'a> {
@@ -163,7 +179,7 @@ impl After<'_> {
                 continue;
             };
             if there.kind != Kind::File {
-                return Err(format!("{at} is no plain file. {HOLDS_ANEW}"));
+                return Err(no_file(&at));
             }
             let Some(runner) = runner else { continue };
             if is_given {
@@ -180,24 +196,17 @@ impl After<'_> {
     }
 
     fn holds(&self, holds: &str) -> Result<(), String> {
+        if self.changes.contains(&&Change::Holds) {
+            return Ok(());
+        }
         match self.look.find(holds) {
             Ok(Found::File(file)) => {
                 let book = book::read_book(&file.bytes);
-                book.map(drop).map_err(|why| {
-                    format!("{holds}, which has every hold, cannot be used: {why}. {HOLDS_ANEW}")
-                })
+                book.map(drop).map_err(|why| damaged(holds, &why))
             }
-            // One that runs has written it, and has every hold in memory alone now. The next
-            // one would know of none, and give a renter's GPU to somebody else.
-            Ok(Found::Nothing) => match self.look.service(NAME) {
-                Ok(is) if is.is_active || is.is_changing => Err(format!(
-                    "{holds}, which has every hold, is not there although the coordinator runs or is \
-                     being started, so the next one would not know who has a GPU. {HOLDS_ANEW}"
-                )),
-                Ok(_) => Ok(()),
-                Err(error) => Err(format!("whether the coordinator runs: {error}")),
-            },
-            Ok(_) => Err(format!("{holds} is no plain file. {HOLDS_ANEW}")),
+            // It would know of nobody who has a GPU, so it does not start.
+            Ok(Found::Nothing) => Err(gone(holds)),
+            Ok(_) => Err(no_file(holds)),
             Err(error) => Err(format!("{holds}: {error}")),
         }
     }

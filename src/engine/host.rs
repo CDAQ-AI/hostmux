@@ -10,7 +10,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::local::client::Silence;
-use crate::machine::Gpu;
+use crate::machine::{Container, Gpu, Reading};
 
 /// The longest file that setup reads.
 pub const LONGEST: u64 = 1024 * 1024;
@@ -171,6 +171,14 @@ pub trait Look: Send + Sync {
     ///
     /// Fails if the driver does not answer.
     fn gpus(&self) -> Result<Vec<Gpu>, HostError>;
+
+    /// What runs on the GPUs: those that a process computes on, and the running containers
+    /// with the GPUs that each was given.
+    ///
+    /// # Errors
+    ///
+    /// Fails rather than leave out what it could not read.
+    fn on_gpus(&self) -> Result<(Reading, Vec<Container>), HostError>;
 
     /// The names of the runtimes that Docker has now.
     ///

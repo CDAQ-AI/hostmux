@@ -6,12 +6,11 @@
 use std::io;
 
 use super::{
-    Options, attention, exit_of, failed, lock, options, says_yes, show, to_change, usage,
+    Options, attention, exit_of, failed, lock, lost, options, says_yes, show, to_change, usage,
     with_hands,
 };
 use crate::cli::{Exit, Session};
 use crate::clock::SystemClock;
-use crate::coordinator::book;
 use crate::engine::change::{Change, Keys};
 use crate::engine::host::{Found, Look};
 use crate::engine::record::{Record, RecordError, State};
@@ -72,9 +71,16 @@ pub(super) fn applied(kit: &Kit, look: &dyn Look) -> Result<Vec<Applied>, (Stand
 pub fn repair(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result<Exit> {
     // It looks at the coordinator's key.
     keep_out_of_dumps()?;
-    let Some(options) = options(args, &["--yes", "--dry-run"]) else {
+    let Some(options) = options(args, &["--yes", "--dry-run", "--lost-holds"]) else {
         return usage(session, "repair");
     };
+    if options.lost_holds {
+        // What is lost is for a person to judge, so nothing says yes to it in advance.
+        return match options.yes {
+            true => usage(session, "repair"),
+            false => lost::recover(options.dry_run, kit, session),
+        };
+    }
     if options.dry_run {
         let look = session.hosts.look();
         return Ok(match plan(&*look, kit, session)? {
@@ -181,7 +187,7 @@ pub fn repair(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result
 
 /// Whether the coordinator runs, has read what setup wrote and would come up again. A repair
 /// does not start it: somebody may have stopped it on purpose.
-fn coordinator(
+pub(super) fn coordinator(
     kit: &Kit,
     look: &dyn Look,
     record: &Record,
@@ -251,16 +257,12 @@ pub(super) fn troubles_of_a_running(kit: &Kit, look: &dyn Look, record: &Record)
 /// it would not come up.
 pub(super) fn does_not_run(kit: &Kit, look: &dyn Look) -> String {
     let what = "the coordinator does not run, so no GPU is protected from a double booking";
-    let holds = format!("{}/{}", service::STATE_DIRECTORY, book::FILE);
-    let lost = match look.about(&holds) {
-        Ok(None) => format!(
-            " {holds}, which has every hold, is not there. If the coordinator ever ran, holds may \
-             be lost, and it would give a renter's GPU to somebody else: make sure first that no \
-             marketplace has a renter on this machine."
-        ),
-        _ => String::new(),
-    };
     if let Ok(false) = look.is_this_program(PROGRAM) {
+        let holds = Change::Holds.place();
+        let lost = match look.about(&holds) {
+            Ok(None) => format!(" {holds}, which has every hold, is not there, so it was lost."),
+            _ => String::new(),
+        };
         return format!(
             "{what}.{lost} This copy of hostmux cannot tell whether it would come up, because \
              {PROGRAM} is another build of hostmux. Run that one instead"
@@ -268,7 +270,7 @@ pub(super) fn does_not_run(kit: &Kit, look: &dyn Look) -> String {
     }
     match kit.comes_up(look, &[]) {
         Ok(()) => format!(
-            "{what}.{lost} `systemctl start {NAME}` starts it, and `journalctl -u {NAME}` says why \
+            "{what}. `systemctl start {NAME}` starts it, and `journalctl -u {NAME}` says why \
              it ended"
         ),
         Err(why) => format!("{what}. It cannot be started before this is put right: {why}"),
