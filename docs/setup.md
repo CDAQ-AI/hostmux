@@ -2,7 +2,7 @@
 
 How to prepare a machine with hostmux, what each step does, and what to do when one stops. [How to undo it](uninstall.md) and [what sharing risks](risks.md) have pages of their own.
 
-**What a build can do.** Every build prepares the machine and starts the coordinator. One made with `--features vast` also connects [Vast](marketplaces/vast.md), and with `--features vast,vast-listing` it can make your [listing](listing.md) there. No build can connect CDAQ yet: you can choose it, and setup says that nothing was done for it. So no GPU is shared between two marketplaces yet. Connecting Vast was tested against a double of Vast and not against Vast itself.
+**What a build can do.** Every build prepares the machine and starts the coordinator. One made with `--features vast` also connects [Vast](marketplaces/vast.md), and with `--features vast,vast-listing` it can make your [listing](listing.md) there. No build can connect CDAQ yet: you can choose it, and setup says that nothing was done for it. So no GPU is shared between two marketplaces yet. Connecting Vast is tested against a double of Vast. On one real host an earlier build also connected Vast itself, with no block, listing or renter there yet.
 
 ## Before you start
 

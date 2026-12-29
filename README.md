@@ -18,7 +18,7 @@ You list the same GPUs on every marketplace you choose. When a renter on one of 
 It is open source, it runs on your own machine, and your marketplace keys never leave it.
 
 > [!IMPORTANT]
-> **hostmux is in development and has no release yet.** This repository is being built in the open, one pull request at a time. Today it holds the coordinator, which keeps one holder per GPU, and the local interface through which a marketplace's agent asks it for GPUs. `check`, `setup` and `uninstall` prepare a machine, start the coordinator and undo both. `status` shows who has each GPU and what needs you, and `repair` puts back what somebody undid. A build made for it also connects Vast, the first marketplace that hostmux watches: it checks the key, makes or keeps your listing, and `verify` says whether the machine can be rented. All of that has been tested against a double of Vast and not against Vast itself. Nothing sets CDAQ up yet, so there is no second marketplace, and no GPU is shared. [Status](#status) shows what works now and what comes next.
+> **hostmux is in development and has no release yet.** This repository is being built in the open, one pull request at a time. Today it holds the coordinator, which keeps one holder per GPU, and the local interface through which a marketplace's agent asks it for GPUs. `check`, `setup` and `uninstall` prepare a machine, start the coordinator and undo both. `status` shows who has each GPU and what needs you, and `repair` puts back what somebody undid. A build made for it also connects Vast, the first marketplace that hostmux watches: it checks the key, makes or keeps your listing, and `verify` says whether the machine can be rented. All of that is tested against a double of Vast. On one real host, `setup`, `status` and `verify` of an earlier build also ran against Vast itself, with no block, listing or renter there yet. Nothing sets CDAQ up yet, so there is no second marketplace, and no GPU is shared. [Status](#status) shows what works now and what comes next.
 
 ## Why
 
@@ -54,13 +54,13 @@ More in [How it works](docs/how-it-works.md).
 | Foundation | This repository, the command list, tests and checks | Done |
 | Live-machine test | Blocking and releasing a GPU, measured on a real listed machine | Done for Vast, with one GPU |
 | Coordinator | One holder per GPU, and the local interface for cooperating marketplaces | Done |
-| First watched marketplace | Seeing a rental on [Vast](docs/marketplaces/vast.md) and blocking GPUs there | Built, not yet run against Vast. In a build only if you ask for it |
-| Setup | [`check`, `setup`](docs/setup.md) and [`uninstall`](docs/uninstall.md), with the plan and the record of changes | Done for the machine and for Vast, tested on a simulated machine. CDAQ is next |
-| Listing | [Listing](docs/listing.md) on each marketplace you choose, `verify`, and a rehearsal that proves sharing works | Listing on Vast, `verify` and the rehearsal are built, not yet run against Vast |
-| Running it | [`status`, `repair` and alerts](docs/status.md): who has each GPU, and what somebody undid on the machine | Done, tested on a simulated machine |
-| Changing it | [`list`, `add` and `remove`](docs/add-and-remove.md): one marketplace at a time, on a machine that is set up | Done, tested on a simulated machine |
-| Who comes first | [`set priority` and `reserve`](docs/priority-and-reserve.md): whether a renter may take a GPU from another one, and GPUs that you keep for one marketplace | Done, tested on a simulated machine |
-| **First release** | Signed releases, an installer, and [`upgrade`](docs/upgrade.md) | Built, tested against a double of the releases page. No release has been made |
+| First watched marketplace | Seeing a rental on [Vast](docs/marketplaces/vast.md) and blocking GPUs there | Built. `setup`, `status` and `verify` have run against Vast itself, with no block, listing or renter there yet. In a build only if you ask for it |
+| Setup | [`check`, `setup`](docs/setup.md) and [`uninstall`](docs/uninstall.md), with the plan and the record of changes | Done for the machine and for Vast, tested on a simulated machine and run on one real host with one GPU, not listed and without a renter. CDAQ is next |
+| Listing | [Listing](docs/listing.md) on each marketplace you choose, `verify`, and a rehearsal that proves sharing works | Listing on Vast, `verify` and the rehearsal are built. `verify` has run against Vast itself, with no block, listing or renter there yet |
+| Running it | [`status`, `repair` and alerts](docs/status.md): who has each GPU, and what somebody undid on the machine | Done, tested on a simulated machine and run on one real host with one GPU, not listed and without a renter |
+| Changing it | [`list`, `add` and `remove`](docs/add-and-remove.md): one marketplace at a time, on a machine that is set up | Done, tested on a simulated machine. `add` and `remove` have also run on one real host with one GPU, not listed and without a renter, and `list` has not |
+| Who comes first | [`set priority` and `reserve`](docs/priority-and-reserve.md): whether a renter may take a GPU from another one, and GPUs that you keep for one marketplace | Done, tested on a simulated machine and run on one real host with one GPU, not listed and without a renter |
+| **First release** | Signed releases, an installer, and [`upgrade`](docs/upgrade.md) | Built, tested against a double of the releases page, and run on one real host with a test key. No release has been made |
 | Web page | Setup and status in a browser, served from your machine (`ui`) | Planned |
 | Usage | Which marketplace rented your GPUs and when, with earnings where a marketplace reports them (`usage`) | Planned |
 | Fresh machines | Setup also installs each marketplace's own software | Planned |
