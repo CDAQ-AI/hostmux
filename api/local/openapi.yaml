@@ -657,10 +657,7 @@ components:
         why: { type: string }
         command:
           type: [string, "null"]
-          description: >-
-            What the host runs, as root, to put it right. A step that only a new start of the
-            coordinator puts right has `hostmux status`, which changes nothing: it says whether
-            a start would succeed, and names the command.
+          description: What the host runs, as root, to put it right.
     Alert:
       type: object
       required: [format, at, kind, marketplaces, gpu, step, command, message]

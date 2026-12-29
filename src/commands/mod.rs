@@ -229,8 +229,8 @@ with a yes, its steps and its listing, by the rules of setup. The marketplaces t
 connected stay as they are. A run that was stopped goes on when you run it again.
 
 The file is the one that setup takes. Only that marketplace's part, `prices`,
-`accept_risks`, `rehearse` and `installer_may_report` are used. The priority stays the
-one that you have: `hostmux set priority` changes it.
+`accept_risks` and `rehearse` are used. The priority stays the one that you have:
+`hostmux set priority` changes it.
 
 It needs root, and a coordinator that runs: it does not start one that is stopped. The
 coordinator starts again with its new settings, which keeps every hold.

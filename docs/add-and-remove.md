@@ -54,7 +54,7 @@ It also says so if the key is there and nothing says any more which machine it w
 
 **The last marketplace can go while it is listed,** because nothing is left that could rent out the same GPU. It goes on renting the machine out, and hostmux watches nobody any more. The plan says so before you confirm. Put the machine on no other marketplace then without `hostmux add` first. When you connect another one later, `setup` and `add` remind you before you confirm, if this one listed the machine when it was removed, if somebody was on it there, or if that could not be told. A renter's contract that has stopped can start again although the listing has ended. If hostmux still blocks a GPU there, `remove` waits for the coordinator to end that block by itself: it refuses, and you run it again later.
 
-**A marketplace whose own agent asks hostmux for each GPU** goes after its agent, because the agent would get no answer. hostmux does not remove that agent. It names the command, and refuses until the agent is gone, whoever installed it.
+**A marketplace whose own agent asks hostmux for each GPU** goes after its agent, because the agent would get no answer. hostmux does not remove that agent. It names the command, and refuses until the agent is gone, whoever installed it. No build connects a marketplace with such an agent yet.
 
 **If a run is stopped, run it again.** The key stays until no block is left. Until then `setup`, `add`, `set priority`, `repair` and `status` say that the marketplace is not connected and that its key is still there. An `add` that was stopped between the key and the settings looks the same: `remove` takes the key away, and `add` connects the marketplace. `repair` and `status` exit with `4` for it. They also do if the key's file has gone and blocks may be left. If only the key had gone, the next run cannot look at the marketplace any more: it finishes, says which instances to look for, and exits with `4`.
 
@@ -73,7 +73,7 @@ sudo hostmux add <marketplace> --answers <file> --dry-run
 sudo hostmux add <marketplace> --answers <file> --yes --plan <digest>
 ```
 
-They read only this marketplace's part of it, `prices` and `accept_risks`, and `add` also `rehearse` and `installer_may_report`. `priority` in the file changes nothing here. `list` needs `listing: create` or `listing: change`, and `add` refuses `change`. `--dry-run --json` prints the plan for a program. In that, `notes[]` has what an earlier `remove` left. The digest is for this command: one that `setup` printed does not fit.
+They read only this marketplace's part of it, `prices` and `accept_risks`, and `add` also `rehearse`. `priority` in the file changes nothing here. `list` needs `listing: create` or `listing: change`, and `add` refuses `change`. `--dry-run --json` prints the plan for a program. In that, `notes[]` has what an earlier `remove` left. The digest is for this command: one that `setup` printed does not fit.
 
 `remove` takes no file and has no digest. `--yes` accepts the plan as it is at that moment.
 
