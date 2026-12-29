@@ -28,9 +28,12 @@ pub(crate) enum GoesBy {
     Others,
     /// It answers and does not say, as an older one.
     Unsaid,
-    /// It runs or is about to, and gives no answer to the question. One that has just started gives none
-    /// before its first look has ended.
+    /// It runs, and gives no answer to the question. One that has just started gives none before
+    /// its first look has ended.
     Silent,
+    /// It does not run, and systemd is about to start it. The next look can find it running, so
+    /// whoever got this says that it does not run and does not look again.
+    Starting,
     /// It does not run, as far as that can be told, so there is nobody to ask.
     Untold,
 }
@@ -42,10 +45,16 @@ impl GoesBy {
         match look.read_coordinator(&service::socket(settings), STATUS) {
             Ok((200, status)) => Self::told(&status, settings),
             // Whoever needs to know that it does not run, or that nobody can tell, says so.
-            _ => match look.service(NAME) {
-                Ok(service) if is_there(service) => Self::Silent,
-                _ => Self::Untold,
-            },
+            _ => Self::unanswered(look),
+        }
+    }
+
+    /// For a coordinator that gave no answer.
+    fn unanswered(look: &dyn Look) -> Self {
+        match look.service(NAME) {
+            Ok(service) if service.is_active => Self::Silent,
+            Ok(service) if service.is_changing => Self::Starting,
+            _ => Self::Untold,
         }
     }
 
@@ -60,12 +69,6 @@ impl GoesBy {
 }
 
 const STATUS: &str = "/v1/status";
-
-/// Whether there is a coordinator that could have answered. One between two starts counts: the
-/// next look can find it running, and nobody would have said that it did not answer.
-const fn is_there(service: Service) -> bool {
-    service.is_active || service.is_changing
-}
 
 /// The machine, to read, for a plan. It keeps what became of the plan's question to the
 /// coordinator. A step can only say that it holds, and to ask once more takes as long again and
@@ -83,18 +86,18 @@ impl<'a> Heard<'a> {
         }
     }
 
-    /// Whether the coordinator said nothing of use when it was asked: it runs and is
-    /// [`GoesBy::Silent`], or it is [`GoesBy::Unsaid`]. Nothing if it said which settings it goes
+    /// Whether the coordinator said nothing of use when it was asked: it is [`GoesBy::Silent`],
+    /// [`GoesBy::Starting`] or [`GoesBy::Unsaid`]. Nothing if it said which settings it goes
     /// by, or if no step had to know.
     pub(crate) fn nothing(&self) -> Option<GoesBy> {
         let answer = self.answer.lock().unwrap_or_else(PoisonError::into_inner);
         match answer.as_ref()? {
             Ok((200, status)) if status["settings_digest"].is_string() => None,
             Ok((200, _)) => Some(GoesBy::Unsaid),
-            _ => {
-                let service = self.look.service(NAME);
-                service.is_ok_and(is_there).then_some(GoesBy::Silent)
-            }
+            _ => match GoesBy::unanswered(self.look) {
+                GoesBy::Untold => None,
+                why => Some(why),
+            },
         }
     }
 }

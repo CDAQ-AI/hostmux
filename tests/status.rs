@@ -19,7 +19,7 @@ use hostmux::digest::sha256;
 use hostmux::engine::Step;
 use hostmux::engine::change::DOCKER;
 use hostmux::engine::record::FILE;
-use hostmux::engine::simulated::{Fault, Item, SimulatedHost};
+use hostmux::engine::simulated::{Content, Fault, Item, SimulatedHost};
 use hostmux::names::Class;
 use hostmux::recipe::{At, Choices, Kit, ReadsKey, Recipe, Setting};
 use serde_json::{Value, json};
@@ -1053,11 +1053,55 @@ fn holds_that_are_known_to_be_wrong_need_the_host() {
         assert_eq!(lost.exit, Exit::Attention, "{}", lost.text());
         lost.says("`hostmux repair --lost-holds` shows what is still known");
         host.put(HOLDS, "{ damaged");
-        let run = run(&host, &["status"]);
-        assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+        let damaged = run(&host, &["status"]);
+        assert_eq!(damaged.exit, Exit::Attention, "{}", damaged.text());
         host.put(HOLDS, &text);
     }
     host.break_down(HOLDS);
     let run = run(&host, &["status"]);
     assert_eq!(run.exit, Exit::Failed, "{}", run.text());
+}
+
+/// systemd is about to start it. That it does not run is known, and that is all there is to say.
+#[test]
+fn a_coordinator_between_two_starts_needs_the_host() {
+    let host = ready();
+    host.change(|content| {
+        let service = content.services.get_mut("hostmux").expect("the service");
+        (service.is_active, service.is_changing) = (false, true);
+    });
+    for args in [&["status"][..], REPAIR, &["repair", "--dry-run"]] {
+        let run = run(&host, args);
+        assert_eq!(run.exit, Exit::Attention, "{args:?} {}", run.text());
+        run.says("the coordinator does not run");
+        let text = run.text();
+        assert_eq!(text.matches("does not run").count(), 1, "{args:?} {text}");
+        assert!(!text.contains("cannot be told"), "{args:?} {text}");
+    }
+}
+
+/// It comes up at any moment of a repair. Whoever could not ask it does not say that all is well.
+#[test]
+fn a_coordinator_that_comes_up_during_a_repair_is_told_as_it_was() {
+    let set = |content: &mut Content, is_active: bool| {
+        let service = content.services.get_mut("hostmux").expect("the service");
+        (service.is_active, service.is_changing) = (is_active, !is_active);
+    };
+    let host = ready();
+    let reads = {
+        host.set_silent_read(usize::MAX);
+        run(&host, REPAIR);
+        host.reads()
+    };
+    let mut was_asked_too_early = false;
+    for read in 0..reads {
+        let host = ready();
+        host.change(|content| set(content, false));
+        host.before_read(read, move |content| set(content, true));
+        let run = run(&host, REPAIR);
+        let is_well = run.exit == Exit::Ok;
+        assert!(!(is_well && was_asked_too_early), "{read}: {}", run.text());
+        was_asked_too_early |= !is_well;
+    }
+    assert!(was_asked_too_early);
 }

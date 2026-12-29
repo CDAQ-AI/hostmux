@@ -321,7 +321,7 @@ fn plan(
              wrote them last or would write them now",
             word(was)
         ),
-        (true, GoesBy::Unsaid | GoesBy::Silent | GoesBy::Untold) => format!(
+        (true, GoesBy::Unsaid | GoesBy::Silent | GoesBy::Starting | GoesBy::Untold) => format!(
             "The settings say {} already, and are not as setup wrote them last or would write them \
              now, so the coordinator may not have read them",
             word(was)

@@ -354,7 +354,7 @@ pub(super) fn seen(look: &dyn Look, record: &Record) -> Seen {
 /// them.
 fn is_as_written(seen: &Seen) -> bool {
     matches!(seen, Ok(Some(it)) if it.is_setups()
-        && matches!(it.goes_by, GoesBy::These | GoesBy::Untold))
+        && matches!(it.goes_by, GoesBy::These | GoesBy::Starting | GoesBy::Untold))
 }
 
 /// The same for a run that has the coordinator start again, which looks by itself whether it
@@ -363,7 +363,7 @@ pub(super) fn after_a_start(seen: Seen) -> Seen {
     seen.map(|settings| {
         settings.map(|it| Settings {
             goes_by: match it.goes_by {
-                GoesBy::Silent => GoesBy::Untold,
+                GoesBy::Silent | GoesBy::Starting => GoesBy::Untold,
                 told => told,
             },
             ..it
@@ -385,8 +385,8 @@ fn before_a_start(seen: Seen) -> Seen {
     })
 }
 
-/// That a coordinator which runs has not said which settings it goes by, for the host. Nothing if
-/// it has, or if none runs.
+/// That a coordinator has not said which settings it goes by, for the host. One between two starts
+/// is told as one that does not run. Nothing if it has said it, or if none is there.
 pub(super) fn has_not_said(
     kit: &Kit,
     look: &dyn Look,
@@ -409,6 +409,7 @@ pub(super) fn has_not_said(
             );
             Some((Standing::Failed, why))
         }
+        GoesBy::Starting => Some((Standing::NeedsAttention, does_not_run(kit, look))),
         GoesBy::These | GoesBy::Others | GoesBy::Untold => None,
     }
 }
@@ -477,6 +478,8 @@ pub(super) fn other_settings(
                 );
                 Some((Standing::NeedsAttention, why))
             }
+            // It reads them when it starts. That it does not run is told by itself.
+            GoesBy::Starting => None,
             _ => has_not_said(kit, look, *goes_by),
         };
     };
@@ -487,7 +490,7 @@ pub(super) fn other_settings(
         GoesBy::These => "The coordinator has read it, and goes by it",
         GoesBy::Others => "The coordinator has not read it, and goes by other settings",
         GoesBy::Untold if is_stopped => "The coordinator reads it when it starts",
-        GoesBy::Unsaid | GoesBy::Untold => {
+        GoesBy::Unsaid | GoesBy::Starting | GoesBy::Untold => {
             "The coordinator reads it only when it starts, so one that runs may still go by another \
              one"
         }
@@ -500,7 +503,7 @@ pub(super) fn other_settings(
     let keep = match goes_by {
         // One that has just started would begin its first look anew.
         GoesBy::These | GoesBy::Silent => String::new(),
-        GoesBy::Others | GoesBy::Unsaid | GoesBy::Untold => {
+        GoesBy::Others | GoesBy::Unsaid | GoesBy::Starting | GoesBy::Untold => {
             match !is_stopped && kit.comes_up(look, &[]).is_ok() {
                 true => format!(
                     ". If it is meant to be as it is, `systemctl restart {NAME}` has the coordinator \
@@ -559,8 +562,10 @@ pub(super) fn coordinator(
     seen: &Seen,
     session: &mut Session<'_>,
 ) -> io::Result<Standing> {
+    // One that was between two starts when it was asked can run by now. What was seen counts.
+    let was_down = matches!(seen, Ok(Some(it)) if it.goes_by == GoesBy::Starting);
     let (standing, text) = match look.service(NAME) {
-        Ok(service) if service.is_active => {
+        Ok(service) if service.is_active && !was_down => {
             let troubles = troubles_of_a_running(kit, look, record, seen);
             for why in &troubles {
                 show::wrapped(session.err, "hostmux: ", &format!("{why}."))?;
