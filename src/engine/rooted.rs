@@ -24,6 +24,9 @@ use crate::file::flush;
 use crate::local::client::{self, Silence};
 use crate::machine::{Container, Exec, Gpu, Machine, PATH, Reading, RealMachine, SystemExec};
 
+/// Where systemd has the links of the services that start with the machine.
+const STARTED: &str = "/etc/systemd/system/multi-user.target.wants";
+
 /// How long a command that changes the machine may take. systemd itself gives a
 /// service 90 seconds to stop.
 const CHANGE_LIMIT: Duration = Duration::from_secs(120);
@@ -438,9 +441,24 @@ impl<E: Exec> Look for Rooted<E> {
                 .ok_or_else(|| HostError(format!("systemctl show did not tell {field}")))
         };
         let state = value("ActiveState")?;
+        let is_enabled = match value("UnitFileState")? {
+            "enabled" => true,
+            // systemd has no answer without the service's file: `bad`, or nothing once it has read
+            // its files again. The link stays, and starts the service again with the file.
+            "" | "bad" => {
+                let link = format!("{STARTED}/{name}.service");
+                let there = self.about(&link).map_err(|error| {
+                    HostError(format!(
+                        "whether it starts with the machine cannot be told. {link}: {error}"
+                    ))
+                })?;
+                there.is_some()
+            }
+            _ => false,
+        };
         Ok(Service {
             is_known: value("LoadState")? != "not-found",
-            is_enabled: value("UnitFileState")? == "enabled",
+            is_enabled,
             is_active: state == "active",
             is_changing: !matches!(state, "active" | "inactive" | "failed"),
         })

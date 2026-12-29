@@ -904,16 +904,22 @@ fn go_back(act: &dyn Act, name: &str, was: Service) -> Result<(), HostError> {
 }
 
 /// Why the coordinator's service cannot be undone without its file. systemd refuses to disable it
-/// then, and leaves its link there.
+/// then, and leaves its link there. A repair does not put the file there under a coordinator that
+/// runs and would not start again, so it takes a stop first.
 pub(super) fn without_its_unit(look: &dyn Look) -> String {
     // A repair goes by the settings.
-    let again = match look.about(SETTINGS) {
-        Ok(None) => "setup",
-        _ => "repair",
+    let (again, held_back) = match look.about(SETTINGS) {
+        Ok(None) => ("setup", ""),
+        _ => (
+            "repair",
+            " If it holds that back, stop the coordinator with `systemctl stop hostmux` once \
+             nobody has a GPU, and repair again.",
+        ),
     };
     format!(
         "the file of the service {NAME}, {UNIT}, is gone, and systemd does not take the service \
-         back without it. `sudo hostmux {again}` puts the file there again. Then uninstall again"
+         back without it. `sudo hostmux {again}` puts the file there again.{held_back} Then \
+         uninstall again"
     )
 }
 

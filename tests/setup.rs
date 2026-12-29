@@ -3252,6 +3252,8 @@ fn an_uninstall_without_the_services_file_says_how_to_go_on() {
             assert_eq!(refused.exit, Exit::Attention, "{}", refused.text());
             refused.says("the file of the service hostmux");
             refused.says(&format!("`sudo hostmux {again}` puts the file there again"));
+            let has_stop = refused.text().contains("`systemctl stop hostmux`");
+            assert_eq!(has_stop, !are_settings_gone);
             assert_eq!(host.calls(), [""; 0]);
         }
         assert!(host.content().services["hostmux"].is_active);
@@ -3264,6 +3266,71 @@ fn an_uninstall_without_the_services_file_says_how_to_go_on() {
         assert_eq!(gone.exit, Exit::Ok, "{}", gone.text());
         assert_same(&apart_from_state(&host), &before, "undone");
     }
+}
+
+/// A repair holds the service's file back while the coordinator runs and would not start again. So
+/// the refusal names the stop that ends that, and with it the uninstall gets to its end.
+#[test]
+fn an_uninstall_gets_past_a_repair_that_holds_the_services_file_back() {
+    for name in [
+        "no key",
+        "an open key",
+        "another's key",
+        "no user",
+        "no group",
+    ] {
+        let (host, kit) = set_up_as(0);
+        for name in ["no unit", name] {
+            let (_, happens) = HAPPENINGS.iter().find(|it| it.0 == name).expect("it");
+            happens(&host);
+        }
+        let refuses = || {
+            let refused = run(&host, &kit, UNINSTALL);
+            assert_eq!(refused.exit, Exit::Attention, "{name}: {}", refused.text());
+            refused.says(
+                "If it holds that back, stop the coordinator with `systemctl stop hostmux` once \
+                 nobody has a GPU, and repair again. Then uninstall again",
+            );
+            assert_eq!(host.calls(), [""; 0], "{name}");
+        };
+        refuses();
+        run(&host, &kit, &["repair", "--yes"]);
+        assert_eq!(host.text(UNIT), None, "{name}: held back");
+        host.restart();
+        refuses();
+        assert!(host.content().services["hostmux"].is_active, "{name}");
+        host.change(|content| {
+            let service = content.services.get_mut("hostmux").expect("it");
+            service.is_active = false;
+        });
+        run(&host, &kit, &["repair", "--yes"]);
+        assert!(host.text(UNIT).is_some(), "{name}: put there");
+        host.restart();
+        let gone = run(&host, &kit, UNINSTALL);
+        assert_ne!(gone.exit, Exit::Failed, "{name}: {}", gone.text());
+        let text = gone.text();
+        assert!(
+            !text.contains("puts the file there again"),
+            "{name}: {text}"
+        );
+        assert_eq!(host.text(UNIT), None, "{name}");
+        assert!(!host.content().services.contains_key("hostmux"), "{name}");
+    }
+}
+
+#[test]
+fn an_uninstall_that_cannot_look_at_the_services_file_says_how_to_go_on() {
+    let (host, kit) = set_up_as(0);
+    host.break_down(UNIT);
+    for args in [&["uninstall", "--dry-run"][..], UNINSTALL] {
+        let untold = run(&host, &kit, args);
+        assert_eq!(untold.exit, Exit::Failed, "{}", untold.text());
+        untold.says(&format!("Put that right first: `ls -l {UNIT}` shows"));
+        untold.says("Then uninstall again. Nothing was changed.");
+        assert_eq!(host.calls(), [""; 0]);
+    }
+    host.mend();
+    assert_eq!(run(&host, &kit, UNINSTALL).exit, Exit::Ok);
 }
 
 /// Something that happened to the machine since setup, or that does not answer.
@@ -3501,6 +3568,21 @@ fn hold_to_the_dry_run(host: &SimulatedHost, kit: &Kit) -> Result<(), String> {
     if let Some(place) = said_to_stay(&said).find(|place| !has_stopped && !left.contains(place)) {
         return differs(&format!("{place} was said to stay, and has gone"));
     }
+    for place in ["/etc/hostmux", "/etc/docker"] {
+        let Some((sure, untold)) = said_to_be_in(&said, place).filter(|_| !has_stopped) else {
+            continue;
+        };
+        let inside = format!("{place}/");
+        let names = now.keys().filter_map(|path| path.strip_prefix(&inside));
+        let names: BTreeSet<&str> = names.filter(|name| !name.contains('/')).collect();
+        if let Some(name) = sure.iter().find(|name| !names.contains(name.as_str())) {
+            return differs(&format!("{name} was said to stay in {place}, and has gone"));
+        }
+        let is_named = |name: &str| sure.iter().chain(&untold).any(|it| it == name);
+        if let Some(name) = names.iter().find(|name| !is_named(name)) {
+            return differs(&format!("{name} stays in {place}, and that was not said"));
+        }
+    }
     let is_said = match real.exit {
         Exit::Ok => !said.contains(" stays "),
         Exit::Failed => said.contains("exits with 1"),
@@ -3523,6 +3605,31 @@ fn said_to_stay(said: &str) -> impl Iterator<Item = String> {
         ways.iter().find_map(|way| item.split_once(way))
     });
     stays.map(|(place, _)| place.to_owned())
+}
+
+/// The names that a dry run says stay in a directory, and those that may. None if it names none.
+fn said_to_be_in(said: &str, place: &str) -> Option<(Vec<String>, Vec<String>)> {
+    let starts = [" stays", ", unless "].map(|next| format!("- {place}{next}"));
+    let at = starts.iter().find_map(|start| said.find(start))?;
+    let item = said[at + 2..].split(" - ").next().unwrap_or_default();
+    // What follows the list ends its last item.
+    let item = item.split(" If something of this").next()?;
+    let named = |starts: [&str; 2]| -> Vec<String> {
+        let lists = starts.iter().filter_map(|start| item.split_once(start));
+        let lists = lists.map(|(_, rest)| rest.split(". ").next().unwrap_or_default());
+        let names = lists.flat_map(|list| list.trim_end_matches('.').split(", "));
+        names.map(str::to_owned).collect()
+    };
+    let mut sure = named(["because this stays in it: ", "This stays in it too: "]);
+    if item.contains("your own /etc/hostmux/alerts.json is in it") {
+        sure.push("alerts.json".to_owned());
+    }
+    let untold = named([
+        "This may stay in it too: ",
+        "unless this stays in it, which cannot be told: ",
+    ]);
+    let names_any = !sure.is_empty() || !untold.is_empty();
+    names_any.then_some((sure, untold))
 }
 
 /// Whatever an uninstall leaves and however it ends, its dry run had said it, or had said that it

@@ -135,6 +135,7 @@ impl Exec for Notes {
         let command = format!("{program} {}", args.join(" "));
         let answer = match args {
             ["show", "gone", ..] => "LoadState=not-found\nUnitFileState=\nActiveState=inactive\n",
+            ["show", "unasked", ..] => "LoadState=loaded\nUnitFileState=bad\nActiveState=active\n",
             ["show", "again", ..] => {
                 "LoadState=loaded\nUnitFileState=enabled\nActiveState=activating\n"
             }
@@ -378,6 +379,35 @@ fn a_program_is_told_by_its_digest() {
     assert_eq!(host.digest("/program"), Ok(Some(digest)));
     fs::create_dir(directory.path().join("other")).expect("a directory");
     assert!(host.digest("/other").is_err());
+}
+
+/// What systemd says of a service that runs and whose file is gone: `bad`, or nothing once it has
+/// read its files again. Its link is still there, and a disable fails.
+#[test]
+fn a_service_without_its_file_is_enabled_as_long_as_its_link_is_there() {
+    let directory = TempDir::new();
+    let notes = Notes::default();
+    let host = Rooted::under(directory.path(), &notes, &notes).expect("a machine");
+    let links = directory
+        .path()
+        .join("etc/systemd/system/multi-user.target.wants");
+    fs::create_dir_all(&links).expect("a directory");
+    for name in ["gone", "unasked"] {
+        assert!(!host.service(name).expect("a service").is_enabled, "{name}");
+        let file = format!("{name}.service");
+        // It leads nowhere.
+        let to = format!("/etc/systemd/system/{file}");
+        std::os::unix::fs::symlink(to, links.join(file)).expect("a link");
+        assert!(host.service(name).expect("a service").is_enabled, "{name}");
+    }
+    fs::remove_dir_all(&links).expect("no directory");
+    std::os::unix::fs::symlink(&links, &links).expect("a link to itself");
+    let untold = host.service("gone").map_err(|error| error.0);
+    let why = untold.expect_err("nobody can tell");
+    assert!(
+        why.contains("starts with the machine cannot be told"),
+        "{why}"
+    );
 }
 
 #[test]

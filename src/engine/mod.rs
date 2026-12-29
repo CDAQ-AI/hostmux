@@ -847,7 +847,9 @@ pub fn keeps_its_service(look: &dyn Look, record: &Record) -> Result<Option<Stri
         Ok(None) => Ok(Some(without_its_unit(look))),
         Ok(Some(_)) => Ok(None),
         Err(error) => Err(HostError(format!(
-            "whether the service {NAME} can be taken back cannot be told. {UNIT}: {error}"
+            "whether the service {NAME} can be taken back cannot be told. {UNIT}: {error}. Put \
+             that right first: `ls -l {UNIT}` shows the file, or says that there is none, once it \
+             is. Then uninstall again"
         ))),
     }
 }

@@ -15,7 +15,7 @@ It undoes each change in `/var/lib/hostmux-setup/changes.json`, in the order tha
 
 **It refuses while a marketplace holds a GPU,** and says which one. A GPU that you [keep for a marketplace](priority-and-reserve.md#gpus-that-you-keep-for-one-marketplace) counts too: it names the command that ends that. It also refuses if it cannot read who holds one, or if its record of holds is not there although setup started the coordinator: then [`hostmux repair --lost-holds`](status.md#if-the-holds-are-lost) comes first. If someone gets a GPU just before the service stops, the service is started again.
 
-**It refuses if the service's file is gone,** `/etc/systemd/system/hostmux.service`, while the service is still to start with the machine: systemd does not take it back then. The coordinator goes on running, and the command names what puts the file there again.
+**It refuses if the service's file is gone,** `/etc/systemd/system/hostmux.service`, while the service is still to start with the machine: systemd does not take it back then. The coordinator goes on running, and the command names what puts the file there again. If that is `hostmux repair` and it holds the file back, because the coordinator would not start again, stop the coordinator with `systemctl stop hostmux` once nobody has a GPU, and repair again.
 
 **It refuses while an agent that asks hostmux is there,** because the agent would ask for GPUs and get no answer, if setup had prepared the machine for that marketplace. It says how you remove the agent. An agent that hostmux never had to do with is left alone. No build connects a marketplace with such an agent yet.
 

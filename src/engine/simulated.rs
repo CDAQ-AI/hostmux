@@ -698,13 +698,14 @@ fn reload_docker(content: &mut Content) {
     }
 }
 
-/// systemd reads its files again. One that runs goes on without its file.
+/// systemd reads its files again. One that runs goes on without its file, and the link of one that
+/// starts with the machine stays.
 fn reload_systemd(content: &mut Content) {
     let names = content.items.keys().filter_map(|path| unit(path));
     let names: Vec<String> = names.chain(["docker".to_owned()]).collect();
     content.services.retain(|name, service| {
         service.is_known = names.contains(name);
-        service.is_known || service.is_active
+        service.is_known || service.is_active || service.is_enabled
     });
     for name in names {
         content.services.entry(name).or_default().is_known = true;
