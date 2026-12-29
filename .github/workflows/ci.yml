@@ -20,10 +20,23 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  check:
-    name: check
+  # Together these are `make check`, and those of `msrv` are `make msrv`. tests/ci.rs holds both.
+  check-parts:
+    name: "check: ${{ matrix.part }}"
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      # What the other parts find is worth knowing too.
+      fail-fast: false
+      matrix:
+        part:
+          - format
+          - lint
+          - test-none
+          - test-priority
+          - test-vast
+          - test-upgrade
+          - test-full
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,13 +45,41 @@ jobs:
         run: |
           channel="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
           rustup toolchain install "$channel" --profile minimal --component rustfmt,clippy
-      - name: Format, compile, lint and test
-        run: make check
+      - name: Run this part
+        env:
+          PART: ${{ matrix.part }}
+        run: make "$PART"
 
-  msrv:
-    name: msrv
+  # `main` requires this job by its name. One that is skipped would count as passed, so it runs
+  # whatever became of the parts, and passes only if each of them has.
+  check:
+    name: check
+    if: always()
+    needs: check-parts
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: See that every part has passed
+        env:
+          RESULT: ${{ needs.check-parts.result }}
+        run: |
+          echo "The parts together: $RESULT"
+          test "$RESULT" = success
+
+  msrv-parts:
+    name: "msrv: ${{ matrix.part }}"
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      # What the other parts find is worth knowing too.
+      fail-fast: false
+      matrix:
+        part:
+          - msrv-none
+          - msrv-priority
+          - msrv-vast
+          - msrv-upgrade
+          - msrv-full
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,8 +88,25 @@ jobs:
         run: |
           msrv="$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml).0"
           rustup toolchain install "$msrv" --profile minimal
-      - name: Test on the oldest supported Rust
-        run: make msrv
+      - name: Run this part
+        env:
+          PART: ${{ matrix.part }}
+        run: make "$PART"
+
+  # The same for the oldest supported Rust.
+  msrv:
+    name: msrv
+    if: always()
+    needs: msrv-parts
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: See that every part has passed
+        env:
+          RESULT: ${{ needs.msrv-parts.result }}
+        run: |
+          echo "The parts together: $RESULT"
+          test "$RESULT" = success
 
   deny:
     name: deny

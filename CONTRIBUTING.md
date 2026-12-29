@@ -12,7 +12,7 @@ cd hostmux
 make check
 ```
 
-`make check` runs the format check, Clippy with warnings as errors, and the tests, without and with the features of `Cargo.toml`. All but `priority` need a C compiler, because its cryptography library is partly written in C and assembly. It is what CI runs on a pull request. `make help` lists the other targets.
+`make check` runs the format check, Clippy with warnings as errors, and the tests, without and with the features of `Cargo.toml`. All but `priority` need a C compiler, because its cryptography library is partly written in C and assembly. CI runs the same on a pull request, each part in a job of its own. `make help` lists the other targets.
 
 hostmux also builds and passes its tests on Rust 1.85, the oldest version it supports. `make msrv` checks that, after `rustup toolchain install 1.85.0`.
 

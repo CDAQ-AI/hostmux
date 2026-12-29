@@ -40,6 +40,12 @@ unsafe_code = "forbid"
 [lints.clippy]
 all = { level = "warn", priority = -1 }
 
+# The tests play many cases, and most of their time was spent in code that is not optimized. More
+# than this gains nothing. The assertions stay on, which `tests/safety.rs` relies on.
+[profile.test]
+opt-level = 1
+debug = "line-tables-only"
+
 [profile.release]
 codegen-units = 1
 lto = true
