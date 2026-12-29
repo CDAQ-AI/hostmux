@@ -356,6 +356,12 @@ fn the_pages_say_what_a_listing_is_made_of() {
     let page = read("docs/listing.md");
     // The page about the call does not name its permission. This one does.
     assert!(page.contains("[`machine_write`](https://docs.vast.ai/api-reference/permissions)"));
+    let help = find("setup").expect("setup").details;
+    for value in recipe.advanced() {
+        let field = format!("  {}: ", value.name);
+        assert!(page.contains(&field), "{field} is not in the page");
+        assert!(help.contains(&field), "{field} is not in the help");
+    }
     for term in terms {
         let is_theirs = term.from == "you";
         let named = match is_theirs {

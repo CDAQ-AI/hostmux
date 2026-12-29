@@ -64,6 +64,35 @@ impl ListingChoice {
     }
 }
 
+/// What kind of value one of [`Advanced`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Amount {
+    /// Dollars, which can be 0.
+    Dollars,
+    /// A part of 1: 0 is nothing.
+    Fraction,
+    /// Whole gigabytes.
+    Gigabytes,
+}
+
+/// A value of a listing that has a usual one, which the host can replace.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct Advanced {
+    /// The marketplace's own name for it.
+    pub name: &'static str,
+    /// What it can be.
+    pub kind: Amount,
+    /// What is sent if the host says nothing.
+    pub usual: f64,
+    /// What it is.
+    pub says: &'static str,
+    /// Where the usual value comes from.
+    pub from: &'static str,
+    /// What another value than the usual one does, in one sentence.
+    pub otherwise: &'static str,
+}
+
 /// Where a key is read from.
 #[derive(Clone, PartialEq, Eq)]
 pub enum KeySource {
@@ -89,6 +118,8 @@ pub struct Choice {
     pub machine: Option<u64>,
     /// What the host commits to, by name.
     pub commitments: BTreeMap<String, String>,
+    /// The values of the listing that the host gave in place of the usual ones, by name.
+    pub advanced: BTreeMap<String, String>,
     /// Where its keys are, by name.
     pub keys: BTreeMap<String, KeySource>,
 }
@@ -327,6 +358,12 @@ pub trait Recipe: Send + Sync {
     /// Whether this build makes listings there.
     fn can_list(&self) -> bool {
         true
+    }
+
+    /// The values of a listing that have a usual one. The host sets them only if they want
+    /// to.
+    fn advanced(&self) -> &'static [Advanced] {
+        &[]
     }
 
     /// Every value of the listing that the choices describe, or why there is none.

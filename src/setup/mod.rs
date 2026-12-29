@@ -35,7 +35,9 @@ use crate::engine::{self, Hands, Plan, Stop, UninstallStop};
 use crate::machine::Gpu;
 use crate::recipe::list::{Entry, Kind, State};
 use crate::recipe::machine::{self, NAME};
-use crate::recipe::{At, ByHand, Choice, Choices, Kit, ListingChoice, Priority, Recipe, Standing};
+use crate::recipe::{
+    Advanced, At, ByHand, Choice, Choices, Kit, ListingChoice, Priority, Recipe, Standing,
+};
 use crate::secret::{Secret, keep_out_of_dumps};
 use crate::service;
 use crate::{FIRST_SCREEN_CREDIT, VERSION};
@@ -702,9 +704,69 @@ fn ask_one(
             };
             choices.prices.insert((*model).to_owned(), answer);
         }
+        // A build that lists nowhere takes them from the answers file alone.
+        if recipe.can_list() {
+            let Some(advanced) = ask_advanced(title, recipe.advanced(), session)? else {
+                return left();
+            };
+            choice.advanced = advanced;
+        }
     }
     choices.chosen.insert(entry.name.clone(), choice);
     Ok(Ok(()))
+}
+
+/// Asks whether the usual values of a listing are to be sent, and for each one if not.
+/// What the host did not type is not in the answer.
+fn ask_advanced(
+    title: &str,
+    known: &[Advanced],
+    session: &mut Session<'_>,
+) -> io::Result<Option<BTreeMap<String, String>>> {
+    let mut given = BTreeMap::new();
+    if known.is_empty() {
+        return Ok(Some(given));
+    }
+    let usual = known.iter().map(|it| format!("{} = {}", it.name, it.usual));
+    let question = format!(
+        "The other values of the listing on {title}: `simple` takes the usual ones (press Enter), \
+         {}. Or do you set them yourself, `advanced`?",
+        usual.collect::<Vec<_>>().join(", ")
+    );
+    let is_simple = ask_until(
+        session,
+        &question,
+        "simple or advanced",
+        |text| match text {
+            "" | "simple" => Some(true),
+            "advanced" => Some(false),
+            _ => None,
+        },
+    )?;
+    match is_simple {
+        None => return Ok(None),
+        Some(true) => return Ok(Some(given)),
+        Some(false) => {}
+    }
+    for it in known {
+        let question = format!(
+            "{title}, {}: {}. Press Enter for {}, which comes from {}. {}.",
+            it.name, it.says, it.usual, it.from, it.otherwise
+        );
+        let rule = answers::rule(it.kind);
+        let answer = ask_until(session, &question, rule, |text| match text {
+            "" => Some(None),
+            _ => answers::amount(it.kind, text).map(Some),
+        })?;
+        match answer {
+            None => return Ok(None),
+            Some(None) => {}
+            Some(Some(value)) => {
+                given.insert(it.name.to_owned(), value);
+            }
+        }
+    }
+    Ok(Some(given))
 }
 
 /// Asks for a yes or a no. Only a typed yes is one.

@@ -1270,6 +1270,39 @@ fn a_build_that_lists_nowhere_shows_the_values_and_where_they_go() {
     let json = scene.run(&["check", "--answers", "/answers", "--json"]);
     let json: Value = serde_json::from_str(&json.out).expect("JSON");
     assert_eq!(json["by_hand"][0]["terms"][0]["field"], "price_gpu");
+
+    // What the answers set besides is among them, and a listing that the host entered with
+    // it is no obstacle: nothing says what it has.
+    let text = answers("create");
+    let commitments = "    commitments:";
+    let advanced = format!("    advanced: {{ vol_size: 100 }}\n{commitments}");
+    scene
+        .host
+        .put("/answers", &text.replace(commitments, &advanced));
+    let run = scene.setup();
+    assert_eq!(run.exit, Exit::Ok, "{}", run.text());
+    run.says("vol_size = 100: ");
+    scene
+        .vast
+        .list_with(json!({ "price_gpu": 0.42, "price_min_bid": 0.1, "end_date": ENDS }));
+    let run = scene.setup();
+    assert_eq!(run.exit, Exit::Ok, "{}", run.text());
+}
+
+/// A program learns which values it can ask the owner about.
+#[test]
+fn check_names_the_values_that_have_a_usual_one() {
+    let scene = Scene::new();
+    let json = scene.run(&["check", "--json"]);
+    let json: Value = serde_json::from_str(&json.out).expect("JSON");
+    let entries = json["marketplaces"].as_array().expect("marketplaces");
+    let vast = entries.iter().find(|entry| entry["name"] == "vast");
+    let advanced = &vast.expect("Vast")["advanced"];
+    assert_eq!(advanced.as_array().map(Vec::len), Some(5));
+    assert_eq!(advanced[0]["name"], "price_disk");
+    assert_eq!(advanced[0]["usual"], 0.1);
+    assert_eq!(advanced[0]["kind"], "dollars");
+    assert_eq!(advanced[4]["kind"], "gigabytes");
 }
 
 /// What is there is looked at all the same.
@@ -1379,6 +1412,7 @@ mod listing {
             "2027-03-01",
             "0.10",
             "0.42",
+            "simple",
             "",
             "yes",
             "yes",
@@ -1390,6 +1424,233 @@ mod listing {
         run.says("Replace the values of your listing on Vast, machine 4100?");
         assert!(scene.vast.listings().is_empty());
         run.says("Otherwise revoke it now");
+    }
+
+    /// The answers with values of the host's own in place of the usual ones.
+    fn with_advanced(listing: &str, advanced: &str) -> String {
+        let commitments = "    commitments:";
+        answers(listing).replace(
+            commitments,
+            &format!("    advanced: {{ {advanced} }}\n{commitments}"),
+        )
+    }
+
+    const ALL: &str = "price_disk: 0.2, price_inetu: 0.01, price_inetd: 0.02, \
+                       credit_discount_max: 0.25, vol_size: 100";
+
+    fn sent_with_all() -> Value {
+        let mut sent = sent();
+        for (name, value) in [
+            ("price_disk", json!(0.2)),
+            ("price_inetu", json!(0.01)),
+            ("price_inetd", json!(0.02)),
+            ("credit_discount_max", json!(0.25)),
+            ("vol_size", json!(100)),
+        ] {
+            sent[name] = value;
+        }
+        sent
+    }
+
+    #[test]
+    fn a_host_can_set_the_usual_values_too() {
+        let scene = Scene::new();
+        scene.host.put("/answers", &with_advanced("create", ALL));
+        let dry = scene.run(DRY);
+        assert_eq!(dry.exit, Exit::Ok, "{}", dry.text());
+        dry.says("price_disk = 0.2: dollars for a GB of disk in a month. A renter pays this");
+        dry.says("price_inetu = 0.01: ");
+        dry.says("price_inetd = 0.02: ");
+        dry.says("credit_discount_max = 0.25: ");
+        dry.says("up to that part less than your price. From: you");
+        dry.says("vol_size = 100: ");
+        dry.says("min_chunk = 1: ");
+        let run = scene.setup();
+        assert_eq!(run.exit, Exit::Ok, "{}", run.text());
+        assert_eq!(scene.vast.listings(), [sent_with_all()]);
+        // The record says that they were sent.
+        assert_eq!(scene.setup().exit, Exit::Ok);
+        assert_eq!(scene.vast.listings().len(), 1);
+
+        // One alone leaves the others as they are, and the usual value is not explained.
+        let scene = Scene::new();
+        let text = with_advanced("create", "price_disk: 0.10, vol_size: 5");
+        scene.host.put("/answers", &text);
+        let run = scene.setup();
+        assert_eq!(run.exit, Exit::Ok, "{}", run.text());
+        run.says("price_disk = 0.1: dollars for a GB of disk in a month. From: you");
+        run.says("price_inetu = 0: dollars for a GB that a renter sends. From: hostmux");
+        let mut expected = sent();
+        expected["vol_size"] = json!(5);
+        assert_eq!(scene.vast.listings(), [expected]);
+    }
+
+    /// Nothing of a value that cannot be is sent, and it is not repeated.
+    #[test]
+    fn a_value_that_vast_could_not_take_is_refused() {
+        for (name, value) in [
+            ("price_disk", "-1"),
+            ("price_disk", "1000"),
+            ("price_disk", "0.12345"),
+            ("price_inetu", "1e-2"),
+            ("price_inetd", "\"\""),
+            ("credit_discount_max", "1"),
+            ("credit_discount_max", "40"),
+            ("credit_discount_max", "1.5"),
+            ("vol_size", "0.5"),
+            ("vol_size", "-1"),
+            ("vol_size", "half"),
+            ("vol_size", "10000000"),
+            ("min_chunk", "2"),
+            ("price_gpu", "1"),
+        ] {
+            let scene = Scene::new();
+            let text = with_advanced("create", &format!("{name}: {value}"));
+            scene.host.put("/answers", &text);
+            let run = scene.setup();
+            assert_eq!(run.exit, Exit::Failed, "{name}: {value}: {}", run.text());
+            assert!(scene.vast.log().is_empty(), "{name}: {value}");
+        }
+        for (name, value) in [("credit_discount_max", "0.9999"), ("vol_size", "9999999")] {
+            let scene = Scene::new();
+            let text = with_advanced("create", &format!("{name}: {value}"));
+            scene.host.put("/answers", &text);
+            assert_eq!(scene.setup().exit, Exit::Ok, "{name}: {value}");
+        }
+    }
+
+    #[test]
+    fn a_person_chooses_between_simple_and_advanced() {
+        let ask = |typed: &[&str]| {
+            let scene = Scene::new();
+            let mut lines = vec!["vast", "", "2027-03-01", "0.10", "0.42"];
+            lines.extend(typed);
+            lines.extend(["", "yes", "yes", "yes"]);
+            let run = scene.typing(&["setup"], &lines, &[KEY, SETUP_KEY]);
+            assert_eq!(run.exit, Exit::Ok, "{typed:?}: {}", run.text());
+            run.says("price_disk = 0.1, price_inetu = 0, price_inetd = 0, credit_discount_max = 0");
+            (scene.vast.listings(), run)
+        };
+        for simple in ["", "simple"] {
+            let (listings, run) = ask(&[simple]);
+            assert_eq!(listings, [sent()]);
+            assert!(!run.text().contains("Press Enter for"), "{}", run.text());
+        }
+        assert_eq!(ask(&["advanced", "", "", "", "", ""]).0, [sent()]);
+        let typed = [
+            "what", "advanced", "0.2", "0.01", "x", "0.02", "7", "0.25", "100",
+        ];
+        let (listings, run) = ask(&typed);
+        assert_eq!(listings, [sent_with_all()]);
+        run.says("Press Enter for 0, which comes from hostmux, which offers none");
+        // Whoever leaves in between has sent nothing.
+        for stop in 0..typed.len() {
+            let scene = Scene::new();
+            let mut lines = vec!["vast", "", "2027-03-01", "0.10", "0.42"];
+            lines.extend(&typed[..stop]);
+            let run = scene.typing(&["setup"], &lines, &[KEY, SETUP_KEY]);
+            assert_eq!(run.exit, Exit::Attention, "{stop}: {}", run.text());
+            assert!(scene.vast.listings().is_empty());
+        }
+    }
+
+    /// Vast does not show them. So the record says what was sent last, and what it cannot
+    /// say is sent again, but only for `change`.
+    #[test]
+    fn a_change_of_what_vast_does_not_show_is_sent() {
+        let answer = |scene: &Scene, listing: &str, advanced: &str| {
+            let text = match advanced {
+                "" => answers(listing),
+                advanced => with_advanced(listing, advanced),
+            };
+            scene.host.put("/answers", &text);
+            scene.setup()
+        };
+        let scene = Scene::new();
+        scene.is_set_up("create");
+        let run = answer(&scene, "create", ALL);
+        assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+        run.says("`change` sends all of your values");
+        assert_eq!(scene.vast.listings().len(), 1);
+        let run = answer(&scene, "change", ALL);
+        assert_eq!(run.exit, Exit::Ok, "{}", run.text());
+        run.says("price_disk = 0.2, and Vast does not show what it is now");
+        run.says("does not show those that changed");
+        assert_eq!(scene.vast.listings(), [sent(), sent_with_all()]);
+        assert_eq!(answer(&scene, "change", ALL).exit, Exit::Ok);
+        assert_eq!(scene.vast.listings().len(), 2);
+        // And back to the usual ones.
+        assert_eq!(answer(&scene, "change", "").exit, Exit::Ok);
+        assert_eq!(scene.vast.listings().last(), Some(&sent()));
+        assert_eq!(scene.vast.listings().len(), 3);
+
+        // A listing of the host's own: nobody knows what it has.
+        let scene = Scene::new();
+        let terms = json!({ "price_gpu": 0.42, "price_min_bid": 0.1, "end_date": ENDS });
+        scene.vast.list_with(terms);
+        assert_eq!(answer(&scene, "create", ALL).exit, Exit::Attention);
+        assert!(scene.vast.listings().is_empty());
+        assert_eq!(answer(&scene, "change", ALL).exit, Exit::Ok);
+        assert_eq!(scene.vast.listings(), [sent_with_all()]);
+    }
+
+    /// Vast shows the same before and after, so only its answer says that it took them.
+    #[test]
+    fn a_change_that_does_not_show_is_not_taken_for_done() {
+        for what in [
+            Listing::Lost,
+            Listing::MadeAndLost,
+            Listing::MadeAndVague(200),
+        ] {
+            let scene = Scene::new();
+            scene.is_set_up("create");
+            scene.host.put("/answers", &with_advanced("change", ALL));
+            scene.vast.fault(|it| it.listing = what);
+            let run = scene.setup();
+            assert_eq!(run.exit, Exit::Failed, "{what:?}: {}", run.text());
+            run.says("whether it took them cannot be told");
+            assert_eq!(scene.vast.listings().len(), 2, "{what:?}");
+            scene.vast.fault(|it| it.listing = Listing::Made);
+            let run = scene.setup();
+            assert_eq!(run.exit, Exit::Ok, "{what:?}: {}", run.text());
+            assert_eq!(scene.vast.listings().len(), 3, "{what:?}");
+            assert_eq!(scene.setup().exit, Exit::Ok);
+            assert_eq!(scene.vast.listings().len(), 3, "{what:?}");
+        }
+        // One that Vast refused leaves the record as it was.
+        let scene = Scene::new();
+        scene.is_set_up("create");
+        scene.host.put("/answers", &with_advanced("change", ALL));
+        scene.vast.fault(|it| it.listing = Listing::Refused(400));
+        assert_eq!(scene.setup().exit, Exit::Failed);
+        scene.vast.fault(|it| it.listing = Listing::Made);
+        scene.is_set_up("create");
+        assert_eq!(scene.vast.listings().len(), 2);
+    }
+
+    /// The same, cut off at every call.
+    #[test]
+    fn a_change_that_does_not_show_is_sent_again_after_a_cut() {
+        for fault in [Fault::EndsBefore, Fault::EndsAfter] {
+            for at in 0.. {
+                let scene = Scene::new();
+                scene.is_set_up("create");
+                scene.host.put("/answers", &with_advanced("change", ALL));
+                scene.host.set_fault(at, fault);
+                let cut = scene.setup();
+                scene.host.restart();
+                let run = scene.setup();
+                assert_eq!(run.exit, Exit::Ok, "{fault:?} {at}: {}", run.text());
+                let sent = scene.vast.listings();
+                assert_eq!(sent.last(), Some(&sent_with_all()), "{fault:?} {at}");
+                assert_eq!(scene.setup().exit, Exit::Ok);
+                assert_eq!(scene.vast.listings().len(), sent.len(), "{fault:?} {at}");
+                if cut.exit == Exit::Ok {
+                    assert!(at >= 3, "{fault:?} {at}");
+                    break;
+                }
+            }
+        }
     }
 
     #[test]

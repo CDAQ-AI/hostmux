@@ -13,7 +13,7 @@ use crate::engine::host::Look;
 use crate::engine::record::{self, Listing, Record, RecordError};
 use crate::engine::{Phase, Plan, Planned, Probe, Stop};
 use crate::recipe::list::{Commitment, Named, Risk, State};
-use crate::recipe::{ByHand, Choices, KeySource, Kit};
+use crate::recipe::{Advanced, ByHand, Choices, KeySource, Kit};
 
 /// How wide a line of text is.
 const WIDTH: usize = 80;
@@ -477,6 +477,8 @@ struct Marketplace<'a> {
     lists: bool,
     keys: &'a [Named],
     commitments: &'a [Commitment],
+    /// The values of a listing that have a usual one, if this build knows them.
+    advanced: &'static [Advanced],
     risks: &'a [Risk],
 }
 
@@ -506,6 +508,7 @@ pub(super) fn json(
         lists: kit.recipe(&entry.name).is_some_and(|it| it.can_list()),
         keys: &entry.keys,
         commitments: &entry.commitments,
+        advanced: kit.recipe(&entry.name).map_or(&[], |it| it.advanced()),
         risks: &entry.risks,
     });
     let risks = kit.risks(&survey.choices).into_iter().map(|risk| Accepted {

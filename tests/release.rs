@@ -19,7 +19,7 @@ use hostmux::local::client::Silence;
 use hostmux::machine::Container;
 use hostmux::names::GpuId;
 use serde_json::{Value, json};
-use support::{Run, SETUP, Typist, host, kit, run, run_at};
+use support::{FAULTS, Run, SETUP, Typist, host, kit, run, run_at};
 use world::{World, cdaq};
 
 const RELEASE: &[&str] = &["release", "cdaq-1"];
@@ -267,4 +267,24 @@ fn a_coordinator_that_cannot_clear_it_is_told() {
     });
     let run = scene.run(RELEASE, &["yes"]);
     scene.is_untouched(&run, Exit::Attention, "the coordinator does not run");
+}
+
+/// The release is the one call that changes something. Whatever becomes of it, what is said
+/// is true, and the same command can be given again.
+#[test]
+fn a_release_that_goes_wrong_is_not_said_to_be_done() {
+    for fault in FAULTS {
+        let scene = Scene::new();
+        scene.host.set_fault(0, fault);
+        let run = scene.run(RELEASE, &["yes"]);
+        assert_eq!(scene.host.calls(), ["ask for release"], "{fault:?}");
+        assert_ne!(run.exit, Exit::Ok, "{fault:?}: {}", run.text());
+        run.says("Whether the hold is cleared cannot be told");
+        scene.host.restart();
+        let was_left = scene.holds() == 1;
+        let again = scene.run(RELEASE, &["yes"]);
+        let expected = if was_left { Exit::Ok } else { Exit::Attention };
+        assert_eq!(again.exit, expected, "{fault:?}: {}", again.text());
+        assert_eq!(scene.holds(), 0, "{fault:?}");
+    }
 }

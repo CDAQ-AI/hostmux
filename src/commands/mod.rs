@@ -102,6 +102,12 @@ The answers file is YAML. Only `format` and `marketplaces` are always needed:
       commitments:                  # for create and change, with no default
         end_date: 2027-03-01        # the offer ends as this day begins, in UTC
         minimum_bid: 0.10           # dollars for one GPU-hour
+      advanced:                     # only for other values than the usual ones
+        price_disk: 0.10            # dollars for a GB of disk in a month
+        price_inetu: 0              # dollars for a GB that a renter sends
+        price_inetd: 0              # dollars for a GB that a renter receives
+        credit_discount_max: 0      # the largest discount for paying in advance
+        vol_size: 0                 # GB of disk that are offered as volumes
       keys:
         coordinator:
           file: /root/vast-key      # or: variable: VAST_KEY
