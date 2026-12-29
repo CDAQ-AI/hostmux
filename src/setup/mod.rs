@@ -29,6 +29,7 @@ use self::one::Task;
 pub use self::priority::set;
 pub use self::release::release;
 pub use self::remove::remove;
+use self::repair::has_not_said;
 pub use self::repair::repair;
 pub use self::reserve::reserve;
 pub use self::status::status;
@@ -39,13 +40,15 @@ use crate::coordinator::book::{self, Book};
 use crate::engine::change::{Change, Keys};
 use crate::engine::host::{Act, Found, HostError, Look};
 use crate::engine::listing::{Market, NotMade, Offer};
-use crate::engine::record::{self, Elsewhere, Record, RecordError};
+use crate::engine::record::{self, Elsewhere, Left, Record, RecordError};
 use crate::engine::{self, Hands, Plan, Planned, Probe, Stop, UninstallStop};
 use crate::machine::Gpu;
+use crate::recipe::goes_by::{Heard, as_planned};
 use crate::recipe::list::{Entry, Kind, State};
 use crate::recipe::machine::{self, NAME};
 use crate::recipe::{
-    Advanced, At, ByHand, Choice, Choices, Kit, ListingChoice, Priority, Recipe, Setting, Standing,
+    Advanced, At, ByHand, Choice, Choices, Kit, ListingChoice, Priority, Recipe, SETTINGS_ANEW,
+    Setting, Standing,
 };
 use crate::secret::{Secret, keep_out_of_dumps};
 use crate::service;
@@ -212,6 +215,11 @@ struct Survey {
     by_hand: Vec<ByHand>,
     /// What a `remove` left on a marketplace that is not connected, for the host.
     notes: Vec<String>,
+    /// Whether there is any such thing cannot be told, which is the last of the notes.
+    is_untold: bool,
+    /// Nothing is missing, and the coordinator has not said that it goes by the settings that are
+    /// there, which is the last of the notes. It keeps nothing from being done.
+    unread: Option<Standing>,
 }
 
 fn survey(
@@ -230,14 +238,20 @@ fn survey(
     let known = record.clone().unwrap_or_default();
     let accepted = |id: &String| choices.accepted_risks.contains(id);
     let risks = kit.risks(&choices).into_iter().map(|risk| risk.id.clone());
-    let mut plan = Plan::build(&steps, look, &known);
+    let heard = Heard::new(look);
+    let mut plan = Plan::build(&steps, &heard, &known);
     // Nothing of a plan that something is in the way of is done, and what that keeps from
     // being written is no second reason.
     if !plan.is_blocked() && !plan.is_unknown() {
         plan.hold_back(look, &|look, changes| kit.comes_up(look, changes));
     }
+    let (notes, is_untold) = match notes(look, kit, task, &choices, &known) {
+        Ok(notes) => (notes, false),
+        Err(why) => (vec![why], true),
+    };
     let mut survey = Survey {
-        notes: notes(look, kit, task, &choices, &known),
+        notes,
+        is_untold,
         task: task.clone(),
         is_root: look.is_root(),
         open_risks: risks.filter(|id| !accepted(id)).collect(),
@@ -249,10 +263,26 @@ fn survey(
         is_from_file,
         digest: None,
         has_changed: false,
+        unread: None,
     };
     let can_be_done =
         survey.record.is_ok() && !survey.plan.is_blocked() && !survey.plan.is_unknown();
-    if is_from_file && can_be_done {
+    if let (true, Task::One(_)) = (can_be_done, task) {
+        // Setup writes the one of its own answers.
+        let whole = task.whole(&survey.choices);
+        let by_hand = priority::by_hand(kit, &known, &survey.plan, &whole);
+        survey
+            .notes
+            .extend(by_hand.map(|it| it.trim_end_matches('.').to_owned()));
+    }
+    if can_be_done && !survey.has_work(kit) {
+        let said = heard.nothing();
+        if let Some((standing, why)) = said.and_then(|it| has_not_said(kit, look, it)) {
+            survey.notes.push(why);
+            survey.unread = Some(standing);
+        }
+    }
+    if is_from_file && can_be_done && !is_untold {
         // What is written to memory is never lost.
         survey.digest = show::digest(kit, &survey).ok();
     }
@@ -260,16 +290,22 @@ fn survey(
 }
 
 /// What a host has to know of the marketplaces that are not connected before they say yes to
-/// this run.
+/// this run. The error says that it cannot be told.
 fn notes(
     look: &dyn Look,
     kit: &Kit,
     task: &Task,
     choices: &Choices,
     record: &Record,
-) -> Vec<String> {
-    let Some(connected) = connected(look) else {
-        return Vec::new();
+) -> Result<Vec<String>, String> {
+    let connected = match connected(look).map_err(|_| left_untold())? {
+        Some(connected) => connected,
+        // With the file gone, only the record says what is left. On a machine that is not set up
+        // there is none.
+        None if !record.is_empty() && look.find(service::SETTINGS) == Ok(Found::Nothing) => {
+            BTreeSet::new()
+        }
+        None => return Ok(Vec::new()),
     };
     let whole = task.whole(choices).chosen;
     let is_connected = |name: &str| connected.contains(name) || whole.contains_key(name);
@@ -314,10 +350,28 @@ fn notes(
              {name}`{too}"
         )
     }));
-    notes
+    Ok(notes)
+}
+
+/// Said if the settings gave no answer when it was looked who is not connected.
+fn left_untold() -> String {
+    format!(
+        "whether something is left of a marketplace that is not connected, blocks of hostmux's for \
+         example, cannot be told, because {} could not be read. Run this again",
+        service::SETTINGS
+    )
 }
 
 impl Survey {
+    /// How the machine stands, with what a coordinator that runs did not say.
+    fn whole_standing(&self) -> Standing {
+        // What the plan waits for is told alone.
+        match self.standing() {
+            Standing::Ready => self.unread.unwrap_or(Standing::Ready),
+            standing => standing,
+        }
+    }
+
     /// Whether the plan can be done.
     fn standing(&self) -> Standing {
         match &self.record {
@@ -326,6 +380,8 @@ impl Survey {
             // What is in the way comes first: it can be why the rest cannot be told.
             Ok(_) if self.plan.is_blocked() => Standing::NeedsAttention,
             Ok(_) if self.plan.is_unknown() => Standing::Failed,
+            // Nobody says yes to a plan that may leave something out.
+            Ok(_) if self.is_untold => Standing::Failed,
             Ok(_) if self.lacks_risks() => Standing::NeedsAttention,
             Ok(_) => Standing::Ready,
         }
@@ -431,7 +487,7 @@ pub fn check(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result<
     }
     let is_from_file = options.answers.is_some();
     let survey = survey(&*look, kit, &Task::Setup, choices, &keys, is_from_file);
-    let standing = survey.standing();
+    let standing = survey.whole_standing();
     if options.json {
         show::json(session.out, &*look, kit, &survey, standing)?;
         return Ok(exit_of(standing));
@@ -607,7 +663,7 @@ fn begin(
                 writeln!(session.out, "This was a dry run. Nothing was changed.")?;
             }
             // It is what the document says, too.
-            Ok(exit_of(survey.standing()))
+            Ok(exit_of(survey.whole_standing()))
         }
     }
 }
@@ -682,7 +738,7 @@ fn plan(
     let survey = survey(look, kit, &task, choices, keys, options.answers.is_some());
     let standing = survey.standing();
     if options.json {
-        show::json(session.out, look, kit, &survey, survey.standing())?;
+        show::json(session.out, look, kit, &survey, survey.whole_standing())?;
     } else {
         if options.answers.is_some() {
             show::machine(session.out, &survey)?;
@@ -1282,7 +1338,7 @@ fn apply(
                    some or all of it. The plan as it is now is above, with its own digest";
         return attention(session, why);
     }
-    let standing = survey.standing();
+    let standing = survey.whole_standing();
     if !survey.has_work(kit) {
         *has_to_rehearse = survey.choices.rehearse == Some(true);
         verify::summary(kit, &survey.choices, act.as_look(), session.out)?;
@@ -1345,6 +1401,7 @@ fn apply(
     };
     let look = act.as_look();
     let steps = survey.task.steps(kit, &survey.choices, At { look, keys });
+    let steps = as_planned(steps, &survey.plan);
     let listings = kit.listings(&survey.choices);
     let clock = SystemClock::default();
     let clock = session.clock.unwrap_or(&clock);
@@ -1355,7 +1412,7 @@ fn apply(
     if result.is_ok() {
         // The coordinator watches it again. If this is not written down, it is as well: what
         // the settings name comes first.
-        let connected = connected(look).unwrap_or_default();
+        let connected = connected(look).ok().flatten().unwrap_or_default();
         if record.forget_removed(|name| connected.contains(name)) {
             let _ = record.save(act);
         }
@@ -1371,7 +1428,28 @@ fn apply(
             show::by_hand(session.out, &survey.by_hand)?;
             verify::summary(kit, &survey.choices, act.as_look(), session.out)?;
             show::unconnected(session.out, kit, &survey.choices)?;
-            Ok(exit_of(standing))
+            // One that was started again was looked at. `list` goes on with any that runs.
+            let is_started =
+                |change: &Change| change.restarts() || matches!(change, Change::Service { .. });
+            let is_started = survey.plan.missing().any(|(_, change)| is_started(change));
+            let unread = match repair::seen(look, &record) {
+                _ if is_started || matches!(one, Some((Verb::List, _))) => None,
+                Ok(settings) => settings.and_then(|it| has_not_said(kit, look, it.goes_by)),
+                Err(error) => {
+                    let why = format!(
+                        "whether the coordinator goes by {} cannot be told: {error}. `hostmux \
+                         status` says how it is",
+                        service::SETTINGS
+                    );
+                    Some((Standing::Failed, why))
+                }
+            };
+            if let Some((_, why)) = &unread {
+                show::wrapped(session.err, "hostmux: ", &format!("{why}."))?;
+            }
+            Ok(exit_of(
+                standing.max(unread.map_or(Standing::Ready, |it| it.0)),
+            ))
         }
         Err(stop) => {
             show::stop(session.err, &stop, &record, &survey.task.command())?;
@@ -1463,7 +1541,10 @@ fn book_of(look: &dyn Look) -> Result<Book, String> {
                 Some(Value::String(path)) => path.trim_end_matches('/').to_owned(),
                 Some(_) => return Err(unknown(settings, "`state_directory` is no path")),
             },
-            _ => return Err(unknown(settings, "it cannot be understood")),
+            _ => {
+                let why = format!("it cannot be understood. {SETTINGS_ANEW}");
+                return Err(unknown(settings, &why));
+            }
         },
         Ok(_) => return Err(unknown(settings, "it is no plain file")),
         Err(error) => return Err(unknown(settings, &error.0)),
@@ -1579,10 +1660,25 @@ fn half_done(
     is_connected: &dyn Fn(&str) -> bool,
 ) -> Vec<String> {
     let unnamed = kit.marketplaces.iter();
-    let unnamed =
-        unnamed.filter(|entry| !is_connected(&entry.name) && has_key(kit, look, record, entry));
-    let said = unnamed.map(|entry| {
+    let unnamed = unnamed.filter(|entry| !is_connected(&entry.name));
+    let said = unnamed.filter_map(|entry| {
         let (title, name) = (&entry.title, &entry.name);
+        let left = record.left_on(name);
+        if !has_key(kit, look, record, entry) {
+            // Whoever deleted the key's file did not end the blocks with it.
+            let add = match left {
+                Left::Nowhere => return None,
+                Left::At(_) => format!(
+                    ", and `hostmux add {name}` connects {title} again, as the same machine there"
+                ),
+                Left::Unknown => String::new(),
+            };
+            return Some(format!(
+                "{title} is not connected, and blocks of hostmux's may be left there. The key that \
+                 ends them is not on this machine any more. `hostmux remove {name}` says what to \
+                 look for{add}"
+            ));
+        }
         let changed = kit.recipe(name).and_then(|recipe| {
             let own = remove::own_steps(name, recipe, look);
             remove::changed_key(record, &own, look)
@@ -1591,18 +1687,21 @@ fn half_done(
             "{title} is not connected, and its key is still on this machine. Blocks of hostmux's may \
              be there too, which only that key can end"
         );
-        match changed {
+        Some(match changed {
             Some(path) => format!(
                 "{what}. `hostmux remove {name}` ends them and leaves the key, because {path} is \
                  not as setup wrote it. Once it has said that {title} is removed, delete that file \
-                 yourself"
+                 yourself, and run it once more if it says so"
             ),
+            None if left == Left::Unknown => {
+                format!("{what}. `hostmux remove {name}`, at a terminal, goes on with it")
+            }
             // An `add` that was stopped after the key looks the same.
             None => format!(
                 "{what}. `hostmux remove {name}` goes on with it, and `hostmux add {name}` connects \
                  {title}"
             ),
-        }
+        })
     });
     said.collect()
 }
@@ -1644,15 +1743,18 @@ fn has_key(kit: &Kit, look: &dyn Look, record: &Record, entry: &Entry) -> bool {
     })
 }
 
-/// The names that the coordinator's settings have. `None` if they cannot be read.
-fn connected(look: &dyn Look) -> Option<BTreeSet<String>> {
-    match look.find(service::SETTINGS) {
-        Ok(Found::File(file)) => {
-            let entries = service::entries(&file.bytes).ok()?;
-            Some(entries.into_iter().map(|it| it.name).collect())
-        }
-        _ => None,
-    }
+/// The names that the coordinator's settings have. `None` if there are none, or if they cannot
+/// be understood.
+///
+/// # Errors
+///
+/// Fails if they cannot be read.
+fn connected(look: &dyn Look) -> Result<Option<BTreeSet<String>>, HostError> {
+    let Found::File(file) = look.find(service::SETTINGS)? else {
+        return Ok(None);
+    };
+    let entries = service::entries(&file.bytes).ok();
+    Ok(entries.map(|entries| entries.into_iter().map(|it| it.name).collect()))
 }
 
 /// `hostmux uninstall`: undoes every recorded change, and says what is left.
@@ -1722,9 +1824,8 @@ pub fn uninstall(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Res
     let found = before.elsewhere.as_ref().map(told_again);
     let elsewhere = RefCell::new(found.unwrap_or_default());
     let look_elsewhere = |look: &dyn Look| {
-        let found = match (leftovers(kit, look, &before, true), &before.elsewhere) {
-            // The keys have gone, or Vast does not answer. The coordinator had stopped
-            // by the time of the first look, so that one still counts.
+        let found = match (leftovers(kit, look, &before, true), still_counts(&before)) {
+            // The keys have gone, or Vast does not answer.
             (Err(_), Some(earlier)) => {
                 elsewhere.replace(told_again(earlier));
                 return earlier.clone();
@@ -1846,15 +1947,21 @@ fn plan_uninstall(
     let mut services = record.changes.iter().map(|row| &row.change);
     let starts_it = services.any(|it| matches!(it, Change::Service { name, .. } if name == NAME));
     match look.service(NAME) {
-        Ok(service) if service.is_active && !starts_it => {
+        // Without the service's file, systemd refuses to disable it.
+        Ok(service) if service.is_active && !starts_it && !record.has_unit() => {
             let why = "the service hostmux runs, and setup did not start it. Stop it first, with \
-                       `systemctl disable --now hostmux`";
+                       `systemctl stop hostmux`";
             return Ok(Err(attention(session, why)?));
         }
-        Ok(_) => {}
+        Ok(service) => {
+            writeln!(session.out, "This is undone, in this order:")?;
+            if !starts_it && record.has_unit() && (service.is_active || service.is_changing) {
+                let text = "the service hostmux, which somebody started again";
+                show::wrapped(session.out, "  - ", text)?;
+            }
+        }
         Err(error) => return Ok(Err(failed(session, &error.0)?)),
     }
-    writeln!(session.out, "This is undone, in this order:")?;
     // The host is told of the listings that are there below.
     // The coordinator's own records stay, which its end says.
     let is_known = |row: &&record::Row| {
@@ -1879,7 +1986,7 @@ fn plan_uninstall(
     }
     let looked = leftovers(kit, look, &record, false);
     let is_known = looked.is_ok();
-    let is_there = match (looked, &record.elsewhere) {
+    let is_there = match (looked, still_counts(&record)) {
         (Err(_), Some(earlier)) => told_again(earlier),
         (Ok(found) | Err(found), _) => found,
     };
@@ -1899,6 +2006,17 @@ fn plan_uninstall(
     Ok(Ok(record))
 }
 
+/// What an earlier run found, if it still says how it is now. That something is there does. That
+/// nothing is does so only once that run has taken the settings or the keys away, which it does
+/// right after its look: until then somebody can have started the coordinator again.
+fn still_counts(record: &Record) -> Option<&Elsewhere> {
+    let mut rows = record.changes.iter();
+    let can_have_run = record.last_text(service::SETTINGS).is_some()
+        && rows.any(|row| matches!(row.change, Change::Key { .. }));
+    let earlier = record.elsewhere.as_ref();
+    earlier.filter(|it| !it.found.is_empty() || !can_have_run)
+}
+
 /// What an earlier run found, with when.
 fn told_again(earlier: &Elsewhere) -> Vec<String> {
     let found = earlier.found.iter();
@@ -1915,9 +2033,9 @@ fn watched_by_record(record: &Record) -> bool {
     entries.is_some_and(|entries| entries.iter().any(|it| it.is_watched))
 }
 
-/// The marketplaces that the settings do not name although their key is still there: a
-/// `remove` that was stopped may have left blocks on them. The error is for the host: what
-/// the coordinator was told of the marketplace is not known any more.
+/// The marketplaces that the settings do not name and on which blocks may be left: their key
+/// is still there, or somebody deleted it before the blocks were seen to have gone. The error
+/// is for the host: what the coordinator was told of the marketplace is not known any more.
 fn half_removed(
     kit: &Kit,
     look: &dyn Look,
@@ -1928,7 +2046,9 @@ fn half_removed(
     let unnamed = unnamed.filter(|entry| entries.iter().all(|it| it.name != entry.name));
     let half = unnamed.filter_map(|entry| {
         let recipe = kit.recipe(&entry.name)?;
-        if !has_key(kit, look, record, entry) {
+        // Whoever deleted the key's file did not end the blocks with it.
+        let is_left = record.left_on(&entry.name) != Left::Nowhere;
+        if !is_left && !has_key(kit, look, record, entry) {
             return None;
         }
         let (is_watched, setting) = match remove::entry_before(record, &entry.name, recipe, look) {
@@ -1984,10 +2104,24 @@ fn leftovers(
     let entries = match settings {
         Ok(mut entries) => {
             // Settings that were edited can leave out what setup had connected. The
-            // blocks there did not go with it.
+            // blocks there did not go with it. The coordinator can have read what a run that
+            // was cut off had only begun to write.
             let machine = |it: &service::Named| it.entry.get("machine").cloned();
-            let written = record.settled_text(service::SETTINGS).unwrap_or("{}");
-            for it in service::entries(written.as_bytes()).unwrap_or_default() {
+            let settled = record.settled_text(service::SETTINGS);
+            let last = record.last_text(service::SETTINGS).map(|(text, _)| text);
+            let written = settled.into_iter().chain(last);
+            let written = written.map(|text| service::entries(text.as_bytes()));
+            let noted = record.removed.iter().filter_map(|it| {
+                let Left::At(entry) = record.left_on(&it.marketplace) else {
+                    return None;
+                };
+                Some(service::Named {
+                    name: it.marketplace.clone(),
+                    is_watched: true,
+                    entry,
+                })
+            });
+            for it in written.flat_map(Result::unwrap_or_default).chain(noted) {
                 let mut now = entries.iter();
                 if !now.any(|now| now.name == it.name && machine(now) == machine(&it)) {
                     entries.push(it);

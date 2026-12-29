@@ -20,7 +20,11 @@ They were tested on a simulated machine and against a double of Vast, not on a r
 - **While another marketplace's renter has a GPU, or one is kept, it makes no listing.** Answer `later`, and make the listing with `hostmux list` once they have gone.
 - The priority between renters stays the one that you have. [`hostmux set priority`](priority-and-reserve.md) changes it.
 - A run that was stopped goes on when you run it again.
-- If a `remove` of the same marketplace did not come to its end, or you took it out of the settings yourself, and this is another machine there, `add` and `setup` refuse. Run `hostmux remove` first, because blocks may be left under the old number.
+- If a `remove` of the same marketplace did not come to its end, or you took it out of the settings yourself, and this is another machine there, `add` and `setup` refuse. Run `hostmux remove` first, because blocks may be left under the old number. That stays so if another command wrote the settings meanwhile, if an `add` failed and was taken back, and if the key's file has gone. If nothing says any more which number the old one was, they refuse every number: `remove` says what to look for then, and needs a `yes` at a terminal if another marketplace is connected and the key is still there. Once `remove` has taken the key away, any number goes on. A wrong number that you only correct after a first `add` that failed is not held up.
+- If you put settings back that name an earlier machine there, and setup wrote another one last, `add` and `setup` refuse as well. Run `hostmux uninstall` first, which looks at both, and then `hostmux setup`.
+- If you changed the settings by hand, these commands can refuse to go on from them, and say so. Move the file away, and `hostmux setup` writes it anew.
+- **`add` and `remove` start the coordinator again if it goes by other settings than those in the file,** also if nothing else is missing for them, and it keeps every hold. `remove` of a marketplace that is not connected only says it, and exits with `4`. `list` refuses then and names `add`, because a listing is only made once the coordinator has read what is there. [Status](status.md#what-needs-you) says how that is told. If the coordinator runs and does not answer, `add` does what is missing. If nothing is, it exits with `1`.
+- If you changed the priority in the file and `add` or `remove` has the file read, the plan names that priority with its risks. It asks for no `yes` of its own.
 
 ## List
 
@@ -52,9 +56,11 @@ It also says so if the key is there and nothing says any more which machine it w
 
 **A marketplace whose own agent asks hostmux for each GPU** goes after its agent, because the agent would get no answer. hostmux does not remove that agent. It names the command, and refuses until the agent is gone, whoever installed it.
 
-**If a run is stopped, run it again.** The key stays until no block is left. Until then `setup`, `add`, `repair` and `status` say that the marketplace is not connected and that its key is still there. An `add` that was stopped between the key and the settings looks the same: `remove` takes the key away, and `add` connects the marketplace. `repair` and `status` exit with `4` for it. If only the key had gone, the next run cannot look at the marketplace any more: it finishes, says which instances to look for, and exits with `4`.
+**If a run is stopped, run it again.** The key stays until no block is left. Until then `setup`, `add`, `set priority`, `repair` and `status` say that the marketplace is not connected and that its key is still there. An `add` that was stopped between the key and the settings looks the same: `remove` takes the key away, and `add` connects the marketplace. `repair` and `status` exit with `4` for it. They also do if the key's file has gone and blocks may be left. If only the key had gone, the next run cannot look at the marketplace any more: it finishes, says which instances to look for, and exits with `4`.
 
-**If somebody changed who can read the key's file or whose it is,** hostmux does not delete it. `remove` ends the blocks, names the file and exits with `4`. Delete that file yourself then. Until you do, `repair` and `status` name it.
+**If somebody changed who can read the key's file or whose it is,** hostmux does not delete it. `remove` ends the blocks, names the file and exits with `4`. Delete that file yourself then. Until you do, `repair` and `status` name it. If `remove` could not see whether blocks are left, it asks you to run it once more after that. Until then `add` and `setup` do not connect the marketplace as another machine.
+
+**If the coordinator's settings are gone,** `remove` does nothing and says what writes them again. If they did not name the marketplace any more and something may be left there, that is `hostmux setup` without it, and then `remove`. `hostmux uninstall` works as well, and takes all of hostmux away.
 
 The runtime `nvidia-stock`, which setup adds to Docker for some marketplaces, stays until [`hostmux uninstall`](uninstall.md). A key without `instance_read` shows hostmux no block on Vast, and Vast does not say so. `remove` reminds you of it.
 

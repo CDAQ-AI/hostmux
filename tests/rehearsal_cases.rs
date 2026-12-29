@@ -599,6 +599,7 @@ fn play(case: &Case) -> Shown {
         alerts: Arc::new(Heard::default()),
         priority: Priority::NeverDisplace,
         checks: Vec::new(),
+        settings_digest: None,
     };
     let coordinator = Arc::new(Coordinator::start(parts, disk.book()));
     // Holds that were there before the last rehearsal failed stay.

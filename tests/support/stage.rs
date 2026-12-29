@@ -470,6 +470,7 @@ impl Stage {
             alerts,
             priority,
             checks: self.checks(),
+            settings_digest: None,
         };
         Arc::new(Coordinator::start(parts, book))
     }

@@ -71,7 +71,8 @@ Options:
 Exit status:
   0  Ready: setup can do what the plan says, or there is nothing left to do
   4  Needs attention: something has to be put right or accepted first
-  1  Failed: something could not be read, so nobody can tell";
+  1  Failed: something could not be read, so nobody can tell. That is so too if the
+     coordinator runs and does not answer. One that has just started may need a minute";
 
 const SETUP: &str = "\
 Options:
@@ -125,7 +126,14 @@ The answers file is YAML. Only `format` and `marketplaces` are always needed:
 cannot find. `installer_may_report` and `look_for_newer_version` are read and do
 nothing in this build. `hostmux check --json` says of each marketplace whether this
 build `connects` it and `lists` there. Where it does not list, setup shows every value
-and where you enter it.";
+and where you enter it.
+
+Exit status:
+  0  It is set up, as the answers say
+  4  Needs attention: something has to be put right or accepted first
+  1  Failed: a step failed, or something could not be read, such as an answer of a
+     coordinator that runs. One that has just started may need a minute
+  3  This build cannot do what the answers ask for";
 
 const STATUS: &str = "\
 Options:
@@ -172,7 +180,8 @@ The coordinator never repairs anything by itself.
 Exit status:
   0  Every step holds, or with --dry-run the plan would put all of it right
   4  Needs attention: there was no yes, or something is left for you to do
-  1  Failed: a step could not be repaired, or something could not be read";
+  1  Failed: a step could not be repaired, or something could not be read, such as an
+     answer of a coordinator that runs. One that has just started may need a minute";
 
 const LIST: &str = "\
 Usage: hostmux list <marketplace> [options]
@@ -228,7 +237,8 @@ coordinator starts again with its new settings, which keeps every hold.
 Exit status:
   0  It is connected
   4  Needs attention: something has to be put right or accepted first
-  1  Failed: a step failed, or something could not be read
+  1  Failed: a step failed, or something could not be read, such as an answer of a
+     coordinator that runs. One that has just started may need a minute
   3  This build cannot connect that marketplace";
 
 const REMOVE: &str = "\
@@ -287,8 +297,9 @@ run later writes the priority of its own answers.
 Exit status:
   0  It is set
   4  Needs attention: a risk was not accepted, there was no yes, something has to be put
-     right first, or it is set and the coordinator does not run
-  1  Failed: it stopped on the way, or something could not be read
+     right first, or it is set and the coordinator does not run or may not have read it
+  1  Failed: it stopped on the way, or something could not be read, such as an answer of
+     the coordinator's
   3  This build cannot displace a renter";
 
 const RESERVE: &str = "\

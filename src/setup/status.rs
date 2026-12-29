@@ -10,7 +10,9 @@ use std::io::{self, Write};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::repair::{applied, does_not_run, troubles_of_a_running};
+use super::repair::{
+    A_MINUTE, Seen, Settings, applied, does_not_run, other_settings, troubles_of_a_running,
+};
 use super::verify::in_words;
 use super::{book_of, exit_of, failed, half_done, kept_for_nobody, options, show, usage};
 use crate::cli::{Exit, Session};
@@ -21,8 +23,9 @@ use crate::engine::host::{Found, Look};
 use crate::engine::record::{Listing, Record, RecordError, State};
 use crate::engine::{Probe, record};
 use crate::local::client::Silence;
+use crate::recipe::goes_by::GoesBy;
 use crate::recipe::machine::NAME;
-use crate::recipe::{Kit, REPAIR, Standing};
+use crate::recipe::{Kit, REPAIR, SETTINGS_ANEW, Standing};
 use crate::secret::keep_out_of_dumps;
 use crate::service::{self, Named, alerts};
 use crate::text::printable;
@@ -42,6 +45,8 @@ struct Document<'a> {
     status: Standing,
     /// What is wrong, each in a sentence.
     problems: Vec<&'a str>,
+    /// What is good to know and needs nobody.
+    notes: Vec<&'a str>,
     /// Whether the coordinator runs. `null` if it cannot be told.
     coordinator_runs: Option<bool>,
     /// When it last looked at the machine and the marketplaces.
@@ -78,6 +83,8 @@ struct Picture {
     unclear: Vec<Value>,
     alert_command: Option<String>,
     problems: Vec<(Standing, String)>,
+    /// What is good to know and needs nobody.
+    notes: Vec<String>,
 }
 
 pub(super) fn list(value: &Value) -> Vec<Value> {
@@ -116,12 +123,10 @@ pub(super) fn time(value: &Value) -> Option<Timestamp> {
 
 /// Where the coordinator answers, by its settings, or by setup's if they cannot be read.
 pub(super) fn socket(look: &dyn Look) -> String {
-    let settings: Option<Value> = match look.find(service::SETTINGS) {
-        Ok(Found::File(file)) => serde_json::from_slice(&file.bytes).ok(),
-        _ => None,
-    };
-    let socket = settings.as_ref().and_then(|it| it["socket"].as_str());
-    socket.unwrap_or(service::SOCKET).to_owned()
+    match look.find(service::SETTINGS) {
+        Ok(Found::File(file)) => service::socket(&file.bytes),
+        _ => service::SOCKET.to_owned(),
+    }
 }
 
 /// How long ago that was, for a person.
@@ -166,6 +171,7 @@ pub fn status(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result
             hostmux: VERSION,
             status: standing,
             problems: picture.problems.iter().map(|it| it.1.as_str()).collect(),
+            notes: picture.notes.iter().map(String::as_str).collect(),
             coordinator_runs: picture.runs,
             looked_at: &report["looked_at"],
             checked_at: &report["checked_at"],
@@ -201,6 +207,7 @@ fn look_at(look: &dyn Look, kit: &Kit, now: Timestamp) -> Picture {
         unclear: Vec::new(),
         alert_command: None,
         problems: Vec::new(),
+        notes: Vec::new(),
     };
     let settings = service::SETTINGS;
     let hint = match look.is_root() {
@@ -210,10 +217,13 @@ fn look_at(look: &dyn Look, kit: &Kit, now: Timestamp) -> Picture {
     let problem = match look.find(settings) {
         Ok(Found::File(file)) => match service::entries(&file.bytes) {
             Ok(entries) => {
-                picture.see(look, kit, now, &socket(look), &entries);
+                picture.see(look, kit, now, &file.bytes, &entries);
                 None
             }
-            Err(why) => Some((Standing::NeedsAttention, format!("{settings}: {why}"))),
+            Err(why) => {
+                let why = format!("{settings}: {why}. {SETTINGS_ANEW}");
+                Some((Standing::NeedsAttention, why))
+            }
         },
         Ok(Found::Nothing) => {
             let is_lost = Record::read(look).is_ok_and(|it| it.last_text(settings).is_some());
@@ -243,13 +253,24 @@ impl Picture {
         self.problems.push((standing, why.into()));
     }
 
-    /// Everything about a machine that is set up.
-    fn see(&mut self, look: &dyn Look, kit: &Kit, now: Timestamp, socket: &str, entries: &[Named]) {
+    /// Everything about a machine that is set up with these settings, which were read before the
+    /// coordinator is asked by which ones it goes.
+    fn see(
+        &mut self,
+        look: &dyn Look,
+        kit: &Kit,
+        now: Timestamp,
+        settings: &[u8],
+        entries: &[Named],
+    ) {
         let attention = Standing::NeedsAttention;
-        match look.read_coordinator(socket, "/v1/report") {
+        // One that does not answer is told as that.
+        let mut goes_by = GoesBy::Untold;
+        match look.read_coordinator(&service::socket(settings), "/v1/report") {
             Ok((200, report)) if report["marketplaces"].is_array() => {
+                goes_by = GoesBy::told(&report["status"], settings);
                 self.take(kit, now, fit(report), entries);
-                self.look_at_the_next_start(look, kit);
+                self.look_at_the_next_start(look, kit, settings, goes_by);
             }
             Ok((403, _)) => self.note(
                 Standing::Failed,
@@ -277,13 +298,35 @@ impl Picture {
                     _ if !look.is_root() => {
                         self.note(Standing::Failed, format!("{why}. Run this with `sudo`"));
                     }
-                    _ => self.note(Standing::Failed, why),
+                    _ => {
+                        let again = match kit.comes_up(look, &[]) {
+                            Ok(()) => format!(
+                                ". If it stays so, `systemctl restart {NAME}` starts it again, and \
+                                 keeps every hold"
+                            ),
+                            Err(_) => String::new(),
+                        };
+                        self.note(Standing::Failed, format!("{why}. {A_MINUTE}{again}"));
+                    }
                 }
                 self.look_without_it(look, kit, now, entries);
             }
         }
         if look.is_root() {
-            let record = Record::read(look).unwrap_or_default();
+            let record = match Record::read(look) {
+                Ok(record) => record,
+                Err(error) => {
+                    // Without it nobody can tell whether the settings are setup's last.
+                    self.note(Standing::Failed, error.to_string());
+                    Record::default()
+                }
+            };
+            let seen: Seen = Ok(Some(Settings::of(settings, &record, goes_by)));
+            match other_settings(kit, look, &record, &seen) {
+                Some((Standing::Ready, why)) => self.notes.push(why),
+                Some((standing, why)) => self.note(standing, why),
+                None => {}
+            }
             let is_connected = |name: &str| entries.iter().any(|it| it.name == name);
             let kept = kept_for_nobody(kit, look, &is_connected, "");
             let left = half_done(kit, look, &record, &is_connected);
@@ -317,10 +360,17 @@ impl Picture {
 
     /// What the coordinator cannot say of itself: whether it would come up again. Only root can
     /// read all that a start needs.
-    fn look_at_the_next_start(&mut self, look: &dyn Look, kit: &Kit) {
+    fn look_at_the_next_start(
+        &mut self,
+        look: &dyn Look,
+        kit: &Kit,
+        settings: &[u8],
+        goes_by: GoesBy,
+    ) {
         if look.is_root() {
             let record = Record::read(look).unwrap_or_default();
-            for why in troubles_of_a_running(kit, look, &record) {
+            let seen: Seen = Ok(Some(Settings::of(settings, &record, goes_by)));
+            for why in troubles_of_a_running(kit, look, &record, &seen) {
                 self.note(Standing::NeedsAttention, why);
             }
         }
@@ -554,6 +604,10 @@ fn write(out: &mut dyn Write, kit: &Kit, picture: &Picture, now: Timestamp) -> i
             let text = format!("{} {}", text(&alert["at"]), text(&alert["message"]));
             show::wrapped(out, "  - ", &text)?;
         }
+    }
+    for note in &picture.notes {
+        writeln!(out)?;
+        show::wrapped(out, "", &format!("{note}."))?;
     }
     let to = match &picture.alert_command {
         Some(command) => format!(" and to {command}"),

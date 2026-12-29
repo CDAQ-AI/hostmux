@@ -89,6 +89,8 @@ pub struct World {
     pub steps: Vec<(&'static str, &'static str)>,
     /// What a look at a step finds, if it does not hold.
     pub findings: Arc<Mutex<BTreeMap<&'static str, Finding>>>,
+    /// What the coordinator says of its settings.
+    pub settings_digest: Option<String>,
 }
 
 pub fn name(text: &str) -> Marketplace {
@@ -124,6 +126,7 @@ impl World {
             priority: Priority::NeverDisplace,
             steps: Vec::new(),
             findings: Arc::default(),
+            settings_digest: None,
         }
     }
 
@@ -142,6 +145,7 @@ impl World {
             alerts: self.alerts.clone(),
             priority: self.priority,
             checks: self.steps.iter().map(|step| self.check(*step)).collect(),
+            settings_digest: self.settings_digest.clone(),
         };
         Arc::new(Coordinator::start(parts, self.disk.book()))
     }

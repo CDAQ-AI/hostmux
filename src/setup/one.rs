@@ -9,7 +9,7 @@ use std::io;
 use serde_json::Value;
 
 use super::answers::cannot_choose;
-use super::repair::own_settings;
+use super::repair::{own_settings, seen};
 use super::{
     LEFT, Options, Survey, Verb, ask_one, ask_rehearsal, attention, exit_of, nobody_holds, show,
     survey,
@@ -19,9 +19,12 @@ use crate::engine::change::{Change, Keys};
 use crate::engine::host::Look;
 use crate::engine::record::{Record, State as Written};
 use crate::engine::{Phase, Probe, Step};
+use crate::recipe::goes_by::GoesBy;
 use crate::recipe::list::{Entry, State};
 use crate::recipe::machine::NAME;
-use crate::recipe::{At, Choice, Choices, Kit, ListingChoice, Priority, Setting, Standing};
+use crate::recipe::{
+    At, Choice, Choices, Kit, ListingChoice, Priority, REPAIR, SETTINGS_ANEW, Setting, Standing,
+};
 use crate::service;
 
 /// What a run is about.
@@ -70,7 +73,7 @@ pub(super) fn present(kit: &Kit, look: &dyn Look) -> Result<Choices, Refusal> {
 pub(super) fn connected_now(kit: &Kit, look: &dyn Look) -> Result<Choices, Refusal> {
     let bytes = own_settings(look)?;
     let wrong = |why: String| {
-        let why = format!("{}: {why}", service::SETTINGS);
+        let why = format!("{}: {why}. {SETTINGS_ANEW}", service::SETTINGS);
         (Standing::NeedsAttention, why)
     };
     let settings: Value = serde_json::from_slice(&bytes)
@@ -238,20 +241,24 @@ impl Task {
         };
         steps
             .filter(is_concerned)
-            .map(|step| one.held_back(step))
+            .map(|step| one.held_back(step, kit))
             .collect()
     }
 }
 
 impl One {
     /// A step as this command may do it.
-    fn held_back(&self, step: Step) -> Step {
+    fn held_back(&self, step: Step, kit: &Kit) -> Step {
         let name = self.name.clone();
+        let kept = kit.kept();
+        let is_repaired = kept
+            .iter()
+            .any(|(_, kept)| kept.step == step.id && kept.fix == REPAIR);
         match (step.phase, self.verb) {
             (Phase::List, verb) => guarded_by_holds(step, verb, name),
             (Phase::Start, _) => only_if_it_runs(step),
             (_, Verb::Add) => step,
-            (_, Verb::List) => guarded(step, move |_, record, changes| {
+            (_, Verb::List) => guarded(step, move |look, record, changes| {
                 let places: Vec<String> = changes.iter().map(Change::place).collect();
                 let mut rows = record.changes.iter();
                 if rows.any(|row| {
@@ -264,10 +271,27 @@ impl One {
                         places.join(" and ")
                     ));
                 }
+                if places == [service::SETTINGS] && goes_by_others(look, record) {
+                    return Probe::Blocked(format!(
+                        "the coordinator goes by other settings than the ones in {}: it has not read \
+                         these since it started, and a listing is only made or changed once it has. \
+                         `hostmux add {name}` has it read them, and `hostmux setup` too",
+                        service::SETTINGS
+                    ));
+                }
+                // A repair looks at some steps only, and the settings are none of them.
+                let how = match is_repaired {
+                    true => format!(
+                        "`hostmux repair` puts it back, or `hostmux add {name}` goes on where a run \
+                         was stopped"
+                    ),
+                    false => {
+                        format!("`hostmux add {name}` puts that right, and `hostmux setup` too")
+                    }
+                };
                 Probe::Blocked(format!(
-                    "{} is not as setup leaves it, and a listing is only made or changed on a \
-                     machine that is whole. `hostmux repair` puts it back, or `hostmux add {name}` \
-                     goes on where a run was stopped",
+                    "{} is not as setup left it, and a listing is only made or changed on a \
+                     machine that is whole. {how}",
                     places.join(" and ")
                 ))
             }),
@@ -376,8 +400,12 @@ impl One {
             return Ok(Err(exit_of(start.standing())));
         }
         if self.verb == Verb::Add && is_connected && !start.has_work(kit) {
-            self.is_whole(session)?;
-            return Ok(Err(Exit::Ok));
+            let Some(standing) = start.unread else {
+                self.is_whole(session)?;
+                return Ok(Err(Exit::Ok));
+            };
+            show::plan(session.out, kit, &start)?;
+            return Ok(Err(exit_of(standing)));
         }
         let (Some(entry), Some(recipe)) = (kit.entry(&self.name), kit.recipe(&self.name)) else {
             return Ok(Err(Exit::NotBuilt));
@@ -420,6 +448,14 @@ impl One {
             self.title, self.name
         );
         show::wrapped(session.out, "", &text)
+    }
+}
+
+/// Whether the settings are as setup wrote them, and the coordinator says that it goes by others.
+fn goes_by_others(look: &dyn Look, record: &Record) -> bool {
+    match seen(look, record) {
+        Ok(Some(it)) => it.is_setups() && it.goes_by == GoesBy::Others,
+        _ => false,
     }
 }
 

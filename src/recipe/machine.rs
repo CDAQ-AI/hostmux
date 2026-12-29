@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
+use super::goes_by::GoesBy;
 use super::{At, Choices, Kept, REPAIR, Recipe, Setting, start};
 use crate::coordinator::book;
 use crate::engine::change::{Change, DOCKER_DIRECTORY, configuration, fits};
@@ -12,7 +13,7 @@ pub use crate::engine::change::{DOCKER, NAME, RUNTIME, RUNTIME_PROGRAM, SETTINGS
 use crate::engine::entry::{self, Standing};
 use crate::engine::host::{Found, HostError, Kind, Look, Reload, group, user};
 use crate::engine::record::{Record, State};
-use crate::engine::{Phase, Probe, Step};
+use crate::engine::{Phase, Probe, SERVICE_STEP, Step};
 use crate::machine::PATH;
 use crate::service::{self, CheckSetting};
 
@@ -48,6 +49,8 @@ pub struct Machine {
 
 const RUNTIME_STEP: &str = "machine-runtime";
 const USER_STEP: &str = "machine-user";
+/// The step that writes the coordinator's settings.
+pub const SETTINGS_STEP: &str = "machine-settings";
 
 /// The machine's own steps of [`Phase::Coexist`].
 #[must_use]
@@ -174,7 +177,7 @@ impl Recipe for Machine {
             // After the keys: a coordinator that starts again finds each file that
             // its settings name.
             step(
-                "machine-settings",
+                SETTINGS_STEP,
                 Phase::Settings,
                 "Write the coordinator's settings",
                 move |look, record| {
@@ -188,12 +191,7 @@ impl Recipe for Machine {
                     needed(own_file(look, record, &file).map(|it| it.into_iter().collect()))
                 },
             ),
-            step(
-                "machine-coordinator",
-                Phase::Start,
-                "Start the coordinator",
-                running,
-            ),
+            step(SERVICE_STEP, Phase::Start, "Start the coordinator", running),
         ]);
         steps
     }
@@ -543,23 +541,37 @@ fn own_file(look: &dyn Look, record: &Record, file: &Change) -> Result<Option<Ch
     };
     if there.bytes == text.as_bytes() {
         let is_as_made = there.mode == *mode && there.uid == 0 && Some(there.gid) == gid;
+        // To write the same once more has it read.
+        let again = || Change::File {
+            path: path.clone(),
+            text: text.clone(),
+            mode: *mode,
+            group: of.clone(),
+            before: Some(text.clone()),
+            reload: *reload,
+        };
         match record.file(path, text) {
             // A run was stopped before what reads it read it, or someone changed
             // who can read it.
             Some((change, state)) if state == State::Started || !is_as_made => {
                 return Ok(Some(change.clone()));
             }
-            // The same if a later run was stopped before it replaced this one: what reads it may
-            // still have what was there before both.
-            _ if is_as_made && matches!(record.last_text(path), Some((_, State::Started))) => {
-                return Ok(Some(Change::File {
-                    path: path.clone(),
-                    text: text.clone(),
-                    mode: *mode,
-                    group: of.clone(),
-                    before: Some(text.clone()),
-                    reload: *reload,
-                }));
+            // The same if setup last wrote another text here, or was stopped before it had: what
+            // reads it may still have that one, and somebody put this one back.
+            _ if is_as_made
+                && record
+                    .last_text(path)
+                    .is_some_and(|(last, state)| last != text || state == State::Started) =>
+            {
+                other_machine(path, text, record)?;
+                return Ok(Some(again()));
+            }
+            // It started while somebody had others there, and says so.
+            _ if is_as_made
+                && path == service::SETTINGS
+                && GoesBy::ask(look, &there.bytes) == GoesBy::Others =>
+            {
+                return Ok(Some(again()));
             }
             _ if is_as_made => return Ok(None),
             _ => {}
@@ -574,10 +586,34 @@ fn own_file(look: &dyn Look, record: &Record, file: &Change) -> Result<Option<Ch
             reload: *reload,
         }));
     }
+    if path == service::SETTINGS && record.last_text(path).is_some() {
+        // An old one that the host put back can be setup's own, which nothing says any more.
+        return Err(Probe::Blocked(format!(
+            "{path} is not as setup left it: it was changed since, or an old one was put back. Move \
+             it away if nothing needs it, and `hostmux setup` writes it anew"
+        )));
+    }
     Err(Probe::Blocked(format!(
         "{path} is there, and setup did not write it or it was changed since. Move it away if \
          nothing needs it"
     )))
+}
+
+/// Refuses the coordinator's settings if somebody put back ones with another number for this
+/// machine than the one on which blocks may be left. If setup took them over, the only word on
+/// those would go.
+fn other_machine(path: &str, there: &str, record: &Record) -> Result<(), Probe> {
+    if path != service::SETTINGS {
+        return Ok(());
+    }
+    match record.other_machine_with_a_key(there) {
+        None => Ok(()),
+        Some(marketplace) => Err(Probe::Blocked(format!(
+            "{path} names this machine on `{marketplace}` with another number than setup did, and \
+             hostmux may have left blocks on that one. Run `hostmux uninstall` first, which looks \
+             at both, and then setup"
+        ))),
+    }
 }
 
 fn file(path: &str, text: &str, mode: u32, group: &str, reload: Reload) -> Change {

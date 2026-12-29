@@ -1,23 +1,25 @@
 //! `repair`: puts back the steps of setup that no longer hold.
 //!
 //! It believes only what root alone can write: the coordinator's settings, setup's record
-//! and the machine itself. What the coordinator or anyone else says is wrong is not asked.
+//! and the machine itself. The coordinator is asked only which settings it read when it
+//! started. What it says is told to the host, and changes nothing of what is repaired.
 
 use std::io;
 
-use super::one::is_not_half_gone;
+use super::one::{connected_now, is_not_half_gone};
 use super::{
-    Options, attention, connected, exit_of, failed, lock, lost, options, says_yes, show, to_change,
-    usage, with_hands,
+    Options, attention, connected, exit_of, failed, left_untold, lock, lost, options, says_yes,
+    show, to_change, usage, with_hands,
 };
 use crate::cli::{Exit, Session};
 use crate::clock::SystemClock;
 use crate::engine::change::{Change, Keys};
-use crate::engine::host::{Found, Look};
+use crate::engine::host::{Found, HostError, Look};
 use crate::engine::record::{Record, RecordError, State};
 use crate::engine::{self, Coordinator, Plan, Probe, Step, Stop};
-use crate::recipe::machine::{NAME, PROGRAM};
-use crate::recipe::{Kept, Kit, SETUP_AGAIN, Standing};
+use crate::recipe::goes_by::GoesBy;
+use crate::recipe::machine::{NAME, PROGRAM, SETTINGS_STEP};
+use crate::recipe::{At, Kept, Kit, SETTINGS_ANEW, SETUP_AGAIN, Standing};
 use crate::secret::keep_out_of_dumps;
 use crate::service::{self, CheckSetting};
 
@@ -61,7 +63,7 @@ pub(super) fn applied(kit: &Kit, look: &dyn Look) -> Result<Vec<Applied>, (Stand
     let wrong = |why| {
         (
             Standing::NeedsAttention,
-            format!("{}: {why}", service::SETTINGS),
+            format!("{}: {why}. {SETTINGS_ANEW}", service::SETTINGS),
         )
     };
     let checks = checks.map_err(wrong)?;
@@ -102,10 +104,13 @@ pub fn repair(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result
             Ok(planned) => {
                 let mut standing = planned.standing;
                 if planned.plan.missing().next().is_none() {
-                    let coordinator = coordinator(kit, &*look, &planned.record, session)?;
+                    let coordinator =
+                        coordinator(kit, &*look, &planned.record, &planned.seen, session)?;
                     standing = standing.max(coordinator);
                 }
-                standing = standing.max(half_done(kit, &*look, &planned.record, session)?);
+                let not_repaired =
+                    not_repaired(kit, &*look, &planned.record, &planned.seen, session)?;
+                standing = standing.max(not_repaired);
                 writeln!(session.out, "This was a dry run. Nothing was changed.")?;
                 exit_of(standing)
             }
@@ -122,9 +127,10 @@ pub fn repair(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result
         Err(exit) => return Ok(exit),
     };
     if planned.plan.missing().next().is_none() {
-        let coordinator = coordinator(kit, act.as_look(), &planned.record, session)?;
-        let half_done = half_done(kit, act.as_look(), &planned.record, session)?;
-        return Ok(exit_of(planned.standing.max(coordinator).max(half_done)));
+        let (record, seen) = (&planned.record, &planned.seen);
+        let coordinator = coordinator(kit, act.as_look(), record, seen, session)?;
+        let not_repaired = not_repaired(kit, act.as_look(), record, seen, session)?;
+        return Ok(exit_of(planned.standing.max(coordinator).max(not_repaired)));
     }
     if let Some(exit) = has_no_yes(&options, session)? {
         return Ok(exit);
@@ -186,47 +192,327 @@ pub fn repair(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result
     let mut now = Plan::build(&planned.steps, act.as_look(), &record);
     now.hold_back(act.as_look(), &|look, changes| kit.comes_up(look, changes));
     let is_left = now.steps.iter().any(|it| it.probe != Probe::Satisfied);
+    // Once for all that is said from here on, so that none of it contradicts the rest.
+    let seen = match planned.plan.missing().any(|(_, change)| change.restarts()) {
+        true => after_a_start(seen(act.as_look(), &record)),
+        false => seen(act.as_look(), &record),
+    };
     writeln!(session.out)?;
     if is_left {
         writeln!(session.out, "These steps still do not hold:")?;
         show::unsatisfied(session.out, &now)?;
     } else {
-        writeln!(session.out, "Every step of setup holds again.")?;
+        let text = match is_as_written(&seen) {
+            true => "Every step of setup holds again.",
+            false => "What was repaired holds again.",
+        };
+        writeln!(session.out, "{text}")?;
     }
-    let coordinator = coordinator(kit, act.as_look(), &record, session)?;
+    let coordinator = coordinator(kit, act.as_look(), &record, &seen, session)?;
     if coordinator == Standing::Ready {
         let text = "The coordinator looks again within half a minute if it knew of this, and grants \
                     holds that depend on a step once it has seen that the step holds. `hostmux \
                     status` says what it knows.";
         show::wrapped(session.out, "", text)?;
     }
-    let half_done = half_done(kit, act.as_look(), &record, session)?;
+    let not_repaired = not_repaired(kit, act.as_look(), &record, &seen, session)?;
     Ok(match stops.is_empty() {
-        true => exit_of(standing(&now, false).max(coordinator).max(half_done)),
+        true => exit_of(standing(&now, false).max(coordinator).max(not_repaired)),
         false => Exit::Failed,
     })
 }
 
-/// Says what a `remove` left behind. It is no step of setup, and a repair does not end it.
-fn half_done(
+/// Says what a repair does not end, because it is no step that the settings name: what a `remove`
+/// left behind, and settings that are not those that setup wrote last or that the coordinator
+/// goes by.
+fn not_repaired(
     kit: &Kit,
     look: &dyn Look,
     record: &Record,
+    seen: &Seen,
     session: &mut Session<'_>,
 ) -> io::Result<Standing> {
-    let Some(connected) = connected(look) else {
-        return Ok(Standing::Ready);
-    };
-    let is_connected = |name: &str| connected.contains(name);
-    let mut left = super::half_done(kit, look, record, &is_connected);
-    left.extend(super::kept_for_nobody(kit, look, &is_connected, ""));
-    for why in &left {
-        show::wrapped(session.err, "hostmux: ", &format!("{why}."))?;
+    let attention = |why| (Standing::NeedsAttention, why);
+    let mut left: Vec<_> = other_settings(kit, look, record, seen)
+        .into_iter()
+        .collect();
+    match connected(look) {
+        Ok(Some(connected)) => {
+            let is_connected = |name: &str| connected.contains(name);
+            let half_done = super::half_done(kit, look, record, &is_connected);
+            let kept = super::kept_for_nobody(kit, look, &is_connected, "");
+            left.extend(half_done.into_iter().chain(kept).map(attention));
+        }
+        // They could be read a moment ago. No answer is no word that nothing is left.
+        _ => left.push((Standing::Failed, left_untold())),
     }
-    Ok(match left.is_empty() {
-        true => Standing::Ready,
-        false => Standing::NeedsAttention,
+    for (standing, why) in &left {
+        match standing {
+            // It is good to know, and nothing has to be done.
+            Standing::Ready => show::wrapped(session.out, "", &format!("{why}."))?,
+            _ => show::wrapped(session.err, "hostmux: ", &format!("{why}."))?,
+        }
+    }
+    let standings = left.iter().map(|it| it.0);
+    Ok(standings.max().unwrap_or(Standing::Ready))
+}
+
+/// How the settings on the disk differ from what setup wrote there last.
+enum Other {
+    /// They name this machine on this marketplace with another number.
+    Machine(String),
+    /// Anything else.
+    Text,
+}
+
+/// How the settings on the disk stand to those that setup wrote last, and to those that the
+/// coordinator goes by.
+pub(super) struct Settings {
+    /// `None` too if nothing says what setup wrote, or if a run was stopped while it replaced
+    /// them.
+    other: Option<Other>,
+    pub(super) goes_by: GoesBy,
+}
+
+/// The same, with nothing if there is no file, which is told elsewhere.
+pub(super) type Seen = Result<Option<Settings>, HostError>;
+
+impl Settings {
+    /// `bytes` are what is on the disk, read before the coordinator was asked what it goes by.
+    pub(super) fn of(bytes: &[u8], record: &Record, goes_by: GoesBy) -> Self {
+        let is_there = |text: &str| text.as_bytes() == bytes;
+        let last = record.last_text(service::SETTINGS);
+        let is_last = last.is_none_or(|(last, _)| is_there(last));
+        let other = match is_last {
+            true => None,
+            false => match record.other_machine(&String::from_utf8_lossy(bytes)) {
+                Some(marketplace) => Some(Other::Machine(marketplace)),
+                None => {
+                    let settled = record.settled_text(service::SETTINGS);
+                    (!settled.is_some_and(is_there)).then_some(Other::Text)
+                }
+            },
+        };
+        Self { other, goes_by }
+    }
+
+    /// Whether nobody else put them there, as far as the record says.
+    pub(super) const fn is_setups(&self) -> bool {
+        self.other.is_none()
+    }
+}
+
+/// Reads the settings, and asks the coordinator which ones it goes by.
+///
+/// # Errors
+///
+/// Fails if they cannot be read.
+pub(super) fn seen(look: &dyn Look, record: &Record) -> Seen {
+    let Found::File(file) = look.find(service::SETTINGS)? else {
+        return Ok(None);
+    };
+    let goes_by = GoesBy::ask(look, &file.bytes);
+    Ok(Some(Settings::of(&file.bytes, record, goes_by)))
+}
+
+/// Whether the settings are as setup wrote them, and a coordinator that runs says that it goes by
+/// them.
+fn is_as_written(seen: &Seen) -> bool {
+    matches!(seen, Ok(Some(it)) if it.is_setups()
+        && matches!(it.goes_by, GoesBy::These | GoesBy::Untold))
+}
+
+/// The same for a run that has the coordinator start again, which looks by itself whether it
+/// stays up. That one answers only after its first look, and is not waited for.
+fn after_a_start(seen: Seen) -> Seen {
+    seen.map(|settings| {
+        settings.map(|it| Settings {
+            goes_by: match it.goes_by {
+                GoesBy::Silent => GoesBy::Untold,
+                told => told,
+            },
+            ..it
+        })
     })
+}
+
+/// The same for a plan that has the coordinator start again. One that does not say which settings
+/// it goes by, as an older one, is this build's after that.
+fn before_a_start(seen: Seen) -> Seen {
+    after_a_start(seen).map(|settings| {
+        settings.map(|it| Settings {
+            goes_by: match it.goes_by {
+                GoesBy::Unsaid => GoesBy::Untold,
+                told => told,
+            },
+            ..it
+        })
+    })
+}
+
+/// That a coordinator which runs has not said which settings it goes by, for the host. Nothing if
+/// it has, or if none runs.
+pub(super) fn has_not_said(
+    kit: &Kit,
+    look: &dyn Look,
+    goes_by: GoesBy,
+) -> Option<(Standing, String)> {
+    let settings = service::SETTINGS;
+    match goes_by {
+        GoesBy::Unsaid => {
+            let why = format!(
+                "the coordinator does not say which settings it goes by, as an older one that still \
+                 runs, so it may not have read the ones in {settings}. {}",
+                has_them_read(kit, look)
+            );
+            Some((Standing::NeedsAttention, why))
+        }
+        GoesBy::Silent => {
+            let why = format!(
+                "which settings the coordinator goes by cannot be told, because it did not \
+                 answer that. {A_MINUTE}, and `hostmux status` says how it is then"
+            );
+            Some((Standing::Failed, why))
+        }
+        GoesBy::These | GoesBy::Others | GoesBy::Untold => None,
+    }
+}
+
+/// Said of a coordinator that does not answer.
+pub(super) const A_MINUTE: &str = "One that has just started may need a minute";
+
+/// What has the coordinator read the settings on the disk, if it would come up with them.
+fn has_them_read(kit: &Kit, look: &dyn Look) -> String {
+    match kit.comes_up(look, &[]) {
+        Ok(()) => format!("`systemctl restart {NAME}` has it read them, and keeps every hold"),
+        Err(_) => "It would not come up again with these, so do not start it again before that is \
+                   put right"
+            .to_owned(),
+    }
+}
+
+/// Whether setup's own step would go on from the settings that are there, with everybody who is
+/// in them as they are. It does from its own, and not from what somebody changed.
+fn can_go_on(kit: &Kit, look: &dyn Look, record: &Record) -> bool {
+    let Ok(choices) = connected_now(kit, look) else {
+        return false;
+    };
+    let keys = Keys::new();
+    let steps = kit.steps(&choices, At { look, keys: &keys });
+    let mut steps = steps.iter().filter(|step| step.id == SETTINGS_STEP);
+    steps.all(|step| {
+        matches!(
+            (step.probe)(look, record),
+            Probe::Needed(_) | Probe::Satisfied
+        )
+    })
+}
+
+/// Says that the settings on the disk are not those that setup wrote last, or not those that the
+/// coordinator goes by, and what goes on from there. It reads them only when it starts. That it
+/// has read what somebody else wrote is a fact and no trouble.
+pub(super) fn other_settings(
+    kit: &Kit,
+    look: &dyn Look,
+    record: &Record,
+    seen: &Seen,
+) -> Option<(Standing, String)> {
+    let settings = service::SETTINGS;
+    let Settings { other, goes_by } = match seen {
+        Ok(seen) => seen.as_ref()?,
+        Err(error) => {
+            let why = format!(
+                "whether the coordinator goes by what setup wrote last cannot be told. {settings}: \
+                 {error}"
+            );
+            return Some((Standing::Failed, why));
+        }
+    };
+    let Some(other) = other else {
+        // One that was only begun to be written is named as that, with what goes on with it.
+        let last = record.last_text(settings);
+        let is_begun = last.is_some_and(|(_, state)| state == State::Started);
+        return match goes_by {
+            GoesBy::Others | GoesBy::Unsaid if is_begun => None,
+            GoesBy::Others => {
+                let why = format!(
+                    "the coordinator goes by other settings than the ones in {settings}: it has not \
+                     read these since it started. {}",
+                    has_them_read(kit, look)
+                );
+                Some((Standing::NeedsAttention, why))
+            }
+            _ => has_not_said(kit, look, *goes_by),
+        };
+    };
+    let is_stopped = look
+        .service(NAME)
+        .is_ok_and(|service| !service.is_active && !service.is_changing);
+    let read = match goes_by {
+        GoesBy::These => "The coordinator has read it, and goes by it",
+        GoesBy::Others => "The coordinator has not read it, and goes by other settings",
+        GoesBy::Untold if is_stopped => "The coordinator reads it when it starts",
+        GoesBy::Unsaid | GoesBy::Untold => {
+            "The coordinator reads it only when it starts, so one that runs may still go by another \
+             one"
+        }
+        GoesBy::Silent => {
+            "Which one the coordinator goes by cannot be told, because it did not answer that. \
+             One that has just started may need a minute, and `hostmux status` says how it is then"
+        }
+    };
+    // Whoever wants the file as it is has only to have it read.
+    let keep = match goes_by {
+        // One that has just started would begin its first look anew.
+        GoesBy::These | GoesBy::Silent => String::new(),
+        GoesBy::Others | GoesBy::Unsaid | GoesBy::Untold => {
+            match !is_stopped && kit.comes_up(look, &[]).is_ok() {
+                true => format!(
+                    ". If it is meant to be as it is, `systemctl restart {NAME}` has the coordinator \
+                 read it, and keeps every hold"
+                ),
+                false => String::new(),
+            }
+        }
+    };
+    let why = match other {
+        Other::Machine(marketplace) => {
+            let title = kit.entry(marketplace);
+            let title = title.map_or(marketplace.as_str(), |entry| &entry.title);
+            format!(
+                "{settings} names this machine on {title} with another number than setup did last, \
+                 and hostmux may have left blocks on that one. {read}. Run `hostmux uninstall` \
+                 first, which looks at both, and then `hostmux setup`"
+            )
+        }
+        Other::Text if can_go_on(kit, look, record) => {
+            // An `add` starts no coordinator that is stopped.
+            let add = connected(look).ok().flatten().filter(|_| !is_stopped);
+            let add = add.and_then(|names| names.into_iter().find(|name| kit.has_recipe(name)));
+            let add = add.map_or_else(String::new, |name| {
+                format!(", and `hostmux add {name}` with what is in the file")
+            });
+            let keep = match goes_by {
+                GoesBy::Others => keep.as_str(),
+                _ => "",
+            };
+            format!(
+                "{settings} is not as setup wrote it last: another one was put there. {read}. \
+                 `hostmux setup` goes on from there with your answers{add}{keep}"
+            )
+        }
+        Other::Text => format!(
+            "{settings} is not as setup wrote it last: it was changed since, or an old one was put \
+             back. {read}. Setup and the commands for one marketplace can refuse to go on from it. \
+             To have it as setup writes it, move the file away and run `hostmux setup`{keep}"
+        ),
+    };
+    let standing = match (other, goes_by) {
+        (Other::Text, GoesBy::These) => Standing::Ready,
+        (_, GoesBy::Silent) => Standing::Failed,
+        _ => Standing::NeedsAttention,
+    };
+    Some((standing, why))
 }
 
 /// Whether the coordinator runs, has read what setup wrote and would come up again. A repair
@@ -235,11 +521,12 @@ pub(super) fn coordinator(
     kit: &Kit,
     look: &dyn Look,
     record: &Record,
+    seen: &Seen,
     session: &mut Session<'_>,
 ) -> io::Result<Standing> {
     let (standing, text) = match look.service(NAME) {
         Ok(service) if service.is_active => {
-            let troubles = troubles_of_a_running(kit, look, record);
+            let troubles = troubles_of_a_running(kit, look, record, seen);
             for why in &troubles {
                 show::wrapped(session.err, "hostmux: ", &format!("{why}."))?;
             }
@@ -260,7 +547,12 @@ pub(super) fn coordinator(
 
 /// What is wrong with a coordinator that runs and that it cannot say itself: it would not come
 /// up again, or it has not read what an earlier run wrote.
-pub(super) fn troubles_of_a_running(kit: &Kit, look: &dyn Look, record: &Record) -> Vec<String> {
+pub(super) fn troubles_of_a_running(
+    kit: &Kit,
+    look: &dyn Look,
+    record: &Record,
+    seen: &Seen,
+) -> Vec<String> {
     let mut troubles = Vec::new();
     if let Ok(false) = look.is_this_program(PROGRAM) {
         troubles.push(format!(
@@ -273,7 +565,7 @@ pub(super) fn troubles_of_a_running(kit: &Kit, look: &dyn Look, record: &Record)
              example. Do not start it again before this is put right: {why}"
         ));
     }
-    let places = unread(look, record);
+    let places = unread(look, record, seen);
     if !places.is_empty() {
         troubles.push(format!(
             "an earlier run was stopped before the coordinator had read {}. `{SETUP_AGAIN}` goes on \
@@ -285,12 +577,15 @@ pub(super) fn troubles_of_a_running(kit: &Kit, look: &dyn Look, record: &Record)
 }
 
 /// What an earlier run wrote for a coordinator that may not have read it yet.
-fn unread(look: &dyn Look, record: &Record) -> Vec<String> {
+fn unread(look: &dyn Look, record: &Record, seen: &Seen) -> Vec<String> {
     let settings = match look.find(service::SETTINGS) {
         Ok(Found::File(file)) => String::from_utf8_lossy(&file.bytes).into_owned(),
         _ => String::new(),
     };
+    // What is there is not what that run wrote, so nothing goes on with it.
+    let is_other = matches!(seen, Ok(Some(it)) if !it.is_setups());
     let is_read = |change: &Change| match change {
+        Change::File { path, .. } if path == service::SETTINGS && is_other => false,
         Change::File { .. } => change.restarts(),
         // One that no settings name is of no use to it.
         Change::Key { path, .. } => settings.contains(path.as_str()),
@@ -347,6 +642,7 @@ struct Planned {
     steps: Vec<Step>,
     plan: Plan,
     standing: Standing,
+    seen: Seen,
 }
 
 /// How the machine stands. With `can_repair`, what is only missing is no trouble yet.
@@ -411,14 +707,28 @@ fn plan(
     let unknown = applied.iter().filter(|it| it.kept.is_none()).count();
     let mut standing = standing(&plan, true);
     let is_whole = plan.steps.iter().all(|it| it.probe == Probe::Satisfied);
+    let seen = match plan.missing().any(|(_, change)| change.restarts()) {
+        true => before_a_start(seen(look, &record)),
+        false => seen(look, &record),
+    };
     if applied.is_empty() {
         let text = "The coordinator's settings name no step of setup, so there is nothing to \
                     repair. `hostmux setup` writes them.";
         show::wrapped(session.out, "", text)?;
-    } else if is_whole && !unread(look, &record).is_empty() {
+    } else if is_whole && !unread(look, &record, &seen).is_empty() {
         let text = "Every file of setup is as it was written, and the coordinator may not have read \
                     all of it. A repair does not change that.";
         show::wrapped(session.out, "", text)?;
+    } else if is_whole && !is_as_written(&seen) {
+        let text = match &seen {
+            Ok(Some(it)) if matches!(it.goes_by, GoesBy::These | GoesBy::Others) => "",
+            _ => ", and whether it goes by what setup wrote last cannot be told",
+        };
+        let text = format!(
+            "Every step that a repair puts back holds. The coordinator's settings are none of \
+             them{text}."
+        );
+        show::wrapped(session.out, "", &text)?;
     } else if is_whole {
         writeln!(session.out, "Every step of setup holds.")?;
     }
@@ -450,5 +760,6 @@ fn plan(
         steps,
         plan,
         standing,
+        seen,
     }))
 }

@@ -6,7 +6,7 @@
 
 use std::io::{self, Write};
 
-use super::repair::coordinator;
+use super::repair::{coordinator, seen};
 use super::{attention, exit_of, failed, lock, says_yes, show, to_change};
 use crate::cli::{Exit, Session};
 use crate::clock::{Clock, SystemClock};
@@ -198,7 +198,7 @@ fn find(
         Ok(State::Whole) => {
             let text = format!("{} is there and can be used.", Change::Holds.place());
             show::wrapped(session.out, "", &text)?;
-            let standing = coordinator(kit, look, &record, session)?;
+            let standing = coordinator(kit, look, &record, &seen(look, &record), session)?;
             return Ok(Err(exit_of(standing)));
         }
         Ok(State::InTheWay(why)) => return attention(session, &why).map(Err),

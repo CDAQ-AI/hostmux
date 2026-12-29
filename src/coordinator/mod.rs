@@ -537,6 +537,9 @@ pub struct Parts {
     pub priority: Priority,
     /// The steps that setup applied, for [`Coordinator::check`].
     pub checks: Vec<Check>,
+    /// The SHA-256 of the settings that all of this was made from, for the host to compare with
+    /// the file on the disk. Nothing if they came from no file.
+    pub settings_digest: Option<String>,
 }
 
 /// How often [`Coordinator::tick`] is to be called.
@@ -1751,6 +1754,7 @@ impl Coordinator {
                 caller,
                 &self.everyone,
                 self.needs_repair(state, caller.marketplace()),
+                self.parts.settings_digest.as_ref(),
             ),
             gpus: view::gpus(state, caller, self.parts.priority.may_displace()),
         }

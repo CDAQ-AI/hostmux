@@ -441,6 +441,8 @@ fn every_answer_is_as_the_document_says() {
     let document = Document::read();
     let mut world = World::new(2, &[Scope::Gpu]);
     world.steps = vec![("a", "watched-1"), ("b", "second")];
+    let digest = "0123456789abcdef".repeat(4);
+    world.settings_digest = Some(digest.clone());
     let coordinator = world.start();
     let agent = open_door(&coordinator, Some(cdaq()), Limits::default());
     let rival = open_door(&coordinator, Some(second()), Limits::default());
@@ -459,8 +461,14 @@ fn every_answer_is_as_the_document_says() {
         answer
     };
 
-    for door in [&agent, &rival, &host] {
-        ask(door, "GET", "/v1/status", None, 200);
+    // Which settings the coordinator read is for the host alone.
+    for (door, told) in [
+        (&agent, Value::Null),
+        (&rival, Value::Null),
+        (&host, json!(digest)),
+    ] {
+        let status = ask(door, "GET", "/v1/status", None, 200);
+        assert_eq!(status.get("settings_digest"), Some(&told), "{status}");
         ask(door, "GET", "/v1/gpus", None, 200);
     }
     for (method, path, _) in OPERATIONS {
@@ -470,7 +478,8 @@ fn every_answer_is_as_the_document_says() {
     }
 
     // The whole state is the host's alone.
-    ask(&host, "GET", "/v1/report", None, 200);
+    let report = ask(&host, "GET", "/v1/report", None, 200);
+    assert_eq!(report["status"]["settings_digest"], json!(digest));
     for door in [&agent, &rival] {
         let refused = ask(door, "GET", "/v1/report", None, 403);
         assert_eq!(code(&refused), "forbidden");

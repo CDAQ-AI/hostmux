@@ -28,7 +28,7 @@ use crate::engine::host::{Found, HostError, Kind, Look, user};
 use crate::engine::listing::Term;
 #[cfg(feature = "vast-listing")]
 use crate::engine::listing::{NotMade, Offer};
-use crate::engine::record::{Record, State};
+use crate::engine::record::{Left, Record, State};
 use crate::engine::{Phase, Probe, Step};
 use crate::machine::{Container, Inventory, Machine, MachineError, Reading};
 use crate::secret::Secret;
@@ -575,6 +575,15 @@ fn step(
     }
 }
 
+/// Said if blocks may be left, and which machine they are on is not known.
+fn unknown_before() -> Trouble {
+    Trouble::Blocked(format!(
+        "an earlier `remove` of Vast did not come to its end, and nothing says any more on which \
+         machine there hostmux may have left blocks. Run `hostmux remove {NAME}` first, at a \
+         terminal, and do what it says. It names what to look for on Vast"
+    ))
+}
+
 /// The step that looks whether what the coordinator watches on Vast now is what the
 /// answers say. Without it, its blocks on what it no longer watches would stay, and
 /// nobody would be told.
@@ -606,43 +615,28 @@ fn machine_step(choice: Option<Choice>) -> Step {
             };
             let number = number(look, Some(choice))?;
             match watched {
-                None => match blocked_before(record).filter(|before| *before != number) {
-                    Some(before) => blocked(format!(
-                        "hostmux may have left blocks on machine {before} on Vast, which the \
-                         settings do not name any more, and this is machine {number}. Run `hostmux \
-                         remove {NAME}` first, which ends them"
-                    )),
-                    None => Ok(Probe::Satisfied),
+                None => match record.left_on(NAME) {
+                    Left::Nowhere => Ok(Probe::Satisfied),
+                    Left::At(entry) => match entry.get("machine").and_then(Value::as_u64) {
+                        Some(before) if before == number => Ok(Probe::Satisfied),
+                        Some(before) => blocked(format!(
+                            "hostmux may have left blocks on machine {before} on Vast, which the \
+                             settings do not name any more, and this is machine {number}. Run \
+                             `hostmux remove {NAME}` first, which ends them, or says what to look \
+                             for on Vast if it cannot"
+                        )),
+                        None => Err(unknown_before()),
+                    },
+                    Left::Unknown => Err(unknown_before()),
                 },
                 Some(Some(watched)) if watched != number => blocked(format!(
                     "the coordinator watches machine {watched} on Vast, and this is machine {number}. \
                  {first}"
                 )),
-                _ => Ok(Probe::Satisfied),
+                Some(_) => Ok(Probe::Satisfied),
             }
         },
     )
-}
-
-/// The machine on which blocks may be left although the settings do not name Vast, as long as
-/// the key that ends them is on record: the one of the settings that setup wrote last, which
-/// somebody edited since, or the one that a `remove` took out and did not see free of blocks.
-fn blocked_before(record: &Record) -> Option<u64> {
-    if !record.has_key_at(KEY_FILE) {
-        return None;
-    }
-    let last = record.last_text(service::SETTINGS);
-    let last = last.and_then(|(text, _)| service::entries(text.as_bytes()).ok());
-    let mut last = last.unwrap_or_default().into_iter();
-    let mut removed = record.removed.iter();
-    let entry = match last.find(|it| it.name == NAME) {
-        Some(it) => it.entry,
-        None => {
-            let removed = removed.find(|it| it.marketplace == NAME && !it.is_clear)?;
-            removed.entry.clone()?
-        }
-    };
-    entry.get("machine")?.as_u64()
 }
 
 impl VastRecipe {

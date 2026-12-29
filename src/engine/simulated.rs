@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use super::host::{About, Act, FileAt, Found, HostError, Kind, LONGEST, Look, Reload, Service};
 use crate::coordinator::book;
+use crate::digest::sha256;
 use crate::local::client::Silence;
 use crate::machine::{Container, Gpu, Reading};
 use crate::names::GpuId;
@@ -95,6 +96,16 @@ pub struct Content {
 pub type Answers =
     Arc<dyn Fn(&str, &str, Option<&Value>) -> Result<(u16, Value), Silence> + Send + Sync>;
 
+/// Who is at the coordinator's socket.
+#[derive(Clone, Default)]
+enum At {
+    /// The coordinator, as far as it runs. All that it says is which settings it read.
+    #[default]
+    Itself,
+    Nobody,
+    Someone(Answers),
+}
+
 type Meanwhile = Box<dyn FnOnce(&mut Content) + Send>;
 
 #[derive(Default)]
@@ -126,7 +137,7 @@ struct Inner {
     silent_read: Option<usize>,
     meanwhile: BTreeMap<usize, Meanwhile>,
     /// Who answers at the coordinator's socket.
-    coordinator: Option<Answers>,
+    coordinator: At,
     /// The GPUs that a process computes on, and the running containers that have some.
     busy: BTreeSet<GpuId>,
     running: Vec<Container>,
@@ -354,9 +365,10 @@ impl SimulatedHost {
         self.inner().deaf_docker = deaf;
     }
 
-    /// Has someone answer at the coordinator's socket. Nobody does otherwise.
+    /// Has someone answer at the coordinator's socket, or nobody. Otherwise the coordinator says
+    /// there which settings it read, as long as it runs, and nothing else.
     pub fn set_coordinator(&self, answers: Option<Answers>) {
-        self.inner().coordinator = answers;
+        self.inner().coordinator = answers.map_or(At::Nobody, At::Someone);
     }
 
     /// Something goes wrong with a call that changes something, the first being
@@ -755,12 +767,26 @@ impl Look for SimulatedHost {
     }
 
     fn read_coordinator(&self, _: &str, path: &str) -> Result<(u16, Value), Silence> {
-        let Some(answers) = self.inner().coordinator.clone() else {
-            return Err(Silence::NotAsked("nobody is at its socket".to_owned()));
-        };
+        let nobody = || Err(Silence::NotAsked("nobody is at its socket".to_owned()));
+        let at = self.inner().coordinator.clone();
+        if matches!(at, At::Nobody) {
+            return nobody();
+        }
         let look = self.look("the coordinator", |_| Ok(()));
         look.map_err(|error| Silence::NotAsked(error.0))?;
-        answers("GET", path, None)
+        if let At::Someone(answers) = at {
+            return answers("GET", path, None);
+        }
+        let inner = self.inner();
+        let service = inner.content.services.get("hostmux");
+        let runs = service.is_some_and(|it| it.is_active) && !inner.is_crashing;
+        match &inner.has_read {
+            Some(read) if runs && path == "/v1/status" => Ok((
+                200,
+                serde_json::json!({ "settings_digest": sha256(read.as_bytes()) }),
+            )),
+            _ => nobody(),
+        }
     }
 }
 
@@ -982,7 +1008,7 @@ impl Act for SimulatedHost {
         if method == "GET" {
             return self.read_coordinator("", path);
         }
-        let Some(answers) = self.inner().coordinator.clone() else {
+        let At::Someone(answers) = self.inner().coordinator.clone() else {
             return Err(Silence::NotAsked("nobody is at its socket".to_owned()));
         };
         // The hold's own number is not in the name of the call.

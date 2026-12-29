@@ -135,7 +135,14 @@ pub(super) fn plan(out: &mut dyn Write, kit: &Kit, survey: &Survey) -> io::Resul
     if !survey.has_changed {
         writeln!(out, "The plan. Nothing has changed yet.")?;
     }
-    steps(out, kit, plan)?;
+    let nothing = match survey.unread {
+        // The note at the end says why.
+        Some(_) => {
+            "Every step is as setup left it, and the coordinator may not have read all of it."
+        }
+        None => NOTHING,
+    };
+    steps_or(out, kit, plan, nothing)?;
     // One that is made is a step of its own.
     let listings = kit.listings(&survey.choices).into_iter();
     let nothing = Record::default();
@@ -159,6 +166,9 @@ pub(super) fn plan(out: &mut dyn Write, kit: &Kit, survey: &Survey) -> io::Resul
         );
         writeln!(out)?;
         wrapped(out, "  ", &text)?;
+    }
+    if survey.is_untold && !survey.has_changed {
+        writeln!(out, "\nNothing was changed.")?;
     }
     writeln!(out)
 }
@@ -219,7 +229,14 @@ pub(super) fn by_hand(out: &mut dyn Write, listings: &[ByHand]) -> io::Result<()
     Ok(())
 }
 
+const NOTHING: &str = "Nothing is missing.";
+
 pub(super) fn steps(out: &mut dyn Write, kit: &Kit, plan: &Plan) -> io::Result<()> {
+    steps_or(out, kit, plan, NOTHING)
+}
+
+/// The steps with something to do, or `nothing` if there is none.
+fn steps_or(out: &mut dyn Write, kit: &Kit, plan: &Plan, nothing: &str) -> io::Result<()> {
     let mut number = 0;
     let mut under = None;
     let mut satisfied = 0;
@@ -261,7 +278,8 @@ pub(super) fn steps(out: &mut dyn Write, kit: &Kit, plan: &Plan) -> io::Result<(
         }
     }
     if number == 0 {
-        writeln!(out, "\n  Nothing is missing.")?;
+        writeln!(out)?;
+        wrapped(out, "  ", nothing)?;
     } else if satisfied > 0 {
         writeln!(out, "\n  {satisfied} other steps are done already.")?;
     }

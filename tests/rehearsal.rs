@@ -28,6 +28,7 @@ use hostmux::adapter::vast::{Key, Pace, Parts, Vast};
 use hostmux::clock::{Clock, ManualClock};
 use hostmux::coordinator::book::{Book, Evidence, Kind, Proof, Storage, read_book};
 use hostmux::coordinator::{self, Caller, Coordinator, HoldRequest, Priority, TICK};
+use hostmux::digest::sha256;
 use hostmux::engine::simulated::{Fault, Item, SimulatedHost};
 use hostmux::local::{self, Limits, Server as Door, client};
 use hostmux::machine::Gpu;
@@ -183,7 +184,13 @@ impl Scene {
                     clock.advance(TICK);
                     coordinator.tick();
                 }
-                client::ask(&socket, method, path, body)
+                let mut answer = client::ask(&socket, method, path, body);
+                if let (Ok((200, status)), "/v1/status") = (&mut answer, path) {
+                    // It is this one after each start, and says what systemd's read last.
+                    let read = host.settings_in_use();
+                    status["settings_digest"] = json!(read.map(|it| sha256(it.as_bytes())));
+                }
+                answer
             })));
     }
 
@@ -215,6 +222,7 @@ impl Scene {
             alerts: Arc::new(Heard::default()),
             priority: Priority::NeverDisplace,
             checks: Vec::new(),
+            settings_digest: None,
         }
     }
 

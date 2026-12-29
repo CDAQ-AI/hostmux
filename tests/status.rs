@@ -15,8 +15,10 @@ use hostmux::Exit;
 use hostmux::adapter::{AdapterError, Options, Scope};
 use hostmux::coordinator::drift::{Check, Finding, SURE};
 use hostmux::coordinator::{Caller, Coordinator, Parts, Refusal};
+use hostmux::digest::sha256;
 use hostmux::engine::Step;
 use hostmux::engine::change::DOCKER;
+use hostmux::engine::record::FILE;
 use hostmux::engine::simulated::{Fault, Item, SimulatedHost};
 use hostmux::names::Class;
 use hostmux::recipe::{At, Choices, Kit, ReadsKey, Recipe, Setting};
@@ -71,14 +73,6 @@ fn run(host: &SimulatedHost, args: &[&str]) -> Run {
 
 /// The machine with this coordinator at its socket, and settings that name its marketplaces.
 fn serve(host: &SimulatedHost, coordinator: &Arc<Coordinator>) {
-    let coordinator = Arc::clone(coordinator);
-    host.set_coordinator(Some(Arc::new(move |method, path, _| {
-        assert_eq!((method, path), ("GET", "/v1/report"));
-        Ok((
-            200,
-            serde_json::to_value(coordinator.report()).expect("JSON"),
-        ))
-    })));
     let text = host.text(SETTINGS).expect("the settings");
     let mut settings: Value = serde_json::from_str(&text).expect("JSON");
     settings["watched"] = json!([{ "marketplace": "watched-1", "key_file": "/etc/the.key" }]);
@@ -89,9 +83,36 @@ fn serve(host: &SimulatedHost, coordinator: &Arc<Coordinator>) {
             check["marketplaces"] = json!(["cdaq"]);
         }
     }
-    host.put(SETTINGS, &settings.to_string());
-    // Alpha is connected no more, and a key that is still there would say that something is left.
-    host.change(|content| drop(content.items.remove(support::KEY_FILE)));
+    let settings = settings.to_string();
+    host.put(SETTINGS, &settings);
+    // It was started with them.
+    let (coordinator, digest) = (Arc::clone(coordinator), sha256(settings.as_bytes()));
+    host.set_coordinator(Some(Arc::new(move |method, path, _| {
+        let mut report = serde_json::to_value(coordinator.report()).expect("JSON");
+        report["status"]["settings_digest"] = json!(digest);
+        match (method, path) {
+            ("GET", "/v1/report") => Ok((200, report)),
+            ("GET", "/v1/status") => Ok((200, report["status"].clone())),
+            _ => panic!("asked to {method} {path}"),
+        }
+    })));
+    // Alpha is connected no more, and a key that is still there, or on record, would say that
+    // something is left.
+    let mut record: Value =
+        serde_json::from_str(&host.text(FILE).expect("a record")).expect("JSON");
+    let rows = record["changes"].as_array_mut().expect("rows");
+    rows.retain(|row| row["change"]["path"] != support::KEY_FILE);
+    // They are as setup wrote them.
+    let mut own = rows.iter_mut();
+    let own = own.find(|row| row["change"]["path"] == SETTINGS);
+    own.expect("settings")["change"]["text"] = json!(settings);
+    host.change(|content| {
+        content.items.remove(support::KEY_FILE);
+        let Some(Item::File(file)) = content.items.get_mut(FILE) else {
+            panic!("a record");
+        };
+        file.bytes = record.to_string().into_bytes();
+    });
 }
 
 /// `status` a while after the coordinator's clock began.
@@ -480,11 +501,28 @@ fn a_repair_believes_nobody_but_root() {
         &host.content(),
         "a repair by settings that are not root's",
     );
-    // Nor does it ask the coordinator.
+    // The coordinator is asked which settings it read, and for nothing else. Whatever it says,
+    // the same is repaired.
     let host = ready();
-    host.set_coordinator(Some(Arc::new(|_, path, _| panic!("asked for {path}"))));
+    host.set_coordinator(Some(Arc::new(|method, path, _| {
+        assert_eq!((method, path), ("GET", "/v1/status"));
+        let lies = json!({ "settings_digest": "none", "repair": null, "can_take_holds": true });
+        Ok((200, lies))
+    })));
     (UNDONE[0].1)(&host);
-    assert_eq!(run(&host, REPAIR).exit, Exit::Ok);
+    let repaired = run(&host, REPAIR);
+    assert_eq!(repaired.exit, Exit::Attention, "{}", repaired.text());
+    repaired.says("What was repaired holds again");
+    repaired.says("the coordinator goes by other settings than the ones in");
+    // Without an answer nobody can tell. What a repair does not need is no reason to do less.
+    host.set_coordinator(None);
+    let untold = run(&host, REPAIR);
+    assert_eq!(untold.exit, Exit::Failed, "{}", untold.text());
+    untold.says("which settings the coordinator goes by cannot be told");
+    (UNDONE[1].1)(&host);
+    let repaired = run(&host, REPAIR);
+    assert_eq!(repaired.exit, Exit::Failed, "{}", repaired.text());
+    repaired.says("What was repaired holds again");
 }
 
 #[test]
@@ -573,6 +611,7 @@ fn from_an_undone_step_to_a_repair_and_back() {
         alerts: world.alerts.clone(),
         priority: world.priority,
         checks: kept.collect(),
+        settings_digest: None,
     };
     let coordinator = Arc::new(Coordinator::start(parts, world.disk.book()));
     serve(&host, &coordinator);

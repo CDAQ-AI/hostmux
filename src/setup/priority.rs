@@ -6,22 +6,26 @@
 
 use std::io;
 
+use serde_json::Value;
+
 use super::one::connected_now;
-use super::repair::{coordinator, has_no_yes, own_record};
+use super::repair::{coordinator, has_no_yes, other_settings, own_record, seen};
 use super::{
-    attention, exit_of, failed, lock, options, read_answers, refused, says_yes, show, to_change,
-    usage, with_hands,
+    attention, exit_of, failed, half_done, lock, options, read_answers, refused, says_yes, show,
+    to_change, usage, with_hands,
 };
 use crate::cli::{Exit, Session};
 use crate::clock::SystemClock;
-use crate::engine::change::Keys;
+use crate::engine::change::{Change, Keys};
 use crate::engine::host::Look;
-use crate::engine::record::Record;
+use crate::engine::record::{Record, State};
 use crate::engine::{self, Plan, Step, Stop};
+use crate::recipe::goes_by::{GoesBy, as_planned};
 use crate::recipe::list::Risk;
 use crate::recipe::machine::NAME;
 use crate::recipe::{At, Choices, Kit, Priority, Standing};
 use crate::secret::keep_out_of_dumps;
+use crate::service::SETTINGS;
 
 /// The machine's own steps that this takes. The coordinator's start is none of them: whoever
 /// stopped it did so for a reason.
@@ -122,8 +126,9 @@ pub fn set(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result<Ex
     let clock = session.clock.unwrap_or(&clock);
     let keys = Keys::new();
     writeln!(session.out)?;
+    let steps = as_planned(planned.steps, &planned.plan);
     let done = with_hands(act, clock, &keys, kit, session.out, |hands| {
-        engine::apply(&planned.steps, &planned.plan, &mut record, &[], hands)
+        engine::apply(&steps, &planned.plan, &mut record, &[], hands)
     });
     if let Err(stop) = done {
         show::stopped_at(session.err, &stop, "The priority was not changed")?;
@@ -139,7 +144,8 @@ pub fn set(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result<Ex
     }
     let text = format!("The coordinator's settings say {} now.", word(wanted));
     show::wrapped(session.out, "", &text)?;
-    coordinator(kit, look, &record, session).map(exit_of)
+    let seen = seen(look, &record);
+    coordinator(kit, look, &record, &seen, session).map(exit_of)
 }
 
 const fn word(priority: Priority) -> &'static str {
@@ -155,6 +161,42 @@ fn risks<'a>(kit: &'a Kit, choices: &'a Choices) -> Vec<&'a Risk> {
     let mut risks = kit.risks(choices);
     risks.retain(|risk| risk.only_on_demand_first);
     risks
+}
+
+/// That a plan has the coordinator go by another priority than setup's record has, which somebody
+/// put into the settings by hand or a run that was stopped did not replace,
+/// with what it risks. Nothing if it is the one that the record has, or if the plan has no
+/// settings read. `whole` is everybody who is connected after it.
+pub(super) fn by_hand(kit: &Kit, record: &Record, plan: &Plan, whole: &Choices) -> Option<String> {
+    let is_read = |change: &Change| matches!(change, Change::File { path, .. } if path == SETTINGS);
+    if !plan.missing().any(|(_, change)| is_read(change)) {
+        return None;
+    }
+    let (last, state) = record.last_text(SETTINGS)?;
+    let last: Value = serde_json::from_str(last).ok()?;
+    let last = last["priority"].as_str();
+    let last = last.unwrap_or(word(Priority::NeverDisplace));
+    let now = whole.priority;
+    if last == word(now) {
+        return None;
+    }
+    let risks = risks(kit, whole).into_iter().map(|risk| {
+        let (id, title) = (&risk.id, &risk.marketplace);
+        format!(" Risk {id} ({title}): {}", risk.says)
+    });
+    let why = match state {
+        State::Done => "so somebody changed it by hand",
+        // Whether that run came to write it, or somebody put the old one back, cannot be told.
+        State::Started => "from a run that was stopped on its way",
+    };
+    Some(format!(
+        "The priority in {SETTINGS} is {}, and in setup's record it is {last}, {why}. After this \
+         the coordinator goes by {}. {}{}",
+        word(now),
+        word(now),
+        meaning(now),
+        risks.collect::<String>()
+    ))
 }
 
 /// Asks for a yes to each risk, and says why nothing is done without one.
@@ -213,6 +255,7 @@ fn plan(
         Err((standing, why)) => return refused(session, exit_of(standing), &why).map(Err),
     };
     let was = std::mem::replace(&mut choices.priority, wanted);
+    let seen = seen(look, &record);
     let keys = Keys::new();
     let steps = kit.steps(&choices, At { look, keys: &keys }).into_iter();
     let steps: Vec<Step> = steps
@@ -226,11 +269,26 @@ fn plan(
     if let Some(exit) = show::in_the_way(session.out, &plan, what)? {
         return Ok(Err(exit));
     }
+    // A key that is left of one that is not connected any more is no reason to wait.
+    let is_connected = |name: &str| choices.chosen.contains_key(name);
+    let half_done = half_done(kit, look, &record, &is_connected);
     if plan.missing().next().is_none() {
-        let text = format!("The priority is {} already. Nothing to do.", word(was));
+        // That the settings say so is no word that the coordinator does.
+        let other = other_settings(kit, look, &record, &seen);
+        let text = match &other {
+            None => format!("The priority is {} already. Nothing to do.", word(was)),
+            Some(_) => format!("The settings say {} already.", word(was)),
+        };
         show::wrapped(session.out, "", &text)?;
-        let standing = coordinator(kit, look, &record, session)?;
-        return Ok(Err(exit_of(standing)));
+        for note in &half_done {
+            show::wrapped(session.out, "", &format!("{note}."))?;
+        }
+        if let Some((_, why)) = &other {
+            show::wrapped(session.err, "hostmux: ", &format!("{why}."))?;
+        }
+        let standing = coordinator(kit, look, &record, &seen, session)?;
+        let other = other.map_or(Standing::Ready, |it| it.0);
+        return Ok(Err(exit_of(standing.max(other))));
     }
     let is_active = match look.service(NAME) {
         Ok(service) => service.is_active,
@@ -241,13 +299,40 @@ fn plan(
     };
     let out = &mut *session.out;
     writeln!(out, "The plan. Nothing has changed yet.")?;
-    let change = match was == wanted {
-        true => format!(
+    let last = record.last_text(SETTINGS);
+    let goes_by = match &seen {
+        Ok(Some(it)) => it.goes_by,
+        _ => GoesBy::Untold,
+    };
+    let change = match (was == wanted, goes_by) {
+        (true, _) if last.is_some_and(|(_, state)| state == State::Started) => format!(
             "The settings say {} already, and an earlier run was stopped before the coordinator had \
              read them",
             word(was)
         ),
-        false => format!(
+        (true, GoesBy::Others) => format!(
+            "The settings say {} already, and the coordinator goes by other settings: it has not \
+             read these since it started",
+            word(was)
+        ),
+        // Somebody put earlier ones back, or this hostmux writes something else of them anew.
+        (true, GoesBy::These) => format!(
+            "The settings say {} already, and the coordinator has read them. They are not as setup \
+             wrote them last or would write them now",
+            word(was)
+        ),
+        (true, GoesBy::Unsaid | GoesBy::Silent | GoesBy::Untold) => format!(
+            "The settings say {} already, and are not as setup wrote them last or would write them \
+             now, so the coordinator may not have read them",
+            word(was)
+        ),
+        (false, GoesBy::Others) => format!(
+            "The settings say {} now, and the coordinator goes by other settings: it has not read \
+             these since it started. The priority is {} after this",
+            word(was),
+            word(wanted)
+        ),
+        (false, _) => format!(
             "The priority is {} now, and {} after this",
             word(was),
             word(wanted)
@@ -269,6 +354,9 @@ fn plan(
         }
     };
     show::wrapped(out, "", effect)?;
+    for note in &half_done {
+        show::wrapped(out, "", &format!("{note}."))?;
+    }
     Ok(Ok(Planned {
         record,
         steps,

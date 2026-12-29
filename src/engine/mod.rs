@@ -21,11 +21,14 @@ use serde::Serialize;
 use self::change::{
     Before, Change, ComesUp, Keys, Miss, NAME, Undone, start_again, start_over, stays_up,
 };
-use self::host::{Act, HostError, Look};
+use self::host::{Act, Found, HostError, Look};
 use self::listing::{Market, NotMade};
 use self::record::{Elsewhere, Listing, Record, Row, State};
 use crate::clock::Clock;
 use crate::service::SETTINGS;
+
+/// The step that starts the coordinator.
+pub const SERVICE_STEP: &str = "machine-coordinator";
 
 /// When a step runs. They run in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -583,7 +586,13 @@ fn begin(
     step: &Planned,
     change: &Change,
 ) -> Result<(), Stop> {
-    let before = record.changes.clone();
+    let before = (record.changes.clone(), record.removed.clone());
+    if let Some(text) = change.settings() {
+        if let Some((last, _)) = record.last_text(SETTINGS) {
+            let last = last.to_owned();
+            record.keep_unnamed(&last, text, clock.now());
+        }
+    }
     let same = |row: &Row| row.step == step.id && row.change.is_in_place_of(change);
     let row = Row {
         step: step.id.clone(),
@@ -610,7 +619,13 @@ fn begin(
             record.changes.insert(at, row);
         }
     }
-    save(act, record, None).inspect_err(|_| record.changes = before)
+    if let Change::Key { marketplace, .. } = change {
+        if let Ok(Found::File(file)) = act.find(SETTINGS) {
+            let now = String::from_utf8_lossy(&file.bytes);
+            record.keep_put_back(marketplace, &now, clock.now());
+        }
+    }
+    save(act, record, None).inspect_err(|_| (record.changes, record.removed) = before)
 }
 
 fn place_of(record: &Record, step: &str, change: &Change) -> Option<usize> {
@@ -685,9 +700,17 @@ fn take_back(
         match undone {
             Ok(Some(there)) if there == row => {}
             Ok(there) => {
+                // What was there before can be what the host put there by hand, without a
+                // marketplace that the row of the time before this step names.
+                if let (Some(last), Some(text)) = (
+                    earlier.and_then(|row| row.change.settings()),
+                    there.as_ref().and_then(|row| row.change.settings()),
+                ) {
+                    record.keep_unnamed(last, text, clock.now());
+                }
                 match there {
                     Some(there) => record.changes[at] = there,
-                    None => drop(record.changes.remove(at)),
+                    None => record.drop_change(at),
                 }
                 if let Err(error) = record.save(act) {
                     // It is undone. The next run finds nothing to undo.
@@ -756,10 +779,7 @@ pub fn undo_steps(
         (hands.tell)(&format!("Undoing {place}"));
         match row.change.undo(act, clock).map_err(failed)? {
             Undone::Yes => {
-                record.changes.remove(at);
-                if let Change::Key { marketplace, .. } = &row.change {
-                    record.has_lost_key(marketplace);
-                }
+                record.drop_change(at);
                 record.save(act).map_err(failed)?;
             }
             Undone::Left(why) => left.push(format!("{place}: {why}")),
@@ -768,8 +788,21 @@ pub fn undo_steps(
     Ok(left)
 }
 
+/// The coordinator's service, to be stopped whoever started it.
+fn stopped() -> Change {
+    Change::Service {
+        name: NAME.to_owned(),
+        was_enabled: false,
+        was_active: false,
+    }
+}
+
 /// Undoes every change in the record, from its end. Returns what is left,
 /// and why.
+///
+/// The coordinator goes first. Where setup installed its service, it is stopped and does not
+/// start with the machine any more, also if somebody else started it after an earlier uninstall
+/// that was stopped: without its file it would go on, and nothing would start it again.
 ///
 /// `may_stop` is asked again once the service has stopped, because someone can
 /// get a GPU until then. `elsewhere` is asked once in each run, after the service has
@@ -788,8 +821,30 @@ pub fn undo(
     let Hands { act, clock, .. } = *hands;
     let mut left = Vec::new();
     let mut has_looked = false;
+    let is_setups = record.has_unit();
+    if is_setups && record.service(NAME).is_none() {
+        let failed = |error: HostError| UninstallStop::Failed {
+            place: stopped().place(),
+            why: error.0,
+        };
+        let is = act.service(NAME).map_err(failed)?;
+        if is.is_active || is.is_changing {
+            // On record, so that a run that is stopped here goes on with it.
+            record.changes.push(Row {
+                step: SERVICE_STEP.to_owned(),
+                change: stopped(),
+                state: State::Started,
+                at: clock.now(),
+                cannot_be_undone: None,
+            });
+            record.save(act).map_err(failed)?;
+        }
+    }
     for at in (0..record.changes.len()).rev() {
-        let row = record.changes[at].clone();
+        let mut row = record.changes[at].clone();
+        if is_setups && matches!(&row.change, Change::Service { name, .. } if name == NAME) {
+            row.change = stopped();
+        }
         let place = row.change.place();
         let failed = |error: HostError| UninstallStop::Failed {
             place: place.clone(),
@@ -839,7 +894,7 @@ pub fn undo(
         }
         match undone {
             Undone::Yes => {
-                record.changes.remove(at);
+                record.drop_change(at);
                 record.save(act).map_err(failed)?;
             }
             Undone::Left(why) => left.push(format!("{place}: {why}")),

@@ -28,11 +28,38 @@ What needs you is said once more at the end, on the error stream, each with what
 
 A single step that could not be looked at, or GPUs that could not be read, need you: that is `4`.
 
-`hostmux status --json` prints the same for a program: `status` is `ready`, `needs_attention` or `failed`, as the exit status says, and `problems` has what needs you in sentences. `marketplaces`, `gpus`, `repairs`, `unclear`, `double_bookings` and `alerts` have the fields that `getReport` has in [the local interface's document](../api/local/openapi.yaml). `holds` lists every hold once, with `age_s`, its age in seconds.
+`hostmux status --json` prints the same for a program: `status` is `ready`, `needs_attention` or `failed`, as the exit status says, and `problems` has what needs you in sentences. `notes` has what is good to know and needs nothing. `marketplaces`, `gpus`, `repairs`, `unclear`, `double_bookings` and `alerts` have the fields that `getReport` has in [the local interface's document](../api/local/openapi.yaml). `holds` lists every hold once, with `age_s`, its age in seconds.
 
 **If the coordinator does not answer,** `status` says so, looks at the steps of setup by itself, and shows the holds that the coordinator wrote down last. `gpus` is then `null`, `since` is `null` in each of `repairs` and `unclear`, and what is wrong at a marketplace is not known. If a start would not succeed, because the holds cannot be read for example, it says that and does not send you to start it.
 
 **Run as root, it also looks ahead.** A coordinator that runs has read its settings, its keys and its holds long ago. If it would not come up again with what is on the disk now, `status` says why and what to do, and so does `repair`. Only the hostmux in `/usr/local/bin` can tell: another copy says that it cannot. It says too if a setup was cut off before the coordinator had read what it wrote: `hostmux setup` goes on with it.
+
+**It compares the coordinator's settings with two others,** and so does `repair`, as root only: with those that setup wrote last, and with those that the coordinator read when it started. The coordinator reads them only then, and tells the host the SHA-256 of what it read. So if you changed the file, or put an earlier one back, both commands know whether it goes by it:
+
+| The file is | The coordinator goes by it | It goes by others |
+| --- | --- | --- |
+| What setup wrote last | Nothing is said. | Exit status `4`. `sudo systemctl restart hostmux` has it read the file, and keeps every hold. |
+| Changed by you or put back | It is told as a fact, and needs nothing: `0`. | Exit status `4`. If the file is to stay as it is, the same command has it read. If not, go on as below. |
+| Changed, with another number for this machine on a marketplace | Exit status `4`. Run `hostmux uninstall` first, which looks for blocks under both numbers, and then `hostmux setup`. | The same. |
+
+If the coordinator would not come up again with the file, the restart is not named: put right first what `status` says is in its way.
+
+To have settings that you changed as setup writes them:
+
+- If setup can go on from what is there, `hostmux setup` goes on with your answers, and `hostmux add` with a marketplace keeps what the file says.
+- If it cannot, move the file away, and `hostmux setup` writes it anew.
+
+A coordinator does not always say what it read:
+
+| The coordinator | The file is what setup wrote last | The file was changed |
+| --- | --- | --- |
+| Is stopped | It reads the file when it starts, so nothing is said of the file. That it is stopped is `4`. | `4`, with how to go on. |
+| Runs, or is between two starts, and gives no answer | Nobody can tell: `1`. | `1`. |
+| Answers and does not say it, as an older one that goes on after you put a newer hostmux in its place | `4`. `sudo systemctl restart hostmux` has the file read. | `4`, with how to go on. |
+
+**A coordinator that has just started answers only after its first look at the machine and the marketplaces,** which can take a minute. Ask again then. If it still gives no answer, `sudo hostmux status` names the restart. `setup`, `add` and `set priority` say the same, with the same exit status, where nothing else is left to do. What is missing, they do all the same.
+
+If setup's record is gone, only the coordinator can be compared with.
 
 **If `holds.json` is gone or damaged while the coordinator runs, leave the coordinator running.** It has every hold in memory, and writes the file again when a hold begins or ends. `status` still shows who has a GPU. A new start would fail: no coordinator starts without that file, because it would know of nobody, and could give a renter's GPU to somebody else. If the whole directory is gone, the coordinator that runs cannot write there and takes no new hold. Wait until no marketplace has a renter on this machine, stop it with `sudo systemctl stop hostmux`, and go on as below.
 
@@ -72,15 +99,16 @@ sudo hostmux repair --dry-run
 sudo hostmux repair
 ```
 
-`repair` looks at the same steps, shows what it would do, and does it after your yes. It takes nobody's word for what is wrong: it reads the machine itself.
+`repair` looks at the same steps, shows what it would do, and does it after your yes. It takes nobody's word for what is wrong: it reads the machine itself. It asks the coordinator only which settings it read, and tells you if they are others than those in the file.
 
 - **Each step is repaired by itself.** If one fails, it is taken back, and the others are still repaired. If systemd does not answer whether the coordinator stays up afterwards, the step stays as it is and `repair` ends with `1`.
 - **It names what it cannot do,** such as a key that is gone, with the command that does.
 - **It never stops a coordinator that could not come back.** To put back the service starts the coordinator again, which keeps every hold. The plan says so. Before that, `repair` looks whether a start would succeed: the program, the service, the settings, the key and the holds. If not, or if it cannot tell, it leaves that step, the coordinator goes on, and you are told why. `hostmux setup` does the same.
 - **It does not start the coordinator.** You may have stopped it on purpose. It says so if it does not run, and `systemctl start hostmux` starts it.
+- **It does not write the coordinator's settings, and does not have them read.** If they are not those that setup wrote last, or the coordinator goes by others, it says so and [what goes on from there](#what-needs-you).
 - **What it changes is on the record,** so `hostmux uninstall` undoes it.
 
-Both need root. It exits with `0` if every step holds, or if the plan of a dry run would put all of it right. It exits with `4` if there was no yes or something is left for you, also if every step holds: a coordinator that does not run, or a marketplace that is [not connected and whose key is still there](add-and-remove.md#remove). It exits with `1` if a step could not be repaired or read.
+Both need root. It exits with `0` if every step holds, or if the plan of a dry run would put all of it right. It exits with `4` if there was no yes or something is left for you, also if every step holds: a coordinator that does not run, settings that the coordinator has not read, or that it may not have read, or a marketplace that is [not connected and whose key is still there, or on which blocks may be left](add-and-remove.md#remove). It exits with `1` if a step could not be repaired or read, or if the coordinator runs and does not answer, unless this repair has just started it again.
 
 ### If the holds are lost
 

@@ -237,7 +237,14 @@ fn a_recipe_reaches_only_its_own_marketplace() {
     }
     let known = fs::read_dir(&recipes).expect("the recipes");
     let known = known.map(|it| it.expect("a file").file_name().into_string().expect("text"));
-    let shared = ["list.rs", "machine.rs", "mod.rs", "start.rs", "tests.rs"];
+    let shared = [
+        "goes_by.rs",
+        "list.rs",
+        "machine.rs",
+        "mod.rs",
+        "start.rs",
+        "tests.rs",
+    ];
     let own = known.filter(|name| name.ends_with(".rs") && !shared.contains(&name.as_str()));
     assert_eq!(own.count(), count, "a recipe that is not looked at here");
 }

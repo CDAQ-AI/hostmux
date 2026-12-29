@@ -18,7 +18,7 @@ use super::listing::Offer;
 use crate::clock::Clock;
 use crate::coordinator::book;
 use crate::secret::Secret;
-use crate::service::STATE_DIRECTORY;
+use crate::service::{SETTINGS, STATE_DIRECTORY};
 
 /// Docker's configuration.
 pub const DOCKER: &str = "/etc/docker/daemon.json";
@@ -201,12 +201,16 @@ impl Change {
             Self::Directory { path, owner, .. } => format!("makes the directory {path} ({owner})"),
             Self::File {
                 path,
+                text,
                 before,
                 reload,
                 ..
             } => {
                 let writes = match before {
                     None => format!("writes {path}"),
+                    Some(before) if before == text => {
+                        format!("has {path} read once more, as it is there")
+                    }
                     Some(_) => format!("replaces {path}, which setup wrote before"),
                 };
                 let reads = match reload {
@@ -314,6 +318,14 @@ impl Change {
             (Self::File { path: one, .. }, Self::File { path: two, .. }) => one == two,
             (Self::Listing(one), Self::Listing(two)) => one.marketplace == two.marketplace,
             _ => self == other,
+        }
+    }
+
+    /// The coordinator's settings, if it writes them.
+    pub(super) fn settings(&self) -> Option<&str> {
+        match self {
+            Self::File { path, text, .. } if path == SETTINGS => Some(text),
+            _ => None,
         }
     }
 

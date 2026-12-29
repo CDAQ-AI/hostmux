@@ -1361,7 +1361,8 @@ fn a_rehearsal_does_not_fail_by_a_block_that_is_not_its_own() {
 
 #[test]
 fn a_caller_learns_nothing_more_about_another_marketplace() {
-    let world = World::new(2, &[Scope::Gpu]);
+    let mut world = World::new(2, &[Scope::Gpu]);
+    world.settings_digest = Some("the-settings".to_owned());
     let coordinator = world.start();
     let secret = HoldRequest {
         disk_gb: 4321,
@@ -1374,7 +1375,7 @@ fn a_caller_learns_nothing_more_about_another_marketplace() {
 
     let view = serde_json::to_value(coordinator.view(&second())).expect("JSON");
     let text = view.to_string();
-    for hidden in ["secret-ref", "4321", "cdaq-1", "permission"] {
+    for hidden in ["secret-ref", "4321", "cdaq-1", "permission", "the-settings"] {
         assert!(!text.contains(hidden), "{hidden} is in {text}");
     }
     assert_eq!(view["gpus"][0]["holds"], serde_json::json!([]));
@@ -1388,6 +1389,7 @@ fn a_caller_learns_nothing_more_about_another_marketplace() {
             "repair": "blocks",
             "sharing": { "state": "not_yet_proven", "since": null },
             "other_marketplaces": ["cdaq", "watched-1"],
+            "settings_digest": null,
         }),
         "the status read says this and no more"
     );

@@ -143,6 +143,9 @@ fn a_killed_coordinator_grants_nothing_and_comes_back_with_its_holds() {
     }
     let host = Host::new();
     let service = host.start();
+    // A marketplace is not told which settings were read.
+    let (_, said) = host.ask("GET", "/v1/status", None).expect("an answer");
+    assert_eq!(said.get("settings_digest"), Some(&Value::Null), "{said}");
     let (status, granted) = host.create("lease").expect("an answer");
     assert_eq!(status, 201, "{granted}");
 

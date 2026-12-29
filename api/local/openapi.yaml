@@ -312,7 +312,7 @@ components:
       enum: [on_demand, interruptible]
     Status:
       type: object
-      required: [interface, version, marketplace, can_take_holds, repair, sharing, other_marketplaces]
+      required: [interface, version, marketplace, can_take_holds, repair, sharing, other_marketplaces, settings_digest]
       properties:
         interface:
           type: string
@@ -365,6 +365,15 @@ components:
           type: array
           description: The names of the other marketplaces on the machine.
           items: { $ref: "#/components/schemas/Marketplace" }
+        settings_digest:
+          description: |
+            For the host: the SHA-256 of the settings file that the coordinator read when it
+            started, by which it goes until it starts again. Null for a marketplace. New in
+            1.1.0.
+          oneOf:
+            - type: string
+              pattern: "^[0-9a-f]{64,64}$"
+            - type: "null"
     GpuList:
       type: object
       required: [gpus]

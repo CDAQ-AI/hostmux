@@ -1,6 +1,11 @@
-use super::{Fault, SETTINGS, SOCKET, STATE_DIRECTORY, read_settings};
+use std::io;
+use std::sync::Arc;
+
+use super::{Fault, SETTINGS, SOCKET, STATE_DIRECTORY, parts, read_settings};
+use crate::coordinator::book::{Book, Storage};
 use crate::coordinator::drift::Finding;
-use crate::coordinator::{Caller, Priority};
+use crate::coordinator::{Alert, Alerts, Caller, Priority};
+use crate::digest::sha256;
 use crate::names::Marketplace;
 
 fn wrong(text: &str) -> String {
@@ -25,6 +30,38 @@ fn the_settings_say_who_may_ask() {
     assert_eq!(settings.priority, Priority::NeverDisplace);
     assert_eq!(settings.state_directory.to_str(), Some(STATE_DIRECTORY));
     assert_eq!(settings.socket.to_str(), Some("/tmp/s"));
+}
+
+/// The digest is of what was read, to the last space, and not of what it means.
+#[test]
+fn the_digest_is_of_the_very_text_that_was_read() {
+    let read = |text: &str| {
+        let settings = read_settings(text).map_err(|fault| format!("{fault:?}"));
+        settings.expect("settings").digest
+    };
+    let text = "{ \"format\": 1 }\n";
+    let known = "b73f2b880f679da6e9e916d37766a8f96256fb2c633b957ddbce75a1a33eac3d";
+    assert_eq!(read(text), known);
+    assert_ne!(read("{ \"format\": 1 }"), known);
+}
+
+/// The coordinator is given that digest, to tell the host.
+#[test]
+fn the_coordinator_is_given_the_digest_of_its_settings() {
+    struct Nowhere;
+    impl Storage for Nowhere {
+        fn save(&self, _: &Book) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Alerts for Nowhere {
+        fn raise(&self, _: &Alert) {}
+    }
+    let text = "{ \"format\": 1 }\n";
+    let settings = read_settings(text).map_err(|fault| format!("{fault:?}"));
+    let settings = settings.expect("settings");
+    let parts = parts(settings, Vec::new(), Box::new(Nowhere), Arc::new(Nowhere));
+    assert_eq!(parts.settings_digest, Some(sha256(text.as_bytes())));
 }
 
 #[test]

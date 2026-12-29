@@ -22,7 +22,7 @@ use crate::service::{self, SETTINGS};
 const LONGEST_SOCKET: usize = 107;
 
 // The ways out. Each works while the coordinator runs and while it does not.
-const SETTINGS_ANEW: &str = "`hostmux setup` writes the settings anew. If somebody changed them by \
+pub(crate) const SETTINGS_ANEW: &str = "`hostmux setup` writes the settings anew. If somebody changed them by \
                              hand, move the file away first";
 const KEY_ANEW: &str = "Remove it, and run `hostmux setup` again with the key";
 const HOLDS_ANEW: &str = "While a coordinator runs, leave it running: it has every hold in memory, \

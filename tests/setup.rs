@@ -454,26 +454,33 @@ fn without_a_record_nothing_is_guessed() {
     blocked.says("another key is there");
     assert_eq!(host.calls(), [""; 0]);
 
-    // An older copy, from before the last four changes.
-    let mut old: Value = serde_json::from_str(&kept).expect("JSON");
-    old["changes"].as_array_mut().expect("rows").truncate(4);
-    host.change(|content| {
-        let directory = Item::Directory(0o700, 0, 0);
-        content.items.insert(DIRECTORY.to_owned(), directory);
-    });
-    host.put(FILE, &old.to_string());
-    // The service runs and is not in it, so it is not stopped by a guess.
+    // An older copy, from before the last changes.
+    let older = |rows: usize| {
+        let mut old: Value = serde_json::from_str(&kept).expect("JSON");
+        old["changes"].as_array_mut().expect("rows").truncate(rows);
+        host.change(|content| {
+            let directory = Item::Directory(0o700, 0, 0);
+            content.items.insert(DIRECTORY.to_owned(), directory);
+        });
+        host.put(FILE, &old.to_string());
+    };
+    // Neither the service nor its file is in this one, so it is not stopped by a guess. What is
+    // named works without the file, too.
+    older(3);
     let running = run(&host, &kit, UNINSTALL);
     assert_eq!(running.exit, Exit::Attention);
-    running.says("setup did not start it");
-    host.change(|content| {
-        let service = content.services.get_mut("hostmux").expect("the service");
-        (service.is_active, service.is_enabled) = (false, false);
-    });
+    running.says("setup did not start it. Stop it first, with `systemctl stop hostmux`");
+    assert_eq!(host.calls(), [""; 0]);
+    // The file is in this one. It goes, so the service is stopped before.
+    older(4);
     let undone = run(&host, &kit, UNINSTALL);
     assert_eq!(undone.exit, Exit::Attention, "{}", undone.text());
+    undone.says("the service hostmux, which somebody started again");
     undone.says("/etc/hostmux: something is in it");
-    assert!(host.content().items.contains_key(KEY_FILE));
+    let content = host.content();
+    assert!(!content.items.contains_key(UNIT));
+    assert!(!content.services.contains_key("hostmux"));
+    assert!(content.items.contains_key(KEY_FILE));
     assert_eq!(host.text(CONFIGURATION).as_deref(), Some(DOCKER));
 }
 

@@ -117,6 +117,7 @@ impl Host {
             alerts: self.alerts.clone(),
             priority: self.priority,
             checks: Vec::new(),
+            settings_digest: None,
         };
         Coordinator::start(parts, self.disk.book())
     }

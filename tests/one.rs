@@ -14,6 +14,7 @@ mod vastdouble;
 #[allow(dead_code)]
 mod world;
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -21,13 +22,15 @@ use std::time::Duration;
 use hostmux::Exit;
 use hostmux::adapter::Adapter;
 use hostmux::adapter::vast::{CALLS, Key, LISTING_CALLS, Pace, Parts, Vast};
-use hostmux::clock::ManualClock;
+use hostmux::clock::{Clock, ManualClock};
 use hostmux::coordinator::book::{Kind, read_book};
 use hostmux::coordinator::{self, Caller, Coordinator, HoldRequest, Priority, TICK};
+use hostmux::digest::sha256;
 use hostmux::engine::host::{Act, Look};
-use hostmux::engine::record::{FILE, Record, State};
+use hostmux::engine::record::{FILE, Left, Record, State};
 use hostmux::engine::simulated::{Content, Fault, Item, SimulatedHost};
 use hostmux::engine::{Phase, Probe, Step};
+use hostmux::local::client::Silence;
 use hostmux::names::{Class, Reference};
 use hostmux::recipe::vast::{KEY_FILE, NUMBER_FILE, VastRecipe};
 use hostmux::recipe::{At, Choices, Kit, Recipe, Setting, list};
@@ -44,6 +47,7 @@ const SETTINGS: &str = "/etc/hostmux/coordinator.json";
 const AGENT: &str = "/usr/local/bin/beta-agent";
 const ADD: &[&str] = &["add", "vast", "--answers", "/answers", "--yes"];
 const REMOVE: &[&str] = &["remove", "vast", "--yes"];
+const UNIT: &str = "/etc/systemd/system/hostmux.service";
 
 /// A marketplace whose agent asks for each GPU. It has no step but the look whether that
 /// agent is there.
@@ -495,7 +499,7 @@ fn what_a_command_cannot_work_with_is_said() {
             "the settings are gone",
             |scene| scene.change(|content| drop(content.items.remove(SETTINGS))),
             [Exit::Attention; 3],
-            "`hostmux setup` writes them",
+            "`hostmux setup`",
         ),
         (
             "others can write the settings",
@@ -998,18 +1002,7 @@ fn answer_number(scene: &Scene, machine: u64) {
 #[test]
 fn another_machines_number_waits_after_settings_that_were_put_back() {
     for args in [ADD, SETUP] {
-        let scene = typed(true, false);
-        let earlier = scene.host.text(SETTINGS).expect("settings");
-        answer_number(&scene, MACHINE);
-        scene.is(ADD, Exit::Ok);
-        scene.block();
-        scene.change(|content| {
-            let Some(Item::File(file)) = content.items.get_mut(SETTINGS) else {
-                panic!("settings");
-            };
-            file.bytes = earlier.into_bytes();
-        });
-        scene.host.restart();
+        let scene = put_back();
         answer_number(&scene, OTHER_MACHINE);
         let first = format!("hostmux may have left blocks on machine {MACHINE} on Vast");
         scene.refuses(args, Exit::Attention, &first);
@@ -1039,6 +1032,1239 @@ fn a_key_that_the_host_deleted_keeps_no_other_number_out() {
     answer_number(&scene, OTHER_MACHINE);
     scene.is(ADD, Exit::Ok);
     assert_eq!(scene.settings()["watched"][0]["machine"], OTHER_MACHINE);
+}
+
+/// Vast was connected and has a block. Then the host put the settings back as they were before,
+/// byte for byte.
+fn put_back() -> Scene {
+    let scene = typed(true, false);
+    let earlier = scene.host.text(SETTINGS).expect("settings");
+    answer_number(&scene, MACHINE);
+    scene.is(ADD, Exit::Ok);
+    scene.block();
+    scene.change(|content| {
+        let Some(Item::File(file)) = content.items.get_mut(SETTINGS) else {
+            panic!("settings");
+        };
+        file.bytes = earlier.into_bytes();
+    });
+    scene.host.restart();
+    scene
+}
+
+/// `hostmux set priority`, there and back, so that the settings are written twice, and once more
+/// with nothing to do.
+fn sets_priority(scene: &Scene) {
+    let mut kit = scene.kit();
+    kit.can_displace = true;
+    // The coordinator of a build without the other one would not start with it.
+    let there = ["on_demand_first", "never_displace"];
+    let there = there.iter().filter(|_| cfg!(feature = "priority"));
+    for priority in there.chain(&["never_displace"]) {
+        let args = &[
+            "set",
+            "priority",
+            priority,
+            "--answers",
+            "/answers",
+            "--yes",
+        ];
+        let person = Typist::default();
+        let run = run_at(&scene.clock, &scene.host, &kit, args, person, true);
+        assert_eq!(run.exit, Exit::Ok, "{}", run.text());
+        if scene.has(KEY_FILE) {
+            run.says("Vast is not connected, and its key is still on this machine");
+        }
+        scene.host.restart();
+    }
+}
+
+/// Whoever writes the settings once Vast is out of them, and however often, the machine that
+/// hostmux had blocks on stays known as long as the key is on record: another number waits, the
+/// same one goes on, and no command says that nothing is there.
+#[test]
+fn whoever_writes_the_settings_the_old_machine_stays_known() {
+    type Does = fn(&Scene);
+    let adds_beta: Does = |scene| {
+        scene.answer(Some("later"), None);
+        scene.is(ADD_BETA, Exit::Ok);
+        scene.host.restart();
+    };
+    let removes_beta: Does = |scene| {
+        scene.is(REMOVE_BETA, Exit::Ok);
+        scene.host.restart();
+    };
+    let sets_up: Does = |scene| {
+        scene.answer(None, None);
+        let text = scene.host.text("/answers").expect("the answers");
+        let text = text.replace("marketplaces:\n", "marketplaces: {}\n");
+        scene.host.put("/answers", &text);
+        scene.is(SETUP, Exit::Ok);
+        scene.host.restart();
+    };
+    let between: [(&str, &[Does]); 6] = [
+        ("nobody", &[]),
+        ("set priority", &[sets_priority]),
+        ("remove beta", &[removes_beta]),
+        ("remove and add beta", &[removes_beta, adds_beta]),
+        ("setup without any", &[sets_up]),
+        ("each", &[removes_beta, sets_priority, adds_beta, sets_up]),
+    ];
+    // How Vast went out of the settings: the host put the earlier ones back, or a `remove`
+    // was stopped.
+    let stopped = || half_removed(&|| typed(true, true));
+    let ways: [(&str, &dyn Fn() -> Scene); 2] = [("put back", &put_back), ("stopped", &stopped)];
+    let first = format!("hostmux may have left blocks on machine {MACHINE} on Vast");
+    for (way, ready) in ways {
+        for (who, does) in between {
+            for has_key in [true, false] {
+                let when = format!("{way}, {who}, {has_key}");
+                let ready = || {
+                    let scene = ready();
+                    does.iter().for_each(|it| it(&scene));
+                    if !has_key {
+                        scene.change(|content| drop(content.items.remove(KEY_FILE)));
+                    }
+                    assert!(!scene.is_watched(), "{when}");
+                    scene
+                };
+                let run = ready().run(UNINSTALL);
+                assert_eq!(run.exit, Exit::Attention, "{when}: {}", run.text());
+                run.says("whose label begins with hostmux-");
+                for args in [ADD, SETUP] {
+                    let scene = ready();
+                    answer_number(&scene, OTHER_MACHINE);
+                    scene.refuses(args, Exit::Attention, &first);
+                    // The way on that it names.
+                    match has_key {
+                        true => {
+                            scene.is(REMOVE, Exit::Ok);
+                            assert!(scene.vast.own(MACHINE).is_empty(), "{when}");
+                        }
+                        false => {
+                            let run = scene.typing(&["remove", "vast"], &["yes", "yes"], &[]);
+                            assert_eq!(run.exit, Exit::Attention, "{when}: {}", run.text());
+                            run.says("whose label begins with hostmux-");
+                        }
+                    }
+                    scene.is(args, Exit::Ok);
+                    assert_eq!(scene.settings()["watched"][0]["machine"], OTHER_MACHINE);
+
+                    let scene = ready();
+                    answer_number(&scene, MACHINE);
+                    scene.is(args, Exit::Ok);
+                    assert_eq!(scene.settings()["watched"][0]["machine"], MACHINE);
+                    assert_eq!(record(&scene.host).removed, [], "{when}");
+                }
+            }
+        }
+    }
+}
+
+/// The same for a command that is cut off anywhere while it writes the settings.
+#[test]
+fn a_command_that_is_cut_off_does_not_forget_the_old_machine() {
+    let clean = put_back();
+    clean.is(REMOVE_BETA, Exit::Ok);
+    for (at, call) in clean.host.calls().iter().enumerate() {
+        for fault in FAULTS {
+            let when = format!("{fault:?} at {at}, {call}");
+            let scene = put_back();
+            scene.host.set_fault(at, fault);
+            scene.run(REMOVE_BETA);
+            scene.host.restart();
+            answer_number(&scene, OTHER_MACHINE);
+            let run = scene.is(ADD, Exit::Attention);
+            assert!(!scene.is_watched(), "{when}: {}", run.text());
+            run.says(&format!("may have left blocks on machine {MACHINE}"));
+            scene.is(REMOVE, Exit::Ok);
+            assert!(scene.vast.own(MACHINE).is_empty(), "{when}");
+            scene.is(ADD, Exit::Ok);
+        }
+    }
+}
+
+/// That the blocks had gone once says nothing of those that were made since: Vast was connected
+/// again, and the run was cut off before it could forget the earlier `remove`.
+#[test]
+fn blocks_that_came_after_a_remove_are_not_forgotten() {
+    let ready = || {
+        let scene = typed(true, true);
+        let set_mode = |mode: u32| {
+            scene.change(|content| {
+                let Some(Item::File(file)) = content.items.get_mut(KEY_FILE) else {
+                    panic!("the key");
+                };
+                file.mode = mode;
+            });
+        };
+        set_mode(0o640);
+        scene.is(REMOVE, Exit::Attention);
+        set_mode(0o600);
+        scene.host.restart();
+        answer_number(&scene, MACHINE);
+        scene
+    };
+    let clean = ready();
+    clean.is(ADD, Exit::Ok);
+    let last = clean.host.calls().len() - 1;
+    let scene = ready();
+    let earlier = scene.host.text(SETTINGS).expect("settings");
+    scene.host.set_fault(last, Fault::EndsBefore);
+    scene.run(ADD);
+    scene.host.restart();
+    assert!(scene.is_watched() && record(&scene.host).removed[0].is_clear);
+    scene.block();
+    scene.change(|content| {
+        let Some(Item::File(file)) = content.items.get_mut(SETTINGS) else {
+            panic!("settings");
+        };
+        file.bytes = earlier.into_bytes();
+    });
+    scene.is(REMOVE_BETA, Exit::Ok);
+    scene.host.restart();
+    answer_number(&scene, OTHER_MACHINE);
+    let says = format!("may have left blocks on machine {MACHINE}");
+    scene.refuses(ADD, Exit::Attention, &says);
+    scene.is(REMOVE, Exit::Ok);
+    assert!(scene.vast.own(MACHINE).is_empty());
+    scene.is(ADD, Exit::Ok);
+}
+
+/// Where hostmux cannot have a block, the number can be another one, whoever wrote the settings
+/// in between.
+#[test]
+fn another_number_goes_on_where_no_block_can_be() {
+    let removed = || {
+        let scene = typed(true, true);
+        scene.is(REMOVE, Exit::Ok);
+        scene.host.restart();
+        scene
+    };
+    // The key is there, and the settings never named Vast.
+    let only_key = || {
+        let ready = || {
+            let scene = typed(true, false);
+            answer_number(&scene, MACHINE);
+            scene
+        };
+        let at = at_settings(&ready, ADD);
+        let scene = ready();
+        scene.host.set_fault(at - 1, Fault::EndsBefore);
+        scene.run(ADD);
+        scene.host.restart();
+        assert!(scene.has(KEY_FILE) && !scene.is_watched());
+        scene
+    };
+    // Vast was out of the settings already when `remove` ended the blocks.
+    let put_back = || {
+        let scene = put_back();
+        scene.is(REMOVE, Exit::Ok);
+        scene.host.restart();
+        scene
+    };
+    let ways: [(&str, &dyn Fn() -> Scene); 3] = [
+        ("removed", &removed),
+        ("key", &only_key),
+        ("put back", &put_back),
+    ];
+    for (way, ready) in ways {
+        for is_written in [false, true] {
+            for args in [ADD, SETUP] {
+                let scene = ready();
+                if is_written {
+                    sets_priority(&scene);
+                    scene.is(REMOVE_BETA, Exit::Ok);
+                    scene.host.restart();
+                }
+                assert_eq!(record(&scene.host).removed, [], "{way} {is_written}");
+                answer_number(&scene, OTHER_MACHINE);
+                scene.is(args, Exit::Ok);
+                assert_eq!(scene.settings()["watched"][0]["machine"], OTHER_MACHINE);
+            }
+        }
+    }
+}
+
+/// A `remove` that could not tell which machine it was leaves a key that somebody changed. No
+/// number goes on then before the key has gone, and the command that is named sees to that.
+#[test]
+fn a_machine_that_is_not_known_any_more_keeps_every_number_out() {
+    for (args, number) in [(ADD, MACHINE), (ADD, OTHER_MACHINE), (SETUP, OTHER_MACHINE)] {
+        let ready = || {
+            let scene = typed(true, false);
+            answer_number(&scene, MACHINE);
+            scene
+        };
+        let at = at_settings(&ready, ADD);
+        let scene = ready();
+        scene.host.set_fault(at - 1, Fault::EndsBefore);
+        scene.run(ADD);
+        scene.host.restart();
+        let set_mode = |mode: u32| {
+            scene.change(|content| {
+                let Some(Item::File(file)) = content.items.get_mut(KEY_FILE) else {
+                    panic!("the key");
+                };
+                file.mode = mode;
+            });
+        };
+        set_mode(0o640);
+        let remove = || scene.typing(&["remove", "vast"], &["yes", "yes"], &[]);
+        assert_eq!(remove().exit, Exit::Attention);
+        assert!(scene.has(KEY_FILE));
+        set_mode(0o600);
+        scene.host.restart();
+        answer_number(&scene, number);
+        let says = "nothing says any more on which machine there hostmux may have left blocks";
+        scene.refuses(args, Exit::Attention, says);
+        let run = remove();
+        assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+        run.says("whose label begins with hostmux-");
+        assert!(!scene.has(KEY_FILE));
+        scene.is(args, Exit::Ok);
+    }
+}
+
+/// A person at the terminal who says yes to the removal and to its risk.
+fn removes(scene: &Scene) -> Run {
+    let run = scene.typing(&REMOVE[..2], &["yes", "yes"], &[]);
+    scene.host.restart();
+    run
+}
+
+/// Another text in the settings, as somebody with an editor puts it there.
+fn write_settings(scene: &Scene, text: &str) {
+    scene.change(|content| {
+        let Some(Item::File(file)) = content.items.get_mut(SETTINGS) else {
+            panic!("settings");
+        };
+        file.bytes = text.to_owned().into_bytes();
+    });
+}
+
+fn set_key_mode(scene: &Scene, mode: u32) {
+    scene.change(|content| {
+        let Some(Item::File(file)) = content.items.get_mut(KEY_FILE) else {
+            panic!("the key");
+        };
+        file.mode = mode;
+    });
+}
+
+fn delete_key(scene: &Scene) {
+    scene.change(|content| drop(content.items.remove(KEY_FILE)));
+}
+
+/// Beta is connected, and Vast is to come with this number.
+fn before_vast(machine: u64) -> Scene {
+    let scene = typed(true, false);
+    answer_number(&scene, machine);
+    scene
+}
+
+/// An `add` that was cut off once the coordinator watched Vast, before its last save.
+fn unsaved() -> Scene {
+    let at = at_settings(&|| before_vast(MACHINE), ADD);
+    let scene = before_vast(MACHINE);
+    // The new start and the save come after the settings.
+    scene.host.set_fault(at + 2, Fault::EndsBefore);
+    scene.run(ADD);
+    scene.host.restart();
+    let record = record(&scene.host);
+    let (_, state) = record.last_text(SETTINGS).expect("settings");
+    assert!(scene.is_watched() && state == State::Started);
+    scene
+}
+
+const MAY_BE_THERE: &str = "hostmux may have left blocks on machine";
+const NOT_KNOWN: &str = "nothing says any more on which machine there hostmux may have left blocks";
+const TO_LOOK_FOR: &str = "whose label begins with hostmux-";
+const NONE_SEEN: &str = "No block of hostmux's was seen";
+
+/// The engine puts the settings back that were there before a step that failed. They can be
+/// ones without Vast, which the host had put there, or those of the time before a run that was
+/// cut off. The old machine stays known all the same.
+#[test]
+fn a_step_that_is_taken_back_does_not_forget_the_old_machine() {
+    let cut = || {
+        let scene = unsaved();
+        scene.block();
+        scene
+    };
+    let ways: [(&str, &dyn Fn() -> Scene); 2] = [("put back", &put_back), ("cut", &cut)];
+    for (way, ready) in ways {
+        for args in [ADD, SETUP] {
+            let when = format!("{way}, {args:?}");
+            let failed = || {
+                let scene = ready();
+                answer_number(&scene, MACHINE);
+                scene.host.set_crashes_on(&MACHINE.to_string());
+                scene.is(args, Exit::Failed);
+                scene.host.set_crashes(false);
+                scene.host.restart();
+                assert!(!scene.is_watched() && scene.has(KEY_FILE), "{when}");
+                scene
+            };
+            let run = failed().is(UNINSTALL, Exit::Attention);
+            run.says("blocks that hostmux made are still there: your instances");
+            let scene = failed();
+            answer_number(&scene, OTHER_MACHINE);
+            scene.refuses(args, Exit::Attention, MAY_BE_THERE);
+            scene.is(REMOVE, Exit::Ok);
+            assert!(scene.vast.own(MACHINE).is_empty(), "{when}");
+            scene.is(args, Exit::Ok);
+            // The same number goes on.
+            let scene = failed();
+            answer_number(&scene, MACHINE);
+            scene.is(args, Exit::Ok);
+            assert_eq!(record(&scene.host).removed, [], "{when}");
+        }
+    }
+}
+
+/// A host who gave a wrong number at the first `add` only gives the right one.
+#[test]
+fn a_wrong_number_that_was_taken_back_is_corrected() {
+    for args in [ADD, SETUP] {
+        let scene = before_vast(MACHINE);
+        scene.host.set_crashes_on(&MACHINE.to_string());
+        scene.is(args, Exit::Failed);
+        scene.host.set_crashes(false);
+        scene.host.restart();
+        answer_number(&scene, OTHER_MACHINE);
+        scene.is(args, Exit::Ok);
+        assert_eq!(scene.settings()["watched"][0]["machine"], OTHER_MACHINE);
+    }
+}
+
+/// `remove` could not tell what is on Vast, said so and took the key away. A key that an `add`
+/// brings later says nothing of that, so an `add` that was stopped goes on, with any number.
+#[test]
+fn an_add_goes_on_after_a_remove_that_could_not_tell() {
+    for number in [MACHINE, OTHER_MACHINE] {
+        for args in [ADD, SETUP] {
+            let ready = || {
+                let scene = typed(true, true);
+                scene.vast.fault(|faults| faults.status = Some(401));
+                let run = removes(&scene);
+                assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+                run.says(TO_LOOK_FOR);
+                assert!(!scene.has(KEY_FILE));
+                scene.vast.fault(|faults| faults.status = None);
+                answer_number(&scene, number);
+                scene
+            };
+            let scene = ready();
+            scene
+                .host
+                .set_fault(at_settings(&ready, args) - 1, Fault::EndsBefore);
+            scene.run(args);
+            scene.host.restart();
+            assert!(scene.has(KEY_FILE) && !scene.is_watched());
+            scene.is(args, Exit::Ok);
+            assert_eq!(scene.settings()["watched"][0]["machine"], number);
+        }
+    }
+}
+
+/// The same after an uninstall that was stopped anywhere, also once the settings or the key had
+/// gone. It tells the host before it takes anything away.
+#[test]
+fn a_setup_goes_on_after_an_uninstall_that_was_stopped() {
+    let left = || half_removed(&|| typed(true, true));
+    let clean = left();
+    clean.run(UNINSTALL);
+    let gone = format!("remove {KEY_FILE}");
+    let calls = clean.host.calls();
+    let gone = calls.iter().position(|call| *call == gone);
+    let gone = gone.expect("the key goes");
+    for (at, call) in calls.iter().enumerate() {
+        for number in [MACHINE, OTHER_MACHINE] {
+            let when = format!("cut after {at}, {call}, {number}");
+            let ready = || {
+                let scene = left();
+                scene.host.set_fault(at, Fault::EndsAfter);
+                scene.run(UNINSTALL).says(TO_LOOK_FOR);
+                scene.host.restart();
+                answer_number(&scene, number);
+                scene
+            };
+            let clean = ready();
+            goes_on(&clean, SETUP, &when);
+            assert_eq!(clean.settings()["watched"][0]["machine"], number, "{when}");
+
+            // And if that is cut off too, between the key and the settings, once the record says
+            // that the first key has gone.
+            if at != gone + 1 {
+                continue;
+            }
+            let scene = ready();
+            let at = at_settings(&ready, SETUP);
+            scene.host.set_fault(at - 1, Fault::EndsBefore);
+            scene.run(SETUP);
+            scene.host.restart();
+            scene.is(SETUP, Exit::Ok);
+        }
+    }
+}
+
+/// What an `add` had only begun to write counts too: the coordinator can have read it. Neither
+/// a key's file that has gone nor another number in the settings makes that "nothing there".
+#[test]
+fn settings_that_were_only_begun_are_looked_at_too() {
+    let before = before_vast(MACHINE).host.text(SETTINGS).expect("settings");
+    let other = before_vast(OTHER_MACHINE);
+    other.is(ADD, Exit::Ok);
+    let other = other.host.text(SETTINGS).expect("settings");
+    for (text, has_key) in [
+        (&before, true),
+        (&before, false),
+        (&other, true),
+        (&other, false),
+    ] {
+        let scene = unsaved();
+        scene.block();
+        write_settings(&scene, text);
+        if !has_key {
+            delete_key(&scene);
+        }
+        let run = scene.is(UNINSTALL, Exit::Attention);
+        run.says(&format!("{TO_LOOK_FOR}{MACHINE}"));
+        assert!(!run.text().contains(NONE_SEEN), "{}", run.text());
+    }
+}
+
+/// The host puts settings back that name Vast after a `remove`, and an `add` that writes the key
+/// again is cut off anywhere. The coordinator can block a GPU from then on, whatever that `add`
+/// came to. Then the host takes Vast out again.
+#[test]
+fn settings_that_the_host_put_back_keep_the_machine_known() {
+    let ready = || {
+        let scene = put_back();
+        let without = scene.host.text(SETTINGS).expect("settings");
+        answer_number(&scene, MACHINE);
+        scene.is(ADD, Exit::Ok);
+        scene.host.restart();
+        let with = scene.host.text(SETTINGS).expect("settings");
+        scene.is(REMOVE, Exit::Ok);
+        scene.host.restart();
+        write_settings(&scene, &with);
+        (scene, without)
+    };
+    let (clean, _) = ready();
+    clean.is(ADD, Exit::Ok);
+    for (at, call) in clean.host.calls().iter().enumerate() {
+        for fault in FAULTS {
+            let when = format!("{fault:?} at {at}, {call}");
+            let (scene, without) = ready();
+            scene.host.set_fault(at, fault);
+            scene.run(ADD);
+            scene.host.restart();
+            if !scene.has(KEY_FILE) {
+                continue;
+            }
+            scene.block();
+            write_settings(&scene, &without);
+            answer_number(&scene, OTHER_MACHINE);
+            scene.is(ADD, Exit::Attention).says(MAY_BE_THERE);
+            let said = goes_on(&scene, ADD, &when);
+            let is_told = said.iter().any(|text| text.contains(TO_LOOK_FOR));
+            assert!(
+                scene.vast.own(MACHINE).is_empty() || is_told,
+                "{when}: {said:#?}"
+            );
+        }
+    }
+}
+
+/// Settings that were put back by hand are on the disk, and the coordinator still goes by those
+/// that setup wrote. It reads them before anything is taken for ended.
+#[test]
+fn a_remove_has_the_coordinator_read_what_the_host_put_there() {
+    let scene = put_back();
+    let in_use = scene.host.settings_in_use().expect("settings");
+    assert_eq!(watches(&in_use), Some(MACHINE));
+    scene.is(REMOVE, Exit::Ok);
+    assert_eq!(scene.host.settings_in_use(), scene.host.text(SETTINGS));
+    assert!(is_up(&scene.host) && scene.vast.own(MACHINE).is_empty());
+}
+
+/// Settings that name an earlier machine, put back over those that name another, are no reason to
+/// go on with the earlier one: blocks can be on the other. That holds as well once settings
+/// without Vast were written in between, and the other one is known by the note alone.
+#[test]
+fn an_earlier_number_that_the_host_put_back_waits_too() {
+    for is_noted in [false, true] {
+        let ready = || {
+            let scene = typed(true, true);
+            let earlier = scene.host.text(SETTINGS).expect("settings");
+            scene.is(REMOVE, Exit::Ok);
+            scene.host.restart();
+            let without = scene.host.text(SETTINGS).expect("settings");
+            answer_number(&scene, OTHER_MACHINE);
+            scene.is(ADD, Exit::Ok);
+            scene.host.restart();
+            let label = format!("hostmux-{OTHER_MACHINE}");
+            scene.vast.rent_to_host(OTHER_MACHINE, &[0], Some(&label));
+            if is_noted {
+                write_settings(&scene, &without);
+                sets_priority(&scene);
+                assert_eq!(record(&scene.host).removed.len(), 1);
+            }
+            write_settings(&scene, &earlier);
+            answer_number(&scene, MACHINE);
+            scene
+        };
+        // No command takes their text over, whatever it is about.
+        for args in [ADD, SETUP, ADD_BETA] {
+            let says = "with another number than setup did";
+            ready().refuses(args, Exit::Attention, says);
+        }
+        let scene = ready();
+        let run = scene.is(UNINSTALL, Exit::Attention);
+        run.says(&format!("{TO_LOOK_FOR}{OTHER_MACHINE}"));
+        assert!(!run.text().contains(NONE_SEEN), "{}", run.text());
+        let said = goes_on(&ready(), ADD, &format!("{is_noted}"));
+        assert!(said.iter().any(|text| text.contains(TO_LOOK_FOR)));
+    }
+}
+
+/// What `remove` cannot tell is said before the key goes. Wherever it is cut off or fails after
+/// that, either the host was told or the next `add` with another number still waits.
+#[test]
+fn what_cannot_be_told_is_said_before_the_key_goes() {
+    let ready = || {
+        let scene = put_back();
+        delete_key(&scene);
+        scene
+    };
+    let clean = ready();
+    clean.is(REMOVE, Exit::Attention).says(TO_LOOK_FOR);
+    for (at, call) in clean.host.calls().iter().enumerate() {
+        for fault in FAULTS {
+            let scene = ready();
+            scene.host.set_fault(at, fault);
+            let run = scene.run(REMOVE);
+            scene.host.restart();
+            answer_number(&scene, OTHER_MACHINE);
+            let next = scene.run(ADD);
+            let is_told = run.text().contains(TO_LOOK_FOR);
+            assert!(
+                next.text().contains(MAY_BE_THERE) || next.exit == Exit::Ok && is_told,
+                "{fault:?} at {at}, {call}: {} {}",
+                run.text(),
+                next.text()
+            );
+        }
+    }
+}
+
+/// `remove` names what the host has to do once it leaves the key and could not look: delete the
+/// file and run it again. Without that second run no other number is taken, and with it any is.
+#[test]
+fn a_key_that_stays_unseen_needs_a_second_remove_which_is_named() {
+    let scene = typed(true, true);
+    set_key_mode(&scene, 0o640);
+    scene.vast.fault(|faults| faults.status = Some(401));
+    let run = removes(&scene);
+    assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+    run.says("Delete that file yourself");
+    run.says("Once you have deleted that file, run `hostmux remove vast` once more");
+    scene.vast.fault(|faults| faults.status = None);
+    delete_key(&scene);
+    answer_number(&scene, OTHER_MACHINE);
+    scene.refuses(ADD, Exit::Attention, MAY_BE_THERE);
+    for args in [REPAIR, &["status"]] {
+        let run = scene.run(args);
+        assert_ne!(run.exit, Exit::Ok);
+        run.says("The key that ends them is not on this machine any more");
+        assert!(!run.text().contains("its key is still"), "{}", run.text());
+    }
+    scene.is(REMOVE, Exit::Attention).says(TO_LOOK_FOR);
+    scene.is(REPAIR, Exit::Ok);
+    scene.is(ADD, Exit::Ok);
+
+    // Where every block was seen to have gone, no second run is asked for.
+    let scene = typed(true, true);
+    set_key_mode(&scene, 0o640);
+    let run = scene.is(REMOVE, Exit::Attention);
+    assert!(!run.text().contains("once more"), "{}", run.text());
+}
+
+/// Which machine it was is not known, and Vast's software names one now. That can be another.
+#[test]
+fn a_number_that_comes_later_is_not_taken_for_the_old_one() {
+    let scene = stopped_after_the_key();
+    set_key_mode(&scene, 0o640);
+    assert_eq!(removes(&scene).exit, Exit::Attention);
+    set_key_mode(&scene, 0o600);
+    scene.host.put(NUMBER_FILE, &format!("{OTHER_MACHINE}\n"));
+    let run = scene.is(UNINSTALL, Exit::Attention);
+    run.says("nothing says any more which machine there the coordinator was told to watch");
+    assert!(!run.text().contains(NONE_SEEN), "{}", run.text());
+}
+
+/// An `add` that was stopped before the settings named Vast.
+fn stopped_after_the_key() -> Scene {
+    let at = at_settings(&|| before_vast(MACHINE), ADD);
+    let scene = before_vast(MACHINE);
+    scene.host.set_fault(at - 1, Fault::EndsBefore);
+    scene.run(ADD);
+    scene.host.restart();
+    assert!(scene.has(KEY_FILE) && !scene.is_watched());
+    scene
+}
+
+/// Vast's key, by the record and on the disk.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum KeyIs {
+    OffRecord,
+    There,
+    Changed,
+    Gone,
+}
+
+/// What the row of the settings that setup wrote last says.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LastRow {
+    Without,
+    Started,
+    Done,
+}
+
+/// What the record has of Vast in `removed`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Noted {
+    Absent,
+    Entry,
+    NoEntry,
+    ClearEntry,
+    ClearNoEntry,
+}
+
+/// Where a block can be, by what is on record.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum CanBe {
+    Nowhere,
+    Known,
+    Unknown,
+}
+
+/// A machine whose settings do not name Vast, with this in its record. A block is on the old
+/// machine there wherever one can be.
+fn left_so(key: KeyIs, last: LastRow, noted: Noted, can_be: CanBe, without: &str) -> Scene {
+    let scene = typed(true, true);
+    let entry = scene.settings()["watched"][0].clone();
+    if can_be != CanBe::Nowhere {
+        scene.block();
+    }
+    write_settings(&scene, without);
+    let mut record: Value =
+        serde_json::from_str(&scene.host.text(FILE).expect("a record")).expect("JSON");
+    let rows = record["changes"].as_array_mut().expect("rows");
+    if key == KeyIs::OffRecord {
+        rows.retain(|row| row["change"]["path"] != KEY_FILE);
+    }
+    let mut rows = rows.iter_mut();
+    let row = rows.find(|row| row["change"]["path"] == SETTINGS);
+    let row = row.expect("settings");
+    row["change"]["before"] = json!(without);
+    match last {
+        LastRow::Without => row["change"]["text"] = json!(without),
+        LastRow::Started => row["state"] = json!("started"),
+        LastRow::Done => {}
+    }
+    let note = |entry: Value, is_clear: bool| {
+        json!([{
+            "marketplace": "vast", "entry": entry, "is_listed": null, "has_someone": false,
+            "is_clear": is_clear, "at": "2026-12-28T00:00:00Z",
+        }])
+    };
+    record["removed"] = match noted {
+        Noted::Absent => json!([]),
+        Noted::Entry => note(entry, false),
+        Noted::NoEntry => note(Value::Null, false),
+        Noted::ClearEntry => note(entry, true),
+        Noted::ClearNoEntry => note(Value::Null, true),
+    };
+    scene.change(|content| {
+        let Some(Item::File(file)) = content.items.get_mut(FILE) else {
+            panic!("a record");
+        };
+        file.bytes = record.to_string().into_bytes();
+    });
+    match key {
+        KeyIs::There => {}
+        KeyIs::Changed => set_key_mode(&scene, 0o640),
+        KeyIs::Gone | KeyIs::OffRecord => delete_key(&scene),
+    }
+    scene.host.restart();
+    scene
+}
+
+/// Runs `uninstall`. It stops the coordinator by itself, whoever started it.
+#[track_caller]
+fn uninstalls_as_told(scene: &Scene) -> Run {
+    let run = scene.run(UNINSTALL);
+    scene.host.restart();
+    assert!(!runs(&scene.host), "{}", run.text());
+    if run
+        .text()
+        .contains(&format!("{KEY_FILE}: it is not as setup wrote it"))
+    {
+        run.says("Delete that file yourself");
+        delete_key(scene);
+    }
+    run
+}
+
+/// Whether the coordinator runs, asked of the machine and not by a look.
+fn runs(host: &SimulatedHost) -> bool {
+    let content = host.content();
+    let service = content.services.get("hostmux");
+    service.is_some_and(|service| service.is_active)
+}
+
+/// Runs `remove` and does what it names first, without a terminal as far as that goes. Gives the
+/// answers, and whether `setup` is what comes next.
+#[track_caller]
+fn removes_as_told(scene: &Scene) -> (Vec<String>, bool) {
+    let once = |args: &[&str]| {
+        let run = scene.run(args);
+        scene.host.restart();
+        run
+    };
+    let mut run = once(REMOVE);
+    // An uninstall that was stopped has the coordinator stopped, and more after that.
+    if run.text().contains("the coordinator does not run") {
+        run.says("`hostmux repair` says what to do");
+        once(REPAIR).says("`systemctl start hostmux` starts it");
+        scene.change(|content| {
+            let service = content.services.get_mut("hostmux").expect("a service");
+            service.is_active = true;
+        });
+        run = once(REMOVE);
+    }
+    if run
+        .text()
+        .contains("`systemctl enable hostmux` changes that")
+    {
+        scene.host.enable("hostmux", true).expect("enabled");
+        run = once(REMOVE);
+    }
+    if run.text().contains("Run `hostmux uninstall` to its end") {
+        return (vec![uninstalls_as_told(scene).text()], true);
+    }
+    if run.text().contains("Move it away if nothing needs it") {
+        // Settings that the host had put there and that setup never wrote.
+        scene.change(|content| drop(content.items.remove(SETTINGS)));
+        return (vec![run.text()], true);
+    }
+    if run.exit == Exit::Failed {
+        run.says("only somebody at a terminal can take that risk");
+        run = removes(scene);
+    }
+    let mut said = vec![run.text()];
+    if run.text().contains("Delete that file yourself") {
+        delete_key(scene);
+    }
+    if run.text().contains("run `hostmux remove vast` once more") {
+        said.push(once(REMOVE).text());
+    }
+    (said, false)
+}
+
+/// Does what the messages name until `args` goes through. Gives the answer to each run.
+#[track_caller]
+fn goes_on(scene: &Scene, args: &[&str], when: &str) -> Vec<String> {
+    let mut said = Vec::new();
+    let mut args = args;
+    for _ in 0..8 {
+        let run = scene.run(args);
+        scene.host.restart();
+        let text = run.text();
+        said.push(text.clone());
+        if run.exit == Exit::Ok {
+            return said;
+        }
+        assert_eq!(run.exit, Exit::Attention, "{when}: {text}");
+        if text.contains("Run `hostmux remove vast` first") {
+            let (answers, is_for_setup) = removes_as_told(scene);
+            said.extend(answers);
+            if is_for_setup {
+                args = SETUP;
+            }
+        } else if text.contains(&format!("{KEY_FILE} is not as setup wrote it")) {
+            assert!(
+                text.contains("Remove it and run setup again"),
+                "{when}: {text}"
+            );
+            delete_key(scene);
+        } else if text.contains("Run `hostmux uninstall` first") {
+            let run = uninstalls_as_told(scene);
+            if run.text().contains(&format!("{SETTINGS}: remove the file")) {
+                scene.change(|content| drop(content.items.remove(SETTINGS)));
+            }
+            said.push(run.text());
+            args = SETUP;
+        } else if text.contains("Move it away if nothing needs it") {
+            scene.change(|content| drop(content.items.remove(SETTINGS)));
+            args = SETUP;
+        } else if text.contains("`systemctl enable hostmux` changes that") {
+            // An uninstall was cut off, and the host started the service again.
+            scene.host.enable("hostmux", true).expect("it is enabled");
+            scene.host.restart();
+        } else if text.contains("or `hostmux setup` to set the machine up again") {
+            args = SETUP;
+        } else {
+            panic!("{when}: no way on is named: {text}");
+        }
+    }
+    panic!("{when}: {said:#?}");
+}
+
+/// Every state in which Vast can be out of the settings, each command after it, and each writer
+/// of the settings in between. Two rules hold for all of them: nobody says that no block is
+/// there where one can be, and what the messages name leads on.
+#[test]
+fn what_is_on_record_decides_who_may_come_and_what_is_said() {
+    let notes = [
+        Noted::Absent,
+        Noted::Entry,
+        Noted::NoEntry,
+        Noted::ClearEntry,
+        Noted::ClearNoEntry,
+    ];
+    type Does = fn(&Scene);
+    let between: [(&str, Does); 3] = [
+        ("nobody", |_| {}),
+        ("set priority", sets_priority),
+        ("remove beta", |scene| {
+            scene.is(REMOVE_BETA, Exit::Ok);
+            scene.host.restart();
+        }),
+    ];
+    let without = typed(true, false).host.text(SETTINGS).expect("settings");
+    let mut states = Vec::new();
+    for key in [KeyIs::OffRecord, KeyIs::There, KeyIs::Changed, KeyIs::Gone] {
+        for last in [LastRow::Without, LastRow::Started, LastRow::Done] {
+            for noted in notes {
+                let can_be = match (key, last, noted) {
+                    // The settings lose Vast before its key goes, and its entry goes with it.
+                    (KeyIs::OffRecord, LastRow::Started | LastRow::Done, _)
+                    | (KeyIs::OffRecord, _, Noted::Entry | Noted::NoEntry | Noted::ClearEntry) => {
+                        continue;
+                    }
+                    (_, LastRow::Started | LastRow::Done, _) | (_, _, Noted::Entry) => CanBe::Known,
+                    (_, _, Noted::NoEntry) => CanBe::Unknown,
+                    (_, _, Noted::Absent | Noted::ClearEntry | Noted::ClearNoEntry) => {
+                        CanBe::Nowhere
+                    }
+                };
+                states.push((key, last, noted, can_be));
+            }
+        }
+    }
+    for (key, last, noted, can_be) in states {
+        for (who, does) in between {
+            let when = format!("{key:?} {last:?} {noted:?} {can_be:?}, {who}");
+            let ready = || {
+                let scene = left_so(key, last, noted, can_be, &without);
+                does(&scene);
+                scene
+            };
+            let is_there = matches!(key, KeyIs::There | KeyIs::Changed);
+
+            let run = ready().run(UNINSTALL);
+            // A key alone says that something can be there, and a clear note that nothing is.
+            let is_told =
+                can_be != CanBe::Nowhere || is_there && !matches!(noted, Noted::ClearEntry);
+            let is_named = run.exit == Exit::Attention && run.text().contains(TO_LOOK_FOR);
+            assert_eq!(is_named, is_told, "{when}: {}", run.text());
+            assert!(
+                !is_told || !run.text().contains(NONE_SEEN),
+                "{when}: {}",
+                run.text()
+            );
+
+            // After another writer, one command of each kind says whether anything was lost.
+            let is_first = who == "nobody";
+            let looks: &[&[&str]] = if is_first {
+                &[REPAIR, &["status"]]
+            } else {
+                &[REPAIR]
+            };
+            let adds: &[&[&str]] = if is_first { &[ADD, SETUP] } else { &[ADD] };
+            for args in looks {
+                let run = ready().run(args);
+                let is_said = can_be != CanBe::Nowhere || is_there;
+                let names = run.text().contains("`hostmux remove vast`");
+                assert_eq!(names, is_said, "{when}: {}", run.text());
+                let says_there = run.text().contains("its key is still on this machine");
+                assert_eq!(says_there, is_there, "{when}: {}", run.text());
+                assert!(run.exit != Exit::Ok || !is_said, "{when}: {}", run.text());
+            }
+
+            for args in adds {
+                for number in [MACHINE, OTHER_MACHINE] {
+                    let when = format!("{when}, {args:?} {number}");
+                    let scene = ready();
+                    answer_number(&scene, number);
+                    let waits = match can_be {
+                        CanBe::Nowhere => None,
+                        CanBe::Known if number == MACHINE => None,
+                        CanBe::Known => Some(MAY_BE_THERE),
+                        CanBe::Unknown => Some(NOT_KNOWN),
+                    };
+                    if let Some(says) = waits {
+                        scene.refuses(args, Exit::Attention, says);
+                    }
+                    let said = goes_on(&scene, args, &when);
+                    let is_direct = waits.is_none() && key != KeyIs::Changed;
+                    assert_eq!(said.len() == 1, is_direct, "{when}: {said:#?}");
+                    assert_eq!(scene.settings()["watched"][0]["machine"], number, "{when}");
+                    let is_left = !scene.vast.own(MACHINE).is_empty();
+                    let is_told = said.iter().any(|text| text.contains(TO_LOOK_FOR));
+                    assert!(
+                        !is_left || number == MACHINE || is_told,
+                        "{when}: {said:#?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Small numbers that look random, the same ones for a seed.
+struct Dice(u64);
+
+impl Dice {
+    fn throw(&mut self, sides: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as usize % sides
+    }
+
+    fn one_of<T: Copy>(&mut self, all: &[T]) -> T {
+        all[self.throw(all.len())]
+    }
+}
+
+/// How many random orders are played, `ORDERS` of them if that is set, or the one of `SEED`.
+fn seeds() -> std::ops::Range<u64> {
+    let number = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .and_then(|it| it.parse::<u64>().ok())
+    };
+    match (number("SEED"), number("ORDERS")) {
+        (Some(seed), _) => seed..seed + 1,
+        (None, orders) => 1..1 + orders.unwrap_or(100),
+    }
+}
+
+/// Setup's commands in any order, with settings that are put back by hand, a key's file that is
+/// changed or deleted, runs that are cut off or fail, and reads without an answer. No command
+/// says that no block is there while one is that the host was not told of, no other number goes
+/// on beside one, and at the end what the messages name leads to a machine that takes another.
+#[test]
+fn no_order_of_commands_forgets_a_block() {
+    let machines = [MACHINE, OTHER_MACHINE];
+    for seed in seeds() {
+        let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let scene = typed(true, dice.throw(2) == 0);
+        let asked = answers(&scene, Says::Which);
+        let mut old = vec![scene.host.text(SETTINGS).expect("settings")];
+        let mut told: Vec<u64> = Vec::new();
+        // What the host put there by hand, until a command takes it over.
+        let mut by_hand: Vec<String> = Vec::new();
+        let mut log = Vec::new();
+        for _ in 0..8 + dice.throw(9) {
+            let mut args = REMOVE;
+            let mut lines: &[&str] = &[];
+            // With a block there, it is what the host does by hand that matters most.
+            let sides = if blocks(&scene).is_empty() { 15 } else { 22 };
+            // An uninstall that was cut off left it stopped, and the host starts it.
+            if dice.throw(8) == 0 && !is_up(&scene.host) {
+                log.push("the service is started".to_owned());
+                let _ = scene.host.run("hostmux", true);
+                scene.host.restart();
+            }
+            match dice.throw(sides) {
+                kind @ (0..=3 | 19..=21) => {
+                    answer_number(&scene, dice.one_of(&machines));
+                    args = if kind == 3 { SETUP } else { ADD };
+                }
+                4 => {
+                    scene.answer(Some("later"), None);
+                    args = SETUP;
+                }
+                5 => {}
+                6 => (args, lines) = (&REMOVE[..2], &["yes", "yes"]),
+                7 | 8 | 15..=18 => {
+                    let text = old[dice.throw(old.len())].clone();
+                    if scene.has(SETTINGS) {
+                        log.push(format!("put back {}", watches(&text).unwrap_or(0)));
+                        write_settings(&scene, &text);
+                        by_hand.push(text);
+                    }
+                    continue;
+                }
+                9 => args = &["set", "priority", "never_displace", "--yes"],
+                10 => {
+                    if dice.throw(2) == 0 {
+                        log.push("the key's file goes".to_owned());
+                        delete_key(&scene);
+                    } else if scene.has(KEY_FILE) {
+                        let mode = dice.one_of(&[0o640, 0o600]);
+                        log.push(format!("the key's file has {mode:o}"));
+                        set_key_mode(&scene, mode);
+                    }
+                    continue;
+                }
+                11 => {
+                    let status = dice.one_of(&[None, None, Some(500), Some(401)]);
+                    log.push(format!("Vast answers with {status:?}"));
+                    scene.vast.fault(|faults| faults.status = status);
+                    continue;
+                }
+                12 => {
+                    scene.answer(Some("later"), None);
+                    args = dice.one_of(&[ADD_BETA, REMOVE_BETA]);
+                }
+                13 => args = REPAIR,
+                _ if dice.throw(2) == 0 => args = UNINSTALL,
+                _ => {}
+            }
+            let mut how = String::new();
+            asked.anew(usize::MAX);
+            match dice.throw(10) {
+                0 => {
+                    let at = dice.throw(120);
+                    scene.host.set_silent_read(at);
+                    how = format!(", read {at} without an answer");
+                }
+                1 | 2 => {
+                    let (at, fault) = (dice.throw(10), dice.one_of(&FAULTS));
+                    scene.host.set_fault(at, fault);
+                    how = format!(", {fault:?} at {at}");
+                }
+                3 => {
+                    // The coordinator does not stay up with Vast.
+                    scene.host.set_crashes_on("\"vast\"");
+                    how = ", a coordinator that ends".to_owned();
+                }
+                4 => {
+                    let at = dice.throw(3);
+                    asked.anew(at);
+                    how = format!(", question {at} to the coordinator without an answer");
+                }
+                _ => {}
+            }
+            let had_unit = scene.has(UNIT);
+            let run = scene.typing(args, lines, &[]);
+            let is_cut = scene.host.has_ended();
+            scene.host.set_crashes(false);
+            scene.host.restart();
+            log.push(format!("{args:?}{how}: {:?}", run.exit));
+            let when = format!("seed {seed}: {log:#?}\n{}", run.text());
+            if run.text().contains(TO_LOOK_FOR) {
+                told.extend(blocks(&scene));
+            }
+            let open = |machine: u64| {
+                let own = scene.vast.own(machine);
+                own.iter().any(|(id, ..)| !told.contains(id))
+            };
+            let is_open = machines.iter().any(|machine| open(*machine));
+            assert!(!is_open || !run.text().contains(NONE_SEEN), "{when}");
+            let is_gone = run.exit == Exit::Ok && args == UNINSTALL;
+            assert!(!is_open || !is_gone, "{when}");
+            if let Some(text) = scene.host.text(SETTINGS) {
+                if let (Exit::Ok, Some(now), true) =
+                    (run.exit, watches(&text), args == ADD || args == SETUP)
+                {
+                    let other = machines.iter().find(|it| **it != now);
+                    assert!(!open(*other.expect("two")), "{when}");
+                }
+                if !old.contains(&text) {
+                    old.push(text);
+                }
+            }
+            let last = record(&scene.host);
+            let last = last.last_text(SETTINGS).map(|(text, _)| text.to_owned());
+            by_hand.retain(|text| Some(text) != last.as_ref());
+            // The host put settings there and the coordinator started with them, before a command
+            // took them over.
+            let is_unknown = scene
+                .host
+                .settings_in_use()
+                .is_some_and(|text| by_hand.contains(&text));
+            // Nobody says that all holds while the coordinator that runs goes by other settings. If a
+            // question to it went without an answer, `remove` can say that there is nothing to
+            // remove.
+            let has_read = scene.host.settings_in_use() == scene.host.text(SETTINGS);
+            let says_so = args != UNINSTALL;
+            let is_well = run.exit == Exit::Ok && says_so && runs(&scene.host);
+            let is_unasked = how.ends_with("without an answer") && args[0] == "remove";
+            assert!(has_read || !is_well || is_unasked, "{when}");
+            // Its unit does not go from under it. Somebody can start it in the moment between the
+            // end of the file and systemd's look at it, and then the next uninstall stops it.
+            let is_left = runs(&scene.host) && !scene.has(UNIT);
+            let is_between = !had_unit && (is_cut || args != UNINSTALL || run.exit == Exit::Failed);
+            assert!(!is_left || is_between, "{when}");
+            // The coordinator blocks a GPU by what it read, as long as it has the key.
+            let in_use = scene.host.settings_in_use();
+            let machine = in_use.and_then(|text| watches(&text));
+            if let Some(machine) = machine.filter(|_| !is_cut || dice.throw(2) == 0) {
+                let can = is_up(&scene.host) && scene.has(KEY_FILE);
+                if can && scene.vast.own(machine).is_empty() && dice.throw(2) == 0 {
+                    let label = format!("hostmux-{machine}");
+                    scene.vast.rent_to_host(machine, &[0], Some(&label));
+                    log.push(format!("a block on {machine}"));
+                    // Settings with another number than the one on record are refused by every
+                    // command, so what a coordinator does by them is known to nobody. The same if
+                    // nothing names any, and only the host put these there.
+                    let is_known_to_nobody = match record(&scene.host).left_on("vast") {
+                        Left::At(entry) => entry["machine"] != machine,
+                        Left::Nowhere => is_unknown,
+                        Left::Unknown => false,
+                    };
+                    if is_known_to_nobody {
+                        let own = scene.vast.own(machine);
+                        told.extend(own.iter().map(|(id, ..)| *id));
+                    }
+                }
+            }
+        }
+        asked.anew(usize::MAX);
+        // At the end somebody follows what is said until the other number is taken.
+        scene.vast.fault(|faults| faults.status = None);
+        if scene.has(SETTINGS) && is_up(&scene.host) {
+            answer_number(&scene, OTHER_MACHINE);
+            let when = format!("seed {seed}: {log:#?}");
+            let said = goes_on(&scene, ADD, &when);
+            if said.iter().any(|text| text.contains(TO_LOOK_FOR)) {
+                told.extend(blocks(&scene));
+            }
+            let own = scene.vast.own(MACHINE);
+            let is_open = own.iter().any(|(id, ..)| !told.contains(id));
+            assert!(!is_open, "{when} {said:#?}");
+        }
+    }
+}
+
+/// The machine on Vast that these settings have the coordinator watch.
+fn watches(settings: &str) -> Option<u64> {
+    let settings: Value = serde_json::from_str(settings).expect("JSON");
+    settings["watched"][0]["machine"].as_u64()
+}
+
+/// hostmux's blocks on both machines.
+fn blocks(scene: &Scene) -> Vec<u64> {
+    let own = [MACHINE, OTHER_MACHINE].map(|machine| scene.vast.own(machine));
+    own.iter().flatten().map(|(id, ..)| *id).collect()
 }
 
 /// Settings that may not have been read are no step that holds, and a repair does not help.
@@ -2106,6 +3332,7 @@ fn the_real_coordinator_keeps_its_holds_through_a_remove_and_an_add() {
             alerts: Arc::<Heard>::default(),
             priority: Priority::NeverDisplace,
             checks: Vec::new(),
+            settings_digest: None,
         };
         Coordinator::start(parts, disk.book())
     };
@@ -2367,5 +3594,1148 @@ mod listing {
             let again = scene.run(LIST);
             assert_eq!(scene.vast.listings().len(), 1, "{when} {}", again.text());
         }
+    }
+}
+
+/// What the settings on the disk are, beside those that setup wrote last.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum OnDisk {
+    Last,
+    /// The same, put back after the coordinator had started with an earlier one without Vast.
+    LastPutBack,
+    /// An earlier text of setup's, without Vast. The last one names it.
+    EarlierWithout,
+    /// An earlier one that names Vast. The last one does not.
+    EarlierWith,
+    /// An earlier one, with another number for this machine than the last.
+    EarlierNumber,
+    /// The same marketplaces, and a word that setup never writes.
+    Foreign,
+    /// Such a text with another number.
+    ForeignNumber,
+    Damaged,
+    Gone,
+    /// The last ones, of an `add` that was cut off before the coordinator read them.
+    BegunNew,
+    /// Those of before an `add` that was cut off before it had written its own.
+    BegunOld,
+}
+
+/// When the coordinator started last.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Started {
+    Before,
+    After,
+    /// It does not run.
+    Never,
+}
+
+/// A machine whose settings are so. The block is on the machine that the coordinator watched
+/// before they changed.
+fn disk_is(disk: OnDisk, started: Started) -> Scene {
+    let (with, other, without) = (
+        typed(true, true),
+        before_vast(OTHER_MACHINE),
+        typed(true, false).host.text(SETTINGS).expect("settings"),
+    );
+    other.is(ADD, Exit::Ok);
+    let with = with.host.text(SETTINGS).expect("settings");
+    let other = other.host.text(SETTINGS).expect("settings");
+    let change = |scene: &Scene, text: &str| {
+        scene.host.restart();
+        write_settings(scene, text);
+    };
+    let added = || {
+        let scene = before_vast(MACHINE);
+        scene.is(ADD, Exit::Ok);
+        scene.block();
+        scene
+    };
+    let foreign = |text: &str| text.replace("\"format\": 1", "\"format\":  1");
+    let scene = match disk {
+        OnDisk::Last => added(),
+        OnDisk::LastPutBack => {
+            let scene = added();
+            change(&scene, &without);
+            scene.host.run("hostmux", false).expect("it stops");
+            starts_by_hand(&scene);
+            change(&scene, &with);
+            scene
+        }
+        OnDisk::EarlierWithout => {
+            let scene = added();
+            change(&scene, &without);
+            scene
+        }
+        OnDisk::EarlierWith => {
+            let scene = added();
+            change(&scene, &without);
+            scene.is(TO_DEFAULT, Exit::Ok);
+            change(&scene, &with);
+            scene
+        }
+        OnDisk::EarlierNumber => {
+            let scene = added();
+            change(&scene, &other);
+            scene
+        }
+        OnDisk::Foreign => {
+            let scene = added();
+            change(&scene, &foreign(&with));
+            scene
+        }
+        OnDisk::ForeignNumber => {
+            let scene = added();
+            change(&scene, &foreign(&other));
+            scene
+        }
+        OnDisk::Damaged => {
+            let scene = added();
+            change(&scene, "{");
+            scene
+        }
+        OnDisk::Gone => {
+            let scene = added();
+            scene.change(|content| drop(content.items.remove(SETTINGS)));
+            scene
+        }
+        OnDisk::BegunNew | OnDisk::BegunOld => {
+            let at = at_settings(&|| before_vast(MACHINE), ADD);
+            let scene = before_vast(MACHINE);
+            let fault = match disk {
+                OnDisk::BegunNew => Fault::EndsAfter,
+                _ => Fault::EndsBefore,
+            };
+            scene.host.set_fault(at, fault);
+            scene.run(ADD);
+            scene
+        }
+    };
+    scene.host.restart();
+    if started != Started::Before {
+        scene.host.run("hostmux", false).expect("it stops");
+        scene.host.restart();
+    }
+    if started == Started::After {
+        starts_by_hand(&scene);
+        // By what it has read now.
+        let in_use = scene.host.settings_in_use();
+        if in_use.is_some_and(|text| watches(&text) == Some(MACHINE)) && blocks(&scene).is_empty() {
+            scene.block();
+        }
+    }
+    answer_number(&scene, MACHINE);
+    scene
+}
+
+fn starts_by_hand(scene: &Scene) {
+    scene.host.run("hostmux", true).expect("it starts");
+    scene.host.restart();
+}
+
+/// What a coordinator that runs says when it is asked which settings it read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Says {
+    /// Which ones.
+    Which,
+    /// Nothing of that, as an older one.
+    Older,
+    /// Nothing in time. One that is just starting has its socket and does not serve yet.
+    Late,
+    /// An error.
+    Error,
+}
+
+/// The coordinator answers so, and has nothing else to say.
+fn answers(scene: &Scene, says: Says) -> Arc<Asked> {
+    let looked_at = scene.clock.now();
+    let host = scene.host.clone();
+    let asked = Arc::new(Asked {
+        count: AtomicUsize::new(0),
+        silent: AtomicUsize::new(usize::MAX),
+    });
+    let count = asked.clone();
+    scene.host.set_coordinator(Some(Arc::new(move |_, path, _| {
+        let number = count.count.fetch_add(1, Ordering::Relaxed);
+        if !runs(&host) {
+            return Err(Silence::NotAsked("nobody is at its socket".to_owned()));
+        }
+        if says == Says::Late || number == count.silent.load(Ordering::Relaxed) {
+            return Err(Silence::Unclear(
+                "the coordinator did not answer".to_owned(),
+            ));
+        }
+        if says == Says::Error {
+            return Ok((500, json!({})));
+        }
+        let read = host.settings_in_use().expect("settings");
+        let status = match says {
+            Says::Older => json!({}),
+            _ => json!({ "settings_digest": sha256(read.as_bytes()) }),
+        };
+        Ok(match path {
+            "/v1/status" => (200, status),
+            _ => (
+                200,
+                json!({
+                    "marketplaces": [], "gpus": [], "looked_at": looked_at, "repairs": [],
+                    "unclear": [], "double_bookings": [], "alerts": [], "status": status,
+                }),
+            ),
+        })
+    })));
+    asked
+}
+
+/// The questions to a coordinator.
+struct Asked {
+    /// How many there were.
+    count: AtomicUsize,
+    /// The one that goes unanswered, the first being number 0.
+    silent: AtomicUsize,
+}
+
+impl Asked {
+    /// Counts anew, with this one unanswered.
+    fn anew(&self, silent: usize) {
+        self.count.store(0, Ordering::Relaxed);
+        self.silent.store(silent, Ordering::Relaxed);
+    }
+
+    fn count(&self) -> usize {
+        self.count.load(Ordering::Relaxed)
+    }
+}
+
+/// Has the coordinator start again, as `systemctl restart hostmux` does.
+fn restarts_by_hand(scene: &Scene) {
+    scene.host.run("hostmux", false).expect("it stops");
+    scene.host.restart();
+    starts_by_hand(scene);
+}
+
+/// Does what `repair` names until it says that all is well. With `keeps`, a file that is meant to
+/// be as it is stays, where that is offered.
+#[track_caller]
+fn comes_to_rest(scene: &Scene, keeps: bool, when: &str) -> Vec<String> {
+    let mut said = Vec::new();
+    for _ in 0..8 {
+        let run = scene.run(REPAIR);
+        scene.host.restart();
+        let text = run.text();
+        said.push(text.clone());
+        if run.exit == Exit::Ok {
+            return said;
+        }
+        assert_eq!(run.exit, Exit::Attention, "{when}: {text}");
+        let goes = || scene.change(|content| drop(content.items.remove(SETTINGS)));
+        let next = if text.contains("Run `hostmux uninstall` first") {
+            let run = scene.run(UNINSTALL);
+            scene.host.restart();
+            said.push(run.text());
+            if scene.has(SETTINGS) {
+                run.says(&format!("{SETTINGS}: remove the file"));
+                goes();
+            }
+            SETUP
+        } else if text.contains("`systemctl restart hostmux` has it read them")
+            || keeps && text.contains("`systemctl restart hostmux` has the coordinator read it")
+        {
+            restarts_by_hand(scene);
+            // It is the program that is installed now.
+            answers(scene, Says::Which);
+            assert_eq!(scene.host.settings_in_use(), scene.host.text(SETTINGS));
+            continue;
+        } else if text.contains("move the file away first")
+            || text.contains("move the file away and run")
+        {
+            goes();
+            SETUP
+        } else if text.contains("`systemctl start hostmux` starts it") {
+            starts_by_hand(scene);
+            continue;
+        } else if text.contains("`hostmux add vast`") {
+            ADD
+        } else if text.contains("`hostmux setup`") {
+            SETUP
+        } else {
+            panic!("{when}: no way on is named: {text}");
+        };
+        let run = scene.run(next);
+        scene.host.restart();
+        said.push(run.text());
+        assert_eq!(run.exit, Exit::Ok, "{when}, {next:?}: {}", run.text());
+    }
+    panic!("{when}: {said:#?}");
+}
+
+const TO_DEFAULT: &[&str] = &["set", "priority", "never_displace", "--yes"];
+const WHOLE: &str = "Every step of setup holds.";
+
+/// Every way in which the settings on the disk can be others than the coordinator has read, and
+/// every command on it. No command says that all holds then, none says that no block is there
+/// beside one, and what is named leads on.
+#[test]
+fn settings_on_the_disk_and_those_that_the_coordinator_read() {
+    let commands: [&[&str]; 10] = [
+        &["status"],
+        REPAIR,
+        &["repair", "--dry-run"],
+        &["list", "vast", "--answers", "/answers", "--yes"],
+        ADD,
+        REMOVE_BETA,
+        SETUP,
+        TO_DEFAULT,
+        REMOVE,
+        UNINSTALL,
+    ];
+    let earlier = "another one was put there";
+    let number = "with another number than setup did last";
+    let foreign = "it was changed since, or an old one was put back";
+    let begun = "an earlier run was stopped before the coordinator had read";
+    let anew = "`hostmux setup` writes";
+    // What each command exits with, in that order: the coordinator says that it goes by what is on
+    // the disk, that it goes by others, it answers and does not say, it runs and gives no answer
+    // that can be used, and it does not run. And what `status` and `repair` say. Nothing starts
+    // with settings that are gone or cannot be understood, and one that runs goes by those that
+    // it had.
+    let never = "";
+    #[rustfmt::skip]
+    let rows = [
+        (OnDisk::Last, "0000000004", never, "4440404404", "1110101104", "4444440444", ""),
+        (OnDisk::LastPutBack, "0000000004", "4444000004", "4440404404", "1110101104", "4444440444", ""),
+        (OnDisk::EarlierWithout, "4444000004", "4444000004", "4444000004", "1114000004", "4444440444", earlier),
+        (OnDisk::EarlierWith, "0004040044", "4444040044", "4444040044", "1114040044", "4444440444", earlier),
+        (OnDisk::EarlierNumber, "4444444444", "4444444444", "4444444444", "1114444444", "4444444444", number),
+        (OnDisk::Foreign, "0004444444", "4444444444", "4444444444", "1114444444", "4444444444", foreign),
+        (OnDisk::ForeignNumber, "4444444444", "4444444444", "4444444444", "1114444444", "4444444444", number),
+        (OnDisk::Damaged, never, "4444444444", "4444444444", "4444444444", "4444444444", anew),
+        (OnDisk::Gone, never, "4444440444", "4444440444", "4444440444", "4444440444", anew),
+        (OnDisk::BegunNew, "4444000000", "4444000000", "4444000000", "1114000000", "4444440440", begun),
+        (OnDisk::BegunOld, "4444000000", never, "4444000000", "1114000000", "4444440440", begun),
+    ];
+    let has_read = "The coordinator has read it, and goes by it";
+    let has_not = [
+        "The coordinator has not read it, and goes by other",
+        "goes by other settings than",
+    ];
+    let maybe = "may still go by another one";
+    let mut seen = BTreeSet::new();
+    for (disk, equal, different, untold, silent, stopped, says) in rows {
+        for (started, answer) in [
+            (Started::Before, Says::Which),
+            (Started::After, Says::Which),
+            (Started::Before, Says::Older),
+            (Started::After, Says::Older),
+            (Started::Before, Says::Late),
+            (Started::After, Says::Late),
+            (Started::Before, Says::Error),
+            (Started::Never, Says::Which),
+        ] {
+            if started == Started::After && matches!(disk, OnDisk::Damaged | OnDisk::Gone) {
+                // None starts with them.
+                continue;
+            }
+            let ready = || {
+                let scene = disk_is(disk, started);
+                answers(&scene, answer);
+                scene
+            };
+            let scene = ready();
+            let is_read = scene.host.settings_in_use() == scene.host.text(SETTINGS);
+            let (told, exits) = match (started, answer, is_read) {
+                (Started::Never, ..) => ("stopped", stopped),
+                (_, Says::Older, _) => ("not told", untold),
+                (_, Says::Late | Says::Error, _) => ("silent", silent),
+                (_, Says::Which, true) => ("equal", equal),
+                (_, Says::Which, false) => ("different", different),
+            };
+            assert!(!exits.is_empty(), "{disk:?} {told}");
+            seen.insert((format!("{disk:?}"), told));
+            let when = format!("{disk:?}, started {started:?}, {answer:?}, {told}");
+            for (args, exit) in commands.into_iter().zip(exits.chars()) {
+                if args[0] == "list" && !cfg!(feature = "vast-listing") {
+                    continue;
+                }
+                let when = format!("{when}, {args:?}");
+                let scene = ready();
+                if args[0] == "list" {
+                    scene.answer(Some("later"), Some("create"));
+                }
+                let is_there = !blocks(&scene).is_empty();
+                let run = scene.run(args);
+                scene.host.restart();
+                let text = run.text();
+                // A block that the coordinator made meanwhile is named.
+                let exit = match args == UNINSTALL && is_there {
+                    true => '4',
+                    false => exit,
+                };
+                let is = match run.exit {
+                    Exit::Ok => '0',
+                    Exit::Attention => '4',
+                    _ => '1',
+                };
+                assert_eq!(is, exit, "{when}: {text}");
+                let is_left = !blocks(&scene).is_empty();
+                assert!(!is_left || !text.contains(NONE_SEEN), "{when}: {text}");
+                // Whoever was told goes by it, and nobody says "may" of a fact.
+                let denies = has_not.iter().any(|it| text.contains(it));
+                match told {
+                    "equal" => assert!(!denies && !text.contains(maybe), "{when}: {text}"),
+                    "different" => assert!(
+                        !text.contains(has_read) && !text.contains(maybe),
+                        "{when}: {text}"
+                    ),
+                    _ => assert!(!denies && !text.contains(has_read), "{when}: {text}"),
+                }
+                // Nobody takes no answer for a good one.
+                let is_well = ["Nothing is missing", "Nothing to do", WHOLE];
+                let is_well = is_well.iter().any(|it| text.contains(it));
+                let is_quiet = matches!(told, "not told" | "silent");
+                assert!(!is_quiet || !is_well || args == REMOVE, "{when}: {text}");
+                if told == "silent" && is == '1' {
+                    assert!(
+                        text.contains("may need a minute") || answer == Says::Error,
+                        "{when}: {text}"
+                    );
+                    let names = text.contains("`hostmux status`");
+                    assert!(names || args[0] == "status", "{when}: {text}");
+                }
+                // What goes through leaves a coordinator that has read what is there.
+                if told == "different" && is == '0' && args != UNINSTALL {
+                    let in_use = scene.host.settings_in_use();
+                    assert_eq!(in_use, scene.host.text(SETTINGS), "{when}: {text}");
+                }
+                if args == REPAIR || args[0] == "status" {
+                    let is_last = matches!(disk, OnDisk::Last | OnDisk::LastPutBack);
+                    assert!(told != "different" || is == '4', "{when}: {text}");
+                    assert!(is_last || !text.contains(WHOLE), "{when}: {text}");
+                    // A start reads what an `add` had begun to write.
+                    let is_silent = told == "silent" && args != REPAIR;
+                    let is_said = started != Started::Never && !is_silent || says != begun;
+                    assert!(!is_said || text.contains(says), "{when}: {text}");
+                    let is_text =
+                        matches!(says, it if it == earlier || it == foreign || it == number);
+                    if is_text || disk == OnDisk::LastPutBack {
+                        assert_eq!(denies, told == "different", "{when}: {text}");
+                    }
+                    if is_text {
+                        assert_eq!(text.contains(has_read), told == "equal", "{when}: {text}");
+                        let is_maybe = told == "not told" || told == "silent" && args != REPAIR;
+                        assert_eq!(text.contains(maybe), is_maybe, "{when}: {text}");
+                    }
+                    if is_last && told == "equal" && args == REPAIR {
+                        assert_eq!(text.trim(), WHOLE, "{when}");
+                    }
+                }
+                // A repair is named only where it does something about it.
+                if args[0] == "list" && started != Started::Never {
+                    assert!(!text.contains("hostmux repair"), "{when}: {text}");
+                }
+            }
+            for keeps in [false, true] {
+                if matches!(answer, Says::Late | Says::Error) {
+                    // Once it answers, it is one of the others.
+                    continue;
+                }
+                let scene = ready();
+                comes_to_rest(&scene, keeps, &when);
+                assert_eq!(
+                    scene.host.settings_in_use(),
+                    scene.host.text(SETTINGS),
+                    "{when}, {keeps}"
+                );
+                scene.is(&["status"], Exit::Ok);
+            }
+        }
+    }
+    // Every cell that can be was one.
+    let cells = rows.iter().flat_map(|row| {
+        let told = [
+            (row.1, "equal"),
+            (row.2, "different"),
+            (row.3, "not told"),
+            (row.4, "silent"),
+        ];
+        let told = told.into_iter().filter(|it| !it.0.is_empty());
+        told.map(|it| (format!("{:?}", row.0), it.1))
+    });
+    for cell in cells {
+        assert!(seen.contains(&cell), "{cell:?}");
+    }
+}
+
+/// One question of a command goes without an answer and the others do not. Nothing says then that
+/// all holds, and none asks more often than it has to: each question can take 20 seconds.
+#[test]
+fn one_question_without_an_answer_is_never_taken_for_all_is_well() {
+    let commands: [(&[&str], usize); 7] = [
+        (&["status"], 1),
+        (REPAIR, 1),
+        (&["repair", "--dry-run"], 1),
+        (ADD, 1),
+        (SETUP, 1),
+        (TO_DEFAULT, 2),
+        (REMOVE_BETA, 0),
+    ];
+    for (args, most) in commands {
+        // Where all is well.
+        for silent in 0..=most {
+            let when = format!("{args:?}, question {silent}");
+            let scene = disk_is(OnDisk::Last, Started::Before);
+            let asked = answers(&scene, Says::Which);
+            asked.anew(silent);
+            let run = scene.run(args);
+            assert!(asked.count() <= most.max(1), "{when}: {}", asked.count());
+            assert!(most == 0 || scene.host.calls().is_empty(), "{when}");
+            let is_well = run.exit == Exit::Ok;
+            assert!(is_well || silent < most, "{when}: {}", run.text());
+        }
+        // Where it goes by others: the plan, the turn of its step, and what comes after it.
+        for silent in 0..5 {
+            let when = format!("{args:?}, question {silent}");
+            let scene = disk_is(OnDisk::LastPutBack, Started::Before);
+            answers(&scene, Says::Which).anew(silent);
+            let run = scene.run(args);
+            let has_read = scene.host.settings_in_use() == scene.host.text(SETTINGS);
+            assert!(run.exit != Exit::Ok || has_read, "{when}: {}", run.text());
+        }
+    }
+    // A person who adds what is there already is told the same.
+    let scene = disk_is(OnDisk::Last, Started::Before);
+    answers(&scene, Says::Late);
+    let run = scene.typing(&["add", "vast"], &[], &[]);
+    assert_eq!(run.exit, Exit::Failed, "{}", run.text());
+    assert!(!run.text().contains("nothing of it is missing"));
+    // And whoever has something to add is not held up.
+    let scene = Scene::with(true, false);
+    answers(&scene, Says::Late);
+    scene.answer(None, Some("later"));
+    scene.is(ADD, Exit::Ok);
+    assert_eq!(scene.host.settings_in_use(), scene.host.text(SETTINGS));
+}
+
+/// One that ends again and again is seen running at some looks only. It gives no answer, and a look
+/// at another moment does not make that one that all is well.
+#[test]
+fn a_coordinator_between_two_starts_has_not_answered() {
+    let without = typed(true, false).host.text(SETTINGS).expect("settings");
+    let commands = [REPAIR, &["repair", "--dry-run"], ADD, SETUP, TO_DEFAULT];
+    for args in commands {
+        for looks in 0..6 {
+            let scene = disk_is(OnDisk::Last, Started::Before);
+            let last = scene.host.text(SETTINGS).expect("settings");
+            // It does not stay up with the settings that it read, and others are there since.
+            write_settings(&scene, &without);
+            scene.host.set_crashes(true);
+            restarts_by_hand(&scene);
+            scene.host.set_crashes(false);
+            write_settings(&scene, &last);
+            answers(&scene, Says::Late);
+            for _ in 0..looks {
+                scene.host.service("hostmux").expect("a service");
+            }
+            let run = scene.run(args);
+            let has_read = scene.host.settings_in_use() == scene.host.text(SETTINGS);
+            let when = format!("{args:?}, {looks} looks before");
+            assert!(run.exit != Exit::Ok || has_read, "{when}: {}", run.text());
+        }
+    }
+}
+
+/// A repair that has the coordinator start again looks whether it stays up, and does not wait for
+/// the end of its first look to say that all is well.
+#[test]
+fn a_repair_that_started_it_again_does_not_take_its_first_look_for_a_fault() {
+    for args in [REPAIR, &["repair", "--dry-run"]] {
+        let scene = disk_is(OnDisk::Last, Started::Before);
+        scene.change(|content| drop(content.items.remove(UNIT)));
+        answers(&scene, Says::Late);
+        scene.is(args, Exit::Ok);
+    }
+}
+
+/// Vast was taken out of the settings by hand, a command took that over, and then somebody edited
+/// the file. With another number for this machine, `setup` sends to `remove`, and what `remove`
+/// names without settings goes on.
+#[test]
+fn a_remove_without_settings_names_a_way_that_works() {
+    let ready = || {
+        let scene = disk_is(OnDisk::EarlierWithout, Started::Before);
+        scene.is(TO_DEFAULT, Exit::Ok);
+        scene.host.restart();
+        let text = scene.host.text(SETTINGS).expect("settings");
+        write_settings(&scene, &text.replace("\"format\": 1", "\"format\":  1"));
+        answer_number(&scene, OTHER_MACHINE);
+        let run = scene.is(REPAIR, Exit::Attention);
+        run.says("move the file away and run `hostmux setup`");
+        scene.change(|content| drop(content.items.remove(SETTINGS)));
+        scene.refuses(SETUP, Exit::Attention, "Run `hostmux remove vast` first");
+        scene.refuses(REMOVE, Exit::Attention, "Run `hostmux setup` without Vast");
+        scene
+    };
+    let scene = ready();
+    scene.answer(Some("later"), None);
+    scene.is(SETUP, Exit::Ok);
+    scene.host.restart();
+    scene.is(REMOVE, Exit::Ok);
+    assert!(scene.vast.own(MACHINE).is_empty() && !scene.has(KEY_FILE));
+    scene.host.restart();
+    answer_number(&scene, OTHER_MACHINE);
+    scene.is(SETUP, Exit::Ok);
+
+    let scene = ready();
+    let run = scene.is(UNINSTALL, Exit::Attention);
+    run.says(TO_LOOK_FOR);
+    assert!(!scene.has(KEY_FILE));
+    // Of one that left nothing, all is as it was.
+    let scene = Scene::with(true, false);
+    scene.change(|content| drop(content.items.remove(SETTINGS)));
+    scene.refuses(REMOVE, Exit::Attention, "`hostmux setup` writes them");
+}
+
+/// An `add` was cut off while it wrote the settings, which then went. With another number for this
+/// machine, `setup` sends to `remove`, which names what ends that.
+#[test]
+fn a_remove_without_the_settings_of_an_add_that_was_cut_off_names_a_way_too() {
+    for disk in [OnDisk::BegunNew, OnDisk::BegunOld] {
+        let scene = disk_is(disk, Started::Before);
+        scene.change(|content| drop(content.items.remove(SETTINGS)));
+        answer_number(&scene, OTHER_MACHINE);
+        scene.refuses(SETUP, Exit::Attention, "Run `hostmux remove vast` first");
+        scene.refuses(REMOVE, Exit::Attention, "`hostmux uninstall`");
+        scene.run(UNINSTALL);
+        scene.host.restart();
+        assert!(!scene.has(KEY_FILE), "{disk:?}");
+        scene.is(SETUP, Exit::Ok);
+    }
+}
+
+/// After an upgrade the coordinator that runs is still the older one. A repair that starts it
+/// anew puts that right too, and its dry run says so.
+#[test]
+fn a_dry_run_counts_on_the_start_that_it_plans() {
+    let dry_run: &[&str] = &["repair", "--dry-run"];
+    let scene = typed(true, true);
+    answers(&scene, Says::Older);
+    scene.is(dry_run, Exit::Attention);
+    scene.host.restart();
+    let unit = scene.host.text(UNIT).expect("a unit");
+    let older = format!("{unit}# An older one.\n");
+    scene.host.put(UNIT, &older);
+    // It is setup's own.
+    let written = scene.host.text(FILE).expect("a record");
+    let (unit, older) = (json!(unit).to_string(), json!(older).to_string());
+    assert!(written.contains(&unit));
+    scene.change(|content| {
+        let Some(Item::File(file)) = content.items.get_mut(FILE) else {
+            panic!("a record");
+        };
+        file.bytes = written.replace(&unit, &older).into_bytes();
+    });
+    scene.is(dry_run, Exit::Ok);
+}
+
+/// A run that has something else to do, and starts nothing, does not end as if all was well
+/// beside a coordinator that did not say which settings it goes by.
+#[cfg(feature = "vast-listing")]
+#[test]
+fn a_run_that_starts_nothing_says_that_the_coordinator_is_silent() {
+    for (says, exit) in [
+        (Says::Which, Exit::Ok),
+        (Says::Older, Exit::Attention),
+        (Says::Late, Exit::Failed),
+        (Says::Error, Exit::Failed),
+    ] {
+        let scene = Scene::with(true, true);
+        scene.answer(Some("later"), Some("create"));
+        answers(&scene, says);
+        let run = scene.run(SETUP);
+        assert_eq!(run.exit, exit, "{says:?}: {}", run.text());
+        assert!(run.text().contains("Done."), "{says:?}: {}", run.text());
+    }
+}
+
+/// The settings that are there name another machine than the last ones that setup wrote. That is
+/// known before the key is written.
+#[test]
+fn an_add_refuses_another_number_before_it_writes_the_key() {
+    let scene = typed(true, true);
+    scene.change(|content| {
+        let Some(Item::File(file)) = content.items.get_mut(FILE) else {
+            panic!("a record");
+        };
+        let mut record: Value = serde_json::from_slice(&file.bytes).expect("JSON");
+        let rows = record["changes"].as_array_mut().expect("rows");
+        rows.retain(|row| row["change"]["path"] != KEY_FILE);
+        file.bytes = record.to_string().into_bytes();
+    });
+    delete_key(&scene);
+    let text = scene.host.text(SETTINGS).expect("settings");
+    write_settings(
+        &scene,
+        &text.replace(&MACHINE.to_string(), &OTHER_MACHINE.to_string()),
+    );
+    answer_number(&scene, OTHER_MACHINE);
+    scene.refuses(ADD, Exit::Attention, "Run `hostmux uninstall` first");
+    assert!(!scene.has(KEY_FILE));
+}
+
+/// A `set priority` that was cut off before it wrote is nobody's change by hand.
+#[cfg(feature = "priority")]
+#[test]
+fn a_priority_that_a_cut_run_did_not_write_is_blamed_on_nobody() {
+    let first: &[&str] = &[
+        "set",
+        "priority",
+        "on_demand_first",
+        "--answers",
+        "/accepted",
+        "--yes",
+    ];
+    let run = |scene: &Scene, args: &[&str]| {
+        let mut kit = scene.kit();
+        kit.can_displace = true;
+        let nobody = Typist::default();
+        run_at(&scene.clock, &scene.host, &kit, args, nobody, true)
+    };
+    let ready = || {
+        let scene = typed(true, true);
+        scene.host.put(
+            "/accepted",
+            "format: 1\nmarketplaces: {}\naccept_risks: [vast-paused-renters]\n",
+        );
+        scene
+    };
+    let whole = ready();
+    whole.host.restart();
+    assert_eq!(run(&whole, first).exit, Exit::Ok);
+    let calls = whole.host.calls();
+    let at = calls.iter().position(|call| call.ends_with(SETTINGS));
+    let scene = ready();
+    scene
+        .host
+        .set_fault(at.expect("a write"), Fault::EndsBefore);
+    run(&scene, first);
+    scene.host.restart();
+    let plan = run(&scene, &["remove", "beta", "--dry-run"]);
+    plan.says("is never_displace, and in setup's record it is on_demand_first");
+    plan.says("from a run that was stopped on its way");
+    assert!(!plan.text().contains("somebody"), "{}", plan.text());
+}
+
+/// The file is gone, and what is left on Vast is on record. A plan without Vast says so.
+#[test]
+fn a_plan_without_settings_says_what_is_left() {
+    let gone = || {
+        let scene = disk_is(OnDisk::EarlierWithout, Started::Before);
+        scene.is(TO_DEFAULT, Exit::Ok);
+        scene.change(|content| drop(content.items.remove(SETTINGS)));
+        scene.host.restart();
+        scene
+    };
+    let scene = gone();
+    scene.answer(Some("later"), None);
+    let dry_run: &[&str] = &["setup", "--answers", "/answers", "--dry-run"];
+    let note = "Vast is not connected, and its key is still on this machine";
+    for args in [dry_run, &["check", "--answers", "/answers"], SETUP] {
+        scene.is(args, Exit::Ok).says(note);
+    }
+    // With it there is nothing to say, and on a machine that is not set up neither.
+    let scene = gone();
+    answer_number(&scene, MACHINE);
+    let run = scene.is(dry_run, Exit::Ok);
+    assert!(!run.text().contains("is not connected"), "{}", run.text());
+    let scene = Scene::new();
+    scene.answer(Some("later"), None);
+    let run = scene.is(dry_run, Exit::Ok);
+    assert!(!run.text().contains("is not connected"), "{}", run.text());
+}
+
+/// Somebody changed the priority in the file. A command for one marketplace has it read, and says
+/// so before the yes, with what it risks. It refuses nothing for it.
+#[cfg(feature = "priority")]
+#[test]
+fn a_priority_that_was_changed_by_hand_is_named_before_it_counts() {
+    let run = |scene: &Scene, args: &[&str]| {
+        let mut kit = scene.kit();
+        kit.can_displace = true;
+        let run = run_at(
+            &scene.clock,
+            &scene.host,
+            &kit,
+            args,
+            Typist::default(),
+            true,
+        );
+        assert_eq!(run.exit, Exit::Ok, "{args:?}: {}", run.text());
+        scene.host.restart();
+        run
+    };
+    let by_hand = "somebody changed it by hand";
+    let risk = "Risk vast-paused-renters (Vast)";
+    let to_first = &[
+        "set",
+        "priority",
+        "on_demand_first",
+        "--answers",
+        "/accepted",
+        "--yes",
+    ];
+    let ways: [(&[&str], &[&str]); 2] = [
+        (
+            ADD_BETA,
+            &["add", "beta", "--answers", "/answers", "--dry-run"],
+        ),
+        (REMOVE_BETA, &["remove", "beta", "--dry-run"]),
+    ];
+    for (args, dry_run) in ways {
+        let scene = typed(true, true);
+        scene.host.put(
+            "/accepted",
+            "format: 1\nmarketplaces: {}\naccept_risks: [vast-paused-renters]\n",
+        );
+        run(&scene, to_first);
+        let first = scene.host.text(SETTINGS).expect("settings");
+        run(&scene, TO_DEFAULT);
+        let usual = scene.host.text(SETTINGS).expect("settings");
+        scene.answer(Some("later"), None);
+        // As setup left it there is nothing to say.
+        let plan = run(&scene, dry_run);
+        assert!(!plan.text().contains(by_hand), "{}", plan.text());
+
+        write_settings(&scene, &first);
+        for args in [dry_run, args] {
+            let run = run(&scene, args);
+            run.says("is on_demand_first, and in setup's record it is never_displace");
+            run.says(by_hand);
+            run.says(risk);
+        }
+        let in_use = scene.host.settings_in_use().expect("settings");
+        assert!(in_use.contains("on_demand_first"));
+        // It is setup's last one now. The other way round there is no risk to name.
+        let there = scene.host.text(SETTINGS).expect("settings");
+        assert!(!run(&scene, dry_run).text().contains(by_hand));
+        if args == ADD_BETA {
+            assert_eq!(there, first);
+            write_settings(&scene, &usual);
+            let run = run(&scene, dry_run);
+            run.says("is never_displace, and in setup's record it is on_demand_first");
+            assert!(!run.text().contains(risk), "{}", run.text());
+        }
+    }
+}
+
+/// A plan does not say that a file is replaced where the text that is there is only read again.
+#[test]
+fn a_plan_says_that_a_file_is_only_read_again() {
+    let scene = disk_is(OnDisk::LastPutBack, Started::Before);
+    let run = scene.is(TO_DEFAULT, Exit::Ok);
+    run.says(&format!("has {SETTINGS} read once more, as it is there"));
+    assert!(!run.text().contains("replaces"), "{}", run.text());
+    let scene = typed(true, true);
+    let run = scene.is(REMOVE_BETA, Exit::Ok);
+    run.says(&format!("replaces {SETTINGS}"));
+}
+
+/// The file and the coordinator are looked at one after the other, and both change in between.
+/// That is no reason to say that all holds: at no moment did it go by what was there.
+#[test]
+fn a_change_between_the_two_looks_is_never_taken_for_all_is_well() {
+    for args in [REPAIR, &["repair", "--dry-run"], &["status"]] {
+        let scene = disk_is(OnDisk::LastPutBack, Started::Before);
+        let old = scene.host.settings_in_use().expect("settings");
+        let answer = {
+            let digest = sha256(old.as_bytes());
+            let looked_at = scene.clock.now();
+            move |path: &str| match path {
+                "/v1/status" => json!({ "settings_digest": digest }),
+                _ => json!({
+                    "marketplaces": [], "gpus": [], "looked_at": looked_at, "repairs": [],
+                    "unclear": [], "double_bookings": [], "alerts": [],
+                    "status": { "settings_digest": digest },
+                }),
+            }
+        };
+        let host = scene.host.clone();
+        let has_changed = AtomicUsize::new(0);
+        scene.host.set_coordinator(Some(Arc::new(move |_, path, _| {
+            if has_changed.fetch_add(1, Ordering::Relaxed) == 0 {
+                // It starts again with what is there, and then the old ones are put back.
+                host.run("hostmux", false).expect("it stops");
+                host.run("hostmux", true).expect("it starts");
+                host.put(SETTINGS, &old);
+            }
+            Ok((200, answer(path)))
+        })));
+        let run = scene.run(args);
+        assert_ne!(
+            scene.host.settings_in_use(),
+            scene.host.text(SETTINGS),
+            "{args:?}"
+        );
+        assert_eq!(run.exit, Exit::Attention, "{args:?}: {}", run.text());
+        assert!(!run.text().contains(WHOLE), "{args:?}: {}", run.text());
+    }
+}
+
+/// A listing waits for settings that were put back, and only what has them read is named for it.
+/// A file that a repair does put back is still named with it.
+#[cfg(feature = "vast-listing")]
+#[test]
+fn a_listing_names_what_helps() {
+    let list: &[&str] = &["list", "vast", "--answers", "/answers", "--yes"];
+    let scene = disk_is(OnDisk::EarlierWith, Started::Before);
+    scene.answer(None, Some("create"));
+    scene.refuses(list, Exit::Attention, "`hostmux add vast` puts that right");
+    scene.answer(None, Some("later"));
+    scene.is(ADD, Exit::Ok);
+    scene.host.restart();
+    // The block was the one of a renter who has gone.
+    scene.answer(None, Some("create"));
+    scene.is(list, Exit::Ok);
+
+    let scene = disk_is(OnDisk::Last, Started::Before);
+    let unit = "/etc/systemd/system/hostmux.service";
+    scene.change(|content| drop(content.items.remove(unit)));
+    scene.answer(None, Some("create"));
+    scene.refuses(list, Exit::Attention, "`hostmux repair` puts it back");
+    scene.is(REPAIR, Exit::Ok);
+}
+
+/// Settings of setup's own that were put back after others had been can be forgotten by then. A
+/// `remove` that does not take them says why as it is, and what it names leads on.
+#[test]
+fn settings_that_were_put_back_twice_keep_nobody() {
+    for disk in [OnDisk::EarlierWith, OnDisk::Foreign] {
+        let scene = disk_is(disk, Started::Before);
+        let says = "it was changed since, or an old one was put back";
+        scene.refuses(REMOVE, Exit::Attention, says);
+        assert!(!scene.run(REMOVE).text().contains("did not write it"));
+        scene.change(|content| drop(content.items.remove(SETTINGS)));
+        let run = scene.is(REMOVE, Exit::Attention);
+        run.says(match disk {
+            OnDisk::EarlierWith => "`hostmux setup` without Vast, which writes it, and then",
+            // The last ones named it.
+            _ => "`hostmux setup` with Vast, as the same machine there, writes it",
+        });
+        scene.is(SETUP, Exit::Ok);
+        scene.host.restart();
+        scene.is(REMOVE, Exit::Ok);
+        assert!(scene.vast.own(MACHINE).is_empty() && !scene.has(KEY_FILE));
+    }
+}
+
+/// The step that only has settings read that were put back fails. They stay as the host put them,
+/// and the coordinator is no other one than before.
+#[test]
+fn settings_that_were_put_back_stay_if_they_cannot_be_read() {
+    let scene = disk_is(OnDisk::EarlierWithout, Started::Before);
+    let there = scene.host.text(SETTINGS);
+    let clean = disk_is(OnDisk::EarlierWithout, Started::Before);
+    clean.is(TO_DEFAULT, Exit::Ok);
+    for (at, call) in clean.host.calls().iter().enumerate() {
+        for fault in FAULTS {
+            let scene = disk_is(OnDisk::EarlierWithout, Started::Before);
+            scene.host.set_fault(at, fault);
+            scene.run(TO_DEFAULT);
+            scene.host.restart();
+            assert_eq!(
+                scene.host.text(SETTINGS),
+                there,
+                "{fault:?} at {at}, {call}"
+            );
+            answer_number(&scene, OTHER_MACHINE);
+            scene.refuses(ADD, Exit::Attention, MAY_BE_THERE);
+        }
+    }
+    scene.host.set_crashes_on("beta");
+    scene.is(TO_DEFAULT, Exit::Failed);
+    scene.host.set_crashes(false);
+    scene.host.restart();
+    assert_eq!(scene.host.text(SETTINGS), there);
+    answer_number(&scene, OTHER_MACHINE);
+    scene.refuses(ADD, Exit::Attention, MAY_BE_THERE);
+}
+
+/// An uninstall was cut off after it had looked, and somebody started the coordinator again. That
+/// no block was there then says nothing any more, if nobody can tell now.
+#[test]
+fn a_look_from_before_the_coordinator_ran_again_does_not_count() {
+    let clean = typed(true, true);
+    clean.is(UNINSTALL, Exit::Ok);
+    let mut has_come = 0;
+    for (at, call) in clean.host.calls().iter().enumerate() {
+        for way in ["silent", "refused", "gone"] {
+            for is_stopped in [false, true] {
+                let when = format!("cut after {at}, {call}, {way}, {is_stopped}");
+                let scene = typed(true, true);
+                scene.host.set_fault(at, Fault::EndsAfter);
+                scene.run(UNINSTALL);
+                scene.host.restart();
+                if scene.host.run("hostmux", true).is_err() || !is_up(&scene.host) {
+                    continue;
+                }
+                scene.host.restart();
+                let in_use = scene.host.settings_in_use().expect("settings");
+                if !scene.has(KEY_FILE) || watches(&in_use) != Some(MACHINE) {
+                    continue;
+                }
+                scene.block();
+                has_come += 1;
+                match way {
+                    "silent" => scene.vast.fault(|faults| faults.status = Some(500)),
+                    "refused" => scene.vast.fault(|faults| faults.status = Some(401)),
+                    _ => delete_key(&scene),
+                }
+                if is_stopped {
+                    scene.host.run("hostmux", false).expect("it stops");
+                    scene.host.restart();
+                }
+                let run = scene.run(UNINSTALL);
+                assert!(!runs(&scene.host), "{when}: {}", run.text());
+                let text = run.text();
+                assert_eq!(run.exit, Exit::Attention, "{when}: {text}");
+                assert!(!text.contains(NONE_SEEN), "{when}: {text}");
+                assert!(text.contains(TO_LOOK_FOR), "{when}: {text}");
+            }
+        }
+    }
+    assert!(has_come > 0);
+}
+
+/// A repair whose read of the settings goes unanswered does not take that for "nothing is left".
+#[test]
+fn a_repair_that_cannot_read_what_is_left_says_so() {
+    let ways: [&dyn Fn() -> Scene; 2] = [&|| half_removed(&|| typed(true, true)), &|| {
+        disk_is(OnDisk::EarlierWith, Started::Before)
+    }];
+    for ready in ways {
+        let clean = ready();
+        clean.host.set_silent_read(usize::MAX);
+        clean.is(REPAIR, Exit::Attention);
+        for read in 0..clean.host.reads() {
+            for args in [REPAIR, &["repair", "--dry-run"]] {
+                let scene = ready();
+                scene.host.set_silent_read(read);
+                let run = scene.run(args);
+                assert_ne!(run.exit, Exit::Ok, "read {read}: {}", run.text());
+            }
+        }
+    }
+}
+
+/// Nor does a plan drop what is left there: it says so, or that it cannot be told, and then
+/// nothing is changed.
+#[test]
+fn a_plan_that_cannot_read_what_is_left_says_so() {
+    let ready = || {
+        let scene = half_removed(&|| typed(true, true));
+        scene.answer(Some("later"), None);
+        scene
+    };
+    let check: &[&str] = &["check", "--answers", "/answers"];
+    let dry_run: &[&str] = &["setup", "--answers", "/answers", "--dry-run"];
+    let note = "Vast is not connected, and its key is still on this machine";
+    let mut is_untold = 0;
+    for args in [check, dry_run, SETUP, ADD_BETA] {
+        let clean = ready();
+        clean.host.set_silent_read(usize::MAX);
+        clean.run(args).says(note);
+        for read in 0..clean.host.reads() {
+            let scene = ready();
+            let before = scene.host.content();
+            scene.host.set_silent_read(read);
+            let run = scene.run(args);
+            let text = run.text();
+            let when = format!("{args:?}, read {read}: {text}");
+            assert!(run.exit != Exit::Ok || text.contains(note), "{when}");
+            if text.contains("whether something is left of a marketplace") {
+                is_untold += 1;
+                assert_eq!(run.exit, Exit::Failed, "{when}");
+                assert!(before.items == scene.host.content().items, "{when}");
+                assert!(!text.contains("nothing to do"), "{when}");
+            }
+        }
+    }
+    assert!(is_untold >= 4, "{is_untold}");
+}
+
+/// An uninstall was cut off anywhere, somebody started the coordinator again, with a setup after
+/// it or not, and the next one is cut off anywhere, too. The coordinator never goes on without its
+/// unit, and no block is left that nobody named.
+#[test]
+fn an_uninstall_stops_the_coordinator_before_its_unit_goes() {
+    let clean = typed(true, true);
+    clean.is(UNINSTALL, Exit::Ok);
+    let cuts = clean.host.calls().len();
+    let mut has_run = 0;
+    for first in 0..cuts {
+        for has_setup in [false, true] {
+            let ready = || {
+                let scene = typed(true, true);
+                scene.host.set_fault(first, Fault::EndsAfter);
+                scene.run(UNINSTALL);
+                scene.host.restart();
+                let _ = scene.host.run("hostmux", true);
+                scene.host.restart();
+                if has_setup {
+                    scene.run(SETUP);
+                    scene.host.restart();
+                }
+                let is_blocking = runs(&scene.host) && scene.has(KEY_FILE);
+                if is_blocking
+                    && scene
+                        .host
+                        .settings_in_use()
+                        .is_some_and(|it| watches(&it).is_some())
+                {
+                    scene.block();
+                }
+                scene
+            };
+            let whole = ready();
+            if !runs(&whole.host) {
+                continue;
+            }
+            has_run += 1;
+            let mut told = whole.run(UNINSTALL).text();
+            let calls = whole.host.calls();
+            whole.host.restart();
+            let when = format!("cut after {first}, setup {has_setup}");
+            assert!(!runs(&whole.host), "{when}: {told}");
+            assert!(!whole.has(UNIT), "{when}: {told}");
+            for (second, call) in calls.iter().enumerate() {
+                let scene = ready();
+                scene.host.set_fault(second, Fault::EndsAfter);
+                told = scene.run(UNINSTALL).text();
+                scene.host.restart();
+                let when = format!("{when}, then after {second}, {call}");
+                assert!(!runs(&scene.host) || scene.has(UNIT), "{when}: {told}");
+                let last = uninstalls_as_told(&scene);
+                told.push_str(&last.text());
+                assert!(!scene.has(UNIT), "{when}: {told}");
+                let is_left = !blocks(&scene).is_empty();
+                assert!(!is_left || told.contains(TO_LOOK_FOR), "{when}: {told}");
+            }
+        }
+    }
+    assert!(has_run > 3, "{has_run}");
+}
+
+/// Why the settings are written once more although the priority is the same one is told as it is.
+#[test]
+fn a_priority_that_is_there_already_is_told_with_the_true_reason() {
+    let stopped = "an earlier run was stopped";
+    for (disk, is_stopped) in [
+        (OnDisk::EarlierWithout, false),
+        (OnDisk::EarlierWith, false),
+        (OnDisk::BegunNew, true),
+        (OnDisk::BegunOld, true),
+    ] {
+        let run = disk_is(disk, Started::Before).is(TO_DEFAULT, Exit::Ok);
+        run.says("The settings say never_displace already");
+        assert_eq!(run.text().contains(stopped), is_stopped, "{}", run.text());
     }
 }

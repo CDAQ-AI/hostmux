@@ -53,6 +53,8 @@ fn ready(priority: &str) -> SimulatedHost {
                 _ => panic!("{path}"),
             });
         }
+        host.run("hostmux", false).expect("it stops");
+        host.run("hostmux", true).expect("it starts");
     }
     host.restart();
     host

@@ -293,6 +293,7 @@ fn a_slow_look_delays_nobody() {
         alerts: world.alerts.clone(),
         priority: world.priority,
         checks: vec![slow],
+        settings_digest: None,
     };
     let coordinator = Arc::new(Coordinator::start(parts, world.disk.book()));
     std::thread::scope(|scope| {

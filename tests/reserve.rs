@@ -154,6 +154,7 @@ impl Scene {
             alerts: self.alerts.clone(),
             priority: Priority::NeverDisplace,
             checks: Vec::new(),
+            settings_digest: None,
         };
         let coordinator = Arc::new(Coordinator::start(parts, self.book()));
         let directory = TempDir::new();
@@ -332,7 +333,7 @@ fn a_split_begins_with_whoever_is_there_and_nobody_goes_for_it() {
     assert_eq!(scene.kept("alpha"), [3]);
     // And at the end a renter who is there stays.
     let ended = scene.keeps("beta", "0");
-    ended.says("Its renter stays on it");
+    ended.says("A renter of Beta's has it and stays on it");
     assert_eq!(scene.kept("beta"), NONE);
     assert_eq!(scene.book().holds.len(), 3, "two leases and one kept GPU");
     assert!(!scene.alpha.rent(&scene.gpu(2), Class::OnDemand));
@@ -587,6 +588,245 @@ fn a_gpu_that_goes_is_made_up_for() {
         calls[calls.len() - 2..],
         ["ask for release", "ask for holds"]
     );
+}
+
+/// What each GPU that is kept for Beta has on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum On {
+    Nobody,
+    /// A renter whom Beta's agent brought.
+    Own,
+    /// A renter of Alpha's, who came through a block.
+    Other,
+}
+
+/// With a smaller number the GPU goes first that is worth the least to the marketplace: one
+/// that somebody else's renter has, then a free one, and one with its own renter last.
+#[test]
+fn a_smaller_number_gives_back_what_is_worth_the_least() {
+    use On::{Nobody, Other, Own};
+    let cases: [(&[On], &str, &[usize]); 11] = [
+        (&[Other, Nobody], "1", &[1]),
+        (&[Nobody, Other], "1", &[0]),
+        (&[Own, Other], "1", &[0]),
+        (&[Other, Own], "1", &[1]),
+        (&[Nobody, Own], "1", &[1]),
+        (&[Nobody, Nobody], "1", &[0]),
+        (&[Own, Own], "1", &[0]),
+        (&[Nobody, Own, Own], "2", &[1, 2]),
+        (&[Own, Other, Own], "2", &[0, 2]),
+        (&[Other, Nobody, Own], "2", &[1, 2]),
+        (&[Other, Nobody, Own], "1", &[2]),
+    ];
+    for (on, count, stays) in cases {
+        let when = format!("{on:?} to {count}");
+        let scene = Scene::new(3, Scope::Gpu);
+        scene.keeps("beta", &on.len().to_string());
+        for (at, on) in on.iter().enumerate() {
+            match on {
+                Nobody => {}
+                Own => assert!(scene.beta_gets(&format!("lease-{at}"), at)),
+                Other => scene
+                    .alpha
+                    .rent_through_a_block(&scene.gpu(at), Class::OnDemand),
+            }
+        }
+        scene.tick();
+        let run = scene.keeps("beta", count);
+        assert_eq!(scene.kept("beta"), stays, "{when}: {}", run.text());
+        // Nobody goes for it.
+        let rented = on.iter().filter(|it| **it == Other).count();
+        assert_eq!(scene.alpha.rentals().len(), rented, "{when}");
+    }
+}
+
+/// What is said of a GPU that is given back names the renter who has it.
+#[test]
+fn whose_renter_stays_is_said() {
+    let scene = Scene::new(3, Scope::Gpu);
+    scene.keeps("beta", "3");
+    assert!(scene.beta_gets("lease", 0));
+    scene
+        .alpha
+        .rent_through_a_block(&scene.gpu(1), Class::OnDemand);
+    scene.tick();
+    let run = scene.keeps("beta", "0");
+    let ends = "Not kept for Beta any more: GPU";
+    run.says(&format!(
+        "{ends} 0 (GPU-00000000). A renter of Beta's has it and stays on it."
+    ));
+    run.says(&format!(
+        "{ends} 1 (GPU-00000001). A renter of Alpha's has it and stays on it."
+    ));
+    run.says(&format!("{ends} 2 (GPU-00000002)."));
+
+    // The same for one whose renters hostmux sees by itself.
+    let scene = Scene::new(2, Scope::Gpu);
+    scene.keeps("alpha", "2");
+    scene
+        .alpha
+        .rent_through_a_block(&scene.gpu(1), Class::OnDemand);
+    scene.tick();
+    scene.keeps("alpha", "1");
+    assert_eq!(scene.kept("alpha"), [1]);
+    let run = scene.keeps("alpha", "0");
+    run.says("A renter of Alpha's has it and stays on it");
+}
+
+/// One hold with two GPUs goes by the best of them.
+#[test]
+fn a_hold_with_an_own_renter_on_one_of_two_gpus_is_kept() {
+    for other in [0, 1] {
+        let scene = Scene::new(4, Scope::Gpu);
+        let two = HoldRequest {
+            kind: Kind::Standing,
+            marketplace: Some(name("beta")),
+            ..scene.request("by-hand", &[0, 1])
+        };
+        let made = scene.coordinator().create_hold(&Caller::Host, &two);
+        assert!(made.is_ok());
+        scene.tick();
+        scene.keeps("beta", "4");
+        assert!(scene.beta_gets("lease", 1 - other));
+        scene
+            .alpha
+            .rent_through_a_block(&scene.gpu(other), Class::OnDemand);
+        scene.tick();
+        scene.keeps("beta", "2");
+        assert_eq!(scene.kept("beta"), [0, 1], "{other}");
+    }
+}
+
+/// A GPU on which two renters are is no GPU to keep, although one of them is the keeper's.
+#[test]
+fn a_gpu_that_is_booked_twice_is_not_kept() {
+    let scene = Scene::new(2, Scope::Gpu);
+    assert!(scene.beta_gets("lease", 0));
+    scene
+        .alpha
+        .rent_through_a_block(&scene.gpu(0), Class::OnDemand);
+    scene.tick();
+    let gpu = json!(scene.coordinator().report())["gpus"][0].clone();
+    assert_eq!(
+        (&gpu["holder"], &gpu["rented"]),
+        (&json!("beta"), &json!(true))
+    );
+    let run = scene.keeps("beta", "1");
+    run.says("Kept for Beta: GPU 1 (GPU-00000001), which is free");
+    assert_eq!(scene.kept("beta"), [1]);
+    let two = &["reserve", "beta", "2", "--yes"];
+    scene.refuses(two, Exit::Attention, "1 of this machine's 2 GPUs");
+}
+
+/// While the coordinator makes the blocks for such a hold, it is neither kept nor free.
+#[test]
+fn one_that_is_being_made_is_waited_for() {
+    let scene = Scene::new(2, Scope::Gpu);
+    let real = scene.coordinator();
+    let seen = Arc::new(Mutex::new(None));
+    let (there, sees) = (real.clone(), seen.clone());
+    scene.alpha.before_next_block(move |_| {
+        *sees.lock().unwrap() = Some(json!(there.report()));
+    });
+    scene.keeps("beta", "1");
+    let meanwhile = seen.lock().unwrap().take().expect("a block was made");
+    assert_eq!(meanwhile["gpus"][0]["holds"][0]["phase"], "pending");
+    scene
+        .host
+        .set_coordinator(Some(Arc::new(move |_, path, _| match path {
+            "/v1/report" => Ok((200, meanwhile.clone())),
+            _ => Err(Silence::Unclear("not asked".to_owned())),
+        })));
+    for count in ["0", "1", "2"] {
+        let args = &["reserve", "beta", count, "--yes"];
+        let says = "the coordinator is still working on such a request. Look again in a moment";
+        scene.refuses(args, Exit::Attention, says);
+    }
+    // It is nothing to Alpha's.
+    let args = &["reserve", "alpha", "0", "--yes"];
+    scene.refuses(args, Exit::Ok, "No GPU is kept for Alpha");
+}
+
+/// A hold on a GPU that has gone stays if nothing is done. Every refusal says so, and the
+/// command that it names ends that hold and nothing else.
+#[test]
+fn a_refusal_names_the_hold_on_a_gpu_that_has_gone() {
+    /// GPUs, how many are kept, which go, which Alpha's renters have, and the number asked for.
+    type Case = (u32, usize, &'static [usize], &'static [usize], &'static str);
+    let cases: [(Case, &str, &str); 5] = [
+        (
+            (2, 1, &[0], &[1], "1"),
+            "a renter of Alpha has GPU 1",
+            "GPU-00000000 is still kept",
+        ),
+        (
+            (4, 2, &[0], &[2], "3"),
+            "`hostmux reserve beta 2` keeps as many as there are",
+            "GPU-00000000 is still kept",
+        ),
+        (
+            (3, 2, &[0, 1], &[2], "1"),
+            "a renter of Alpha has GPU 2",
+            "GPU-00000000 and GPU-00000001 are still kept",
+        ),
+        (
+            (2, 2, &[0], &[], "2"),
+            "this machine has 1 GPU",
+            "GPU-00000000 is still kept",
+        ),
+        ((2, 1, &[], &[1], "2"), "a renter of Alpha has GPU 1", ""),
+    ];
+    for ((gpus, kept, gone, rented, count), why, says) in cases {
+        let when = format!("{gpus} {kept} {gone:?} {rented:?} {count}");
+        let scene = Scene::new(gpus, Scope::Gpu);
+        scene.keeps("beta", &kept.to_string());
+        for at in rented {
+            assert!(scene.alpha.rent(&scene.gpu(*at), Class::OnDemand), "{when}");
+        }
+        // Their numbers change as soon as one has gone.
+        let going: Vec<GpuId> = gone.iter().map(|at| scene.gpu(*at)).collect();
+        for gpu in &going {
+            scene.machine.lose_gpu(gpu);
+        }
+        scene.tick();
+        let args = &["reserve", "beta", count, "--yes"];
+        let run = scene.refuses(args, Exit::Attention, why);
+        if gone.is_empty() {
+            assert!(!run.text().contains("still kept"), "{when}: {}", run.text());
+            continue;
+        }
+        run.says(says);
+        let left: Vec<usize> = (0..kept).filter(|at| !gone.contains(at)).collect();
+        let what = match gone.len() {
+            1 => "that hold",
+            _ => "those holds",
+        };
+        run.says(&format!(
+            "`hostmux reserve beta {}` ends {what} and changes nothing else",
+            left.len()
+        ));
+        scene.keeps("beta", &left.len().to_string());
+        assert_eq!(scene.kept("beta"), left, "{when}");
+        assert_eq!(scene.alpha.rentals().len(), rented.len(), "{when}");
+    }
+
+    // The refusal to split a hold says it too.
+    let scene = Scene::new(4, Scope::Gpu);
+    scene.keeps("beta", "1");
+    let two = HoldRequest {
+        kind: Kind::Standing,
+        marketplace: Some(name("beta")),
+        ..scene.request("by-hand", &[1, 2])
+    };
+    let made = scene.coordinator().create_hold(&Caller::Host, &two);
+    assert!(made.is_ok());
+    scene.machine.lose_gpu(&scene.gpu(0));
+    scene.tick();
+    let args = &["reserve", "beta", "1", "--yes"];
+    let run = scene.refuses(args, Exit::Attention, "by one hold, which is not split");
+    run.says("`hostmux reserve beta 2` ends that hold and changes nothing else");
+    scene.keeps("beta", "2");
+    assert_eq!(scene.kept("beta"), [1, 2]);
 }
 
 /// How the machine is before one of the commands that are cut off: one GPU is kept that has

@@ -21,9 +21,10 @@ use serde_json::Value;
 
 use crate::adapter::{self, Adapter, Options};
 use crate::clock::SystemClock;
-use crate::coordinator::book::{Directory, StorageError};
+use crate::coordinator::book::{Directory, Storage, StorageError};
 use crate::coordinator::drift::{Check, Finding};
-use crate::coordinator::{Caller, Coordinator, Parts, Priority, TICK};
+use crate::coordinator::{Alerts, Caller, Coordinator, Parts, Priority, TICK};
+use crate::digest::sha256;
 use crate::engine::host::Look;
 use crate::local::{self, Limits, Server};
 use crate::machine::{RealMachine, SystemExec};
@@ -215,6 +216,8 @@ struct Settings<A = Arc<dyn Adapter>> {
     checks: Vec<(String, BTreeSet<Marketplace>)>,
     state_directory: PathBuf,
     socket: PathBuf,
+    /// The digest of the text that all of this was read from.
+    digest: String,
 }
 
 /// What is wrong with the settings, before the file's name is added.
@@ -265,6 +268,14 @@ pub fn entries(settings: &[u8]) -> Result<Vec<Named>, String> {
         }
     }
     Ok(entries)
+}
+
+/// Where a coordinator with these settings answers. If they cannot be read, where one with
+/// setup's does.
+#[must_use]
+pub fn socket(settings: &[u8]) -> String {
+    let settings: Value = serde_json::from_slice(settings).unwrap_or_default();
+    settings["socket"].as_str().unwrap_or(SOCKET).to_owned()
 }
 
 /// Whether the service would start with these settings, for the tests of what
@@ -439,6 +450,7 @@ fn read_settings_with<A>(text: &str, make: MakesAdapter<'_, A>) -> Result<Settin
         checks,
         state_directory,
         socket: file.socket.unwrap_or_else(|| SOCKET.into()),
+        digest: sha256(text.as_bytes()),
     })
 }
 
@@ -476,6 +488,26 @@ fn known_checks(
     checks.collect()
 }
 
+/// What the coordinator works with, by its settings.
+fn parts(
+    settings: Settings,
+    checks: Vec<Check>,
+    storage: Box<dyn Storage>,
+    alerts: Arc<dyn Alerts>,
+) -> Parts {
+    Parts {
+        machine: Arc::new(RealMachine::<SystemExec>::default()),
+        adapters: settings.adapters,
+        cooperating: settings.cooperating,
+        clock: Arc::new(SystemClock::default()),
+        storage,
+        alerts,
+        priority: settings.priority,
+        checks,
+        settings_digest: Some(settings.digest),
+    }
+}
+
 /// Runs the coordinator. It returns only if it cannot start.
 ///
 /// Stopping it needs no care: whatever it was doing is put right from its
@@ -509,26 +541,14 @@ pub fn run(
     let (directory, book) =
         Directory::open(&settings.state_directory).map_err(StartError::Storage)?;
     let listener = local::bind(&settings.socket)
-        .map_err(|error| StartError::Socket(settings.socket, error))?;
+        .map_err(|error| StartError::Socket(settings.socket.clone(), error))?;
     let teller = alerts::Teller::new(look, alerts_file).map_err(StartError::Thread)?;
-    let parts = Parts {
-        machine: Arc::new(RealMachine::<SystemExec>::default()),
-        adapters: settings.adapters,
-        cooperating: settings.cooperating,
-        clock: Arc::new(SystemClock::default()),
-        storage: Box::new(directory),
-        alerts: Arc::new(teller),
-        priority: settings.priority,
-        checks,
-    };
+    let callers = mem::take(&mut settings.callers);
+    let parts = parts(settings, checks, Box::new(directory), Arc::new(teller));
     // A caller that connects now waits until the holds have been compared with
     // what is there.
     let coordinator = Arc::new(Coordinator::start(parts, book));
-    let server = Server::new(
-        Arc::clone(&coordinator),
-        settings.callers,
-        Limits::default(),
-    );
+    let server = Server::new(Arc::clone(&coordinator), callers, Limits::default());
     thread::spawn(move || server.serve(&listener));
     // On a thread of their own: a look can take as long as Docker does, and no hold waits for
     // one.

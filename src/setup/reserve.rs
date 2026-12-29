@@ -35,8 +35,8 @@ struct Kept {
     gpus: Vec<String>,
     /// The highest number that one of them has now. `None` if all have gone.
     index: Option<u64>,
-    /// A renter of the marketplace has one of them.
-    is_rented: bool,
+    /// The marketplace whose renter has one of them, the keeper before any other.
+    renter: Option<String>,
 }
 
 /// What is kept for the marketplace, and what is to be ended and made.
@@ -135,6 +135,12 @@ pub fn reserve(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Resul
     asked.carry_out(act, split, session)
 }
 
+/// The marketplace whose renter has this GPU now. It need not be the one that it is kept for.
+fn renter_on(gpu: &Value) -> Option<String> {
+    let is_rented = gpu["rented"] == true;
+    is_rented.then(|| gpu["holder"].as_str().map(str::to_owned))?
+}
+
 impl Kept {
     /// Its GPUs with their numbers, for a person.
     fn words(&self) -> String {
@@ -156,6 +162,16 @@ impl Kept {
 }
 
 impl Asked<'_> {
+    /// What is worth the most to the marketplace comes first: a GPU that its own renter has,
+    /// then one that is free, and last one that another marketplace's renter has.
+    fn rank(&self, kept: &Kept) -> u8 {
+        match kept.renter.as_deref() {
+            Some(renter) if renter == self.name => 0,
+            None => 1,
+            Some(_) => 2,
+        }
+    }
+
     /// The command that asks for the same, or for another number.
     fn command(&self, count: usize) -> String {
         format!("`hostmux reserve {} {count}`", self.name)
@@ -225,17 +241,19 @@ impl Asked<'_> {
                 }
                 let id = text(&hold["id"]);
                 let index = gpu["index"].as_u64();
-                let is_rented = gpu["rented"] == true;
+                let renter = renter_on(gpu);
                 match kept.iter_mut().find(|it| it.id.as_ref() == Some(&id)) {
                     Some(it) => {
                         it.index = it.index.max(index);
-                        it.is_rented |= is_rented;
+                        if it.renter.is_none() || renter.as_deref() == Some(self.name) {
+                            it.renter = renter;
+                        }
                     }
                     None => kept.push(Kept {
                         id: Some(id),
                         gpus: list(&hold["gpus"]).iter().map(text).collect(),
                         index,
-                        is_rented,
+                        renter,
                     }),
                 }
             }
@@ -261,10 +279,10 @@ impl Asked<'_> {
                 id: None,
                 gpus: vec![text(&gpu["id"])],
                 index: gpu["index"].as_u64(),
-                is_rented: is_own(gpu),
+                renter: renter_on(gpu),
             })
             .collect();
-        all.sort_by_key(|it| (!it.is_rented, it.index));
+        all.sort_by_key(|it| (self.rank(it), it.index));
         all
     }
 
@@ -272,18 +290,18 @@ impl Asked<'_> {
         let gpus = list(&report["gpus"]);
         let kept = self.kept(&gpus)?;
         let total = gpus.iter().filter(|gpu| gpu["index"].is_u64()).count();
-        if self.count > total {
-            return Err((
-                Exit::Attention,
-                format!("this machine has {}", count_of(total)),
-            ));
-        }
         // A hold on a GPU that has gone keeps nothing, and can stop every new request.
         let (mut stays, mut ends): (Vec<Kept>, Vec<Kept>) =
             kept.into_iter().partition(|it| it.index.is_some());
         let mut has: usize = stays.iter().map(|it| it.present(&gpus)).sum();
-        // Those that nobody uses go first, and of them the last one.
-        stays.sort_by_key(|it| (!it.is_rented, it.index));
+        // It stays if nothing is done, so whoever is refused has to know of it.
+        let gone = self.still_there(&ends, has);
+        if self.count > total {
+            let why = format!("this machine has {}{gone}", count_of(total));
+            return Err((Exit::Attention, why));
+        }
+        // The one that is worth the least goes first, and of equal ones the last.
+        stays.sort_by_key(|it| (self.rank(it), it.index));
         for at in (0..stays.len()).rev() {
             let size = stays[at].present(&gpus);
             if has > self.count && (self.count == 0 || has - size >= self.count) {
@@ -296,7 +314,7 @@ impl Asked<'_> {
             let why = format!(
                 "{has} GPUs are kept for {}, and some of them by one hold, which is not split. \
                  `hostmux release <hold>` ends one, and this command keeps the right number after \
-                 that. The holds are {}",
+                 that. The holds are {}{gone}",
                 self.title,
                 ids.join(" and ")
             );
@@ -313,7 +331,7 @@ impl Asked<'_> {
             let why = format!(
                 "{} of this machine's {total} GPUs can be kept for {} now, with those that are kept \
                  already, and a renter is never made to go for it. {}. {} keeps as many as there \
-                 are",
+                 are{gone}",
                 has + makes.len(),
                 self.title,
                 others.join("; "),
@@ -323,6 +341,26 @@ impl Asked<'_> {
         }
         makes.truncate(self.count - has);
         Ok(Split { stays, ends, makes })
+    }
+
+    /// What a refusal says of the holds on GPUs that have gone, with the command that ends them
+    /// and does nothing else: the one for as many as are kept now.
+    fn still_there(&self, gone: &[Kept], has: usize) -> String {
+        if gone.is_empty() {
+            return String::new();
+        }
+        let (is, that) = match gone {
+            [one] if one.gpus.len() == 1 => ("is", "that hold"),
+            [_] => ("are", "that hold"),
+            _ => ("are", "those holds"),
+        };
+        format!(
+            ". {} {is} still kept for {} and not in the machine any more, which can stop every new \
+             request. {} ends {that} and changes nothing else",
+            words(gone),
+            self.title,
+            self.command(has)
+        )
     }
 
     /// Why a GPU cannot be kept.
@@ -475,10 +513,13 @@ fn plan(
         show::wrapped(out, "  - ", &text)?;
     }
     for it in &split.ends {
-        let why = match (it.index, it.is_rented) {
-            (None, _) => ", which is not in the machine any more",
-            (_, true) => ". Its renter stays on it",
-            _ => "",
+        let why = match (it.index, it.renter.as_deref()) {
+            (None, _) => ", which is not in the machine any more".to_owned(),
+            (_, Some(renter)) => {
+                let renter = super::status::title(asked.kit, &printable(renter));
+                format!(". A renter of {renter}'s has it and stays on it")
+            }
+            _ => String::new(),
         };
         let text = format!("Not kept for {title} any more: {}{why}.", it.words());
         show::wrapped(out, "  - ", &text)?;
@@ -487,7 +528,7 @@ fn plan(
         let gpu = list(&report["gpus"]);
         let gpu = gpu.iter().find(|gpu| text(&gpu["id"]) == it.gpus[0]);
         let since = gpu.and_then(|gpu| time(&gpu["since"]));
-        let why = match it.is_rented {
+        let why = match it.renter.is_some() {
             true => format!(", which a renter of {title}'s has {}", ago(since, now)),
             false => ", which is free".to_owned(),
         };

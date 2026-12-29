@@ -5,6 +5,7 @@
 //! apart is in the list and not in the code: it is first, it is labelled, and it is
 //! marked at first until the host unmarks it.
 
+pub(crate) mod goes_by;
 pub mod list;
 pub mod machine;
 mod start;
@@ -21,7 +22,7 @@ use serde_json::Value;
 
 use self::list::{Entry, Risk, State};
 use self::machine::Machine;
-pub(crate) use self::start::unread;
+pub(crate) use self::start::{SETTINGS_ANEW, unread};
 use crate::adapter::{KeyFile, Options};
 use crate::coordinator::drift::Finding;
 use crate::engine::change::{Change, Keys};

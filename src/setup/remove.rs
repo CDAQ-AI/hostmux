@@ -6,22 +6,24 @@
 
 use std::collections::BTreeSet;
 use std::io;
+use std::mem;
 
 use serde_json::Value;
 
 use super::one::{Refusal, known, only_if_it_runs, present};
-use super::repair::{has_no_yes, own_record};
+use super::repair::{coordinator, has_no_yes, other_settings, own_record, seen};
 use super::{
-    NO_BLOCK_SEEN, attention, book_of, exit_of, failed, lock, named, options, refused, says_yes,
-    show, to_change, usage, with_hands,
+    NO_BLOCK_SEEN, attention, book_of, exit_of, failed, lock, named, options, priority, refused,
+    says_yes, show, to_change, usage, with_hands,
 };
 use crate::cli::{Exit, Session};
 use crate::clock::{Clock, SystemClock};
 use crate::coordinator::book::Kind;
 use crate::engine::change::{Change, Keys, is_key_as_written};
 use crate::engine::host::{self, Act, HostError, Look};
-use crate::engine::record::{Record, Removed, State};
+use crate::engine::record::{Left, Record, Removed, State};
 use crate::engine::{self, Phase, Plan, Step, UninstallStop};
+use crate::recipe::goes_by::{GoesBy, as_planned};
 use crate::recipe::list::Entry;
 use crate::recipe::{At, Choice, Choices, Kit, Recipe, Setting, Standing};
 use crate::secret::keep_out_of_dumps;
@@ -43,7 +45,8 @@ enum Known {
     Nothing,
     /// The entry of one that is watched.
     Watched(Value),
-    /// Its key is there, and nothing says which machine of the host's it was used for.
+    /// Its key is there, or blocks may be left there, and nothing says which machine of the
+    /// host's it was.
     Lost,
 }
 
@@ -288,8 +291,7 @@ fn look_at(look: &dyn Look, asked: &Asked<'_>) -> Result<Found, Refusal> {
 }
 
 /// Why a marketplace cannot be asked although its key is there.
-const LOST: &str = "its key is on this machine, and nothing says any more which machine there the \
-                    coordinator was told to watch";
+const LOST: &str = "nothing says any more which machine there the coordinator was told to watch";
 
 fn count(blocks: usize) -> String {
     match blocks {
@@ -322,13 +324,29 @@ fn plan(
     let (name, title) = (&entry.name, &entry.title);
     let mut rest = match present(kit, look) {
         Ok(present) => present,
-        Err((standing, why)) => return refused(session, exit_of(standing), &why).map(Err),
+        Err((standing, why)) => {
+            let why = without_settings(look, &record, entry, recipe).unwrap_or(why);
+            return refused(session, exit_of(standing), &why).map(Err);
+        }
     };
     let is_there = rest.chosen.remove(name);
     let own = own_steps(name, recipe, look);
     let mut rows = record.changes.iter();
     let has_rows = rows.any(|row| own.contains(&row.step) && !row.is_listing());
     if is_there.is_none() && !has_rows {
+        let seen = seen(look, &record);
+        if matches!(&seen, Ok(Some(it)) if it.goes_by == GoesBy::Others) {
+            // The coordinator may well watch it.
+            let text =
+                format!("The settings on the disk do not name {title}. Nothing was changed.");
+            show::wrapped(session.out, "", &text)?;
+            let mut standing = coordinator(kit, look, &record, &seen, session)?;
+            if let Some((other, why)) = other_settings(kit, look, &record, &seen) {
+                show::wrapped(session.err, "hostmux: ", &format!("{why}."))?;
+                standing = standing.max(other);
+            }
+            return Ok(Err(exit_of(standing)));
+        }
         let text = format!("{title} is not connected to hostmux on this machine. Nothing to do.");
         show::wrapped(session.out, "", &text)?;
         return Ok(Err(Exit::Ok));
@@ -342,7 +360,7 @@ fn plan(
     let known = match setting {
         Some(Setting::Watched(entry)) => Known::Watched(entry),
         Some(Setting::Cooperating(_)) => Known::Nothing,
-        None if has_key => Known::Lost,
+        None if has_key || record.left_on(name) != Left::Nowhere => Known::Lost,
         None => Known::Nothing,
     };
     let has_others = !rest.chosen.is_empty();
@@ -378,7 +396,47 @@ fn plan(
         own,
     };
     planned.show(kit, entry, session)?;
+    if let Some(text) = priority::by_hand(kit, &planned.record, &planned.plan, &rest) {
+        writeln!(session.out)?;
+        show::wrapped(session.out, "", &text)?;
+    }
     Ok(Ok(planned))
+}
+
+/// What goes on if the settings are gone while something may be left on the marketplace. A setup
+/// with it can wait for this command, as one with another number for this machine does.
+fn without_settings(
+    look: &dyn Look,
+    record: &Record,
+    entry: &Entry,
+    recipe: &dyn Recipe,
+) -> Option<String> {
+    if look.find(service::SETTINGS) != Ok(host::Found::Nothing) {
+        return None;
+    }
+    let (name, title) = (&entry.name, &entry.title);
+    let last = record.settled_text(service::SETTINGS).into_iter();
+    let last = last.chain(record.last_text(service::SETTINGS).map(|it| it.0));
+    let mut last = last.flat_map(|text| service::entries(text.as_bytes()).unwrap_or_default());
+    let is_named = last.any(|it| it.name == *name);
+    let own = own_steps(name, recipe, look);
+    let is_left = record.left_on(name) != Left::Nowhere || has_key(record, &own, look);
+    is_left.then(|| match is_named {
+        // A setup without it would not go on, and one with another number for this machine sends
+        // back here.
+        true => format!(
+            "{} is gone, and this command does not go on without it. `hostmux setup` with {title}, \
+             as the same machine there, writes it. Or take all of hostmux away with `hostmux \
+             uninstall`, which looks for blocks there",
+            service::SETTINGS
+        ),
+        false => format!(
+            "{} is gone, and this command does not go on without it. Run `hostmux setup` without \
+             {title}, which writes it, and then `hostmux remove {name}`. Or take all of hostmux \
+             away with `hostmux uninstall`",
+            service::SETTINGS
+        ),
+    })
 }
 
 /// The names of all of a marketplace's steps.
@@ -478,6 +536,10 @@ pub(super) fn entry_before(
     if let Some(it) = before.and_then(|text| named_by(text)) {
         return Some(it);
     }
+    // The recipe can only say which machine it is now.
+    if record.left_on(name) == Left::Unknown {
+        return None;
+    }
     usual_entry(name, recipe, look)
 }
 
@@ -570,7 +632,7 @@ impl Planned {
 /// Does it: the settings first, so that the coordinator makes no block any more, then the
 /// blocks, and last the key, which it takes to end them.
 fn carry_out(
-    planned: Planned,
+    mut planned: Planned,
     act: &dyn Act,
     clock: &dyn Clock,
     kit: &Kit,
@@ -588,8 +650,9 @@ fn carry_out(
         return Ok(Exit::Failed);
     }
     writeln!(session.out)?;
+    let steps = as_planned(mem::take(&mut planned.steps), &planned.plan);
     let done = with_hands(act, clock, &keys, kit, session.out, |hands| {
-        engine::apply(&planned.steps, &planned.plan, &mut record, &[], hands)
+        engine::apply(&steps, &planned.plan, &mut record, &[], hands)
     });
     if let Err(stop) = done {
         let how = format!("Nothing of {title} was removed");
@@ -623,6 +686,11 @@ fn carry_out(
             }
         }
     }
+    // Now, too: with the key goes what would have the next command say it, and whoever stops
+    // this one never sees its end.
+    for text in &left {
+        show::wrapped(session.out, "- ", text)?;
+    }
     let undone = with_hands(act, clock, &keys, kit, session.out, |hands| {
         engine::undo_steps(&mut record, &planned.own, hands)
     });
@@ -634,6 +702,16 @@ fn carry_out(
                 let _ = record.save(act);
             }
             left.extend(stays);
+            // Without that second run nothing would tell the next `add` that the key has gone.
+            if changed_key(&record, &planned.own, look).is_some()
+                && record.left_on(&entry.name) != Left::Nowhere
+            {
+                left.push(format!(
+                    "Once you have deleted that file, run `{again}` once more. Until then `add` and \
+                     `setup` can refuse to connect {title}, because it could not be seen whether \
+                     blocks are left"
+                ));
+            }
         }
         Err(UninstallStop::InUse(why)) => return failed(session, &why),
         Err(UninstallStop::Failed { place, why }) => {

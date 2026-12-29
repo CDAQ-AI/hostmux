@@ -142,6 +142,9 @@ pub struct StatusView {
     pub sharing: Sharing,
     /// The names of the other marketplaces on the machine.
     pub other_marketplaces: Vec<Marketplace>,
+    /// The SHA-256 of the settings that the coordinator read when it started. Nothing for a
+    /// marketplace: what the host has set is not its to know.
+    pub settings_digest: Option<String>,
 }
 
 /// Everything a caller can see at one moment.
@@ -266,9 +269,9 @@ pub(super) fn report(
         MarketplaceView {
             marketplace: name.clone(),
             watched: at.is_some(),
-            can_take_holds: at
-                .is_none()
-                .then(|| self::status(state, &caller, &of.everyone, is_needed).can_take_holds),
+            can_take_holds: at.is_none().then(|| {
+                self::status(state, &caller, &of.everyone, is_needed, None).can_take_holds
+            }),
             problem: error.map(|error| Problem {
                 kind: match error {
                     AdapterError::Unreachable(_) => ProblemKind::Unreachable,
@@ -327,6 +330,7 @@ pub(super) fn status(
     caller: &Caller,
     everyone: &[Marketplace],
     needs_repair: bool,
+    settings_digest: Option<&String>,
 ) -> StatusView {
     let repair = if state.machine_error.is_some() {
         Some(Repair::Machine)
@@ -354,6 +358,7 @@ pub(super) fn status(
             .filter(|name| caller.marketplace() != Some(*name))
             .cloned()
             .collect(),
+        settings_digest: settings_digest.filter(|_| caller.is_host()).cloned(),
     }
 }
 
