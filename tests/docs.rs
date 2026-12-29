@@ -3,8 +3,13 @@
 //! Each guard sweeps the tree instead of naming files, and proves that it
 //! found something to check.
 
+#[path = "support/temp.rs"]
+mod temp;
+
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use hostmux::commands::{COMMANDS, SERVICE, Status, find};
 use hostmux::engine::change::Keys;
@@ -692,4 +697,70 @@ fn the_page_on_setup_has_every_step_and_the_record() {
     for page in ["docs/setup.md", "docs/uninstall.md", "docs/how-it-works.md"] {
         assert!(read(page).contains(record::FILE), "{page}");
     }
+}
+
+/// The lines for a shell on the page for many machines, in the shells that people type them into,
+/// with doubles of `ssh` and `scp`.
+#[test]
+fn the_examples_for_many_machines_run_in_every_shell() {
+    let page = read("docs/fleet.md");
+    let blocks: Vec<&str> = page
+        .split("```sh\n")
+        .skip(1)
+        .map(|rest| rest.split("```").next().expect("an end"))
+        .collect();
+    let [set_up, ask] = blocks[..] else {
+        panic!("{} examples", blocks.len());
+    };
+    let directory = temp::TempDir::new();
+    let at = directory.path();
+    let double = |name: &str, text: &str| {
+        let path = at.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{text}\n")).expect("a double");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("a mode");
+    };
+    double("scp", "exit 0");
+    double("sleep", "exit 0");
+    // Each machine is named after what it exits with. `late` answers at the third question.
+    double(
+        "ssh",
+        "echo \"$2\" >>asked\n\
+         case $2 in\n\
+           root@late) printf '%s\\n' 'an\\nswer'; [ \"$(grep -c late asked)\" -ge 3 ] || exit 1 ;;\n\
+           root@*) exit \"${2#root@m}\" ;;\n\
+         esac",
+    );
+    let path = std::env::var("PATH").expect("a path");
+    let mut shells = 0;
+    for shell in ["bash", "zsh", "sh"] {
+        let run = |text: &str, host: &str| {
+            let _ = fs::remove_file(at.join("asked"));
+            let output = Command::new(shell)
+                .args(["-c", text])
+                .current_dir(at)
+                .env("PATH", format!("{}:{path}", at.display()))
+                .env("host", host)
+                .output()
+                .ok()?;
+            assert_eq!(String::from_utf8_lossy(&output.stderr), "", "{shell}");
+            Some(String::from_utf8(output.stdout).expect("text"))
+        };
+        fs::write(at.join("hosts"), "m0\nm4\nm1\nm0\n").expect("the machines");
+        let Some(said) = run(set_up, "") else {
+            assert_ne!(shell, "sh");
+            continue;
+        };
+        // A 4 concerns one machine, and a 1 ends it.
+        assert_eq!(said, "m0: 0\nm4: 4\nm1: 1\n", "{shell}");
+        assert_eq!(run(ask, "late").as_deref(), Some("an\\nswer\n"), "{shell}");
+        assert_eq!(read_at(&at.join("asked")).lines().count(), 3, "{shell}");
+        run(ask, "m4");
+        assert_eq!(read_at(&at.join("asked")).lines().count(), 1, "{shell}");
+        shells += 1;
+    }
+    assert!(shells >= 1);
+}
+
+fn read_at(path: &Path) -> String {
+    fs::read_to_string(path).expect("a file")
 }

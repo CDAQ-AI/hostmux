@@ -180,6 +180,7 @@ If you host GPUs, [cdaq.ai/host](https://www.cdaq.ai/host) says what selling on 
 - [Adding and removing a marketplace](docs/add-and-remove.md): what `list`, `add` and `remove` do, and when they refuse
 - [Who comes first](docs/priority-and-reserve.md): the priority between renters, and GPUs that you keep for one marketplace
 - [Upgrading](docs/upgrade.md): how another version takes the place of the one you have
+- [Many machines](docs/fleet.md): one file of answers, over SSH or with Ansible
 - [Uninstalling](docs/uninstall.md): what is undone and what is left
 - [Risks](docs/risks.md): what sharing can cost you on each marketplace
 - [Vast](docs/marketplaces/vast.md): what hostmux does on your Vast account, the key it needs and the risks
