@@ -1036,3 +1036,28 @@ fn a_stopped_coordinator_whose_holds_are_gone_is_told() {
     let why = kit().comes_up(&host, &[]).expect_err("no holds");
     assert!(why.contains("is not there"), "{why}");
 }
+
+/// What was looked at and is wrong needs the host. Only what could not be looked at is what
+/// nobody can tell.
+#[test]
+fn holds_that_are_known_to_be_wrong_need_the_host() {
+    let host = ready();
+    for is_changing in [false, true] {
+        host.change(|content| {
+            let service = content.services.get_mut("hostmux").expect("the service");
+            (service.is_active, service.is_changing) = (false, is_changing);
+        });
+        let text = host.text(HOLDS).expect("the holds");
+        host.change(|content| drop(content.items.remove(HOLDS)));
+        let lost = run(&host, &["status"]);
+        assert_eq!(lost.exit, Exit::Attention, "{}", lost.text());
+        lost.says("`hostmux repair --lost-holds` shows what is still known");
+        host.put(HOLDS, "{ damaged");
+        let run = run(&host, &["status"]);
+        assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+        host.put(HOLDS, &text);
+    }
+    host.break_down(HOLDS);
+    let run = run(&host, &["status"]);
+    assert_eq!(run.exit, Exit::Failed, "{}", run.text());
+}

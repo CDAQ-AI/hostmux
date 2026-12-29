@@ -208,7 +208,7 @@ fn look_at(look: &dyn Look, asked: &Asked<'_>) -> Result<Found, Refusal> {
     } = *asked;
     let title = &entry.title;
     let stays = |why: String| Err((Standing::NeedsAttention, why));
-    let book = book_of(look).map_err(|why| {
+    let book = book_of(look).map_err(|(_, why)| {
         let why = format!("whether someone has a GPU cannot be told: {why}");
         (Standing::NeedsAttention, why)
     })?;

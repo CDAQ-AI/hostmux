@@ -23,8 +23,8 @@ What needs you is said once more at the end, on the error stream, each with what
 | Exit status | Meaning |
 | --- | --- |
 | `0` | Nothing needs you. |
-| `4` | Something needs you. The output says what. |
-| `1` | The coordinator does not answer although it runs, or the settings or the holds could not be read. So nobody can tell. |
+| `4` | Something needs you, such as a coordinator that does not run, or a file of holds that is gone or damaged. The output says what. |
+| `1` | The coordinator does not answer although it runs, or the settings or the holds could not be looked at. So nobody can tell. |
 
 A single step that could not be looked at, or GPUs that could not be read, need you: that is `4`.
 
@@ -53,8 +53,8 @@ A coordinator does not always say what it read:
 
 | The coordinator | The file is what setup wrote last | The file was changed |
 | --- | --- | --- |
-| Is stopped | It reads the file when it starts, so nothing is said of the file. That it is stopped is `4`. | `4`, with how to go on. |
-| Runs, or is between two starts, and gives no answer | Nobody can tell: `1`. | `1`. |
+| Is stopped, or is between two starts | It reads the file when it starts, so nothing is said of the file. That it does not run is `4`. | `4`, with how to go on. |
+| Runs and gives no answer | Nobody can tell: `1`. | `1`. |
 | Answers and does not say it, as an older one that goes on after you put a newer hostmux in its place | `4`. `sudo systemctl restart hostmux` has the file read. | `4`, with how to go on. |
 
 **A coordinator that has just started answers only after its first look at the machine and the marketplaces,** which can take a minute. Ask again then. If it still gives no answer, `sudo hostmux status` names the restart. `setup`, `add` and `set priority` say the same, with the same exit status, where nothing else is left to do. What is missing, they do all the same.

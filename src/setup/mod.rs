@@ -1581,37 +1581,39 @@ fn with_hands<T>(
 }
 
 /// The coordinator's holds, as it keeps them. One that was never started has none.
-/// The error says what cannot be told, and why.
-fn book_of(look: &dyn Look) -> Result<Book, String> {
+/// The error says what cannot be told and why, and how that stands: what was looked at and is
+/// wrong needs the host, and what could not be looked at, nobody can tell.
+fn book_of(look: &dyn Look) -> Result<Book, one::Refusal> {
     let settings = service::SETTINGS;
-    let unknown = |what: &str, why: &str| format!("{what}: {why}");
+    let wrong = |what: &str, why: &str| (Standing::NeedsAttention, format!("{what}: {why}"));
+    let unknown = |what: &str, why: &str| (Standing::Failed, format!("{what}: {why}"));
     let directory = match look.find(settings) {
         Ok(Found::Nothing) => service::STATE_DIRECTORY.to_owned(),
         Ok(Found::File(file)) => match serde_json::from_slice::<Value>(&file.bytes) {
             Ok(Value::Object(fields)) => match fields.get("state_directory") {
                 None | Some(Value::Null) => service::STATE_DIRECTORY.to_owned(),
                 Some(Value::String(path)) => path.trim_end_matches('/').to_owned(),
-                Some(_) => return Err(unknown(settings, "`state_directory` is no path")),
+                Some(_) => return Err(wrong(settings, "`state_directory` is no path")),
             },
             _ => {
                 let why = format!("it cannot be understood. {SETTINGS_ANEW}");
-                return Err(unknown(settings, &why));
+                return Err(wrong(settings, &why));
             }
         },
-        Ok(_) => return Err(unknown(settings, "it is no plain file")),
+        Ok(_) => return Err(wrong(settings, "it is no plain file")),
         Err(error) => return Err(unknown(settings, &error.0)),
     };
     let what = "holds.json in the coordinator's directory";
     match look.find(&format!("{directory}/{}", book::FILE)) {
         // Setup writes the first one before it starts the coordinator.
         Ok(Found::Nothing) => match look.service(NAME) {
-            Ok(service) if service.is_active || service.is_changing => Err(unknown(
+            Ok(service) if service.is_active || service.is_changing => Err(wrong(
                 what,
                 "the coordinator runs or is being started, and the file is not there. If nobody can \
                  have a GPU through it, stop it with `systemctl stop hostmux` and run this again",
             )),
             Ok(_) => match Record::read(look) {
-                Ok(record) if record.service(NAME).is_some() => Err(unknown(
+                Ok(record) if record.service(NAME).is_some() => Err(wrong(
                     what,
                     "it is not there, although setup started the coordinator, so it was lost. \
                      `hostmux repair --lost-holds` shows what is still known",
@@ -1624,8 +1626,8 @@ fn book_of(look: &dyn Look) -> Result<Book, String> {
             },
             Err(error) => Err(unknown(what, &error.0)),
         },
-        Ok(Found::File(file)) => book::read_book(&file.bytes).map_err(|why| unknown(what, &why)),
-        Ok(_) => Err(unknown(what, "it is no plain file")),
+        Ok(Found::File(file)) => book::read_book(&file.bytes).map_err(|why| wrong(what, &why)),
+        Ok(_) => Err(wrong(what, "it is no plain file")),
         Err(error) => Err(unknown(what, &error.0)),
     }
 }
@@ -1634,7 +1636,8 @@ fn book_of(look: &dyn Look) -> Result<Book, String> {
 /// or why that cannot be told. It ends with a full stop.
 fn nobody_holds(look: &dyn Look) -> Result<(), String> {
     let book = book_of(look);
-    let book = book.map_err(|why| format!("Whether someone has a GPU cannot be told: {why}."))?;
+    let book =
+        book.map_err(|(_, why)| format!("Whether someone has a GPU cannot be told: {why}."))?;
     let holds = book.holds.iter().map(|hold| {
         let gpus: Vec<&str> = hold.gpus.iter().map(|gpu| gpu.as_str()).collect();
         let since = hold.since;

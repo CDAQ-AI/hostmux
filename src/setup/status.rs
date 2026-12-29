@@ -482,7 +482,7 @@ impl Picture {
                 });
                 self.holds = Some(holds.collect());
             }
-            Err(why) => self.note(Standing::Failed, why),
+            Err((standing, why)) => self.note(standing, why),
         }
         let record = Record::read(look).unwrap_or_default();
         let applied = match applied(kit, look) {
