@@ -300,7 +300,8 @@ fn what_is_left_of_a_failed_step_is_named_and_recorded() {
     host.set_deaf_docker(false);
     let left = run(&host, &kit, UNINSTALL);
     assert_eq!(left.exit, Exit::Attention, "{}", left.text());
-    left.says("the entry was changed since");
+    // Nobody has looked which containers need it, so that comes before the way on.
+    left.says("the entry was changed since. By hand: once no container was made with it, take");
     assert_eq!(record(&host).changes.len(), 1);
     edit(
         &host,
