@@ -118,6 +118,8 @@ struct Inner {
     deaf_docker: bool,
     fault: Option<(usize, Fault)>,
     has_ended: bool,
+    /// The settings that the coordinator read when it was started last.
+    has_read: Option<String>,
     calls: Vec<String>,
     reads: usize,
     /// The read that gets no answer.
@@ -394,6 +396,13 @@ impl SimulatedHost {
         self.inner().calls.clone()
     }
 
+    /// The settings that the coordinator read when it was started last. They are what it goes
+    /// by, whatever is on the disk now.
+    #[must_use]
+    pub fn settings_in_use(&self) -> Option<String> {
+        self.inner().has_read.clone()
+    }
+
     /// How often the machine was read.
     #[must_use]
     pub fn reads(&self) -> usize {
@@ -598,6 +607,7 @@ fn start_coordinator(inner: &mut Inner) -> Result<(), String> {
     inner.is_crashing = crashes_on.is_some_and(|text| settings.contains(text))
         || lacks_a_key(&inner.content, &settings)
         || lacks_its_book(&inner.content);
+    inner.has_read = Some(settings);
     inner.glances = 0;
     let items = &mut inner.content.items;
     let directory = Item::Directory(0o700, 997, 997);

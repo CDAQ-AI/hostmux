@@ -426,6 +426,16 @@ impl Vast {
         })
     }
 
+    /// Ends every block of this machine that Vast shows, and looks until all are gone. The
+    /// coordinator's own way with nothing to keep, for a host who takes Vast out.
+    ///
+    /// # Errors
+    ///
+    /// Some blocks may remain, or it cannot be told.
+    pub fn end_blocks(&self) -> Result<(), AdapterError> {
+        self.unblock(&Block::default())
+    }
+
     fn deadline(&self) -> Duration {
         self.client.now() + self.client.pace().call
     }

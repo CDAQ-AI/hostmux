@@ -80,7 +80,7 @@ sudo hostmux repair
 - **It does not start the coordinator.** You may have stopped it on purpose. It says so if it does not run, and `systemctl start hostmux` starts it.
 - **What it changes is on the record,** so `hostmux uninstall` undoes it.
 
-Both need root. It exits with `0` if every step holds, or if the plan of a dry run would put all of it right, with `4` if there was no yes or something is left for you, and with `1` if a step could not be repaired or read.
+Both need root. It exits with `0` if every step holds, or if the plan of a dry run would put all of it right. It exits with `4` if there was no yes or something is left for you, also if every step holds: a coordinator that does not run, or a marketplace that is [not connected and whose key is still there](add-and-remove.md#remove). It exits with `1` if a step could not be repaired or read.
 
 ### If the holds are lost
 

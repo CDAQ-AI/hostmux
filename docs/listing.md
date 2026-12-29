@@ -142,6 +142,10 @@ It needs your attention too if Vast counts another number of GPUs than the drive
 
 A new listing can take a while to be on offer. Then the move is Vast's, and you run `verify` again later. Whether Vast [verifies](https://docs.vast.ai/host/understanding-verification) the machine is Vast's own decision. `verify` repeats what Vast shows and does not wait for it.
 
+## Later
+
+`sudo hostmux list <marketplace>` makes or changes the listing of one marketplace that is connected, by everything that this page says. It touches no other marketplace. [Adding and removing a marketplace](add-and-remove.md#list) has its options.
+
 ## How it ends
 
 hostmux never ends a listing and has no call for it. You end it [in Vast's console, under Machines](https://cloud.vast.ai/host/machines/). [Uninstalling](uninstall.md) names each listing that setup made, changed or kept.

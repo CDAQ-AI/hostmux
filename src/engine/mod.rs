@@ -14,6 +14,8 @@ pub mod simulated;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeSet;
+
 use serde::Serialize;
 
 use self::change::{
@@ -724,6 +726,48 @@ pub enum UninstallStop {
     },
 }
 
+/// Undoes the changes of these steps, from the last, and leaves the others and every listing.
+/// Returns what is left, and why. That stays in the record.
+///
+/// # Errors
+///
+/// Says where it stopped. The record has what is still there.
+pub fn undo_steps(
+    record: &mut Record,
+    steps: &BTreeSet<String>,
+    hands: &mut Hands<'_>,
+) -> Result<Vec<String>, UninstallStop> {
+    let Hands { act, clock, .. } = *hands;
+    let mut left = Vec::new();
+    for at in (0..record.changes.len()).rev() {
+        let row = record.changes[at].clone();
+        if !steps.contains(&row.step) || row.is_listing() {
+            continue;
+        }
+        let place = row.change.place();
+        let failed = |error: HostError| UninstallStop::Failed {
+            place: place.clone(),
+            why: error.0,
+        };
+        if let Some(why) = &row.cannot_be_undone {
+            left.push(format!("{place}, which cannot be undone: {why}"));
+            continue;
+        }
+        (hands.tell)(&format!("Undoing {place}"));
+        match row.change.undo(act, clock).map_err(failed)? {
+            Undone::Yes => {
+                record.changes.remove(at);
+                if let Change::Key { marketplace, .. } = &row.change {
+                    record.has_lost_key(marketplace);
+                }
+                record.save(act).map_err(failed)?;
+            }
+            Undone::Left(why) => left.push(format!("{place}: {why}")),
+        }
+    }
+    Ok(left)
+}
+
 /// Undoes every change in the record, from its end. Returns what is left,
 /// and why.
 ///
@@ -807,6 +851,7 @@ pub fn undo(
         record.changes.clear();
         record.listings.clear();
         record.elsewhere = None;
+        record.removed.clear();
         record.save(act).map_err(|error| UninstallStop::Failed {
             place: record::FILE.to_owned(),
             why: error.0,

@@ -112,7 +112,7 @@ pub(super) fn plan(out: &mut dyn Write, kit: &Kit, survey: &Survey) -> io::Resul
     let plan = &survey.plan;
     let stands_in_the_way = plan.is_blocked() || plan.is_unknown();
     if stands_in_the_way {
-        writeln!(out, "This machine cannot be set up as it is:")?;
+        writeln!(out, "{}", survey.why_not())?;
         troubles(out, plan.steps.iter())?;
         if plan.is_unknown() && !survey.is_root {
             writeln!(out, "{only_root}")?;
@@ -143,6 +143,10 @@ pub(super) fn plan(out: &mut dyn Write, kit: &Kit, survey: &Survey) -> io::Resul
         self::listing(out, &listing, record)?;
     }
     by_hand(out, &survey.by_hand)?;
+    for note in &survey.notes {
+        writeln!(out)?;
+        wrapped(out, "  ", &format!("{note}."))?;
+    }
     if survey.choices.rehearse == Some(true) {
         let text = format!(
             "At the end, a rehearsal: hostmux takes one free GPU, looks that each marketplace that it \
@@ -411,7 +415,12 @@ pub(super) fn stopped_at(err: &mut dyn Write, stop: &Stop, how: &str) -> io::Res
     Ok(())
 }
 
-pub(super) fn stop(err: &mut dyn Write, stop: &Stop, record: &Record) -> io::Result<()> {
+pub(super) fn stop(
+    err: &mut dyn Write,
+    stop: &Stop,
+    record: &Record,
+    command: &str,
+) -> io::Result<()> {
     stopped_at(err, stop, "Setup stopped before that step")?;
     let mut steps: Vec<&str> = record.changes.iter().map(|row| row.step.as_str()).collect();
     steps.dedup();
@@ -425,7 +434,7 @@ pub(super) fn stop(err: &mut dyn Write, stop: &Stop, record: &Record) -> io::Res
     )?;
     writeln!(
         err,
-        "Run `hostmux setup` again to go on, or `hostmux uninstall` to undo it all."
+        "Run `{command}` again to go on, or `hostmux uninstall` to undo it all."
     )
 }
 
@@ -467,6 +476,8 @@ struct Document<'a> {
     listings: Vec<Listing>,
     /// The values of the listings that the host makes, because this build does not.
     by_hand: &'a [ByHand],
+    /// What a `remove` left on a marketplace that is not connected.
+    notes: &'a [String],
     /// What `--plan` takes. Only for a plan from a file of answers.
     digest: Option<&'a str>,
 }
@@ -547,6 +558,7 @@ pub(super) fn json(
         risks: risks.collect(),
         listings: kit.listings(&survey.choices),
         by_hand: &survey.by_hand,
+        notes: &survey.notes,
         digest: survey.digest.as_deref(),
     };
     writeln!(out, "{}", serde_json::to_string(&document)?)
@@ -566,6 +578,7 @@ pub(super) fn json_problem(out: &mut dyn Write, standing: Standing, why: &str) -
         risks: Vec::new(),
         listings: Vec::new(),
         by_hand: &[],
+        notes: &[],
         digest: None,
     };
     writeln!(out, "{}", serde_json::to_string(&document)?)
@@ -577,6 +590,7 @@ pub(super) fn json_problem(out: &mut dyn Write, standing: Standing, why: &str) -
 pub(super) fn digest(kit: &Kit, survey: &Survey) -> io::Result<String> {
     let mut shown = Vec::new();
     writeln!(shown, "hostmux {VERSION}")?;
+    writeln!(shown, "{}", survey.task.command())?;
     machine(&mut shown, survey)?;
     plan(&mut shown, kit, survey)?;
     for risk in kit.risks(&survey.choices) {

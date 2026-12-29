@@ -834,7 +834,9 @@ mod tests {
                 rented,
                 displaceable: 0,
                 blocked,
+                blocks: blocked,
                 own: 0,
+                renters: rented,
                 short_of: None,
                 who: Vec::new(),
             };

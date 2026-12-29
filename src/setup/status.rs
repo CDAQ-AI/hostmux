@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::repair::{applied, does_not_run, troubles_of_a_running};
 use super::verify::in_words;
-use super::{book_of, exit_of, failed, options, show, usage};
+use super::{book_of, exit_of, failed, half_done, options, show, usage};
 use crate::cli::{Exit, Session};
 use crate::clock::{SystemClock, Timestamp};
 use crate::coordinator::book::Sharing;
@@ -280,6 +280,13 @@ impl Picture {
                     _ => self.note(Standing::Failed, why),
                 }
                 self.look_without_it(look, kit, now, entries);
+            }
+        }
+        if look.is_root() {
+            let record = Record::read(look).unwrap_or_default();
+            let is_connected = |name: &str| entries.iter().any(|it| it.name == name);
+            for why in half_done(kit, look, &record, &is_connected) {
+                self.note(attention, why);
             }
         }
         match alerts::command(look, &format!("/etc/{NAME}/{}", alerts::FILE)) {

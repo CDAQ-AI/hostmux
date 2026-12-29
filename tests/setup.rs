@@ -502,9 +502,9 @@ fn a_record_that_cannot_be_used_is_left_as_it_is() {
         ),
         (
             "newer",
-            good.replace("\"format\": 3", "\"format\": 4"),
+            good.replace("\"format\": 4", "\"format\": 5"),
             0o600,
-            "it has format 4 and this build reads formats 1 to 3",
+            "it has format 5 and this build reads formats 1 to 4",
         ),
         (
             "not root's alone",
@@ -533,17 +533,20 @@ fn a_record_that_cannot_be_used_is_left_as_it_is() {
         assert_eq!(host.calls(), [""; 0]);
     }
 
-    // The format before is read, and written as the new one.
-    let host = host();
-    set_up(&host, &kit);
-    let text = host.text(FILE).expect("a record");
-    let old = text.replace("\"format\": 3", "\"format\": 1");
-    let old: Vec<&str> = old.lines().filter(|it| !it.contains("elsewhere")).collect();
-    host.change(|content| match content.items.get_mut(FILE) {
-        Some(Item::File(file)) => file.bytes = old.join("\n").into_bytes(),
-        other => panic!("{other:?}"),
-    });
-    assert_eq!(run(&host, &kit, UNINSTALL).exit, Exit::Ok);
+    // The formats before are read, and written as the new one.
+    for format in 1..=3 {
+        let host = host();
+        set_up(&host, &kit);
+        let text = host.text(FILE).expect("a record");
+        let old = text.replace("\"format\": 4", &format!("\"format\": {format}"));
+        assert_ne!(old, text);
+        let old: Vec<&str> = old.lines().filter(|it| !it.contains("elsewhere")).collect();
+        host.change(|content| match content.items.get_mut(FILE) {
+            Some(Item::File(file)) => file.bytes = old.join("\n").into_bytes(),
+            other => panic!("{other:?}"),
+        });
+        assert_eq!(run(&host, &kit, UNINSTALL).exit, Exit::Ok, "{format}");
+    }
 
     // One step is blocked and another one cannot be told: the reason for that is
     // said too, in the dry run as well.

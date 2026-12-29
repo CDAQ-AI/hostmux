@@ -151,13 +151,20 @@ Each of these builds a plan first. Rules 2 and 3 apply to every one.
 | See what needs attention | `sudo hostmux status` |
 | Fix a setup step that no longer holds | `sudo hostmux repair` |
 | Clear a hold that nobody ends | `sudo hostmux release <hold>`, which the owner runs |
-| Change a listing or a price | `hostmux list` |
-| Add or drop a marketplace | `hostmux add`, `hostmux remove` |
+| Change a listing or a price | `sudo hostmux list <marketplace>` |
+| Add a marketplace | `sudo hostmux add <marketplace>` |
+| Stop with one marketplace | `sudo hostmux remove <marketplace>` |
 | Keep some GPUs for one marketplace | `hostmux reserve` |
 | Change the priority setting | `hostmux set priority` |
 | See which marketplace rented the GPUs | `hostmux usage` |
 | Move to a newer release | `hostmux upgrade` |
 | Stop using hostmux | `hostmux uninstall` |
+
+To add a marketplace or to change a listing, go through step 4 for that marketplace alone and write an answers file as in step 5. Then use step 5's way with the other command: `sudo hostmux add <marketplace> --answers <file> --dry-run`, the owner's yes, and `sudo hostmux add <marketplace> --answers <file> --yes --plan <digest>`, or the same with `list`. The digest is that command's own. `add` never changes a listing that is there. `list` needs `create` or `change` in the file, and `change` only if the owner said so. Set it to `keep` afterwards, as in step 5. [Adding and removing a marketplace](add-and-remove.md) explains all three commands.
+
+To stop with one, run `sudo hostmux remove <marketplace> --dry-run`, show the owner what it prints, and get their yes before `sudo hostmux remove <marketplace> --yes`. It has no digest. It refuses with `4` while the marketplace lists the machine or has a renter here and another marketplace stays connected: **the owner ends the listing, you do not**, and it is run again once the renters have gone. If it says that nobody can tell who is there, going on risks a double booking, so the owner alone runs it, at a terminal of their own, and types the second yes. If it ends with `4` and says that the marketplace is removed, show the owner what is left. If it ends with `1` and says that the key stays, a block may still be there: show the owner why, and run it again once they agree.
+
+If `setup`, `add`, `repair` or `status` says that a marketplace is not connected and its key is still there, a `remove` or an `add` did not come to its end. Show the owner, and run the one that they choose: `remove` takes away what is left, and `add` connects the marketplace. If it names a file that hostmux does not delete, run `remove`, and the owner deletes that file once `remove` has said that the marketplace is removed. If the plan of `setup` or `add` says that a removed marketplace may go on renting the machine out, or that somebody was on the machine there (`notes[]` with `--json`), read that to the owner before they say yes. **They look in that marketplace's console first**, because a GPU could be rented twice.
 
 To repair, run `sudo hostmux repair --dry-run`, show the owner what it prints, and get their yes before `sudo hostmux repair --yes`. That command has no digest either: it does what is needed at that moment, so do not wait long, and show the owner its output. `4` means that something is left which only the owner can do, or that the coordinator does not run. Do not start a coordinator that the owner stopped without asking.
 

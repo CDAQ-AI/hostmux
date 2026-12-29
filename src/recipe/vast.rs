@@ -30,7 +30,7 @@ use crate::engine::listing::Term;
 use crate::engine::listing::{NotMade, Offer};
 use crate::engine::record::{Record, State};
 use crate::engine::{Phase, Probe, Step};
-use crate::machine::{Inventory, Machine, MachineError, Reading};
+use crate::machine::{Container, Inventory, Machine, MachineError, Reading};
 use crate::secret::Secret;
 use crate::service;
 
@@ -164,6 +164,23 @@ impl Machine for NoMachine {
 
     fn containers(&self) -> Result<Inventory, MachineError> {
         Err(MachineError("setup does not read them here".to_owned()))
+    }
+}
+
+/// This machine as it was read once: what ends blocks has to know its GPUs and what runs on
+/// them.
+struct AsRead(Reading, Vec<Container>);
+
+impl Machine for AsRead {
+    fn read(&self) -> Result<Reading, MachineError> {
+        Ok(self.0.clone())
+    }
+
+    fn containers(&self) -> Result<Inventory, MachineError> {
+        Ok(Inventory {
+            gpus: self.0.gpus.clone(),
+            containers: self.1.clone(),
+        })
     }
 }
 
@@ -589,6 +606,14 @@ fn machine_step(choice: Option<Choice>) -> Step {
             };
             let number = number(look, Some(choice))?;
             match watched {
+                None => match blocked_before(record).filter(|before| *before != number) {
+                    Some(before) => blocked(format!(
+                        "hostmux may have left blocks on machine {before} on Vast, which the \
+                         settings do not name any more, and this is machine {number}. Run `hostmux \
+                         remove {NAME}` first, which ends them"
+                    )),
+                    None => Ok(Probe::Satisfied),
+                },
                 Some(Some(watched)) if watched != number => blocked(format!(
                     "the coordinator watches machine {watched} on Vast, and this is machine {number}. \
                  {first}"
@@ -597,6 +622,27 @@ fn machine_step(choice: Option<Choice>) -> Step {
             }
         },
     )
+}
+
+/// The machine on which blocks may be left although the settings do not name Vast, as long as
+/// the key that ends them is on record: the one of the settings that setup wrote last, which
+/// somebody edited since, or the one that a `remove` took out and did not see free of blocks.
+fn blocked_before(record: &Record) -> Option<u64> {
+    if !record.has_key_at(KEY_FILE) {
+        return None;
+    }
+    let last = record.last_text(service::SETTINGS);
+    let last = last.and_then(|(text, _)| service::entries(text.as_bytes()).ok());
+    let mut last = last.unwrap_or_default().into_iter();
+    let mut removed = record.removed.iter();
+    let entry = match last.find(|it| it.name == NAME) {
+        Some(it) => it.entry,
+        None => {
+            let removed = removed.find(|it| it.marketplace == NAME && !it.is_clear)?;
+            removed.entry.clone()?
+        }
+    };
+    entry.get("machine")?.as_u64()
 }
 
 impl VastRecipe {
@@ -1394,12 +1440,32 @@ impl Recipe for VastRecipe {
                 rented: owned.firm,
                 displaceable: owned.rented - owned.firm,
                 blocked: owned.blocked,
+                blocks: owned.blocks.len(),
                 own: owned.own,
+                renters: owned.renters,
                 short_of: short_of_disk(owned.disk_left, free),
                 who,
             })
         };
         Some(read().map_err(Trouble::why))
+    }
+
+    fn end_blocks(&self, setting: &Value, look: &dyn Look) -> Result<(), String> {
+        let end = || -> Result<(), Trouble> {
+            let session = self.session_of(setting, look)?;
+            let (reading, containers) = look.on_gpus()?;
+            let vast = Vast::new(Parts {
+                address: self.address.clone(),
+                machine_id: session.machine,
+                key: self.beside(&session.key)?,
+                machine: Arc::new(AsRead(reading, containers)),
+                clock: self.clock.clone(),
+                pace: self.pace,
+                proofs: None,
+            });
+            Ok(vast.map_err(Trouble::Unknown)?.end_blocks()?)
+        };
+        end().map_err(Trouble::why)
     }
 
     fn leftover(

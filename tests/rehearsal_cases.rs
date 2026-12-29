@@ -350,7 +350,9 @@ impl Market {
             rented: count(Class::OnDemand),
             displaceable: count(Class::Interruptible),
             blocked: instances.blocked.len(),
+            blocks: instances.blocked.len(),
             own: instances.own.len(),
+            renters: count(Class::OnDemand) + count(Class::Interruptible),
             short_of: None,
             who,
         }

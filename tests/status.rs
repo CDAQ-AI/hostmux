@@ -90,6 +90,8 @@ fn serve(host: &SimulatedHost, coordinator: &Arc<Coordinator>) {
         }
     }
     host.put(SETTINGS, &settings.to_string());
+    // Alpha is connected no more, and a key that is still there would say that something is left.
+    host.change(|content| drop(content.items.remove(support::KEY_FILE)));
 }
 
 /// `status` a while after the coordinator's clock began.

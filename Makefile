@@ -35,7 +35,7 @@ check: ## Format check, lint and test, as CI does
 	cargo clippy --workspace --all-targets --locked $(FULL) -- -D warnings
 	cargo test --workspace --locked
 	cargo test --workspace --locked $(PRIORITY)
-	cargo test --locked $(VAST) --lib --bins --test adapters --test service --test vast --test vast_model --test setup_vast --test rehearsal --test rehearsal_cases --test docs
+	cargo test --locked $(VAST) --lib --bins --test adapters --test service --test vast --test vast_model --test setup_vast --test one --test rehearsal --test rehearsal_cases --test docs
 	cargo test --workspace --locked $(FULL)
 
 fmt: ## Format the code
@@ -50,7 +50,7 @@ lint: ## Clippy with warnings as errors
 test: ## Run every test
 	cargo test --workspace --locked
 	cargo test --workspace --locked $(PRIORITY)
-	cargo test --locked $(VAST) --lib --bins --test adapters --test service --test vast --test vast_model --test setup_vast --test rehearsal --test rehearsal_cases --test docs
+	cargo test --locked $(VAST) --lib --bins --test adapters --test service --test vast --test vast_model --test setup_vast --test one --test rehearsal --test rehearsal_cases --test docs
 	cargo test --workspace --locked $(FULL)
 
 model: ## Play many random histories (HISTORIES=<number>), or one again with all that happens (SEED=<number>)
@@ -65,7 +65,7 @@ vast-model: ## Play many random histories of the adapter for Vast, or one with S
 msrv: ## Test on the oldest supported Rust (rustup toolchain install $(MSRV))
 	cargo +$(MSRV) test --workspace --locked
 	cargo +$(MSRV) test --workspace --locked $(PRIORITY)
-	cargo +$(MSRV) test --locked $(VAST) --lib --bins --test adapters --test service --test vast --test setup_vast --test rehearsal --test rehearsal_cases --test docs
+	cargo +$(MSRV) test --locked $(VAST) --lib --bins --test adapters --test service --test vast --test setup_vast --test one --test rehearsal --test rehearsal_cases --test docs
 	cargo +$(MSRV) test --workspace --locked $(FULL)
 
 # Without the registry's index, cargo-deny only warns that it cannot tell which

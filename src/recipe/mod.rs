@@ -123,6 +123,9 @@ pub struct Choice {
     pub advanced: BTreeMap<String, String>,
     /// Where its keys are, by name.
     pub keys: BTreeMap<String, KeySource>,
+    /// Its entry in the coordinator's settings, if it is connected and that is to stay as it
+    /// is. Without one, its recipe makes the entry.
+    pub setting: Option<Setting>,
 }
 
 /// Everything that setup asks a host.
@@ -222,10 +225,14 @@ pub struct Offers {
     pub rented: usize,
     /// How many have one who would make way. They are part of what is offered.
     pub displaceable: usize,
-    /// How many hostmux blocks.
+    /// How many hostmux blocks. A block that does not run has none.
     pub blocked: usize,
+    /// How many blocks of hostmux's are there, also those that do not run.
+    pub blocks: usize,
     /// How many the host's own instances have, but for those blocks.
     pub own: usize,
+    /// How many renters have a contract for it, also one that does not run now.
+    pub renters: usize,
     /// What an offer would lack once blocks are there, if a search asks for more than is
     /// left then. It could leave the offers for that, also if the block does nothing.
     pub short_of: Option<String>,
@@ -403,6 +410,17 @@ pub trait Recipe: Send + Sync {
         None
     }
 
+    /// Ends every block of hostmux's there, and waits until none is shown. It is asked only
+    /// once the coordinator no longer watches the marketplace, which would make them again,
+    /// and while nobody can rent the machine there.
+    ///
+    /// # Errors
+    ///
+    /// Some blocks may remain, or that cannot be told.
+    fn end_blocks(&self, _setting: &Value, _: &dyn Look) -> Result<(), String> {
+        Err("this build cannot end blocks there".to_owned())
+    }
+
     /// What hostmux made there that stays when it goes, for the host. `is_after` says
     /// that the coordinator has stopped, so that whatever it did last is waited for.
     /// It changes nothing.
@@ -508,7 +526,7 @@ impl Kit {
     #[must_use]
     pub fn watches(&self, choices: &Choices, at: At<'_>) -> bool {
         self.connected(choices)
-            .any(|(_, recipe, _)| matches!(recipe.setting(choices, at), Some(Setting::Watched(_))))
+            .any(|(_, recipe, _)| matches!(setting(recipe, choices, at), Some(Setting::Watched(_))))
     }
 
     /// Every step for these choices: the machine's own, and then each
@@ -519,11 +537,11 @@ impl Kit {
         // One whose agent asks for each GPU comes after those that hostmux blocks, so
         // that its first renter does not keep a listing of theirs from being made.
         connected.sort_by_key(|(_, recipe, _)| {
-            matches!(recipe.setting(choices, at), Some(Setting::Cooperating(_)))
+            matches!(setting(*recipe, choices, at), Some(Setting::Cooperating(_)))
         });
         let settings = connected
             .iter()
-            .filter_map(|(_, recipe, _)| recipe.setting(choices, at));
+            .filter_map(|(_, recipe, _)| setting(*recipe, choices, at));
         let need_runtime = connected.iter().filter(|(entry, ..)| entry.needs_runtime);
         let mut machine = Machine {
             need_runtime: need_runtime.map(|(entry, ..)| entry.name.clone()).collect(),
@@ -550,7 +568,7 @@ impl Kit {
         }
         let mut steps = machine.steps(choices, at);
         let is_watched = |it: &(&Entry, &dyn Recipe, &Choice)| {
-            matches!(it.1.setting(choices, at), Some(Setting::Watched(_)))
+            matches!(setting(it.1, choices, at), Some(Setting::Watched(_)))
         };
         steps.push(self.watched_step(connected.iter().any(is_watched)));
         for entry in &self.marketplaces {
@@ -704,6 +722,14 @@ fn recipes() -> Vec<Box<dyn Recipe>> {
         #[cfg(feature = "vast")]
         Box::new(vast::VastRecipe::of_this_build()),
     ]
+}
+
+/// What a chosen marketplace adds to the coordinator's settings: what is there already, or
+/// what its recipe makes of the choices.
+fn setting(recipe: &dyn Recipe, choices: &Choices, at: At<'_>) -> Option<Setting> {
+    let choice = choices.chosen.get(recipe.marketplace()?)?;
+    let there = choice.setting.clone();
+    there.or_else(|| recipe.setting(choices, at))
 }
 
 /// The listing that a choice makes or keeps.

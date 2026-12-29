@@ -20,19 +20,19 @@ Vast knows nothing about hostmux. The coordinator watches it from your machine.
 - **It counts both where Docker and Vast disagree.** If Docker leaves out a GPU that Vast names for a renter, all that either of them names count as rented, no new hold is granted, and the log and `status` name the contract. All other renters are still seen. GPUs that Docker names on top of Vast's are not counted, because many images ask Docker for every GPU of the machine.
 - **It does not take one odd answer for the truth.** A block that is missing from Vast's list, or shown as stopped, is looked at again for 12 seconds before anything follows from it. Only `stopped` says that a block has no GPU. In any other state, such as `offline`, it stays while someone may have one of its GPUs, and the log and `status` say so.
 - **It does not keep trying in vain.** If a block cannot be made, the next try waits 10 seconds, then longer, up to two minutes, unless something changes on Vast.
-- **It removes the block** when no other marketplace has a GPU any more. After a crash, the next start removes blocks that nothing needs.
+- **It removes the block** when no other marketplace has a GPU any more. After a crash, the next start removes blocks that nothing needs. [`hostmux remove vast`](../add-and-remove.md#remove) removes them too, only while Vast does not list the machine.
 
 A block is an instance in your Vast account with the label `hostmux-` and your machine's number. It runs `sleep` in a small public image and keeps the disk that the other marketplace's renter was promised. Do not stop or destroy it yourself: the GPUs would be on offer again until hostmux notices.
 
 ## What it never does
 
-- The coordinator never lists, unlists or prices a machine, and grants nothing with a key that could. Only setup can list, with another key, and only [what its plan showed](../listing.md).
+- The coordinator never lists, unlists or prices a machine, and grants nothing with a key that could. Only `setup`, `add` and `list` can list, with another key, and only [what its plan showed](../listing.md).
 - Nothing in hostmux takes a listing down.
 - It never touches an instance without its label, or another machine of your account. It destroys only what Vast lists on this machine with that label at that moment. A number in hostmux's own file is not enough.
 - It never displaces an on-demand renter. It displaces an interruptible one only if you turn on [that priority](../how-it-works.md#priority-between-renters), and only by an on-demand rental of your own, which makes Vast pause the interruptible one.
 - It never makes an interruptible bid, and never rents a machine that is not yours.
 
-These are all the calls that the coordinator, setup, `verify` and `uninstall` make, but for the listing's own below. A test compares this table with the code. Another one looks for addresses in all of the source, and fails if one is written anywhere but in the file that makes these requests and in the list of the marketplaces that hostmux can reach. That catches a slip, and not someone who hides an address on purpose.
+These are all the calls that the coordinator, setup, `verify`, `list`, `add`, `remove` and `uninstall` make, but for the listing's own below. A test compares this table with the code. Another one looks for addresses in all of the source, and fails if one is written anywhere but in the file that makes these requests and in the list of the marketplaces that hostmux can reach. That catches a slip, and not someone who hides an address on purpose.
 
 <!-- calls:start -->
 | Call | What for |
@@ -49,7 +49,7 @@ These are all the calls that the coordinator, setup, `verify` and `uninstall` ma
 
 Vast answers the first two with a redirect unless they end in a slash. hostmux follows no redirect, because your key would go with it. If Vast moves an address, hostmux says so and that it needs a newer version.
 
-Setup makes one more, in a build that can list, with the [setup key](../listing.md#the-two-keys) and after your yes. The call that sets a price for machine 0 is sent with that key too, to see that it can list.
+`setup`, `add` and `list` make one more, in a build that can list, with the [setup key](../listing.md#the-two-keys) and after your yes. The call that sets a price for machine 0 is sent with that key too, to see that it can list.
 
 <!-- listing-calls:start -->
 | Call | What for |

@@ -7,11 +7,15 @@ sudo hostmux uninstall
 
 The first shows what would be undone and stops. The second asks for a typed `yes` and does it. `--yes` says it for you.
 
+To stop with one marketplace and go on with the others, use [`hostmux remove`](add-and-remove.md#remove).
+
 ## What it does
 
 It undoes each change in `/var/lib/hostmux-setup/changes.json`, in the order that it shows. It stops the service first. After that it removes the files that setup wrote, a key after the settings that name it, takes setup's entry out of Docker's configuration, and removes the user. Docker reads its configuration again for its part: containers keep running, and whatever else was changed in the file since Docker last read it takes effect too. A file that was there before is as it was, byte for byte, unless someone else changed it since. Then only setup's own part is taken out.
 
 **It refuses while a marketplace holds a GPU,** and says which one. It also refuses if it cannot read who holds one, or if its record of holds is not there although setup started the coordinator: then [`hostmux repair --lost-holds`](status.md#if-the-holds-are-lost) comes first. If someone gets a GPU just before the service stops, the service is started again.
+
+**It refuses while an agent that asks hostmux is there,** because the agent would ask for GPUs and get no answer, if setup had prepared the machine for that marketplace. It says how you remove the agent. An agent that hostmux never had to do with is left alone. No build connects a marketplace with such an agent yet.
 
 **It does not look at rentals between marketplaces that hostmux only watches.** A renter whom such a marketplace found is no hold, so `uninstall` does not refuse because of one. A block that hostmux made on another marketplace for that renter stays there afterwards, as the next part says.
 
@@ -22,6 +26,7 @@ It undoes each change in `/var/lib/hostmux-setup/changes.json`, in the order tha
 - If the coordinator asked for a block and did not see what became of it, it says that too, and exits with `4`, also if the file that says so cannot be read. A block that shows only after `uninstall` has waited for it is not named: look at [your instances](https://cloud.vast.ai/instances/) once more a minute later.
 - A key without `instance_read` sees no block at all, and Vast does not say that this is why. So when no block is found, `uninstall` reminds you of it.
 - If `/etc/hostmux/coordinator.json` is gone, it looks by what setup had written there, says that this is not sure, and exits with `4`. If you edited the file so that it no longer names Vast or this machine, it looks by both.
+- If a `hostmux remove` was stopped before it had ended its blocks, `uninstall` looks there too. If only the key is left and nothing says which machine it was for, it says that it cannot tell, and exits with `4`.
 - If Vast cannot be asked, it says so, how to know a block by its label, and also exits with `4`. hostmux is uninstalled all the same.
 
 **It never ends a listing.** It names each listing that setup made, changed or kept, and where you end it. One that was sent without a clear answer may be there, and is named as such. End your listings, or stop renting out the machine on all marketplaces but one, before you uninstall. Without hostmux nothing prevents a double booking.

@@ -549,6 +549,18 @@ fn own_file(look: &dyn Look, record: &Record, file: &Change) -> Result<Option<Ch
             Some((change, state)) if state == State::Started || !is_as_made => {
                 return Ok(Some(change.clone()));
             }
+            // The same if a later run was stopped before it replaced this one: what reads it may
+            // still have what was there before both.
+            _ if is_as_made && matches!(record.last_text(path), Some((_, State::Started))) => {
+                return Ok(Some(Change::File {
+                    path: path.clone(),
+                    text: text.clone(),
+                    mode: *mode,
+                    group: of.clone(),
+                    before: Some(text.clone()),
+                    reload: *reload,
+                }));
+            }
             _ if is_as_made => return Ok(None),
             _ => {}
         }

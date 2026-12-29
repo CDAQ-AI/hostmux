@@ -3,6 +3,7 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::change::Change;
 use super::host::{Act, FileAt, Found, HostError, Look};
@@ -16,8 +17,9 @@ pub const DIRECTORY: &str = "/var/lib/hostmux-setup";
 pub const FILE: &str = "/var/lib/hostmux-setup/changes.json";
 
 /// The version of the file's format. Version 1 had no listing among the changes, and
-/// not what an uninstall found. Version 2 had no first file of holds. Both are read as well.
-const FORMAT: u32 = 3;
+/// not what an uninstall found. Version 2 had no first file of holds. Version 3 did not keep
+/// what a `remove` took out of the settings. All of them are read as well.
+const FORMAT: u32 = 4;
 
 /// How far a change has come.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +77,42 @@ pub struct Elsewhere {
     pub found: Vec<String>,
 }
 
+/// A marketplace that a `remove` took out of the coordinator's settings.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Removed {
+    /// The marketplace's name.
+    pub marketplace: String,
+    /// Its entry among those that the coordinator watched, as long as its key is there: it
+    /// takes both to find the blocks. `None` once the key has gone.
+    pub entry: Option<Value>,
+    /// Whether it listed the machine then. `None` if that could not be told.
+    pub is_listed: Option<bool>,
+    /// Somebody was on the machine there then, whose contract may have stopped and can start
+    /// again.
+    #[serde(default)]
+    pub has_someone: bool,
+    /// Every block of hostmux's was seen to have gone. Its key can still be there: hostmux
+    /// deletes none that was changed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_clear: bool,
+    /// When it was taken out.
+    pub at: Timestamp,
+}
+
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde asks for it")]
+const fn is_false(it: &bool) -> bool {
+    !*it
+}
+
+impl Removed {
+    /// Whether somebody can get a GPU there although hostmux does not watch it.
+    #[must_use]
+    pub fn may_go_on(&self) -> bool {
+        self.is_listed != Some(false) || self.has_someone
+    }
+}
+
 /// Why the record cannot be used.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecordError {
@@ -115,6 +153,10 @@ pub struct Record {
     /// one has looked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elsewhere: Option<Elsewhere>,
+    /// The watched marketplaces that a `remove` took out of the settings and that may still
+    /// matter: their key is there, or they may go on renting the machine out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<Removed>,
 }
 
 impl Default for Record {
@@ -125,6 +167,7 @@ impl Default for Record {
             changes: Vec::new(),
             listings: Vec::new(),
             elsewhere: None,
+            removed: Vec::new(),
         }
     }
 }
@@ -178,6 +221,38 @@ impl Record {
         let mut after = self.clone();
         after.add_listing(listing);
         after.listings == self.listings
+    }
+
+    /// Notes a marketplace that is taken out of the settings, in place of an earlier note.
+    pub fn note_removed(&mut self, removed: Removed) {
+        self.removed
+            .retain(|it| it.marketplace != removed.marketplace);
+        self.removed.push(removed);
+    }
+
+    /// Forgets the notes of marketplaces that the settings name again. Says whether there
+    /// were any.
+    pub fn forget_removed(&mut self, is_named: impl Fn(&str) -> bool) -> bool {
+        let before = self.removed.len();
+        self.removed.retain(|it| !is_named(&it.marketplace));
+        self.removed.len() < before
+    }
+
+    /// Nothing more can be asked of this marketplace, once no key of its is left. What stays
+    /// is that it may go on renting the machine out.
+    pub(super) fn has_lost_key(&mut self, marketplace: &str) {
+        let mut rows = self.changes.iter();
+        let is_its_key = |row: &Row| matches!(&row.change, Change::Key { marketplace: of, .. } if of == marketplace);
+        if rows.any(is_its_key) {
+            return;
+        }
+        for it in &mut self.removed {
+            if it.marketplace == marketplace {
+                it.entry = None;
+            }
+        }
+        self.removed
+            .retain(|it| it.entry.is_some() || it.may_go_on());
     }
 
     /// What setup wrote to a file, the last first.

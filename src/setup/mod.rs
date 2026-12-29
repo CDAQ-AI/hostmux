@@ -1,10 +1,13 @@
-//! `check`, `setup`, `status`, `repair`, `verify` and `uninstall`: what each asks, shows and does.
+//! `check`, `setup`, `list`, `add`, `remove`, `status`, `repair`, `verify`, `release` and
+//! `uninstall`: what each asks, shows and does.
 
 pub mod answers;
 mod lost;
+mod one;
 pub mod person;
 mod rehearsal;
 mod release;
+mod remove;
 mod repair;
 mod show;
 mod status;
@@ -20,7 +23,9 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::Value;
 
 use self::answers::{cannot_choose, date, missing, price};
+use self::one::Task;
 pub use self::release::release;
+pub use self::remove::remove;
 pub use self::repair::repair;
 pub use self::status::status;
 pub use self::verify::verify;
@@ -36,7 +41,7 @@ use crate::machine::Gpu;
 use crate::recipe::list::{Entry, Kind, State};
 use crate::recipe::machine::{self, NAME};
 use crate::recipe::{
-    Advanced, At, ByHand, Choice, Choices, Kit, ListingChoice, Priority, Recipe, Standing,
+    Advanced, At, ByHand, Choice, Choices, Kit, ListingChoice, Priority, Recipe, Setting, Standing,
 };
 use crate::secret::{Secret, keep_out_of_dumps};
 use crate::service;
@@ -183,6 +188,8 @@ fn preselected(look: &dyn Look, kit: &Kit) -> Choices {
 
 /// Everything that was read and planned, before anything is changed.
 struct Survey {
+    /// What the run is about. The choices are about nothing else.
+    task: Task,
     choices: Choices,
     gpus: Result<Vec<Gpu>, HostError>,
     record: Result<Record, RecordError>,
@@ -199,20 +206,35 @@ struct Survey {
     has_changed: bool,
     /// The listings that the host makes, with their values.
     by_hand: Vec<ByHand>,
+    /// What a `remove` left on a marketplace that is not connected, for the host.
+    notes: Vec<String>,
 }
 
-fn survey(look: &dyn Look, kit: &Kit, choices: Choices, keys: &Keys, is_from_file: bool) -> Survey {
+fn survey(
+    look: &dyn Look,
+    kit: &Kit,
+    task: &Task,
+    choices: Choices,
+    keys: &Keys,
+    is_from_file: bool,
+) -> Survey {
     let record = Record::read(look);
     let steps = match &record {
-        Ok(_) => kit.steps(&choices, At { look, keys }),
+        Ok(_) => task.steps(kit, &choices, At { look, keys }),
         Err(_) => Vec::new(),
     };
     let known = record.clone().unwrap_or_default();
     let accepted = |id: &String| choices.accepted_risks.contains(id);
     let risks = kit.risks(&choices).into_iter().map(|risk| risk.id.clone());
     let mut plan = Plan::build(&steps, look, &known);
-    plan.hold_back(look, &|look, changes| kit.comes_up(look, changes));
+    // Nothing of a plan that something is in the way of is done, and what that keeps from
+    // being written is no second reason.
+    if !plan.is_blocked() && !plan.is_unknown() {
+        plan.hold_back(look, &|look, changes| kit.comes_up(look, changes));
+    }
     let mut survey = Survey {
+        notes: notes(look, kit, task, &choices, &known),
+        task: task.clone(),
         is_root: look.is_root(),
         open_risks: risks.filter(|id| !accepted(id)).collect(),
         gpus: look.gpus(),
@@ -231,6 +253,61 @@ fn survey(look: &dyn Look, kit: &Kit, choices: Choices, keys: &Keys, is_from_fil
         survey.digest = show::digest(kit, &survey).ok();
     }
     survey
+}
+
+/// What a host has to know of the marketplaces that are not connected before they say yes to
+/// this run.
+fn notes(
+    look: &dyn Look,
+    kit: &Kit,
+    task: &Task,
+    choices: &Choices,
+    record: &Record,
+) -> Vec<String> {
+    let Some(connected) = connected(look) else {
+        return Vec::new();
+    };
+    let whole = task.whole(choices).chosen;
+    let is_connected = |name: &str| connected.contains(name) || whole.contains_key(name);
+    let mut notes = half_done(kit, look, record, &is_connected);
+    // With nothing connected, nobody's renter can get the same GPU through hostmux.
+    let goes_on = record
+        .removed
+        .iter()
+        .filter(|it| it.may_go_on() && !is_connected(&it.marketplace) && !whole.is_empty());
+    notes.extend(goes_on.map(|it| {
+        let entry = kit.entry(&it.marketplace);
+        let title = entry.map_or(it.marketplace.as_str(), |entry| &entry.title);
+        let (name, at) = (&it.marketplace, it.at);
+        let someone = "a renter, whose contract can start again also if it has stopped, or an \
+                       instance of your own";
+        let listed = match it.is_listed {
+            Some(false) => {
+                return format!(
+                    "Somebody was on this machine on {title} when it was removed, at {at}: \
+                     {someone}. If they are still there, hostmux does not see them, and a GPU can \
+                     be rented TWICE. Wait until they have gone, or connect it with `hostmux add \
+                     {name}`"
+                );
+            }
+            Some(true) => format!("{title} listed this machine when it was removed, at {at}"),
+            None => format!(
+                "Whether {title} listed this machine could not be told when it was removed, at {at}"
+            ),
+        };
+        let too = match it.has_someone {
+            true => format!(
+                ". Somebody was on it there, too: {someone}. To end the listing does not end that"
+            ),
+            false => String::new(),
+        };
+        format!(
+            "{listed}. If it does now, it rents the machine out without hostmux watching it, and a \
+             GPU can be rented TWICE. End that listing first, or connect it with `hostmux add \
+             {name}`{too}"
+        )
+    }));
+    notes
 }
 
 impl Survey {
@@ -345,7 +422,8 @@ pub fn check(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result<
             return stopped(session, options.json, Standing::NeedsAttention, &why);
         }
     }
-    let survey = survey(&*look, kit, choices, &keys, options.answers.is_some());
+    let is_from_file = options.answers.is_some();
+    let survey = survey(&*look, kit, &Task::Setup, choices, &keys, is_from_file);
     let standing = survey.standing();
     if options.json {
         show::json(session.out, &*look, kit, &survey, standing)?;
@@ -410,9 +488,80 @@ fn says_yes(session: &mut Session<'_>, question: &str) -> io::Result<bool> {
 pub fn setup(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result<Exit> {
     // What it reads may hold a key, also in the wrong place.
     keep_out_of_dumps()?;
+    begin(None, args, kit, session)
+}
+
+/// What [`list`] and [`add`] do with a marketplace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verb {
+    /// Makes or changes its listing.
+    List,
+    /// Connects it.
+    Add,
+}
+
+impl Verb {
+    /// The word on the command line.
+    const fn word(self) -> &'static str {
+        match self {
+            Self::List => "list",
+            Self::Add => "add",
+        }
+    }
+}
+
+/// `hostmux list <marketplace>`: makes or changes one listing, as setup does.
+///
+/// # Errors
+///
+/// Fails if the output cannot be written or the terminal cannot be read.
+pub fn list(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result<Exit> {
+    of_one(Verb::List, args, kit, session)
+}
+
+/// `hostmux add <marketplace>`: connects one more marketplace, as setup does.
+///
+/// # Errors
+///
+/// Fails if the output cannot be written or the terminal cannot be read.
+pub fn add(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result<Exit> {
+    of_one(Verb::Add, args, kit, session)
+}
+
+fn of_one(verb: Verb, args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result<Exit> {
+    keep_out_of_dumps()?;
+    let Some((name, rest)) = named(args) else {
+        return usage(session, verb.word());
+    };
+    match one::known(kit, name) {
+        Ok(entry) => begin(Some((verb, entry)), rest, kit, session),
+        Err((exit, why)) => refused(session, exit, &why),
+    }
+}
+
+/// The marketplace's name, which comes first, and the options after it.
+fn named<'a, 'b>(args: &'a [&'b str]) -> Option<(&'b str, &'a [&'b str])> {
+    let (name, rest) = args.split_first()?;
+    (!name.starts_with('-')).then_some((name, rest))
+}
+
+/// Says that a command does nothing with that marketplace.
+fn refused(session: &mut Session<'_>, exit: Exit, why: &str) -> io::Result<Exit> {
+    writeln!(session.err, "hostmux: {why}. Nothing was changed.")?;
+    Ok(exit)
+}
+
+/// Setup, or its part for one marketplace.
+fn begin(
+    one: Option<(Verb, &Entry)>,
+    args: &[&str],
+    kit: &Kit,
+    session: &mut Session<'_>,
+) -> io::Result<Exit> {
+    let command = one.map_or("setup", |(verb, _)| verb.word());
     let known = ["--answers", "--yes", "--plan", "--dry-run", "--json"];
     let Some(options) = options(args, &known) else {
-        return usage(session, "setup");
+        return usage(session, command);
     };
     // A yes to a plan that nobody chose, and a plan as JSON with questions in
     // between, make no sense.
@@ -421,7 +570,7 @@ pub fn setup(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result<
         // Someone at the terminal says yes to the plan that is there.
         || (options.plan.is_some() && (options.dry_run || !options.yes))
     {
-        return usage(session, "setup");
+        return usage(session, command);
     }
     if options.answers.is_none() && !session.person.is_there() {
         writeln!(
@@ -433,14 +582,14 @@ pub fn setup(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result<
     }
     if !options.dry_run {
         return match to_change(session)? {
-            Ok(act) => change_machine(&options, kit, &*act, session),
+            Ok(act) => change_machine(one, &options, kit, &*act, session),
             Err(exit) => Ok(exit),
         };
     }
     let look = session.hosts.look();
     let mut keys = Keys::new();
     let before = Record::read(&*look).unwrap_or_default();
-    let result = plan(&options, kit, &*look, &mut keys, session)?;
+    let result = plan(one, &options, kit, &*look, &mut keys, session)?;
     if !options.json {
         say_what_to_revoke(kit, &keys, &before, false, session)?;
     }
@@ -458,6 +607,7 @@ pub fn setup(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result<
 
 /// Asks, reads and shows. What comes back can be done.
 fn plan(
+    one: Option<(Verb, &Entry)>,
     options: &Options,
     kit: &Kit,
     look: &dyn Look,
@@ -468,9 +618,22 @@ fn plan(
         writeln!(session.out, "hostmux {VERSION}")?;
         writeln!(session.out, "{FIRST_SCREEN_CREDIT}")?;
     }
-    let choices = match &options.answers {
-        None => {
-            let mut start = survey(look, kit, preselected(look, kit), keys, false);
+    let task = match one {
+        None => Task::Setup,
+        Some((verb, entry)) => match Task::one(verb, entry, kit, look) {
+            Ok(task) => task,
+            Err((standing, why)) => {
+                return Ok(Err(stopped(session, options.json, standing, &why)?));
+            }
+        },
+    };
+    let choices = match (&task, &options.answers) {
+        (Task::One(one), _) => match one.choices(options, kit, look, keys, session)? {
+            Ok(choices) => choices,
+            Err(exit) => return Ok(Err(exit)),
+        },
+        (Task::Setup, None) => {
+            let mut start = survey(look, kit, &task, preselected(look, kit), keys, false);
             // What is in the way on a marketplace is for later, once one is chosen.
             start.plan.steps.retain(|step| step.marketplace.is_none());
             show::machine(session.out, &start)?;
@@ -486,7 +649,7 @@ fn plan(
                 Err(why) => return Ok(Err(attention(session, &why)?)),
             }
         }
-        Some(path) => match read_answers(look, kit, path) {
+        (Task::Setup, Some(path)) => match read_answers(look, kit, path) {
             Ok(choices) => choices,
             Err(why) => {
                 return Ok(Err(stopped(session, options.json, Standing::Failed, &why)?));
@@ -509,7 +672,7 @@ fn plan(
         let standing = Standing::NeedsAttention;
         return Ok(Err(stopped(session, options.json, standing, &why)?));
     }
-    let survey = survey(look, kit, choices, keys, options.answers.is_some());
+    let survey = survey(look, kit, &task, choices, keys, options.answers.is_some());
     let standing = survey.standing();
     if options.json {
         show::json(session.out, look, kit, &survey, survey.standing())?;
@@ -565,7 +728,7 @@ fn ask(
         let Some(recipe) = kit.recipe(&entry.name).filter(|_| is_chosen) else {
             continue;
         };
-        if let Err(why) = ask_one(entry, recipe, &mut choices, gpus, look, keys, session)? {
+        if let Err(why) = ask_one(entry, recipe, None, &mut choices, gpus, look, keys, session)? {
             return Ok(Err(why));
         }
     }
@@ -584,9 +747,28 @@ fn ask(
         };
         choices.priority = priority;
     }
+    let whole = choices.clone();
+    Ok(
+        match ask_rehearsal(kit, &whole, &mut choices, look, keys, session)? {
+            true => Ok(choices),
+            false => Err(LEFT.to_owned()),
+        },
+    )
+}
+
+/// Offers a rehearsal, if none has passed and hostmux blocks GPUs on a marketplace of `whole`.
+/// `false` if the person gave up.
+fn ask_rehearsal(
+    kit: &Kit,
+    whole: &Choices,
+    choices: &mut Choices,
+    look: &dyn Look,
+    keys: &Keys,
+    session: &mut Session<'_>,
+) -> io::Result<bool> {
     // What an ordinary hold showed is less: nobody looked at what was offered meanwhile.
     let has_passed = book_of(look).is_ok_and(|book| book.sharing.is_rehearsed());
-    if !has_passed && kit.watches(&choices, At { look, keys }) {
+    if !has_passed && kit.watches(whole, At { look, keys }) {
         let question = format!(
             "{REHEARSAL} {}. That is some seconds, and can be some minutes. If it is cut off, all of \
              that stays so until `sudo hostmux verify --rehearse` ends it. `yes`, or `no` (press \
@@ -595,17 +777,23 @@ fn ask(
         );
         let rehearse = ask_yes(session, &question)?;
         if rehearse.is_none() {
-            return Ok(Err(LEFT.to_owned()));
+            return Ok(false);
         }
         choices.rehearse = rehearse;
     }
-    Ok(Ok(choices))
+    Ok(true)
 }
 
-/// Asks what one marketplace needs, and puts it into the choices.
+/// Asks what one marketplace needs, and puts it into the choices. `verb` is for a command that
+/// is about nothing else.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is one thing that a question needs"
+)]
 fn ask_one(
     entry: &Entry,
     recipe: &dyn Recipe,
+    verb: Option<Verb>,
     choices: &mut Choices,
     gpus: &[Gpu],
     look: &dyn Look,
@@ -614,8 +802,9 @@ fn ask_one(
 ) -> io::Result<Result<(), String>> {
     let left = || Ok(Err(LEFT.to_owned()));
     let title = &entry.title;
-    let mut choice = Choice::default();
-    if recipe.asks_for_number(look) {
+    // One that is connected has its entry already, with the number.
+    let mut choice = choices.chosen.remove(&entry.name).unwrap_or_default();
+    if choice.machine.is_none() && recipe.asks_for_number(look) {
         let question = format!("{title}'s number for this machine, which its console shows?");
         let machine = ask_until(session, &question, answers::MACHINE, answers::machine)?;
         if machine.is_none() {
@@ -640,6 +829,17 @@ fn ask_one(
         true => "have hostmux `create` one",
         false => "have hostmux show what to enter to `create` one",
     };
+    if let (Some(Verb::Add), Some(Some(there))) = (verb, &existing) {
+        let text = format!(
+            "{there}. That stays as it is. `hostmux list {}` gives it new values.",
+            entry.name
+        );
+        writeln!(session.out)?;
+        show::wrapped(session.out, "", &text)?;
+        choice.listing = Some(ListingChoice::Keep);
+        choices.chosen.insert(entry.name.clone(), choice);
+        return Ok(Ok(()));
+    }
     let (question, rule, usual) = match existing {
         Some(Some(there)) => (
             format!("{there}. `keep` it as it is (press Enter), or `change` it to new values?"),
@@ -1013,6 +1213,7 @@ fn say_what_to_revoke(
 }
 
 fn change_machine(
+    one: Option<(Verb, &Entry)>,
     options: &Options,
     kit: &Kit,
     act: &dyn Act,
@@ -1021,7 +1222,8 @@ fn change_machine(
     let mut keys = Keys::new();
     let before = Record::read(act.as_look()).unwrap_or_default();
     let mut has_to_rehearse = false;
-    let exit = apply(options, kit, act, &mut keys, session, &mut has_to_rehearse)?;
+    let rehearses = &mut has_to_rehearse;
+    let exit = apply(one, options, kit, act, &mut keys, session, rehearses)?;
     say_what_to_revoke(kit, &keys, &before, exit == Exit::Ok, session)?;
     if !has_to_rehearse {
         return Ok(exit);
@@ -1053,6 +1255,7 @@ fn change_machine(
 }
 
 fn apply(
+    one: Option<(Verb, &Entry)>,
     options: &Options,
     kit: &Kit,
     act: &dyn Act,
@@ -1060,7 +1263,7 @@ fn apply(
     session: &mut Session<'_>,
     has_to_rehearse: &mut bool,
 ) -> io::Result<Exit> {
-    let survey = match plan(options, kit, act.as_look(), keys, session)? {
+    let survey = match plan(one, options, kit, act.as_look(), keys, session)? {
         Ok(survey) => survey,
         Err(exit) => return Ok(exit),
     };
@@ -1134,7 +1337,7 @@ fn apply(
         Err(error) => return failed(session, &error.to_string()),
     };
     let look = act.as_look();
-    let steps = kit.steps(&survey.choices, At { look, keys });
+    let steps = survey.task.steps(kit, &survey.choices, At { look, keys });
     let listings = kit.listings(&survey.choices);
     let clock = SystemClock::default();
     let clock = session.clock.unwrap_or(&clock);
@@ -1142,6 +1345,14 @@ fn apply(
     let result = with_hands(act, clock, keys, kit, session.out, |hands| {
         engine::apply(&steps, &survey.plan, &mut record, &listings, hands)
     });
+    if result.is_ok() {
+        // The coordinator watches it again. If this is not written down, it is as well: what
+        // the settings name comes first.
+        let connected = connected(look).unwrap_or_default();
+        if record.forget_removed(|name| connected.contains(name)) {
+            let _ = record.save(act);
+        }
+    }
     if record.is_empty() {
         // Nothing was kept, so the directory that the lock was in goes.
         let _ = record.save(act);
@@ -1156,12 +1367,13 @@ fn apply(
             Ok(exit_of(standing))
         }
         Err(stop) => {
-            show::stop(session.err, &stop, &record)?;
+            show::stop(session.err, &stop, &record, &survey.task.command())?;
             if let Stop::Changed(_) = stop {
                 writeln!(session.out, "This is the plan as it is now:")?;
                 let mut again = self::survey(
                     act.as_look(),
                     kit,
+                    &survey.task,
                     survey.choices.clone(),
                     keys,
                     survey.is_from_file,
@@ -1308,6 +1520,100 @@ fn nobody_holds(look: &dyn Look) -> Result<(), String> {
     }
 }
 
+/// Whether no marketplace's agent that asks the coordinator before it takes a renter is here,
+/// because it goes first, if setup prepared the machine for it. The error is for the host.
+fn nobody_asks(kit: &Kit, look: &dyn Look, record: &Record) -> Result<(), String> {
+    // An agent that hostmux never had to do with is none of its business.
+    let settings = match look.find(service::SETTINGS) {
+        Ok(Found::File(file)) => service::entries(&file.bytes).unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    for entry in &kit.marketplaces {
+        let Some(recipe) = kit.recipe(&entry.name) else {
+            continue;
+        };
+        // The step of one that hostmux watches is about the blocks there, which stay.
+        if !remove::is_asking(&entry.name, recipe, look) {
+            continue;
+        }
+        let own = remove::own_steps(&entry.name, recipe, look);
+        let is_prepared = record.changes.iter().any(|row| own.contains(&row.step))
+            || settings.iter().any(|it| it.name == entry.name);
+        if !is_prepared {
+            continue;
+        }
+        for step in recipe.steps_without() {
+            match (step.probe)(look, record) {
+                Probe::Satisfied | Probe::Needed(_) => {}
+                Probe::Blocked(why) => return Err(format!("{why}. Then run this again")),
+                Probe::Unknown(why) => {
+                    return Err(format!(
+                        "whether {}'s own agent is still here cannot be told: {why}",
+                        entry.title
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What a `remove`, or an `add` that was stopped, left behind, for whoever looks at the machine
+/// later. `is_connected` says whether the settings name a marketplace.
+fn half_done(
+    kit: &Kit,
+    look: &dyn Look,
+    record: &Record,
+    is_connected: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
+    let unnamed = kit.marketplaces.iter();
+    let unnamed =
+        unnamed.filter(|entry| !is_connected(&entry.name) && has_key(kit, look, record, entry));
+    let said = unnamed.map(|entry| {
+        let (title, name) = (&entry.title, &entry.name);
+        let changed = kit.recipe(name).and_then(|recipe| {
+            let own = remove::own_steps(name, recipe, look);
+            remove::changed_key(record, &own, look)
+        });
+        let what = format!(
+            "{title} is not connected, and its key is still on this machine. Blocks of hostmux's may \
+             be there too, which only that key can end"
+        );
+        match changed {
+            Some(path) => format!(
+                "{what}. `hostmux remove {name}` ends them and leaves the key, because {path} is \
+                 not as setup wrote it. Once it has said that {title} is removed, delete that file \
+                 yourself"
+            ),
+            // An `add` that was stopped after the key looks the same.
+            None => format!(
+                "{what}. `hostmux remove {name}` goes on with it, and `hostmux add {name}` connects \
+                 {title}"
+            ),
+        }
+    });
+    said.collect()
+}
+
+/// Whether a key of this marketplace's that setup wrote is still there.
+fn has_key(kit: &Kit, look: &dyn Look, record: &Record, entry: &Entry) -> bool {
+    kit.recipe(&entry.name).is_some_and(|recipe| {
+        let own = remove::own_steps(&entry.name, recipe, look);
+        remove::has_key(record, &own, look)
+    })
+}
+
+/// The names that the coordinator's settings have. `None` if they cannot be read.
+fn connected(look: &dyn Look) -> Option<BTreeSet<String>> {
+    match look.find(service::SETTINGS) {
+        Ok(Found::File(file)) => {
+            let entries = service::entries(&file.bytes).ok()?;
+            Some(entries.into_iter().map(|it| it.name).collect())
+        }
+        _ => None,
+    }
+}
+
 /// `hostmux uninstall`: undoes every recorded change, and says what is left.
 ///
 /// # Errors
@@ -1400,11 +1706,9 @@ pub fn uninstall(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Res
             if record.changes.is_empty() {
                 writeln!(session.out, "hostmux is uninstalled.")?;
                 if elsewhere.is_empty() {
-                    if watched_by_record(&before) {
-                        let text = "No block of hostmux's was seen on a marketplace. A key that \
-                                    may not list your instances (instance_read on Vast) would \
-                                    have shown none.";
-                        show::wrapped(session.out, "", text)?;
+                    let mut removed = before.removed.iter();
+                    if watched_by_record(&before) || removed.any(|it| it.entry.is_some()) {
+                        show::wrapped(session.out, "", NO_BLOCK_SEEN)?;
                     }
                     return Ok(Exit::Ok);
                 }
@@ -1438,6 +1742,10 @@ pub fn uninstall(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Res
         }
     }
 }
+
+/// A look that found no block can have been one that was shown none.
+const NO_BLOCK_SEEN: &str = "No block of hostmux's was seen on a marketplace. A key that may not \
+                             list your instances (instance_read on Vast) would have shown none.";
 
 /// Removes the directory of a record that was never written, or that went before
 /// it. It is no error if it stays: nothing is in it.
@@ -1490,6 +1798,9 @@ fn plan_uninstall(
     }
     if let Err(why) = nobody_holds(look) {
         return Ok(Err(attention(session, why.trim_end_matches('.'))?));
+    }
+    if let Err(why) = nobody_asks(kit, look, &record) {
+        return Ok(Err(attention(session, &why)?));
     }
     let mut services = record.changes.iter().map(|row| &row.change);
     let starts_it = services.any(|it| matches!(it, Change::Service { name, .. } if name == NAME));
@@ -1563,6 +1874,36 @@ fn watched_by_record(record: &Record) -> bool {
     entries.is_some_and(|entries| entries.iter().any(|it| it.is_watched))
 }
 
+/// The marketplaces that the settings do not name although their key is still there: a
+/// `remove` that was stopped may have left blocks on them. The error is for the host: what
+/// the coordinator was told of the marketplace is not known any more.
+fn half_removed(
+    kit: &Kit,
+    look: &dyn Look,
+    record: &Record,
+    entries: &[service::Named],
+) -> Vec<Result<service::Named, String>> {
+    let unnamed = kit.marketplaces.iter();
+    let unnamed = unnamed.filter(|entry| entries.iter().all(|it| it.name != entry.name));
+    let half = unnamed.filter_map(|entry| {
+        let recipe = kit.recipe(&entry.name)?;
+        if !has_key(kit, look, record, entry) {
+            return None;
+        }
+        let (is_watched, setting) = match remove::entry_before(record, &entry.name, recipe, look) {
+            Some(Setting::Watched(setting)) => (true, setting),
+            Some(Setting::Cooperating(setting)) => (false, setting),
+            None => return Some(Err(remove::cannot_ask(&entry.title))),
+        };
+        Some(Ok(service::Named {
+            name: entry.name.clone(),
+            is_watched,
+            entry: setting,
+        }))
+    });
+    half.collect()
+}
+
 /// What hostmux leaves on the marketplaces that its settings name. It is read with
 /// the keys that are there, so it has to be asked before they go. An error is for the
 /// host too, and says that not all of it can be told.
@@ -1597,6 +1938,8 @@ fn leftovers(
         Ok(_) => Err("they are no plain file".to_owned()),
         Err(error) => Err(error.0),
     };
+    let mut is_known = true;
+    let mut found = Vec::new();
     let entries = match settings {
         Ok(mut entries) => {
             // Settings that were edited can leave out what setup had connected. The
@@ -1609,6 +1952,15 @@ fn leftovers(
                     entries.push(it);
                 }
             }
+            for half in half_removed(kit, look, record, &entries) {
+                match half {
+                    Ok(entry) => entries.push(entry),
+                    Err(why) => {
+                        is_known = false;
+                        found.push(why);
+                    }
+                }
+            }
             entries
         }
         Err(why) => {
@@ -1619,8 +1971,6 @@ fn leftovers(
             )]);
         }
     };
-    let mut is_known = true;
-    let mut found = Vec::new();
     for it in entries.iter().filter(|it| it.is_watched) {
         let left = match kit.recipe(&it.name) {
             Some(recipe) => recipe.leftover(&it.entry, look, is_after),

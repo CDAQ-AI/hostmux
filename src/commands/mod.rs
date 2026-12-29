@@ -174,6 +174,95 @@ Exit status:
   4  Needs attention: there was no yes, or something is left for you to do
   1  Failed: a step could not be repaired, or something could not be read";
 
+const LIST: &str = "\
+Usage: hostmux list <marketplace> [options]
+
+Options:
+  --answers <file>  Take the values from this file and ask none of the questions
+  --yes             Say yes to the plan as it is at that moment. Only with --answers
+  --plan <digest>   With --yes: only to the plan with this digest, which the dry run
+                    prints
+  --dry-run         Show the plan and stop
+  --json            Print the plan for a program. Only with --answers and --dry-run
+
+It makes your listing on a marketplace that is connected, or gives the one that is there
+new values. It shows what is there beside what would be sent, and asks as setup does. A
+listing that is there changes only after a yes that names it, or with `change` in the
+file. It never ends one, and touches no other marketplace.
+
+The file is the one that setup takes. Only that marketplace's part, `prices` and
+`accept_risks` are used, and its `listing` has to be `create` or `change`.
+
+It needs root and a machine that is set up and whole, with a coordinator that runs. It
+does not start or repair anything. On a marketplace that hostmux blocks GPUs on, nothing
+is sent while someone has a GPU.
+
+Exit status:
+  0  The listing is there with these values, or you left it as it is
+  4  Needs attention: something has to be put right or accepted first
+  1  Failed: something could not be read, or what became of the listing cannot be told
+  3  This build cannot connect that marketplace";
+
+const ADD: &str = "\
+Usage: hostmux add <marketplace> [options]
+
+Options:
+  --answers <file>  Take the answers from this file and ask none of the questions
+  --yes             Say yes to the plan as it is at that moment. Only with --answers
+  --plan <digest>   With --yes: only to the plan with this digest, which the dry run
+                    prints
+  --dry-run         Show the plan and stop
+  --json            Print the plan for a program. Only with --answers and --dry-run
+
+It connects one more marketplace to a machine that is set up: its key, its risks, each
+with a yes, its steps and its listing, by the rules of setup. The marketplaces that are
+connected stay as they are. A run that was stopped goes on when you run it again.
+
+The file is the one that setup takes. Only that marketplace's part, `prices`,
+`accept_risks`, `rehearse` and `installer_may_report` are used. The priority stays the
+one that you have.
+
+It needs root, and a coordinator that runs: it does not start one that is stopped. The
+coordinator starts again with its new settings, which keeps every hold.
+
+Exit status:
+  0  It is connected
+  4  Needs attention: something has to be put right or accepted first
+  1  Failed: a step failed, or something could not be read
+  3  This build cannot connect that marketplace";
+
+const REMOVE: &str = "\
+Usage: hostmux remove <marketplace> [options]
+
+Options:
+  --yes      Say yes to the plan as it is at that moment
+  --dry-run  Show the plan and stop
+
+It takes one marketplace out of the coordinator's settings, ends the blocks that hostmux
+has there, and deletes its key from this machine. The marketplace's own software stays.
+It never ends a listing: it says where you do. As long as a block is left, or it cannot be
+told although the marketplace answered before, the key stays and it is run again.
+
+Without hostmux watching it, a marketplace could rent out a GPU that another one's renter
+has. So as long as another marketplace is connected, it refuses while this one lists the
+machine or has anyone on it. End the listing first, and wait until its renters have gone.
+If nobody can tell, because the key is refused for example, only a second yes that you
+type goes on, and --yes does not say it. If no other marketplace stays, it says what goes
+on without hostmux and asks.
+
+A marketplace whose own agent asks hostmux for each GPU keeps the machine until you have
+removed that agent, whoever installed it. It names the command.
+
+It needs root, and a coordinator that runs. A run that was stopped goes on when you run
+it again.
+
+Exit status:
+  0  It is removed, or it was not connected
+  4  Needs attention: it cannot go yet, there was no yes, or it is removed and something
+     that needs you is left
+  1  Failed: it stopped on the way, or something could not be read
+  3  This build cannot connect that marketplace";
+
 const RELEASE: &str = "\
 Usage: hostmux release <hold>
 
@@ -270,9 +359,19 @@ pub const COMMANDS: &[Command] = &[
         true,
         RELEASE,
     ),
-    planned("list", "Create or change a listing on a marketplace", true),
-    planned("add", "Add a marketplace to a machine that is set up", true),
-    planned("remove", "Stop sharing with one marketplace", true),
+    available(
+        "list",
+        "Create or change a listing on a marketplace",
+        true,
+        LIST,
+    ),
+    available(
+        "add",
+        "Add a marketplace to a machine that is set up",
+        true,
+        ADD,
+    ),
+    available("remove", "Stop sharing with one marketplace", true, REMOVE),
     planned("set", "Change the priority between kinds of renter", true),
     planned("reserve", "Keep some GPUs for one marketplace", true),
     planned(

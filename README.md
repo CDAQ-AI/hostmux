@@ -58,6 +58,7 @@ More in [How it works](docs/how-it-works.md).
 | Setup | [`check`, `setup`](docs/setup.md) and [`uninstall`](docs/uninstall.md), with the plan and the record of changes | Done for the machine and for Vast, tested on a simulated machine. CDAQ is next |
 | Listing | [Listing](docs/listing.md) on each marketplace you choose, `verify`, and a rehearsal that proves sharing works | Listing on Vast, `verify` and the rehearsal are built, not yet run against Vast |
 | Running it | [`status`, `repair` and alerts](docs/status.md): who has each GPU, and what somebody undid on the machine | Done, tested on a simulated machine |
+| Changing it | [`list`, `add` and `remove`](docs/add-and-remove.md): one marketplace at a time, on a machine that is set up | Done, tested on a simulated machine |
 | **First release** | The other day-two commands, signed releases and an installer | Planned |
 | Web page | Setup and status in a browser, served from your machine (`ui`) | Planned |
 | Usage | Which marketplace rented your GPUs and when, with earnings where a marketplace reports them (`usage`) | Planned |
@@ -133,9 +134,9 @@ The guide is [docs/agent-setup.md](docs/agent-setup.md). It tells the agent what
 | `verify` | Ask each marketplace whether the machine can be rented | No | Yes |
 | `repair` | Re-apply a setup step that no longer holds | After you confirm | Yes |
 | `release` | Clear a hold whose renter has gone | After you confirm | Yes |
-| `list` | Create or change a listing on a marketplace | After you confirm | Not yet |
-| `add` | Add a marketplace to a machine that is set up | After you confirm | Not yet |
-| `remove` | Stop sharing with one marketplace | After you confirm | Not yet |
+| `list` | Create or change a listing on a marketplace | After you confirm | Yes |
+| `add` | Add a marketplace to a machine that is set up | After you confirm | Yes |
+| `remove` | Stop sharing with one marketplace | After you confirm | Yes |
 | `set` | Change the priority between kinds of renter | After you confirm | Not yet |
 | `reserve` | Keep some GPUs for one marketplace | After you confirm | Not yet |
 | `usage` | Show which marketplace rented the GPUs and when | No | Not yet |
@@ -175,6 +176,7 @@ If you host GPUs, [cdaq.ai/host](https://www.cdaq.ai/host) says what selling on 
 - [Setup](docs/setup.md): what it changes, the answers file, and what to do when a run stops
 - [Listing](docs/listing.md): what hostmux sends for your listing, and whether the machine can be rented
 - [Status, repair and alerts](docs/status.md): what needs you, how it is put right, and a command of your own that is told
+- [Adding and removing a marketplace](docs/add-and-remove.md): what `list`, `add` and `remove` do, and when they refuse
 - [Uninstalling](docs/uninstall.md): what is undone and what is left
 - [Risks](docs/risks.md): what sharing can cost you on each marketplace
 - [Vast](docs/marketplaces/vast.md): what hostmux does on your Vast account, the key it needs and the risks

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::entry::{self, Entry, Standing, Without};
 use super::host::{
-    Act, FileAt, Found, Group, HostError, Kind, Look, Reload, Service, User, group, user,
+    About, Act, FileAt, Found, Group, HostError, Kind, Look, Reload, Service, User, group, user,
 };
 use super::listing::Offer;
 use crate::clock::Clock;
@@ -613,20 +613,17 @@ impl Change {
             }
             Self::Key { path, owner, .. } => match act.about(path)? {
                 None => act.remove_file(path).map(|()| Undone::Yes),
-                // It was put there as a whole, with this owner and these rights. One
-                // that differs is someone else's, from after a run that was stopped
-                // before it wrote its own.
-                Some(there)
-                    if there.kind == Kind::File
-                        && there.mode == 0o600
-                        && Some(there.uid) == user(act.as_look(), owner)?.map(|it| it.uid) =>
-                {
+                Some(there) if is_key_as_written(act.as_look(), &there, owner)? => {
                     act.remove_file(path).map(|()| Undone::Yes)
                 }
                 Some(_) => {
                     // What a run that was stopped left beside it holds the key.
                     act.clear_beside(path)?;
-                    Ok(Undone::Left("it is not as setup wrote it".to_owned()))
+                    Ok(Undone::Left(
+                        "it is not as setup wrote it, so hostmux does not delete it. Delete that \
+                         file yourself if nothing else needs it"
+                            .to_owned(),
+                    ))
                 }
             },
             Self::User {
@@ -686,6 +683,23 @@ impl Change {
             Self::Listing(_) => Ok(Undone::Left("hostmux ends no listing".to_owned())),
         }
     }
+}
+
+/// Whether what is at a key's place is as setup puts it there: as a whole, with this owner and
+/// these rights. One that differs is someone else's, from after a run that was stopped before
+/// it wrote its own, or somebody changed it. It is never deleted.
+///
+/// # Errors
+///
+/// Fails if the owner cannot be looked up.
+pub(crate) fn is_key_as_written(
+    look: &dyn Look,
+    there: &About,
+    owner: &str,
+) -> Result<bool, HostError> {
+    Ok(there.kind == Kind::File
+        && there.mode == 0o600
+        && Some(there.uid) == user(look, owner)?.map(|it| it.uid))
 }
 
 /// Writes the coordinator's file of holds for this owner, and makes its directory if it is

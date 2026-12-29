@@ -463,6 +463,47 @@ fn the_documents_say_what_goes_once_a_listing_is_kept() {
     }
 }
 
+/// `list`, `add` and `remove` are told of in the same way everywhere, and what cannot be told
+/// is nobody's yes but the owner's.
+#[test]
+fn the_documents_say_how_one_marketplace_comes_and_goes() {
+    let page = read("docs/add-and-remove.md");
+    let guide = read("docs/agent-setup.md");
+    for name in ["list", "add", "remove"] {
+        let command = format!("sudo hostmux {name} <marketplace>");
+        assert!(
+            page.contains(&command) && guide.contains(&command),
+            "{name}"
+        );
+        let help = find(name).expect("a command").details;
+        assert!(help.contains(&format!("Usage: hostmux {name} <marketplace>")));
+        let options = help.lines().filter_map(|line| line.trim().split_once(' '));
+        for (option, _) in options.filter(|(option, _)| option.starts_with("--")) {
+            assert!(page.contains(option), "{name}: {option}");
+        }
+        for exit in ["0", "1", "3", "4"] {
+            assert!(help.contains(&format!("\n  {exit}  ")), "{name}: {exit}");
+            assert!(page.contains(&format!("| `{exit}` |")), "{exit}");
+        }
+    }
+    for page in [&page, &guide] {
+        let given = "add <marketplace> --answers <file> --yes";
+        for part in page.split(given).skip(1) {
+            assert!(part.starts_with(" --plan <digest>"), "{part:.60}");
+        }
+    }
+    assert!(page.contains("`--yes` does not say it"));
+    assert!(
+        find("remove")
+            .expect("remove")
+            .details
+            .contains("--yes does not say it")
+    );
+    let mut lines = guide.lines();
+    let risk = lines.find(|line| line.contains("nobody can tell who is there"));
+    assert!(risk.expect("the risk").contains("the owner alone runs it"));
+}
+
 /// What a yes to a plan does not cover, what a failed step does not bring back, and
 /// whose words a risk is in.
 #[test]

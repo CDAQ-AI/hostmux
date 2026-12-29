@@ -467,6 +467,32 @@ fn setup_rehearses_once_and_only_if_it_is_asked_to() {
     run.says("THE REHEARSAL FAILED");
 }
 
+/// `add` rehearses too, after its own steps, and `remove` waits for a rehearsal that was cut off.
+#[test]
+fn an_added_marketplace_is_rehearsed_with_as_after_a_setup() {
+    let scene = Scene::new("rehearse: true\n");
+    let answers = scene.host.text("/answers").expect("the answers");
+    scene.host.put("/answers", "format: 1\nmarketplaces: {}\n");
+    let run = scene.run(support::SETUP);
+    assert_eq!(run.exit, Exit::Ok, "{}", run.text());
+    scene.host.put("/answers", &answers);
+    let listing = scene.vast.listing();
+    let run = scene.run(&["add", "vast", "--answers", "/answers", "--yes"]);
+    assert_eq!(run.exit, Exit::Ok, "{}", run.text());
+    run.says("The rehearsal passed");
+    assert_eq!((scene.creates(), scene.proof()), (1, Proof::Proven));
+    scene.is_clear("add");
+    assert_eq!(scene.vast.listing(), listing);
+
+    scene.host.set_fault(1, Fault::EndsBefore);
+    scene.run(REHEARSE);
+    scene.host.restart();
+    assert_eq!(scene.book().holds.len(), 1, "it is cut off");
+    let run = scene.run(&["remove", "vast", "--yes"]);
+    assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+    run.says("`sudo hostmux verify --rehearse` ends it");
+}
+
 /// Nobody looked at what was offered during an ordinary hold. So setup offers the rehearsal
 /// until one has passed, and never after that.
 #[test]

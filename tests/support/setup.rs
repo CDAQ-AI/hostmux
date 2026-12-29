@@ -305,6 +305,9 @@ pub fn run_by(
     let exit = match args[0] {
         "check" => setup::check(&args[1..], kit, &mut session),
         "setup" => setup::setup(&args[1..], kit, &mut session),
+        "list" => setup::list(&args[1..], kit, &mut session),
+        "add" => setup::add(&args[1..], kit, &mut session),
+        "remove" => setup::remove(&args[1..], kit, &mut session),
         "uninstall" => setup::uninstall(&args[1..], kit, &mut session),
         "verify" => setup::verify(&args[1..], kit, &mut session),
         "status" => setup::status(&args[1..], kit, &mut session),

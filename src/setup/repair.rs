@@ -5,9 +5,10 @@
 
 use std::io;
 
+use super::one::is_not_half_gone;
 use super::{
-    Options, attention, exit_of, failed, lock, lost, options, says_yes, show, to_change, usage,
-    with_hands,
+    Options, attention, connected, exit_of, failed, lock, lost, options, says_yes, show, to_change,
+    usage, with_hands,
 };
 use crate::cli::{Exit, Session};
 use crate::clock::SystemClock;
@@ -29,27 +30,41 @@ pub(super) struct Applied {
     marketplace: Option<String>,
 }
 
+/// The coordinator's settings, if nobody but root can have written them.
+///
+/// # Errors
+///
+/// Says why they are of no use, and how the machine stands then.
+pub(super) fn own_settings(look: &dyn Look) -> Result<Vec<u8>, (Standing, String)> {
+    let settings = service::SETTINGS;
+    let attention = |why: String| Err((Standing::NeedsAttention, why));
+    match look.find(settings) {
+        Ok(Found::File(file)) if file.uid == 0 && file.mode & 0o022 == 0 => Ok(file.bytes),
+        Ok(Found::File(_)) => attention(format!("{settings}: others than root can change it")),
+        Ok(Found::Nothing) => attention(
+            "hostmux is not set up on this machine, or its settings are gone. `hostmux setup` \
+             writes them"
+                .to_owned(),
+        ),
+        Ok(_) => attention(format!("{settings}: it is no plain file")),
+        Err(error) => Err((Standing::Failed, format!("{settings}: {error}"))),
+    }
+}
+
 /// The steps that were applied and that can be looked at again.
 ///
 /// # Errors
 ///
 /// Says why they cannot be told, and how the machine stands then.
 pub(super) fn applied(kit: &Kit, look: &dyn Look) -> Result<Vec<Applied>, (Standing, String)> {
-    let settings = service::SETTINGS;
-    let checks = match look.find(settings) {
-        Ok(Found::File(file)) if file.uid == 0 && file.mode & 0o022 == 0 => {
-            service::checks(&file.bytes)
-        }
-        Ok(Found::File(_)) => Err("others than root can change it".to_owned()),
-        Ok(Found::Nothing) => {
-            let why = "hostmux is not set up on this machine, or its settings are gone. `hostmux \
-                       setup` writes them";
-            return Err((Standing::NeedsAttention, why.to_owned()));
-        }
-        Ok(_) => Err("it is no plain file".to_owned()),
-        Err(error) => return Err((Standing::Failed, format!("{settings}: {error}"))),
+    let checks = service::checks(&own_settings(look)?);
+    let wrong = |why| {
+        (
+            Standing::NeedsAttention,
+            format!("{}: {why}", service::SETTINGS),
+        )
     };
-    let checks = checks.map_err(|why| (Standing::NeedsAttention, format!("{settings}: {why}")))?;
+    let checks = checks.map_err(wrong)?;
     let known = kit.kept();
     let applied = checks.into_iter().map(|setting| {
         let mut known = known.iter();
@@ -90,6 +105,7 @@ pub fn repair(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result
                     let coordinator = coordinator(kit, &*look, &planned.record, session)?;
                     standing = standing.max(coordinator);
                 }
+                standing = standing.max(half_done(kit, &*look, &planned.record, session)?);
                 writeln!(session.out, "This was a dry run. Nothing was changed.")?;
                 exit_of(standing)
             }
@@ -107,7 +123,8 @@ pub fn repair(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result
     };
     if planned.plan.missing().next().is_none() {
         let coordinator = coordinator(kit, act.as_look(), &planned.record, session)?;
-        return Ok(exit_of(planned.standing.max(coordinator)));
+        let half_done = half_done(kit, act.as_look(), &planned.record, session)?;
+        return Ok(exit_of(planned.standing.max(coordinator).max(half_done)));
     }
     if let Some(exit) = has_no_yes(&options, session)? {
         return Ok(exit);
@@ -183,9 +200,30 @@ pub fn repair(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result
                     status` says what it knows.";
         show::wrapped(session.out, "", text)?;
     }
+    let half_done = half_done(kit, act.as_look(), &record, session)?;
     Ok(match stops.is_empty() {
-        true => exit_of(standing(&now, false).max(coordinator)),
+        true => exit_of(standing(&now, false).max(coordinator).max(half_done)),
         false => Exit::Failed,
+    })
+}
+
+/// Says what a `remove` left behind. It is no step of setup, and a repair does not end it.
+fn half_done(
+    kit: &Kit,
+    look: &dyn Look,
+    record: &Record,
+    session: &mut Session<'_>,
+) -> io::Result<Standing> {
+    let Some(connected) = connected(look) else {
+        return Ok(Standing::Ready);
+    };
+    let left = super::half_done(kit, look, record, &|name| connected.contains(name));
+    for why in &left {
+        show::wrapped(session.err, "hostmux: ", &format!("{why}."))?;
+    }
+    Ok(match left.is_empty() {
+        true => Standing::Ready,
+        false => Standing::NeedsAttention,
     })
 }
 
@@ -233,6 +271,19 @@ pub(super) fn troubles_of_a_running(kit: &Kit, look: &dyn Look, record: &Record)
              example. Do not start it again before this is put right: {why}"
         ));
     }
+    let places = unread(look, record);
+    if !places.is_empty() {
+        troubles.push(format!(
+            "an earlier run was stopped before the coordinator had read {}. `{SETUP_AGAIN}` goes on \
+             with it",
+            places.join(" and ")
+        ));
+    }
+    troubles
+}
+
+/// What an earlier run wrote for a coordinator that may not have read it yet.
+fn unread(look: &dyn Look, record: &Record) -> Vec<String> {
     let settings = match look.find(service::SETTINGS) {
         Ok(Found::File(file)) => String::from_utf8_lossy(&file.bytes).into_owned(),
         _ => String::new(),
@@ -246,15 +297,7 @@ pub(super) fn troubles_of_a_running(kit: &Kit, look: &dyn Look, record: &Record)
     };
     let rows = record.changes.iter();
     let rows = rows.filter(|row| row.state == State::Started && is_read(&row.change));
-    let places: Vec<String> = rows.map(|row| row.change.place()).collect();
-    if !places.is_empty() {
-        troubles.push(format!(
-            "an earlier run was stopped before the coordinator had read {}. `{SETUP_AGAIN}` goes on \
-             with it",
-            places.join(" and ")
-        ));
-    }
-    troubles
+    rows.map(|row| row.change.place()).collect()
 }
 
 /// That the coordinator does not run, and what to do about it. Starting it is no advice if
@@ -282,7 +325,7 @@ pub(super) fn does_not_run(kit: &Kit, look: &dyn Look) -> String {
 }
 
 /// Why nothing is done, if nobody says yes.
-fn has_no_yes(options: &Options, session: &mut Session<'_>) -> io::Result<Option<Exit>> {
+pub(super) fn has_no_yes(options: &Options, session: &mut Session<'_>) -> io::Result<Option<Exit>> {
     if options.yes {
         return Ok(None);
     }
@@ -315,12 +358,11 @@ fn standing(plan: &Plan, can_repair: bool) -> Standing {
     steps.max().unwrap_or(Standing::Ready)
 }
 
-/// Reads what no longer holds, and shows what would be done about it.
-fn plan(
+/// Setup's record, for what goes on with it. No uninstall was stopped on its way.
+pub(super) fn own_record(
     look: &dyn Look,
-    kit: &Kit,
     session: &mut Session<'_>,
-) -> io::Result<Result<Planned, Exit>> {
+) -> io::Result<Result<Record, Exit>> {
     let record = match Record::read(look) {
         Ok(record) => record,
         Err(error @ RecordError::Unknown(_)) => {
@@ -335,11 +377,22 @@ fn plan(
             return Ok(Err(Exit::Attention));
         }
     };
-    if record.elsewhere.is_some() {
-        let why = "an uninstall was stopped on its way. Run `hostmux uninstall` to its end, or \
-                   `hostmux setup` to set the machine up again";
-        return attention(session, why).map(Err);
+    match is_not_half_gone(&record) {
+        Ok(()) => Ok(Ok(record)),
+        Err(why) => attention(session, &why).map(Err),
     }
+}
+
+/// Reads what no longer holds, and shows what would be done about it.
+fn plan(
+    look: &dyn Look,
+    kit: &Kit,
+    session: &mut Session<'_>,
+) -> io::Result<Result<Planned, Exit>> {
+    let record = match own_record(look, session)? {
+        Ok(record) => record,
+        Err(exit) => return Ok(Err(exit)),
+    };
     let applied = match applied(kit, look) {
         Ok(applied) => applied,
         Err((standing, why)) => {
@@ -359,6 +412,10 @@ fn plan(
     if applied.is_empty() {
         let text = "The coordinator's settings name no step of setup, so there is nothing to \
                     repair. `hostmux setup` writes them.";
+        show::wrapped(session.out, "", text)?;
+    } else if is_whole && !unread(look, &record).is_empty() {
+        let text = "Every file of setup is as it was written, and the coordinator may not have read \
+                    all of it. A repair does not change that.";
         show::wrapped(session.out, "", text)?;
     } else if is_whole {
         writeln!(session.out, "Every step of setup holds.")?;
