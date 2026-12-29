@@ -20,7 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 
 use self::change::{
-    Before, Change, ComesUp, Keys, Miss, NAME, Stays, Undone, start_again, start_over, stays_up,
+    Before, Change, ComesUp, Fate, Keys, Miss, NAME, Stays, UNIT, Undone, start_again, start_over,
+    stays_up, without_its_unit,
 };
 use self::host::{Act, BESIDE, Found, HostError, Look};
 use self::listing::{Market, NotMade};
@@ -793,19 +794,62 @@ pub fn undo_steps(
 /// cannot be undone at all, a listing and the coordinator's holds are told by themselves.
 #[must_use]
 pub fn stays(look: &dyn Look, record: &Record) -> BTreeMap<usize, Stays> {
-    let mut gone = BTreeSet::new();
+    let mut fates = BTreeMap::new();
     let mut found = BTreeMap::new();
     for (at, row) in record.changes.iter().enumerate().rev() {
         if row.cannot_be_undone.is_some() || row.is_listing() {
             continue;
         }
-        let goes = |path: &str| gone.contains(path.strip_suffix(BESIDE).unwrap_or(path));
-        match row.change.stays(look, &goes) {
-            Some(why) => drop(found.insert(at, why)),
-            None => gone.extend(row.change.takes(look)),
+        let stays = row
+            .change
+            .stays(look, &|path| *fates.get(path).unwrap_or(&Fate::Stays));
+        let fate = stays.as_ref().map_or(Fate::Goes, Stays::fate);
+        // An entry can go and leave the file that it is in.
+        let path = match fate {
+            Fate::Goes => row.change.takes(look),
+            _ => row.change.path(),
+        };
+        if let Some(path) = path {
+            fates.insert(path.to_owned(), fate);
         }
+        // What a run that was stopped left beside a file or a configuration goes with it. It goes
+        // too where it can hold a key or somebody else's settings and the thing itself stays.
+        let beside = match (&row.change, fate) {
+            (Change::Runtime { .. } | Change::Key { .. }, Fate::Stays) => Fate::Goes,
+            _ => fate,
+        };
+        if let Some(path) = row.change.path() {
+            fates.insert(format!("{path}{BESIDE}"), beside);
+        }
+        found.extend(stays.map(|stays| (at, stays)));
     }
     found
+}
+
+/// Why an uninstall could not go on from the coordinator's service, which it takes back before
+/// anything else.
+///
+/// # Errors
+///
+/// Fails if systemd does not answer, or if nobody can tell whether the service's file is there.
+pub fn keeps_its_service(look: &dyn Look, record: &Record) -> Result<Option<String>, HostError> {
+    let is = look.service(NAME)?;
+    let is_setups = record.has_unit();
+    let was_enabled = match record.service(NAME) {
+        Some(Change::Service { was_enabled, .. }) => *was_enabled && !is_setups,
+        // It is taken back too if somebody started it again.
+        _ => !(is_setups && (is.is_active || is.is_changing)),
+    };
+    if !is.is_enabled || was_enabled {
+        return Ok(None);
+    }
+    match look.about(UNIT) {
+        Ok(None) => Ok(Some(without_its_unit(look))),
+        Ok(Some(_)) => Ok(None),
+        Err(error) => Err(HostError(format!(
+            "whether the service {NAME} can be taken back cannot be told. {UNIT}: {error}"
+        ))),
+    }
 }
 
 /// The coordinator's service, to be stopped whoever started it.

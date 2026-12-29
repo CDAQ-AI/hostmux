@@ -1972,9 +1972,14 @@ fn would_stay(place: &str, stays: &Stays) -> String {
     match stays {
         Stays::Because(why) => format!("{place} stays as it is now: {why}"),
         Stays::Untold(why) => {
-            format!("{place}, unless it has to stay, which cannot be told: {why}")
+            format!("{place}, if that can be done, which cannot be told: {why}")
         }
-        Stays::With(names) => {
+        Stays::With { sure, untold } if sure.is_empty() => format!(
+            "{place}, unless this stays in it, which cannot be told: {}",
+            some_of(untold.iter())
+        ),
+        Stays::With { sure, untold } => {
+            let names = sure;
             let is_alerts =
                 |name: &String| place == SETTINGS_DIRECTORY && name == service::alerts::FILE;
             let own = names.iter().any(is_alerts).then(|| {
@@ -1984,24 +1989,30 @@ fn would_stay(place: &str, stays: &Stays) -> String {
                     own_alerts()
                 )
             });
-            let others: Vec<String> = names
-                .iter()
-                .filter(|name| !is_alerts(name))
-                .map(|name| printable(name))
-                .collect();
-            let shown = others[..others.len().min(SHOWN)].join(", ");
-            let more = match others.len().saturating_sub(SHOWN) {
-                0 => String::new(),
-                more => format!(" and {more} more"),
+            let mut others = names.iter().filter(|name| !is_alerts(name)).peekable();
+            let has_others = others.peek().is_some();
+            let others = some_of(others);
+            let mut text = match (own, has_others) {
+                (Some(own), false) => own,
+                (Some(own), true) => format!("{own}. This stays in it too: {others}"),
+                (None, _) => format!("{place} stays, because this stays in it: {others}"),
             };
-            match (own, others.is_empty()) {
-                (Some(own), true) => own,
-                (Some(own), false) => format!("{own}. This stays in it too: {shown}{more}"),
-                (None, _) => {
-                    format!("{place} stays, because this stays in it: {shown}{more}")
-                }
+            if !untold.is_empty() {
+                let untold = some_of(untold.iter());
+                text.push_str(&format!(". This may stay in it too: {untold}"));
             }
+            text
         }
+    }
+}
+
+/// The first of these names, and how many more there are.
+fn some_of<'a>(names: impl Iterator<Item = &'a String>) -> String {
+    let names: Vec<String> = names.map(|name| printable(name)).collect();
+    let shown = names[..names.len().min(SHOWN)].join(", ");
+    match names.len().saturating_sub(SHOWN) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
     }
 }
 
@@ -2156,6 +2167,11 @@ fn plan_uninstall(
             return Ok(Err(attention(session, why)?));
         }
         Ok(service) => {
+            match engine::keeps_its_service(look, &record) {
+                Ok(None) => {}
+                Ok(Some(why)) => return Ok(Err(attention(session, &why)?)),
+                Err(error) => return Ok(Err(failed(session, &error.0)?)),
+            }
             writeln!(session.out, "This is undone, in this order:")?;
             if !starts_it && record.has_unit() && (service.is_active || service.is_changing) {
                 let text = "the service hostmux, which somebody started again";
@@ -2192,8 +2208,15 @@ fn plan_uninstall(
     if !kept.is_empty() {
         show::wrapped(session.out, "  - ", &of_an_upgrade)?;
     }
-    if !stays.is_empty() {
-        let text = "If something of this stays, this command exits with 4 and says so again.";
+    let is_untold = |stays: &Stays| matches!(stays, Stays::Untold(_));
+    if !stays.values().all(is_untold) {
+        let text = "If something of this stays, this command says so again and exits with 4.";
+        show::wrapped(session.out, "", text)?;
+    }
+    if stays.values().any(is_untold) {
+        let text = "If something still cannot be told when its turn comes, this command stops there \
+                    and exits with 1. That and what comes after it in this list are then as they \
+                    were.";
         show::wrapped(session.out, "", text)?;
     }
     for listing in &record.listings {
@@ -2207,6 +2230,11 @@ fn plan_uninstall(
     };
     for text in &is_there {
         show::wrapped(session.out, "  - ", text)?;
+    }
+    if !is_there.is_empty() {
+        let text = "If the last look at the marketplaces, once the service has stopped, still says \
+                    so, this command exits with 4.";
+        show::wrapped(session.out, "", text)?;
     }
     // Without its settings it does not start again, and nothing says how long it runs.
     let goes_on = look.service(NAME).is_ok_and(|service| service.is_active)

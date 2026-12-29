@@ -197,10 +197,37 @@ pub enum Undone {
 pub enum Stays {
     /// It stays, for this reason.
     Because(String),
-    /// It is a directory, and these stay in it.
-    With(Vec<String>),
-    /// Whether it does cannot be told.
+    /// It is a directory. What stays in it, and that of which this cannot be told.
+    With {
+        /// These stay.
+        sure: Vec<String>,
+        /// These may.
+        untold: Vec<String>,
+    },
+    /// Whether it does cannot be told. An undo that still cannot tell stops there.
     Untold(String),
+}
+
+/// What becomes of a file or a directory in an undo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fate {
+    /// It goes.
+    Goes,
+    /// It stays.
+    Stays,
+    /// Nobody can tell.
+    Untold,
+}
+
+impl Stays {
+    /// What becomes of the thing itself.
+    pub(super) fn fate(&self) -> Fate {
+        match self {
+            Self::With { sure, .. } if sure.is_empty() => Fate::Untold,
+            Self::Because(_) | Self::With { .. } => Fate::Stays,
+            Self::Untold(_) => Fate::Untold,
+        }
+    }
 }
 
 impl Change {
@@ -601,17 +628,23 @@ impl Change {
         })
     }
 
-    /// Whether an undo would leave this, as far as a look can tell. `goes` says of a path whether
-    /// the undo has removed it by then.
-    pub fn stays(&self, look: &dyn Look, goes: &dyn Fn(&str) -> bool) -> Option<Stays> {
+    /// Whether an undo would leave this, as far as a look can tell. `fate` says of a path what the
+    /// undo has done with it by then.
+    pub fn stays(&self, look: &dyn Look, fate: &dyn Fn(&str) -> Fate) -> Option<Stays> {
         let found = match self {
             Self::Directory { path, .. } => match look.about(path) {
                 Ok(Some(there)) if there.kind == Kind::Directory => {
                     look.entries(path).map(|names| {
-                        let names = names.into_iter();
-                        let names = names.filter(|name| !goes(&format!("{path}/{name}")));
-                        let names: Vec<String> = names.collect();
-                        (!names.is_empty()).then_some(Stays::With(names))
+                        let (mut sure, mut untold) = (Vec::new(), Vec::new());
+                        for name in names {
+                            match fate(&format!("{path}/{name}")) {
+                                Fate::Goes => {}
+                                Fate::Stays => sure.push(name),
+                                Fate::Untold => untold.push(name),
+                            }
+                        }
+                        let is_empty = sure.is_empty() && untold.is_empty();
+                        (!is_empty).then_some(Stays::With { sure, untold })
                     })
                 }
                 Ok(None) => Ok(None),
@@ -623,6 +656,17 @@ impl Change {
         found.unwrap_or_else(|error| Some(Stays::Untold(error.0)))
     }
 
+    /// The file or directory that this is about.
+    pub(super) fn path(&self) -> Option<&str> {
+        match self {
+            Self::Runtime { path, .. }
+            | Self::Directory { path, .. }
+            | Self::File { path, .. }
+            | Self::Key { path, .. } => Some(path),
+            _ => None,
+        }
+    }
+
     /// The file or directory that an undo takes away, if it does not leave it.
     pub(super) fn takes(&self, look: &dyn Look) -> Option<&str> {
         match self {
@@ -632,10 +676,7 @@ impl Change {
                     .is_none_or(|(text, _)| entry::take_out(&text, entry) == Ok(Without::Nothing));
                 is_all.then_some(path)
             }
-            Self::Directory { path, .. } | Self::File { path, .. } | Self::Key { path, .. } => {
-                Some(path)
-            }
-            _ => None,
+            _ => self.path(),
         }
     }
 
@@ -647,7 +688,7 @@ impl Change {
                 None => match configuration(look, path) {
                     Ok(None) => None,
                     Ok(Some((text, _))) => entry::take_out(&text, entry).err(),
-                    Err(error) => Some(error.0),
+                    Err(error) => Some(unusable(&error)),
                 },
             },
             Self::File {
@@ -844,25 +885,36 @@ fn is_own_path(path: &str) -> bool {
 fn go_back(act: &dyn Act, name: &str, was: Service) -> Result<(), HostError> {
     let is = act.service(name)?;
     let is_to_stop = !was.is_active && !was.is_changing;
+    // Before it is stopped: a coordinator that is stopped for nothing protects nobody.
+    if is.is_enabled && !was.is_enabled && lacks_its_unit(act.as_look(), name) {
+        return Err(HostError(without_its_unit(act.as_look())));
+    }
     // One that is starting or failing is not active, and is stopped too. One whose
     // file is gone is not known, and can run all the same.
     if is_to_stop && (is.is_known || is.is_active) {
         act.run(name, false)?;
     }
     if is.is_enabled && !was.is_enabled {
-        act.enable(name, false).map_err(|error| match lacks_its_unit(act.as_look(), name) {
-            // systemd refuses to disable a service without a file, and leaves its link there.
-            true => HostError(format!(
-                "{error}. The service's file is gone, and systemd takes nothing back without it. \
-                 `sudo hostmux repair` puts the file there again. Then uninstall again"
-            )),
-            false => error,
-        })?;
+        act.enable(name, false)?;
     }
     if is_to_stop && act.service(name)?.is_active {
         return Err(HostError(format!("the service {name} still runs")));
     }
     Ok(())
+}
+
+/// Why the coordinator's service cannot be undone without its file. systemd refuses to disable it
+/// then, and leaves its link there.
+pub(super) fn without_its_unit(look: &dyn Look) -> String {
+    // A repair goes by the settings.
+    let again = match look.about(SETTINGS) {
+        Ok(None) => "setup",
+        _ => "repair",
+    };
+    format!(
+        "the file of the service {NAME}, {UNIT}, is gone, and systemd does not take the service \
+         back without it. `sudo hostmux {again}` puts the file there again. Then uninstall again"
+    )
 }
 
 /// Whether the file of the coordinator's service is gone.
@@ -1089,6 +1141,13 @@ fn still_needed(look: &dyn Look, path: &str, entry: &Entry) -> Result<Option<Str
     }))
 }
 
+/// Why the entry stays in a configuration that is not even read, with the way on.
+fn unusable(error: &HostError) -> String {
+    format!(
+        "{error}. Put a plain text file with the same content in its place, and uninstall again"
+    )
+}
+
 fn remove_runtime(
     act: &dyn Act,
     clock: &dyn Clock,
@@ -1099,7 +1158,7 @@ fn remove_runtime(
     act.clear_beside(path)?;
     let now = match configuration(act.as_look(), path) {
         Ok(now) => now,
-        Err(error) => return Ok(Undone::Left(error.0)),
+        Err(error) => return Ok(Undone::Left(unusable(&error))),
     };
     match now {
         None => act.remove_file(path)?,

@@ -5,7 +5,7 @@ sudo hostmux uninstall --dry-run
 sudo hostmux uninstall
 ```
 
-The first shows what would be undone and stops. It also says what would stay and why, as far as it can see: a runtime that a container was made with, for example, or a directory with a file of yours in it. What it cannot tell, it names as that. If something stays, the uninstall exits with `4`. The second asks for a typed `yes` and does it. `--yes` says it for you.
+The first shows what would be undone and stops. It also says what would stay and why, as far as it can see: a runtime that a container was made with, for example, or a directory with a file of yours in it. If something stays, the uninstall goes on with the rest and exits with `4`. What the dry run cannot tell, it names as that. If the uninstall cannot tell it either when its turn comes, it stops there and exits with `1`: that and what comes after it in the list are then as they were. The second asks for a typed `yes` and does it. `--yes` says it for you.
 
 To stop with one marketplace and go on with the others, use [`hostmux remove`](add-and-remove.md#remove).
 
@@ -14,6 +14,8 @@ To stop with one marketplace and go on with the others, use [`hostmux remove`](a
 It undoes each change in `/var/lib/hostmux-setup/changes.json`, in the order that it shows. It stops the service first, also if you started it again after an uninstall that was cut off, so the coordinator never goes on without its service's file. After that it removes the files that setup wrote, a key after the settings that name it, takes setup's entry out of Docker's configuration, and removes the user. Docker reads its configuration again for its part: containers keep running, and whatever else was changed in the file since Docker last read it takes effect too. A file that was there before is as it was, byte for byte, unless someone else changed it since. Then only setup's own part is taken out.
 
 **It refuses while a marketplace holds a GPU,** and says which one. A GPU that you [keep for a marketplace](priority-and-reserve.md#gpus-that-you-keep-for-one-marketplace) counts too: it names the command that ends that. It also refuses if it cannot read who holds one, or if its record of holds is not there although setup started the coordinator: then [`hostmux repair --lost-holds`](status.md#if-the-holds-are-lost) comes first. If someone gets a GPU just before the service stops, the service is started again.
+
+**It refuses if the service's file is gone,** `/etc/systemd/system/hostmux.service`, while the service is still to start with the machine: systemd does not take it back then. The coordinator goes on running, and the command names what puts the file there again.
 
 **It refuses while an agent that asks hostmux is there,** because the agent would ask for GPUs and get no answer, if setup had prepared the machine for that marketplace. It says how you remove the agent. An agent that hostmux never had to do with is left alone. No build connects a marketplace with such an agent yet.
 

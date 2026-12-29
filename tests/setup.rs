@@ -7,6 +7,8 @@
 #[allow(dead_code)]
 mod support;
 
+use std::collections::BTreeSet;
+
 use hostmux::clock::ManualClock;
 use hostmux::engine::change::Change;
 use hostmux::engine::host::{Act, Reload};
@@ -2309,7 +2311,18 @@ fn a_dry_run_says_what_an_uninstall_would_leave() {
             "entry",
             &["the entry was changed since. By hand: once no container was made with it"],
         ),
-        ("no JSON", &["it is not JSON"]),
+        (
+            "no JSON",
+            &["(line 1, column 1). Put that right in the file, and uninstall again"],
+        ),
+        (
+            "twice",
+            &["it has one field twice. Put that right in the file, and uninstall again"],
+        ),
+        (
+            "link",
+            &["Put a plain text file with the same content in its place, and uninstall again"],
+        ),
         (
             "notes",
             &["/etc/hostmux stays, because this stays in it: notes "],
@@ -2355,6 +2368,8 @@ fn a_dry_run_says_what_an_uninstall_would_leave() {
             ),
             "entry" => edit(&host, CONFIGURATION, "nvidia-container-runtime", "other"),
             "no JSON" => host.put(CONFIGURATION, "{"),
+            "twice" => host.put(CONFIGURATION, "{\"debug\": true, \"debug\": true}"),
+            "link" => put(&host, CONFIGURATION, Item::Link),
             "notes" => host.put(NOTES, "mine"),
             "alerts" => host.put(ALERTS, "{}"),
             "alerts unread" => {
@@ -2382,7 +2397,7 @@ fn a_dry_run_says_what_an_uninstall_would_leave() {
             dry.says(text);
         }
         assert!(!dry.text().contains('\u{202e}'));
-        let stays = "If something of this stays, this command exits with 4";
+        let stays = "If something of this stays, this command says so again and exits with 4";
         assert_eq!(dry.text().contains(stays), !says.is_empty(), "{case}");
         let real = run(&host, &kit, UNINSTALL);
         let exit = if says.is_empty() {
@@ -2391,8 +2406,9 @@ fn a_dry_run_says_what_an_uninstall_would_leave() {
             Exit::Attention
         };
         assert_eq!(real.exit, exit, "{case}: {}", real.text());
-        if *case == "entry" {
-            real.says("By hand: once no container was made with it, take the entry out");
+        if ["entry", "no JSON", "twice", "link"].contains(case) {
+            // The way on that it names.
+            says.iter().for_each(|text| real.says(text));
             host.put(CONFIGURATION, DOCKER);
             let again = run(&host, &kit, UNINSTALL);
             assert_eq!(again.exit, Exit::Ok, "{}", again.text());
@@ -2416,7 +2432,15 @@ fn what_an_uninstall_cannot_look_at_is_not_taken_for_gone() {
     host.break_down("/etc/hostmux");
     let dry = run(&host, &kit, &["uninstall", "--dry-run"]);
     assert_eq!(dry.exit, Exit::Ok, "{}", dry.text());
-    dry.says("/etc/hostmux, unless it has to stay, which cannot be told:");
+    dry.says("/etc/hostmux, if that can be done, which cannot be told:");
+    dry.says("this command stops there and exits with 1");
+    // What depends on it is not said for sure either.
+    host.mend();
+    host.break_down(KEY_FILE);
+    host.change(|content| drop(content.items.remove(ALERTS)));
+    let dry = run(&host, &kit, &["uninstall", "--dry-run"]);
+    dry.says("/etc/hostmux, unless this stays in it, which cannot be told: alpha.key");
+    assert!(!dry.text().contains("stays, because"), "{}", dry.text());
 
     let reads = {
         let host = machine();
@@ -3208,27 +3232,333 @@ fn a_new_start_at_the_end_tells_no_answer_from_down() {
     ran.says("The coordinator may not have started again since");
 }
 
-/// systemd takes no service without a file out of those that start with the machine. The host
-/// is told how to go on, and that works.
+/// systemd takes no service without a file out of those that start with the machine. So nothing is
+/// stopped for it, and the host is told how to go on, which works.
 #[test]
 fn an_uninstall_without_the_services_file_says_how_to_go_on() {
     let kit = kit(false);
-    let host = host();
-    let before = host.content();
+    for (are_settings_gone, again) in [(false, "repair"), (true, "setup")] {
+        let host = host();
+        let before = host.content();
+        set_up(&host, &kit);
+        let settings = are_settings_gone.then_some(SETTINGS);
+        host.change(|content| {
+            content.items.remove(UNIT);
+            settings.map(|path| content.items.remove(path));
+        });
+        host.restart();
+        for args in [&["uninstall", "--dry-run"][..], UNINSTALL] {
+            let refused = run(&host, &kit, args);
+            assert_eq!(refused.exit, Exit::Attention, "{}", refused.text());
+            refused.says("the file of the service hostmux");
+            refused.says(&format!("`sudo hostmux {again}` puts the file there again"));
+            assert_eq!(host.calls(), [""; 0]);
+        }
+        assert!(host.content().services["hostmux"].is_active);
+        match are_settings_gone {
+            true => set_up(&host, &kit),
+            false => assert_eq!(run(&host, &kit, &["repair", "--yes"]).exit, Exit::Ok),
+        }
+        host.restart();
+        let gone = run(&host, &kit, UNINSTALL);
+        assert_eq!(gone.exit, Exit::Ok, "{}", gone.text());
+        assert_same(&apart_from_state(&host), &before, "undone");
+    }
+}
+
+/// Something that happened to the machine since setup, or that does not answer.
+type Happening = (&'static str, fn(&SimulatedHost));
+
+fn put(host: &SimulatedHost, path: &str, item: Item) {
+    host.change(|content| drop(content.items.insert(path.to_owned(), item)));
+}
+
+/// Removes a file, or a directory with all that is in it.
+fn remove(host: &SimulatedHost, path: &str) {
+    let inside = format!("{path}/");
+    host.change(|content| {
+        let items = &mut content.items;
+        items.retain(|it, _| it != path && !it.starts_with(&inside));
+    });
+}
+
+/// The same if it is there: another happening can have come first.
+fn replace(host: &SimulatedHost, path: &str, from: &str, to: &str) {
+    if let Some(text) = host.text(path) {
+        host.put(path, &text.replace(from, to));
+    }
+}
+
+fn has_rights(host: &SimulatedHost, path: &str, mode: u32, uid: u32) {
+    host.change(|content| {
+        if let Some(Item::File(file)) = content.items.get_mut(path) {
+            (file.mode, file.uid) = (mode, uid);
+        }
+    });
+}
+
+fn has_no_row(host: &SimulatedHost, path: &str) {
+    let text = host.text(path).expect("the rows");
+    let rows = text.lines().filter(|row| !row.starts_with("hostmux:"));
+    host.put(
+        path,
+        &rows.map(|row| format!("{row}\n")).collect::<String>(),
+    );
+}
+
+const HAPPENINGS: &[Happening] = &[
+    ("nothing", |_| {}),
+    // Docker and its file.
+    ("a container", |host| {
+        let of = ("renter".to_owned(), "nvidia-stock".to_owned());
+        host.change(|content| content.containers.extend([of]));
+    }),
+    ("Docker is stopped", |host| {
+        host.change(|content| {
+            let docker = content.services.get_mut("docker").expect("Docker");
+            docker.is_active = false;
+        });
+    }),
+    ("Docker does not answer", |host| host.break_down("docker")),
+    ("the default runtime", |host| {
+        let to = "\"default-runtime\": \"nvidia-stock\", \"live-restore\"";
+        replace(host, CONFIGURATION, "\"live-restore\"", to);
+    }),
+    ("another entry", |host| {
+        replace(host, CONFIGURATION, "nvidia-container-runtime", "other");
+    }),
+    ("no JSON", |host| host.put(CONFIGURATION, "{")),
+    ("a field twice", |host| {
+        host.put(CONFIGURATION, "{\"debug\": true, \"debug\": true}");
+    }),
+    ("no configuration", |host| remove(host, CONFIGURATION)),
+    ("a linked configuration", |host| {
+        put(host, CONFIGURATION, Item::Link);
+    }),
+    ("an unread configuration", |host| {
+        host.break_down(CONFIGURATION)
+    }),
+    ("a file of Docker's", |host| {
+        host.put("/etc/docker/key.json", "{}")
+    }),
+    ("a rest of the configuration", |host| {
+        host.put("/etc/docker/daemon.json.hostmux-new", "{}");
+    }),
+    // What is in setup's directory.
+    ("a note", |host| host.put("/etc/hostmux/notes", "x")),
+    ("a directory", |host| {
+        put(host, "/etc/hostmux/more", Item::Directory(0o755, 0, 0));
+    }),
+    ("alerts", |host| host.put("/etc/hostmux/alerts.json", "{}")),
+    ("a rest of nothing", |host| {
+        host.put("/etc/hostmux/notes.hostmux-new", "x");
+    }),
+    ("a rest of the settings", |host| {
+        host.put("/etc/hostmux/coordinator.json.hostmux-new", "{}");
+    }),
+    ("a rest of the key", |host| {
+        host.put("/etc/hostmux/alpha.key.hostmux-new", "x");
+    }),
+    ("other settings", |host| {
+        replace(host, SETTINGS, "never_displace", "on_demand_first");
+    }),
+    ("no settings", |host| remove(host, SETTINGS)),
+    ("linked settings", |host| put(host, SETTINGS, Item::Link)),
+    ("unread settings", |host| host.break_down(SETTINGS)),
+    ("an open key", |host| has_rights(host, KEY_FILE, 0o644, 997)),
+    ("another's key", |host| {
+        has_rights(host, KEY_FILE, 0o600, 1000)
+    }),
+    ("no key", |host| remove(host, KEY_FILE)),
+    ("an unread key", |host| host.break_down(KEY_FILE)),
+    ("no directory", |host| remove(host, "/etc/hostmux")),
+    ("a linked directory", |host| {
+        remove(host, "/etc/hostmux");
+        put(host, "/etc/hostmux", Item::Link);
+    }),
+    ("an unread directory", |host| {
+        host.break_down("/etc/hostmux")
+    }),
+    // The service.
+    ("no unit", |host| remove(host, UNIT)),
+    ("another unit", |host| {
+        replace(host, UNIT, "[Unit]", "[Unit]\n#")
+    }),
+    ("a unit that is a directory", |host| {
+        put(host, UNIT, Item::Directory(0o755, 0, 0));
+    }),
+    ("an unread unit", |host| host.break_down(UNIT)),
+    ("systemd does not answer", |host| {
+        host.break_down("systemctl")
+    }),
+    ("a stopped service", |host| {
+        host.change(|content| {
+            let service = content.services.get_mut("hostmux").expect("it");
+            service.is_active = false;
+        });
+    }),
+    ("a disabled service", |host| {
+        host.change(|content| {
+            let service = content.services.get_mut("hostmux").expect("it");
+            service.is_enabled = false;
+        });
+    }),
+    // The user.
+    ("a member", |host| {
+        let row = "hostmux:x:997:";
+        replace(host, "/etc/group", row, &format!("{row}somebody"));
+    }),
+    ("another home", |host| {
+        replace(host, "/etc/passwd", "/var/lib/hostmux", "/home/x");
+    }),
+    ("no user", |host| has_no_row(host, "/etc/passwd")),
+    ("no group", |host| has_no_row(host, "/etc/group")),
+    ("unread users", |host| host.break_down("/etc/passwd")),
+    ("unread groups", |host| host.break_down("/etc/group")),
+    // What is written down.
+    ("no holds", |host| remove(host, BOOK)),
+    ("unread holds", |host| host.break_down(BOOK)),
+    ("an unread record", |host| host.break_down(FILE)),
+];
+
+/// How a machine was before setup: with Docker's file, without it, without its directory, and with
+/// something in the plan that cannot be undone.
+fn set_up_as(start: usize) -> (SimulatedHost, Kit) {
+    let (host, kit) = (host(), kit(start == 3));
+    match start {
+        1 => remove(&host, CONFIGURATION),
+        2 => remove(&host, "/etc/docker"),
+        _ => {}
+    }
+    if matches!(start, 1 | 2) {
+        host.change(|content| {
+            content.runtimes.remove("nvidia");
+        });
+    }
     set_up(&host, &kit);
-    host.change(|content| drop(content.items.remove(UNIT)));
     host.restart();
-    let stopped = run(&host, &kit, UNINSTALL);
-    assert_eq!(stopped.exit, Exit::Failed, "{}", stopped.text());
-    stopped.says("The service's file is gone");
-    stopped.says("`sudo hostmux repair` puts the file there again");
+    (host, kit)
+}
+
+/// Holds what an uninstall does against what its dry run had said right before it. The error says
+/// where they differ.
+fn hold_to_the_dry_run(host: &SimulatedHost, kit: &Kit) -> Result<(), String> {
+    let before = host.content();
+    let dry = run(host, kit, &["uninstall", "--dry-run"]);
+    assert_same(&host.content(), &before, "a dry run changes nothing");
     host.restart();
-    run(&host, &kit, &["repair", "--yes"]);
-    assert!(host.text(UNIT).is_some());
-    // The uninstall had stopped it, and a repair does not start it.
-    assert!(!host.content().services["hostmux"].is_active);
-    host.restart();
-    let gone = run(&host, &kit, UNINSTALL);
-    assert_eq!(gone.exit, Exit::Ok, "{}", gone.text());
-    assert_same(&apart_from_state(&host), &before, "undone");
+    let real = run(host, kit, UNINSTALL);
+    let said = dry.text();
+    let differs = |what: &str| {
+        let (dry, real) = (dry.exit, format!("{:?}: {}", real.exit, real.text()));
+        Err(format!(
+            "{what}\nTHE DRY RUN {dry:?}: {said}\nTHE RUN {real}"
+        ))
+    };
+    if dry.exit != Exit::Ok {
+        let is_same = real.exit == dry.exit && host.content() == before;
+        return match is_same {
+            true => Ok(()),
+            false => differs("the dry run refused, and the run did not"),
+        };
+    }
+    host.mend();
+    let is_setups = |path: &str| {
+        let path = path.strip_suffix(".hostmux-new").unwrap_or(path);
+        let own = [UNIT, CONFIGURATION, FILE, DIRECTORY, "/etc/docker"];
+        own.contains(&path)
+            || [SETTINGS, KEY_FILE, "/etc/hostmux", "/etc/hostmux-alpha"].contains(&path)
+    };
+    let now = host.content().items;
+    let mut gone = before.items.keys().filter(|path| !now.contains_key(*path));
+    if let Some(path) = gone.find(|path| !is_setups(path)) {
+        return differs(&format!("{path} is not setup's, and has gone"));
+    }
+    let left: Vec<String> = match host.text(FILE) {
+        Some(_) => {
+            let rows = record(host).changes.into_iter().map(|row| row.change);
+            let rows = rows.filter(|change| *change != Change::Holds);
+            rows.map(|change| change.place()).collect()
+        }
+        None => Vec::new(),
+    };
+    let first_untold = said.find(", if that can be done, which cannot be told");
+    let has_stopped = real.exit == Exit::Failed;
+    for place in &left {
+        // The item of the list that is about it.
+        let starts = ["", ",", " stays"].map(|next| format!("- {place}{next} "));
+        let Some(at) = starts.iter().filter_map(|start| said.find(start)).min() else {
+            return differs(&format!("{place} is not named"));
+        };
+        let item = said[at + 2..].split(" - ").next().unwrap_or_default();
+        let is_said = item.contains(" stays") || item.contains("cannot be told");
+        // The first item that cannot be told begins before that is said of it.
+        let is_after = has_stopped && first_untold.is_some_and(|untold| untold < at);
+        if !is_said && !is_after {
+            return differs(&format!("{place} stays, and that was not said"));
+        }
+    }
+    if let Some(place) = said_to_stay(&said).find(|place| !has_stopped && !left.contains(place)) {
+        return differs(&format!("{place} was said to stay, and has gone"));
+    }
+    let is_said = match real.exit {
+        Exit::Ok => !said.contains(" stays "),
+        Exit::Failed => said.contains("exits with 1"),
+        _ => said.contains("exits with 4"),
+    };
+    match is_said {
+        true => Ok(()),
+        false => differs("this exit status was not said"),
+    }
+}
+
+/// What a dry run says for sure stays.
+fn said_to_stay(said: &str) -> impl Iterator<Item = String> {
+    let (_, list) = said.split_once("in this order:").unwrap_or(("", said));
+    let items = list
+        .split(" - ")
+        .map(|item| item.trim_start_matches([' ', '-']));
+    let stays = items.filter_map(|item| {
+        let ways = [" stays as ", " stays, because "];
+        ways.iter().find_map(|way| item.split_once(way))
+    });
+    stays.map(|(place, _)| place.to_owned())
+}
+
+/// Whatever an uninstall leaves and however it ends, its dry run had said it, or had said that it
+/// cannot be told. Every two happenings together, from each start in turn. `EVERY_THREE=1` plays
+/// each three from each start, which wants `--release`.
+#[test]
+fn an_uninstall_does_what_its_dry_run_said() {
+    let is_wide = std::env::var_os("EVERY_THREE").is_some();
+    let mut cases = Vec::new();
+    for one in 0..HAPPENINGS.len() {
+        for two in one..HAPPENINGS.len() {
+            match is_wide {
+                true => {
+                    let threes = (two..HAPPENINGS.len()).map(|three| [one, two, three]);
+                    cases.extend(threes.flat_map(|it| (0..4).map(move |start| (start, it))));
+                }
+                false => cases.push(((one + two) % 4, [one, two, two])),
+            }
+        }
+    }
+    let mut wrong = Vec::new();
+    for (start, case) in &cases {
+        let (host, kit) = set_up_as(*start);
+        let mut happened = BTreeSet::new();
+        for at in case {
+            let (name, happens) = HAPPENINGS[*at];
+            if happened.insert(name) {
+                happens(&host);
+            }
+        }
+        if let Err(why) = hold_to_the_dry_run(&host, &kit) {
+            wrong.push(format!("{happened:?}, from {start}: {why}"));
+        }
+    }
+    println!("{} uninstalls", cases.len());
+    let first = wrong[..wrong.len().min(3)].join("\n\n");
+    let (wrong, cases) = (wrong.len(), cases.len());
+    assert_eq!(wrong, 0, "of {cases}:\n{first}");
 }
