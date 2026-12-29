@@ -101,6 +101,8 @@ It shows, and changes nothing until you type `yes`:
 
 **The risk is a double booking.** The coordinator then gives out every GPU whose renter it does not know, and takes its blocks for them away. If a renter is still there, somebody else can get the same GPU. If you are not sure, wait until no marketplace has a renter on this machine.
 
+**GPUs that you [keep for a marketplace](priority-and-reserve.md#gpus-that-you-keep-for-one-marketplace) are in the same file.** If it is gone, they are not kept any more. Run `hostmux reserve` again once the coordinator runs.
+
 **A rehearsal that failed can be forgotten.** After one, every hold is refused until a rehearsal passes. If the file is gone, or that part of it cannot be read, the new file does not know it, and holds are given again. So run `sudo hostmux verify --rehearse` once the coordinator runs. If the damaged file still says that sharing failed, that stays, and the output says so.
 
 **If the file cannot be read at all,** because the disk fails or the file is larger than 1 MiB, that is not taken for damage: the file may hold everything. `repair --lost-holds` changes nothing then and exits with `4`. While the coordinator runs, leave it running. Try again and look at the disk. If it stays so and the coordinator does not run, move the file to another place, keep it, and run `repair --lost-holds` again. It then goes on as if the file was gone.
@@ -119,7 +121,7 @@ sudo hostmux release <hold>
 
 A hold ends when the marketplace's agent releases it. If the agent forgot it, or was removed, the hold stays, and nobody else gets its GPUs. `hostmux status` shows each hold with its name, such as `cdaq-12`, and its age.
 
-`release` shows the hold, who has it and since when, and asks for a typed `yes`. **Clearing it frees the GPUs on every marketplace, and a renter still running there would then be double-booked.** So look at the marketplace first. After the yes hostmux looks at the machine. If a process computes on one of the GPUs, or a running container was given one, or that cannot be read, it says so and asks for a second `yes`. A machine that shows nothing is no proof that the renter has gone: one whose container is stopped can start it again.
+`release` shows the hold, who has it and since when, and asks for a typed `yes`. **Clearing it frees the GPUs on every marketplace, and a renter still running there would then be double-booked.** So look at the marketplace first. After the yes hostmux looks at the machine. If a process computes on one of the GPUs, or a running container was given one, or that cannot be read, it says so and asks for a second `yes`. A machine that shows nothing is no proof that the renter has gone: one whose container is stopped can start it again. A hold that only [keeps a GPU for a marketplace](priority-and-reserve.md#gpus-that-you-keep-for-one-marketplace) has no renter of its own, so one `yes` is enough there.
 
 It needs root and somebody at a terminal, and has no `--yes`. It clears the hold through the coordinator, so the coordinator has to run. A rehearsal that was cut off is better ended by `hostmux verify --rehearse`, which then makes a new one.
 
@@ -152,7 +154,7 @@ The command is started once for each alert, with the alert as one line of JSON o
 | `marketplace_unreachable` | A marketplace does not answer |
 | `marketplace_failed` | It answers, and something that it says or does is wrong |
 | `marketplace_recovered` | All of that is over |
-| `notice` | Something at a marketplace that you should know and that stops nothing |
+| `notice` | Something at a marketplace that you should know and that stops nothing, such as a renter on a GPU that is kept for another marketplace |
 | `machine_unreadable` | The GPUs cannot be read |
 | `machine_recovered` | They can be read again |
 | `gpu_gone` | A GPU that somebody has is gone from the machine |

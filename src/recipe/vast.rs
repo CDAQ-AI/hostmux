@@ -1423,6 +1423,10 @@ impl Recipe for VastRecipe {
         }))
     }
 
+    fn is_blocked_whole(&self) -> bool {
+        true
+    }
+
     fn offers(&self, setting: &Value, look: &dyn Look) -> Option<Result<Offers, String>> {
         let read = || -> Result<Offers, Trouble> {
             let session = self.session_of(setting, look)?;

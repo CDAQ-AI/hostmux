@@ -217,6 +217,15 @@ fn look_at(look: &dyn Look, asked: &Asked<'_>) -> Result<Found, Refusal> {
                     .to_owned(),
             );
         }
+        if hold.marketplace.as_str() == entry.name && hold.kind == Kind::Standing {
+            let gpus: Vec<&str> = hold.gpus.iter().map(|gpu| gpu.as_str()).collect();
+            return stays(format!(
+                "{} is kept for {title}, since {}. End that first, with `hostmux reserve {} 0`",
+                gpus.join(" and "),
+                hold.since,
+                entry.name
+            ));
+        }
         if hold.marketplace.as_str() == entry.name {
             return stays(format!(
                 "a renter of {title}'s has a GPU, since {}. Run this again once they have gone. If \

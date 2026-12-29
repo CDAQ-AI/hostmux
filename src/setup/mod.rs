@@ -10,6 +10,7 @@ mod rehearsal;
 mod release;
 mod remove;
 mod repair;
+mod reserve;
 mod show;
 mod status;
 #[cfg(test)]
@@ -29,6 +30,7 @@ pub use self::priority::set;
 pub use self::release::release;
 pub use self::remove::remove;
 pub use self::repair::repair;
+pub use self::reserve::reserve;
 pub use self::status::status;
 pub use self::verify::verify;
 use crate::cli::{Exit, Session};
@@ -272,6 +274,9 @@ fn notes(
     let whole = task.whole(choices).chosen;
     let is_connected = |name: &str| connected.contains(name) || whole.contains_key(name);
     let mut notes = half_done(kit, look, record, &is_connected);
+    // The host may leave one out that is connected now.
+    let is_wanted = |name: &str| whole.contains_key(name);
+    notes.extend(kept_for_nobody(kit, look, &is_wanted, " after this"));
     // With nothing connected, nobody's renter can get the same GPU through hostmux.
     let goes_on = record
         .removed
@@ -1500,11 +1505,16 @@ fn nobody_holds(look: &dyn Look) -> Result<(), String> {
     let holds = book.holds.iter().map(|hold| {
         let gpus: Vec<&str> = hold.gpus.iter().map(|gpu| gpu.as_str()).collect();
         let since = hold.since;
-        let holder = match hold.kind {
-            book::Kind::Rehearsal => "a rehearsal of hostmux's",
-            _ => hold.marketplace.as_str(),
-        };
-        format!("{holder} has {} since {since}", gpus.join(" and "))
+        let (gpus, name) = (gpus.join(" and "), &hold.marketplace);
+        match hold.kind {
+            book::Kind::Rehearsal => {
+                format!("a rehearsal of hostmux's has {gpus} since {since}")
+            }
+            book::Kind::Standing => format!(
+                "{gpus} is kept for {name} since {since}, which `hostmux reserve {name} 0` ends"
+            ),
+            book::Kind::Renter => format!("{name} has {gpus} since {since}"),
+        }
     });
     let holds: Vec<String> = holds.collect();
     let mut kinds = book.holds.iter().map(|hold| hold.kind);
@@ -1593,6 +1603,35 @@ fn half_done(
                  {title}"
             ),
         }
+    });
+    said.collect()
+}
+
+/// What is still kept for a marketplace that is not connected, so that nobody can rent it.
+fn kept_for_nobody(
+    kit: &Kit,
+    look: &dyn Look,
+    is_connected: &dyn Fn(&str) -> bool,
+    when: &str,
+) -> Vec<String> {
+    // Whoever needs to know that the holds cannot be read says so.
+    let mut kept: BTreeMap<String, usize> = BTreeMap::new();
+    for hold in book_of(look).unwrap_or_default().holds {
+        let name = hold.marketplace.as_str();
+        if hold.kind == book::Kind::Standing && !is_connected(name) {
+            *kept.entry(name.to_owned()).or_default() += hold.gpus.len();
+        }
+    }
+    let said = kept.into_iter().map(|(name, count)| {
+        let title = kit.entry(&name).map_or(&name, |entry| &entry.title);
+        format!(
+            "{} kept for {title}, which is not connected{when}, so no marketplace gets a renter there. `hostmux reserve \
+             {name} 0` ends that",
+            match count {
+                1 => "1 GPU is".to_owned(),
+                count => format!("{count} GPUs are"),
+            }
+        )
     });
     said.collect()
 }

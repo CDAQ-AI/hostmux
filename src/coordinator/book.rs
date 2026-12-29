@@ -54,6 +54,15 @@ pub enum Phase {
     Granted,
 }
 
+impl Hold {
+    /// Whether a renter of this marketplace has its GPUs.
+    pub(super) fn is_renter_of(&self, marketplace: &Marketplace) -> bool {
+        self.kind == Kind::Renter
+            && self.phase == Phase::Granted
+            && self.marketplace == *marketplace
+    }
+}
+
 /// One claim on some GPUs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

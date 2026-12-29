@@ -172,7 +172,18 @@ impl Watched<'_> {
             let mut holds = gpu["holds"].as_array().into_iter().flatten();
             is_other(&gpu["holder"]) || holds.any(|hold| is_other(&hold["marketplace"]))
         };
-        Some(if gpus.iter().any(has_other) {
+        let mut holds = gpus
+            .iter()
+            .flat_map(|gpu| gpu["holds"].as_array().into_iter().flatten());
+        let kept = holds.find(|it| it["kind"] == "standing" && is_other(&it["marketplace"]));
+        Some(if let Some(kept) = kept {
+            let name = kept["marketplace"].as_str().unwrap_or_default();
+            let why = format!(
+                "GPUs of this machine are kept for {name}, so {title} has its free ones blocked \
+                 already. `hostmux reserve {name} 0` ends that"
+            );
+            (why, false)
+        } else if gpus.iter().any(has_other) {
             let why = "has a GPU or asks for one, so the free ones are blocked already";
             (format!("another marketplace than {title} {why}"), false)
         } else if before.gpus != gpus.len() {

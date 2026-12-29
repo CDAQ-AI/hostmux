@@ -45,6 +45,10 @@ pub struct GpuView {
     pub reclaimable: bool,
     /// Since when it is held.
     pub since: Option<Timestamp>,
+    /// Whether a renter has it, and it is not only kept for a marketplace, asked for or
+    /// tested with. Nothing where another marketplace holds it: who uses what is kept for
+    /// them is theirs to know.
+    pub rented: Option<bool>,
     /// The caller's own holds on it. The host sees everyone's.
     pub holds: Vec<HoldView>,
 }
@@ -410,6 +414,10 @@ fn one(state: &State, caller: &Caller, may_displace: bool, gpu: &GpuId) -> GpuVi
         .or_else(|| standing.map(of_hold));
 
     let own = |name: &Marketplace| caller.marketplace() == Some(name);
+    let is_shown = holder
+        .as_ref()
+        .is_none_or(|(name, _, _)| caller.is_host() || own(name));
+    let is_rented = rental.is_some() || taken.is_some_and(|hold| hold.kind == Kind::Renter);
     let unused = pending.is_none() && taken.is_none() && rental.is_none();
     let kept_from_caller = standing.is_some_and(|hold| !own(&hold.marketplace));
     GpuView {
@@ -435,6 +443,7 @@ fn one(state: &State, caller: &Caller, may_displace: bool, gpu: &GpuId) -> GpuVi
         since: holder.as_ref().map(|(_, _, since)| *since),
         class: holder.as_ref().map(|(_, class, _)| *class),
         holder: holder.map(|(name, _, _)| name),
+        rented: is_shown.then_some(is_rented),
         holds: holds
             .into_iter()
             .filter(|hold| caller.is_host() || own(&hold.marketplace))

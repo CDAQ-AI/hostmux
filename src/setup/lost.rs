@@ -325,12 +325,13 @@ fn show_all(
         writeln!(out, "\nWhat the damaged file still says:")?;
         for hold in &found.known.book.holds {
             let gpus: Vec<&str> = hold.gpus.iter().map(|gpu| gpu.as_str()).collect();
-            let text = format!(
-                "{} has {} since {}. This hold stays",
-                hold.marketplace,
-                gpus.join(" and "),
-                hold.since
-            );
+            let (name, gpus, since) = (&hold.marketplace, gpus.join(" and "), hold.since);
+            let text = match hold.kind {
+                book::Kind::Standing => {
+                    format!("{gpus} is kept for {name} since {since}. It stays so")
+                }
+                _ => format!("{name} has {gpus} since {since}. This hold stays"),
+            };
             item(out, &format!("{text}."))?;
         }
         for part in &found.known.partly {
@@ -457,6 +458,14 @@ fn show_all(
         false => "with the holds above that stay",
     };
     item(out, &format!("{at} is written anew, {holds}."))?;
+    let is_all_there = found.known.is_whole && found.known.partly.is_empty();
+    if matches!(found.lost, Lost::Gone) || !is_all_there {
+        item(
+            out,
+            "GPUs that were kept for a marketplace are not kept any more, as far as they are not \
+             named above. `hostmux reserve` keeps them again.",
+        )?;
+    }
     match &found.in_the_way {
         None => item(
             out,

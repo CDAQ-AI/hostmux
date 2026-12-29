@@ -291,6 +291,31 @@ Exit status:
   1  Failed: it stopped on the way, or something could not be read
   3  This build cannot displace a renter";
 
+const RESERVE: &str = "\
+Usage: hostmux reserve <marketplace> <number> [options]
+
+Options:
+  --yes             Say yes to the plan as it is at that moment
+  --dry-run         Show the plan and stop
+
+It keeps this number of the machine's GPUs for one marketplace, until you say otherwise.
+Only a renter of that marketplace gets them, also after a restart. The number is how many
+are to be kept, not how many more. A smaller one gives some back, and 0 ends it.
+
+hostmux picks the GPUs: first those that a renter of this marketplace has already, then
+free ones. The plan names them. Nobody is made to go, and no rental ends.
+
+A marketplace that can only be blocked as a whole, as Vast, rents out none of the machine's
+free GPUs while one is kept for another marketplace. The plan says so before you say yes.
+
+Exit status:
+  0  As many are kept as you asked for
+  4  Needs attention: there are not that many to keep, there was no yes, the coordinator
+     does not run, or it refused one. What was done before that stays
+  1  Failed: something could not be read, or the coordinator did not answer. Run it again:
+     nothing is done twice
+  3  This build cannot connect that marketplace";
+
 const RELEASE: &str = "\
 Usage: hostmux release <hold>
 
@@ -406,7 +431,12 @@ pub const COMMANDS: &[Command] = &[
         true,
         SET,
     ),
-    planned("reserve", "Keep some GPUs for one marketplace", true),
+    available(
+        "reserve",
+        "Keep some GPUs for one marketplace",
+        true,
+        RESERVE,
+    ),
     planned(
         "usage",
         "Show which marketplace rented the GPUs and when",

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::repair::{applied, does_not_run, troubles_of_a_running};
 use super::verify::in_words;
-use super::{book_of, exit_of, failed, half_done, options, show, usage};
+use super::{book_of, exit_of, failed, half_done, kept_for_nobody, options, show, usage};
 use crate::cli::{Exit, Session};
 use crate::clock::{SystemClock, Timestamp};
 use crate::coordinator::book::Sharing;
@@ -80,7 +80,7 @@ struct Picture {
     problems: Vec<(Standing, String)>,
 }
 
-fn list(value: &Value) -> Vec<Value> {
+pub(super) fn list(value: &Value) -> Vec<Value> {
     value.as_array().cloned().unwrap_or_default()
 }
 
@@ -105,12 +105,12 @@ fn names(kit: &Kit, value: &Value) -> String {
     names.join(" and ")
 }
 
-fn title(kit: &Kit, name: &str) -> String {
+pub(super) fn title(kit: &Kit, name: &str) -> String {
     let entry = kit.entry(name);
     entry.map_or_else(|| name.to_owned(), |entry| entry.title.clone())
 }
 
-fn time(value: &Value) -> Option<Timestamp> {
+pub(super) fn time(value: &Value) -> Option<Timestamp> {
     serde_json::from_value(value.clone()).ok()
 }
 
@@ -125,7 +125,7 @@ pub(super) fn socket(look: &dyn Look) -> String {
 }
 
 /// How long ago that was, for a person.
-fn ago(since: Option<Timestamp>, now: Timestamp) -> String {
+pub(super) fn ago(since: Option<Timestamp>, now: Timestamp) -> String {
     let Some(since) = since else {
         return "for a time that cannot be told".to_owned();
     };
@@ -285,7 +285,9 @@ impl Picture {
         if look.is_root() {
             let record = Record::read(look).unwrap_or_default();
             let is_connected = |name: &str| entries.iter().any(|it| it.name == name);
-            for why in half_done(kit, look, &record, &is_connected) {
+            let kept = kept_for_nobody(kit, look, &is_connected, "");
+            let left = half_done(kit, look, &record, &is_connected);
+            for why in left.into_iter().chain(kept) {
                 self.note(attention, why);
             }
         }
@@ -607,6 +609,11 @@ fn write_gpus(out: &mut dyn Write, kit: &Kit, report: &Value, now: Timestamp) ->
             false => text(&gpu["id"]),
         };
         let who = match gpu["holder"].as_str() {
+            Some(holder) if is_only_kept(&gpu) => format!(
+                "kept for {}, which has no renter on it, {}",
+                title(kit, &printable(holder)),
+                ago(time(&gpu["since"]), now)
+            ),
             Some(holder) => format!(
                 "{}, {}, {}",
                 title(kit, &printable(holder)),
@@ -619,6 +626,12 @@ fn write_gpus(out: &mut dyn Write, kit: &Kit, report: &Value, now: Timestamp) ->
         show::wrapped(out, &format!("  {index}: "), &format!("{what}: {who}"))?;
     }
     Ok(())
+}
+
+/// Whether it is kept for a marketplace, and nobody uses it.
+fn is_only_kept(gpu: &Value) -> bool {
+    let holds = list(&gpu["holds"]);
+    gpu["rented"] == false && !holds.is_empty() && holds.iter().all(|it| it["kind"] == "standing")
 }
 
 /// A hold on one line: whose it is, since when and on which GPUs.

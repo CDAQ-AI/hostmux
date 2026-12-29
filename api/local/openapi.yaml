@@ -374,7 +374,7 @@ components:
           items: { $ref: "#/components/schemas/Gpu" }
     Gpu:
       type: object
-      required: [id, index, name, state, available, holder, class, reclaimable, since, holds]
+      required: [id, index, name, state, available, holder, class, reclaimable, since, rented, holds]
       properties:
         id: { $ref: "#/components/schemas/GpuId" }
         index:
@@ -410,6 +410,12 @@ components:
           oneOf:
             - $ref: "#/components/schemas/Time"
             - type: "null"
+        rented:
+          type: [boolean, "null"]
+          description: |
+            Whether a renter has the GPU. A held one without a renter is reserved, tested, or
+            asked for at this moment. Null if another marketplace holds it. The host sees it
+            for every GPU.
         holds:
           type: array
           description: This caller's own holds on the GPU. The host sees everyone's.
@@ -443,7 +449,8 @@ components:
           description: |
             When another marketplace's renter was first seen on one of these GPUs. It should
             never happen. It stays set until the hold is released, and the holder decides
-            what its own renter gets.
+            what its own renter gets. On a `standing` hold it is no double booking as long as
+            no renter of the holder's has the GPU.
           oneOf:
             - $ref: "#/components/schemas/Time"
             - type: "null"
@@ -484,7 +491,10 @@ components:
         standing:
           type: boolean
           default: false
-          description: The host only. Reserve the GPUs for `marketplace`.
+          description: |
+            The host only. Reserve the GPUs for `marketplace`. A GPU that a renter of this
+            marketplace has already can be reserved too, and stays reserved when they go. One
+            that anybody else has is refused.
         rehearsal:
           type: boolean
           default: false

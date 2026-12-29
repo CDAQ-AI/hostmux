@@ -443,6 +443,15 @@ impl State {
         self.renters().filter(move |rental| rental.gpu == *gpu)
     }
 
+    /// Whether this marketplace has a renter on the GPU, as far as is known.
+    fn has_renter(&self, marketplace: &Marketplace, gpu: &GpuId) -> bool {
+        self.holds_on(gpu)
+            .any(|hold| hold.is_renter_of(marketplace))
+            || self
+                .rentals_on(gpu)
+                .any(|rental| rental.marketplace == *marketplace)
+    }
+
     fn is_troubled(&self) -> bool {
         self.troubles.iter().any(Trouble::is_any)
     }
@@ -846,7 +855,8 @@ impl Coordinator {
     /// Finds the GPUs that two marketplaces have a renter on, and tells the host
     /// of each once, for as long as it is so. A renter that a look missed may
     /// still be there: what was told of them stands until they have gone, and
-    /// nothing new is told of them.
+    /// nothing new is told of them. A renter on a GPU that is only kept for another
+    /// marketplace is alone there, and is told of as that.
     fn find_conflicts(&self, state: &mut State) {
         let now = self.parts.clock.now();
         let State {
@@ -861,6 +871,7 @@ impl Coordinator {
             let gpu = gpu.clone();
             found.push((Alert::DoubleBooking { gpu, marketplaces }, is_seen));
         };
+        let mut on_a_kept_one = Vec::new();
         for hold in &mut book.holds {
             for rental in &book.rentals {
                 if hold.phase == Phase::Granted
@@ -879,7 +890,12 @@ impl Coordinator {
                         *unsaved = true;
                     }
                     let (first, second) = (&hold.marketplace, &rental.marketplace);
-                    note(&rental.gpu, first, second, !rental.missed);
+                    if hold.kind != Kind::Standing {
+                        note(&rental.gpu, first, second, !rental.missed);
+                        continue;
+                    }
+                    let who = (rental.gpu.clone(), first.clone(), second.clone());
+                    on_a_kept_one.push((who, !rental.missed));
                 }
             }
         }
@@ -889,6 +905,22 @@ impl Coordinator {
                     let is_seen = !first.missed && !second.missed;
                     note(&first.gpu, &first.marketplace, &second.marketplace, is_seen);
                 }
+            }
+        }
+        for ((gpu, first, marketplace), is_seen) in on_a_kept_one {
+            let has_two = found.iter().any(|(alert, _)| match alert {
+                Alert::DoubleBooking {
+                    gpu: at,
+                    marketplaces,
+                } => *at == gpu && marketplaces.contains(&first),
+                _ => false,
+            });
+            if !has_two {
+                let text = format!(
+                    "it has a renter on {gpu}, which is kept for {first}. {first} gets that GPU once \
+                     they have gone"
+                );
+                found.push((Alert::Notice { marketplace, text }, is_seen));
             }
         }
         let before = std::mem::take(conflicts);
@@ -1280,8 +1312,11 @@ impl Coordinator {
         };
         let mut displacing = BTreeSet::new();
         for gpu in &request.gpus {
+            let has_own = request.kind == Kind::Standing && state.has_renter(holder, gpu);
             for hold in state.holds_on(gpu) {
-                if hold.kind == Kind::Standing && hold.phase == Phase::Granted {
+                if has_own && hold.is_renter_of(holder) {
+                    // The GPU is kept for the marketplace that has it already.
+                } else if hold.kind == Kind::Standing && hold.phase == Phase::Granted {
                     // Kept for this very marketplace, and it asks to use it.
                     if hold.marketplace != *holder || request.kind != Kind::Renter {
                         return Err(Refusal::GpuHeld);
@@ -1293,12 +1328,15 @@ impl Coordinator {
                 }
             }
             for rental in state.rentals_on(gpu) {
+                if has_own && rental.marketplace == *holder {
+                    continue;
+                }
                 if !yields(&rental.marketplace, rental.class) {
                     return Err(Refusal::GpuHeld);
                 }
                 displacing.insert(gpu.clone());
             }
-            if reading.busy.contains(gpu) && !displacing.contains(gpu) {
+            if reading.busy.contains(gpu) && !displacing.contains(gpu) && !has_own {
                 return Err(Refusal::GpuBusy);
             }
         }
@@ -1385,22 +1423,29 @@ impl Coordinator {
             if !reading.gpus.iter().any(|known| known.id == *gpu) {
                 return Verdict::Refused(Refusal::UnknownGpu);
             }
+            let keeper = &hold.marketplace;
+            let has_own = hold.kind == Kind::Standing && state.has_renter(keeper, gpu);
             for rental in state.rentals_on(gpu) {
+                if has_own && rental.marketplace == *keeper {
+                    continue;
+                }
                 if !displacing || rental.class == Class::OnDemand {
                     return Verdict::Refused(Refusal::GpuHeld);
                 }
                 waiting = true;
             }
-            let mut others = state
-                .holds_on(gpu)
-                .filter(|other| other.id != hold.id && other.kind != Kind::Standing);
+            let mut others = state.holds_on(gpu).filter(|other| {
+                other.id != hold.id
+                    && other.kind != Kind::Standing
+                    && !(has_own && other.is_renter_of(keeper))
+            });
             if others.next().is_some() {
                 if !displacing {
                     return Verdict::Refused(Refusal::GpuHeld);
                 }
                 waiting = true;
             }
-            if reading.busy.contains(gpu) {
+            if reading.busy.contains(gpu) && !has_own {
                 if !displacing {
                     return Verdict::Refused(Refusal::GpuBusy);
                 }

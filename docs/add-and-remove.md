@@ -17,7 +17,7 @@ They were tested on a simulated machine and against a double of Vast, not on a r
 `add` asks what setup asks, about this marketplace alone: its key, its listing, whether to rehearse, and a `yes` for each of its risks. Then it does the marketplace's steps, as [Setup](setup.md) describes them. The coordinator starts again with its new settings and keeps every hold.
 
 - **It changes no listing that is there.** `keep` leaves it, `create` makes one where there is none, and for new values there is `hostmux list`.
-- **While another marketplace's renter has a GPU, it makes no listing.** Answer `later`, and make the listing with `hostmux list` once they have gone.
+- **While another marketplace's renter has a GPU, or one is kept, it makes no listing.** Answer `later`, and make the listing with `hostmux list` once they have gone.
 - The priority between renters stays the one that you have. [`hostmux set priority`](priority-and-reserve.md) changes it.
 - A run that was stopped goes on when you run it again.
 - If a `remove` of the same marketplace did not come to its end, or you took it out of the settings yourself, and this is another machine there, `add` and `setup` refuse. Run `hostmux remove` first, because blocks may be left under the old number.
@@ -42,7 +42,7 @@ The marketplace's own software stays, and so does your listing: `remove` says wh
 - has a contract of a renter for this machine, also one that is stopped, because it can start again;
 - has instances of your own running here.
 
-It also refuses while a renter whom the marketplace's own agent brought has a GPU, and while a rehearsal has one.
+It also refuses while a renter whom the marketplace's own agent brought has a GPU, while a rehearsal has one, and while you [keep a GPU](priority-and-reserve.md#gpus-that-you-keep-for-one-marketplace) for this marketplace: `hostmux reserve <marketplace> 0` ends that.
 
 **If nobody can tell who is there,** because the key is refused or the marketplace does not answer, it says so. Only a second `yes`, typed at a terminal, goes on then. `--yes` does not say it, and the command exits with `1`. Look in the marketplace's console first. If the marketplace answers again by the time that the blocks are to be ended, what it says then counts: the key stays while it lists the machine or has someone on it. If it still does not answer, the key goes, and the command says which instances to look for.
 

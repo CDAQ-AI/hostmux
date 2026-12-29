@@ -58,8 +58,17 @@ pub fn release(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Resul
     let clock = SystemClock::default();
     let now = session.clock.unwrap_or(&clock).now();
     show::wrapped(session.out, "", &format!("{}.", as_line(kit, &hold, now)))?;
-    let warning = "Clearing it frees the GPUs on every marketplace, and a renter still running \
-                   there would then be double-booked.";
+    let is_kept = hold["kind"] == "standing";
+    let warning = match is_kept {
+        true => {
+            "It keeps these GPUs for that marketplace. Without it every marketplace can rent them \
+             out, as far as nobody has them. No rental ends, and a renter who is on one stays."
+        }
+        false => {
+            "Clearing it frees the GPUs on every marketplace, and a renter still running there would \
+             then be double-booked."
+        }
+    };
     show::wrapped(session.out, "", warning)?;
     if !session.person.is_there() {
         return attention(session, "nobody is at a terminal to say yes to this");
@@ -68,7 +77,9 @@ pub fn release(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Resul
         return attention(session, "there was no yes");
     }
     // The question can stand there for a while, so this is read after the answer.
-    if let Some(what) = runs_on(look, &hold) {
+    // A renter on a GPU that is only kept has a hold of their own, or is seen by it.
+    let what = if is_kept { None } else { runs_on(look, &hold) };
+    if let Some(what) = what {
         let text = format!(
             "{what}. If that is a renter, somebody else can be given the same GPU while they are \
              still on it."

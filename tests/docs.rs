@@ -527,6 +527,33 @@ fn the_documents_say_who_comes_first() {
     assert!(help.contains("It accepts no risk") && guide.contains("`--yes` alone accepts no risk"));
 }
 
+/// `reserve` says everywhere what the number is, how it ends, and what it takes from a
+/// marketplace that can only be blocked as a whole.
+#[test]
+fn the_documents_say_what_a_kept_gpu_costs() {
+    let page = read("docs/priority-and-reserve.md");
+    let guide = read("docs/agent-setup.md");
+    let help = find("reserve").expect("a command").details;
+    assert!(help.contains("Usage: hostmux reserve <marketplace> <number>"));
+    let part = page
+        .split("## GPUs that you keep")
+        .nth(1)
+        .expect("its part");
+    for exit in ["0", "1", "3", "4"] {
+        assert!(help.contains(&format!("\n  {exit}  ")), "{exit}");
+        assert!(part.contains(&format!("| `{exit}` |")), "{exit}");
+    }
+    assert!(help.contains("not how many more") && help.contains("0 ends it"));
+    assert!(help.contains("only be blocked as a whole, as Vast"));
+    for text in [part, &guide] {
+        assert!(text.contains("sudo hostmux reserve <marketplace>"));
+        assert!(text.contains("not how many more") && text.contains("`0` ends it"));
+        assert!(text.contains("Vast"));
+    }
+    assert!(part.contains("takes all of the machine's free GPUs off Vast"));
+    assert!(guide.contains("RENTS OUT NONE"));
+}
+
 /// What a yes to a plan does not cover, what a failed step does not bring back, and
 /// whose words a risk is in.
 #[test]

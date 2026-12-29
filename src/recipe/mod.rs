@@ -404,6 +404,12 @@ pub trait Recipe: Send + Sync {
         None
     }
 
+    /// Whether a block there takes all of the machine that is free, because it cannot be told
+    /// which GPU is meant.
+    fn is_blocked_whole(&self) -> bool {
+        false
+    }
+
     /// What it offers of this machine now, for a rehearsal. `None` if this is no
     /// marketplace that hostmux blocks GPUs on. It changes nothing.
     fn offers(&self, _setting: &Value, _: &dyn Look) -> Option<Result<Offers, String>> {

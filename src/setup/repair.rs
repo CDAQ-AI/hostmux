@@ -217,7 +217,9 @@ fn half_done(
     let Some(connected) = connected(look) else {
         return Ok(Standing::Ready);
     };
-    let left = super::half_done(kit, look, record, &|name| connected.contains(name));
+    let is_connected = |name: &str| connected.contains(name);
+    let mut left = super::half_done(kit, look, record, &is_connected);
+    left.extend(super::kept_for_nobody(kit, look, &is_connected, ""));
     for why in &left {
         show::wrapped(session.err, "hostmux: ", &format!("{why}."))?;
     }

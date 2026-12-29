@@ -49,7 +49,7 @@ A marketplace's agent that leaves before its request is granted gets nothing, be
 
 **A machine that a marketplace does not offer needs no block there,** as long as no renter has a contract on it, running or stored. Once it is on offer again, the next look blocks it. A rehearsal proves nothing about such a marketplace.
 
-**You can keep some GPUs for one marketplace.** Until you say otherwise, they are blocked on every other one, and only that marketplace's renters get them.
+**You can keep some GPUs for one marketplace.** Until you say otherwise, they are blocked on every other one, and only that marketplace's renters get them. [`hostmux reserve`](priority-and-reserve.md#gpus-that-you-keep-for-one-marketplace) does it. A marketplace that can be blocked only as a whole machine then rents out none of the free GPUs, unless they are kept for that one.
 
 The rule is first come, first served. A watched marketplace wins a tie only because its rental cannot be undone.
 

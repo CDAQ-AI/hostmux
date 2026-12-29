@@ -644,7 +644,7 @@ fn what_stands_in_the_way_is_named() {
         ),
         (
             &hold,
-            "another marketplace than Vast has a GPU or asks for one",
+            "GPUs of this machine are kept for another, so Vast has its free ones blocked",
         ),
     ];
     for (prepare, why) in cases {
@@ -1345,4 +1345,18 @@ fn what_the_end_of_a_hold_showed_is_told_also_if_its_answer_was_lost() {
         assert_eq!(scene.proof(), proof);
         assert_eq!(run.text().contains("THE REHEARSAL FAILED"), keeps);
     }
+}
+
+/// What `reserve` says of a marketplace is how its adapter blocks there.
+#[test]
+fn vast_is_blocked_as_a_whole_and_the_recipe_says_so() {
+    let scene = Scene::ready();
+    let kit = scene.kit();
+    let recipe = kit.recipe("vast").expect("Vast");
+    let scope = scene.parts().adapters[0].scope();
+    assert_eq!(
+        recipe.is_blocked_whole(),
+        scope == hostmux::adapter::Scope::Machine
+    );
+    assert!(recipe.is_blocked_whole());
 }

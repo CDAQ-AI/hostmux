@@ -53,6 +53,8 @@ struct Play {
     drift: Dice,
     /// Decides whether the coordinator's file is lost, in the same way.
     losses: Dice,
+    /// Decides what the host sets and keeps, in the same way.
+    host: Dice,
     /// Whether the machine, or the disk, goes wrong in this history.
     machine_fails: bool,
     disk_fails: bool,
@@ -99,6 +101,7 @@ fn set_up(seed: u64) -> Play {
         untold: None,
         words: Dice::new(!seed),
         losses: Dice::new(!seed.rotate_left(32)),
+        host: Dice::new(seed.rotate_left(17) ^ 0x2545_F491),
     }
 }
 
@@ -388,6 +391,31 @@ impl Play {
         request.wait = Duration::from_secs(8);
     }
 
+    /// Has a standing request be for any marketplace, and often for the GPUs that a renter of
+    /// it has.
+    fn keep(&mut self, request: &mut HoldRequest) {
+        let stage = self.stage.clone();
+        let watched = self.host.roll(stage.markets.len());
+        let market = &stage.markets[watched];
+        if self.host.once_in(2) {
+            request.marketplace = Some(market.marketplace().clone());
+        }
+        if self.host.once_in(2) {
+            return;
+        }
+        let holds = stage.holds();
+        let renters = holds.iter().filter(|hold| hold.kind == Kind::Renter);
+        let renters: Vec<_> = renters.collect();
+        let rented: Gpus = market.rentals().into_keys().collect();
+        if let Some(hold) = renters.get(self.host.roll(renters.len() + 1)) {
+            request.marketplace = Some(hold.marketplace.clone());
+            request.gpus = hold.gpus.clone();
+        } else if !rented.is_empty() {
+            request.marketplace = Some(market.marketplace().clone());
+            request.gpus = rented;
+        }
+    }
+
     fn agent(&mut self) -> Marketplace {
         Marketplace::try_from(["cdaq", "second"][self.dice.roll(2)]).expect("a name")
     }
@@ -399,11 +427,11 @@ impl Play {
             Kind::Standing | Kind::Rehearsal => Caller::Host,
         };
         let stage = &self.stage;
-        stage.asks(&request.gpus);
+        let holder = caller_name(&caller).or(request.marketplace.as_ref());
+        stage.asks(holder, &request.gpus);
         stage.set_failed_at_release(false);
         let before = self.coordinator.view(&Caller::Host).status.sharing.state;
         let answer = self.coordinator.create_hold(&caller, request);
-        let holder = caller_name(&caller).or(request.marketplace.as_ref());
         stage.judge_repair(holder, answer.as_ref().err().copied());
         let after = self.coordinator.view(&Caller::Host).status.sharing.state;
         // A refusal shows nothing: who took the GPU may be shown later. A release while this
@@ -471,6 +499,11 @@ impl Play {
                 if self.losses.once_in(4) {
                     self.stage.lose_the_file(&mut self.losses);
                 }
+                if self.host.once_in(2) {
+                    // As `hostmux set priority` does.
+                    self.priority = PRIORITIES[self.host.roll(PRIORITIES.len())];
+                    self.stage.write(format!("  with {:?}", self.priority));
+                }
                 self.coordinator = self.stage.start(self.priority);
             }
             1..=5 => {
@@ -482,6 +515,9 @@ impl Play {
                 let kind = kinds.get(self.dice.roll(sides)).copied();
                 let gpus = self.some_gpus();
                 let mut request = self.request(gpus, kind.unwrap_or(Kind::Renter));
+                if request.kind == Kind::Standing {
+                    self.keep(&mut request);
+                }
                 let aims = self.priority != Priority::NeverDisplace && self.dice.once_in(2);
                 if aims {
                     self.aim_at_a_renter(&mut request);

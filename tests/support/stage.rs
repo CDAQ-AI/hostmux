@@ -227,6 +227,8 @@ struct Notes {
     names: BTreeSet<String>,
     /// The GPUs of the request that is being worked on.
     requested: Gpus,
+    /// Whose request it is. Nothing is blocked there for it.
+    requester: Option<Marketplace>,
     /// GPUs of a hold that is being released, or whose refusal may not be on
     /// the disk. Nobody can say whether they are needed.
     doubtful: Gpus,
@@ -263,6 +265,8 @@ struct Notes {
     storage_told: Option<String>,
     machine_told: bool,
     double_told: Vec<(GpuId, [Marketplace; 2])>,
+    /// The renters on a GPU that is kept for another marketplace: the GPU, for whom, and whose.
+    kept_told: Vec<(GpuId, Marketplace, Marketplace)>,
     gone_told: BTreeMap<(GpuId, String), bool>,
     /// The displacements asked for in this step, and why one was wrong.
     displaced: Gpus,
@@ -354,7 +358,11 @@ impl Stage {
         }
         let names = ["cdaq", "second", REHEARSAL_HOLDER];
         let names = names.map(|name| Marketplace::try_from(name).expect("a name"));
-        let counted = left.count_from(self.clock.now(), names);
+        let watched = self
+            .markets
+            .iter()
+            .map(|market| market.marketplace().clone());
+        let counted = left.count_from(self.clock.now(), names.into_iter().chain(watched));
         counted.expect("the clock is right");
         for hold in &left.book.holds {
             let number = hold.id.rsplit_once('-').and_then(|(_, it)| it.parse().ok());
@@ -419,6 +427,7 @@ impl Stage {
             notes.storage_told = None;
             notes.machine_told = false;
             notes.double_told.clear();
+            notes.kept_told.clear();
             notes.gone_told.clear();
             let is_saved = notes.save_failed.is_none();
             let mut has_forgotten = false;
@@ -676,12 +685,62 @@ impl Stage {
             || others.any(|(other, market)| other != index && market.seen.contains_key(gpu))
     }
 
+    /// The GPUs of the request that is being worked on, as far as they need a block there.
+    fn requested(&self, notes: &Notes, index: usize) -> Gpus {
+        match &notes.requester {
+            Some(own) if own == self.markets[index].marketplace() => Gpus::new(),
+            _ => notes.requested.clone(),
+        }
+    }
+
     fn has(&self, notes: &Notes, who: &Marketplace, gpu: &GpuId) -> bool {
         let mut holds = notes.holds.iter();
         let mut markets = self.markets.iter().zip(&notes.markets);
         holds.any(|hold| hold.marketplace == *who && hold.gpus.contains(gpu))
             || markets
                 .any(|(fake, market)| fake.marketplace() == who && market.seen.contains_key(gpu))
+    }
+
+    /// The holds that stand, also one that is about to be released.
+    fn standing(notes: &Notes) -> impl Iterator<Item = &Held> {
+        let leaves = notes.leaves.iter().map(|(hold, _)| hold);
+        notes.holds.iter().chain(leaves)
+    }
+
+    /// Whether a renter is alone on a GPU that is kept for another marketplace.
+    fn is_on_a_kept_one(
+        &self,
+        notes: &Notes,
+        gpu: &GpuId,
+        keeper: &Marketplace,
+        renter: &Marketplace,
+    ) -> bool {
+        let is_kept = |hold: &Held| {
+            hold.kind == Kind::Standing && hold.marketplace == *keeper && hold.gpus.contains(gpu)
+        };
+        keeper != renter
+            && Self::standing(notes).any(is_kept)
+            && !self.has_anyone(notes, keeper, gpu)
+            && self.has_anyone(notes, renter, gpu)
+    }
+
+    /// Whether a renter or a rehearsal of this marketplace has the GPU, and it is not only kept
+    /// for it.
+    fn has_anyone(&self, notes: &Notes, who: &Marketplace, gpu: &GpuId) -> bool {
+        let mut holds = Self::standing(notes);
+        let mut markets = self.markets.iter().zip(&notes.markets);
+        holds.any(|it| it.kind != Kind::Standing && it.marketplace == *who && it.gpus.contains(gpu))
+            || markets
+                .any(|(fake, market)| fake.marketplace() == who && market.seen.contains_key(gpu))
+    }
+
+    /// The same of a renter who was seen, or was granted it.
+    fn has_renter(&self, notes: &Notes, who: &Marketplace, gpu: &GpuId) -> bool {
+        let mut holds = Self::standing(notes);
+        let mut markets = self.markets.iter().zip(&notes.markets);
+        let is_seen = |market: &Market| matches!(market.seen.get(gpu), Some(None));
+        holds.any(|it| it.kind == Kind::Renter && it.marketplace == *who && it.gpus.contains(gpu))
+            || markets.any(|(fake, market)| fake.marketplace() == who && is_seen(market))
     }
 
     /// The held GPUs that the last look of this marketplace left out.
@@ -747,7 +806,7 @@ impl Stage {
             }
             let held = |gpu: &&GpuId| self.is_held(notes, index, gpu);
             let held: Gpus = self.gpus.iter().filter(held).cloned().collect();
-            let (in_doubt, requested) = (&notes.doubtful, &notes.requested);
+            let (in_doubt, requested) = (&notes.doubtful, &self.requested(notes, index));
             let is_open = |gpu: &GpuId| {
                 let is_needed =
                     held.contains(gpu) || in_doubt.contains(gpu) || requested.contains(gpu);
@@ -763,7 +822,12 @@ impl Stage {
         let double: Vec<_> = std::mem::take(&mut notes.double_told);
         notes.double_told = double
             .into_iter()
-            .filter(|(gpu, [a, b])| self.has(notes, a, gpu) && self.has(notes, b, gpu))
+            .filter(|(gpu, pair)| pair.iter().all(|who| self.has_anyone(notes, who, gpu)))
+            .collect();
+        let kept: Vec<_> = std::mem::take(&mut notes.kept_told);
+        notes.kept_told = kept
+            .into_iter()
+            .filter(|(gpu, keeper, renter)| self.is_on_a_kept_one(notes, gpu, keeper, renter))
             .collect();
         let gone = std::mem::take(&mut notes.gone_told);
         for ((gpu, who), stops) in gone {
@@ -786,20 +850,21 @@ impl Stage {
 
     fn judge_blocks(&self, notes: &mut Notes, index: usize) {
         let missing = self.missing(notes, index);
-        let is_any_held = !notes.requested.is_empty()
-            || self.gpus.iter().any(|gpu| self.is_held(notes, index, gpu));
+        let requested = self.requested(notes, index);
+        let is_any_held =
+            !requested.is_empty() || self.gpus.iter().any(|gpu| self.is_held(notes, index, gpu));
         let is_whole = self.markets[index].scope() == Scope::Machine;
         let name = self.name(index);
         let leaving = self.markets[index].leaving();
         for gpu in &self.gpus {
             let is_needed = self.is_held(notes, index, gpu)
-                || notes.requested.contains(gpu)
+                || requested.contains(gpu)
                 || (is_whole && is_any_held);
             // It is not judged now, and what was asked for still counts.
             let is_doubtful = notes.doubtful.contains(gpu)
-                || notes.requested.contains(gpu)
+                || requested.contains(gpu)
                 || (is_whole && !notes.doubtful.is_empty());
-            let is_requested = notes.requested.contains(gpu);
+            let is_requested = requested.contains(gpu);
             let is_present = notes.present.contains(gpu);
             let market = &mut notes.markets[index];
             let look = market.pass.look.as_ref().expect("it was read");
@@ -811,7 +876,7 @@ impl Stage {
             // No report shows that a renter was asked to go, so one accepted
             // unblock is all that can be expected.
             let is_left = market.to_go.contains(gpu) && leaving.contains(gpu) && is_own;
-            if is_left && market.pass.kept.is_none() && !notes.requested.contains(gpu) {
+            if is_left && market.pass.kept.is_none() && !requested.contains(gpu) {
                 fault = Some(format!(
                     "a renter is left to be displaced: {}",
                     gpu.as_str()
@@ -884,8 +949,10 @@ impl Stage {
     }
 
     /// A request for these GPUs begins.
-    pub fn asks(&self, gpus: &Gpus) {
-        self.notes().requested = gpus.clone();
+    pub fn asks(&self, holder: Option<&Marketplace>, gpus: &Gpus) {
+        let mut notes = self.notes();
+        notes.requested = gpus.clone();
+        notes.requester = holder.cloned();
     }
 
     pub fn granted(&self, hold: &HoldView, disk_gb: u64) {
@@ -899,7 +966,12 @@ impl Stage {
         }
         for index in 0..self.markets.len() {
             let look = notes.markets[index].pass.look.as_ref();
-            if look.is_some_and(|look| !look.busy.is_disjoint(&hold.gpus)) {
+            // A GPU that is kept for the marketplace of the renter on it is in use by them.
+            let is_strange = |gpu: &&GpuId| {
+                hold.kind != Kind::Standing || !self.has_renter(&notes, &hold.marketplace, gpu)
+            };
+            let strange: Gpus = hold.gpus.iter().filter(is_strange).cloned().collect();
+            if look.is_some_and(|look| !look.busy.is_disjoint(&strange)) {
                 notes.accuse("a grant of a GPU that is in use".to_owned());
             }
             let look = notes.markets[index].pass.look.as_ref();
@@ -935,10 +1007,15 @@ impl Stage {
             notes.markets[index].unshown.clear();
             notes.markets[index].is_claimed = false;
         }
-        let is_double = notes
-            .holds
-            .iter()
-            .any(|other| other.kind != Kind::Standing && !other.gpus.is_disjoint(&hold.gpus));
+        let is_double = notes.holds.iter().any(|other| {
+            // One of the two may be there for the other, of the same marketplace.
+            let is_kept = |kept: &Held, by: &Held| {
+                kept.kind == Kind::Standing
+                    && by.kind == Kind::Renter
+                    && kept.marketplace == by.marketplace
+            };
+            !other.gpus.is_disjoint(&hold.gpus) && !is_kept(other, &hold) && !is_kept(&hold, other)
+        });
         if is_double {
             notes.accuse("a GPU was granted twice".to_owned());
         }
@@ -952,11 +1029,15 @@ impl Stage {
         let mut notes = self.notes();
         notes.requested.clear();
         for index in 0..self.markets.len() {
+            // Its own GPUs are only blocked there for another one's renter.
+            let is_own = notes.requester.as_ref() == Some(self.markets[index].marketplace());
+            let is_needed = |gpu: &&GpuId| !is_own || self.is_held(&notes, index, gpu);
+            let needed: Gpus = gpus.iter().filter(is_needed).cloned().collect();
             let market = &mut notes.markets[index];
             let Some(look) = &market.pass.look else {
                 continue;
             };
-            let not_shown = gpus.iter().filter(|gpu| !look.shows(gpu)).cloned();
+            let not_shown = needed.iter().filter(|gpu| !look.shows(gpu)).cloned();
             let not_shown: Gpus = not_shown.collect();
             if refusal == Refusal::BlockUnconfirmed && !not_shown.is_empty() {
                 let is_told = market.is_told;
@@ -1247,7 +1328,7 @@ impl Adapter for Door {
         };
         if is_off {
             // Whatever must be blocked there is as good as blocked.
-            let mut needed = notes.requested.clone();
+            let mut needed = stage.requested(&notes, self.1);
             let held = |gpu: &&GpuId| stage.is_held(&notes, self.1, gpu);
             needed.extend(stage.gpus.iter().filter(held).cloned());
             needed.extend(notes.doubtful.iter().cloned());
@@ -1417,7 +1498,8 @@ impl Machine for On {
             markets.any(|index| {
                 // A request that waits needs its GPUs blocked too.
                 let is_needed = |gpu: &GpuId| {
-                    self.0.is_held(&notes, index, gpu) || notes.requested.contains(gpu)
+                    self.0.is_held(&notes, index, gpu)
+                        || self.0.requested(&notes, index).contains(gpu)
                 };
                 is_needed(gpu) || (is_whole(index) && self.0.gpus.iter().any(is_needed))
             })
@@ -1512,7 +1594,8 @@ impl Alerts for On {
                 let look = notes.markets[index].pass.look.as_ref();
                 let is_missing = !stage.missing(&notes, index).is_empty()
                     || look.is_some_and(|look| {
-                        let mut others = notes.requested.union(&notes.doubtful);
+                        let requested = stage.requested(&notes, index);
+                        let mut others = requested.union(&notes.doubtful);
                         others.any(|gpu| !look.blocked.contains(gpu))
                     });
                 let market = &mut notes.markets[index];
@@ -1563,6 +1646,7 @@ impl Alerts for On {
                 pair.sort();
                 let renter = index(&marketplaces[1]).expect("it is watched");
                 let is_so = matches!(notes.markets[renter].seen.get(gpu), Some(None));
+                let is_so = is_so && stage.has_anyone(&notes, &marketplaces[0], gpu);
                 let told = (gpu.clone(), pair);
                 if notes.double_told.contains(&told) {
                     Some("told twice")
@@ -1598,8 +1682,30 @@ impl Alerts for On {
                 (!is_so).then_some("not so")
             }
             Alert::Unwatched(_) => Some("not so"),
-            // The fakes have nothing to say.
-            Alert::Notice { .. } => Some("not so"),
+            // The fakes have nothing to say, so this is about a renter on a kept GPU.
+            Alert::Notice { marketplace, text } => {
+                let renter = index(marketplace).expect("it is watched");
+                let gpu = stage.gpus.iter().find(|gpu| text.contains(gpu.as_str()));
+                let gpu = gpu.expect("it names the GPU").clone();
+                let says = |keeper: &&Marketplace| text.contains(&format!("kept for {keeper}."));
+                let keeper = Stage::standing(&notes)
+                    .map(|hold| &hold.marketplace)
+                    .find(says)
+                    .cloned();
+                let is_seen = matches!(notes.markets[renter].seen.get(&gpu), Some(None));
+                let is_so = |keeper: &Marketplace| {
+                    is_seen && stage.is_on_a_kept_one(&notes, &gpu, keeper, marketplace)
+                };
+                match keeper.filter(is_so) {
+                    None => Some("not so"),
+                    Some(keeper) => {
+                        let told = (gpu, keeper, marketplace.clone());
+                        let is_twice = notes.kept_told.contains(&told);
+                        notes.kept_told.push(told);
+                        is_twice.then_some("told twice")
+                    }
+                }
+            }
             Alert::RepairNeeded { step, .. } => {
                 let index = STEPS.iter().position(|(name, _)| name == step);
                 let kept = &mut notes.kept[index.expect("a step")];
