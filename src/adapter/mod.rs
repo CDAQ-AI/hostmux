@@ -94,6 +94,9 @@ pub enum AdapterError {
     Unreachable(String),
     /// The key was refused or lacks a permission.
     Denied(String),
+    /// It has moved an address where it is asked about the key, which says nothing against the
+    /// key. What is rented there can still be read.
+    Moved(String),
     /// It answered with something else.
     Failed(String),
 }
@@ -103,7 +106,7 @@ impl fmt::Display for AdapterError {
         match self {
             Self::Unreachable(why) => write!(f, "it cannot be reached: {why}"),
             Self::Denied(why) => write!(f, "it refused the key: {why}"),
-            Self::Failed(why) => write!(f, "it failed: {why}"),
+            Self::Moved(why) | Self::Failed(why) => write!(f, "it failed: {why}"),
         }
     }
 }

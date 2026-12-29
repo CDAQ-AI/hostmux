@@ -687,8 +687,9 @@ impl Coordinator {
             let health = adapter.health();
             let seen = match &health {
                 // Nothing is granted with a key that is not taken. But what an
-                // earlier one left there still has to be found and undone.
-                Ok(()) | Err(AdapterError::Denied(_)) => adapter.observe(),
+                // earlier one left there still has to be found and undone. The same goes
+                // for a question about the key that has moved: a renter there still counts.
+                Ok(()) | Err(AdapterError::Denied(_) | AdapterError::Moved(_)) => adapter.observe(),
                 Err(error) => Err(error.clone()),
             };
             (health, seen)

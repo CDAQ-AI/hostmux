@@ -1435,7 +1435,7 @@ impl Adapter for Vast {
         let until = self.deadline();
         let mut memory = lock(&self.memory);
         let objection = |report: KeyReport| match report.objection() {
-            Some(why) if report.has_moved() => Err(AdapterError::Failed(why)),
+            Some(why) if report.has_moved() => Err(AdapterError::Moved(why)),
             Some(why) => Err(AdapterError::Denied(why)),
             None => Ok(()),
         };

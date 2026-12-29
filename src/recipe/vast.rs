@@ -227,7 +227,9 @@ impl From<AdapterError> for Trouble {
                 "{TITLE} refused the request and did not say that it is because of the key: {said}. \
                  Run this again later"
             )),
-            AdapterError::Unreachable(_) | AdapterError::Failed(_) => Self::Unknown(why),
+            AdapterError::Unreachable(_) | AdapterError::Moved(_) | AdapterError::Failed(_) => {
+                Self::Unknown(why)
+            }
         }
     }
 }

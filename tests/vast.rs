@@ -23,8 +23,9 @@ use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use hostmux::adapter::fake::FakeAdapter;
 use hostmux::adapter::vast::{Key, PERMISSIONS, Parts, Vast, Verdict};
-use hostmux::adapter::{Adapter, AdapterError, Block, CALL_LIMIT};
+use hostmux::adapter::{Adapter, AdapterError, Block, CALL_LIMIT, Scope};
 use hostmux::clock::{Clock, ManualClock, SystemClock};
 #[cfg(feature = "priority")]
 use hostmux::coordinator::Priority;
@@ -34,7 +35,7 @@ use hostmux::names::{Class, GpuId};
 use serde_json::json;
 use vast_host::{Host, block, held, request};
 use vastdouble::{CONTAINER_LAG, Double, INSTANCE_KEY, KEY, MACHINE, OTHER_MACHINE, Odd};
-use world::cdaq;
+use world::{cdaq, name};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -306,29 +307,78 @@ fn an_address_that_vast_moved_needs_a_newer_hostmux() {
 fn a_question_about_the_key_that_vast_moved_is_no_word_against_the_key() {
     for is_first in [true, false] {
         let host = Host::new(1);
-        host.vast.fault(|faults| {
-            let moved = Some((308, ""));
-            match is_first {
-                true => {
-                    faults.price_answer = moved;
-                }
-                false => faults.nothing_answer = moved,
-            }
-        });
         let strong = "invented-key-that-may-do-all";
-        let mut all = PERMISSIONS.to_vec();
-        if is_first {
-            all.push("machine_write");
-        }
-        host.vast.set_key(strong, &all);
+        moves_a_question(&host, strong, is_first);
         let adapter = host.adapter_with(strong);
         for _ in 0..2 {
-            let Err(AdapterError::Failed(why)) = adapter.health() else {
-                panic!("it is a failure, and not the key's");
+            let Err(AdapterError::Moved(why)) = adapter.health() else {
+                panic!("it is a moved address, and not the key's fault");
             };
             assert!(why.contains("a newer version of hostmux"), "{why}");
             assert!(!why.contains("make a new key"), "{why}");
         }
+    }
+}
+
+/// Vast moves the address of the first question about this key, or of the second. The first one
+/// gets that far only with a key that may do more than it should.
+fn moves_a_question(host: &Host, key: &str, is_first: bool) {
+    let mut all = PERMISSIONS.to_vec();
+    if is_first {
+        all.push("machine_write");
+    }
+    host.vast.set_key(key, &all);
+    host.vast.fault(|faults| {
+        let moved = Some((308, ""));
+        match is_first {
+            true => faults.price_answer = moved,
+            false => faults.nothing_answer = moved,
+        }
+    });
+}
+
+/// The renters can still be read, so a coordinator that starts then goes on looking after the
+/// blocks: a GPU that somebody holds does not go on offer again.
+#[test]
+fn a_moved_question_about_the_key_takes_no_block_from_a_held_gpu() {
+    for is_first in [true, false] {
+        let host = Host::new(2);
+        let coordinator = host.start();
+        coordinator
+            .create_hold(&cdaq(), &request("a", &[0]))
+            .expect("a hold");
+        host.tick(&coordinator, 3);
+        drop(coordinator);
+        moves_a_question(&host, KEY, is_first);
+        let coordinator = host.start();
+        host.take_blocks_away();
+        host.tick(&coordinator, 20);
+        assert!(!host.vast.is_open(0), "GPU 0 is on offer: {is_first}");
+        // It is told, and not as the key's fault.
+        let said = host.trouble();
+        assert!(said.contains("a newer version of hostmux"), "{said}");
+        assert!(!said.contains("it refused the key"), "{said}");
+        let more = coordinator.create_hold(&cdaq(), &request("b", &[1]));
+        assert!(more.is_err(), "nothing is granted meanwhile: {is_first}");
+    }
+}
+
+/// And a renter who arrives there meanwhile is blocked on every other marketplace.
+#[test]
+fn a_renter_is_seen_while_a_question_about_the_key_has_moved() {
+    for is_first in [true, false] {
+        let mut host = Host::new(2);
+        let other = Arc::new(FakeAdapter::new(name("other"), Scope::Gpu));
+        host.others.push(other.clone());
+        moves_a_question(&host, KEY, is_first);
+        let coordinator = host.start();
+        host.tick(&coordinator, 2);
+        host.vast.rent(0, Class::OnDemand).expect("a renter");
+        host.tick(&coordinator, 10);
+        assert!(
+            other.blocked().contains(&Double::gpu(0)),
+            "GPU 0 can be rented twice: {is_first}"
+        );
     }
 }
 

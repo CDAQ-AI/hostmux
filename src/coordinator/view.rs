@@ -276,7 +276,7 @@ pub(super) fn report(
                 kind: match error {
                     AdapterError::Unreachable(_) => ProblemKind::Unreachable,
                     AdapterError::Denied(_) => ProblemKind::KeyRefused,
-                    AdapterError::Failed(_) => ProblemKind::Failed,
+                    AdapterError::Moved(_) | AdapterError::Failed(_) => ProblemKind::Failed,
                 },
                 message: error.to_string(),
                 stops_holds: at.is_some_and(|at| state.troubles[at].is_any()),

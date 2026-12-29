@@ -59,7 +59,7 @@ impl Note {
                 let kind = match error {
                     AdapterError::Unreachable(_) => "marketplace_unreachable",
                     AdapterError::Denied(_) => "key_refused",
-                    AdapterError::Failed(_) => "marketplace_failed",
+                    AdapterError::Moved(_) | AdapterError::Failed(_) => "marketplace_failed",
                 };
                 (kind, vec![marketplace.clone()])
             }
