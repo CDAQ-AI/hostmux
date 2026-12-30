@@ -672,7 +672,7 @@ impl Server<'_> {
                 let newer = locked(&self.newer).says.clone();
                 Some(desk().status(&self.glance(), newer.as_deref()))
             }
-            "/change" => Some(desk().change(&self.glance(), None)),
+            "/change" => Some(desk().change(&self.glance(), None, &Form::new())),
             "/add" => Some(desk().add(&wizard.marketplaces(), &self.glance())),
             "/rehearse" => Some(desk().rehearse()),
             "/changes" => {
@@ -791,7 +791,7 @@ impl Server<'_> {
         let action = match Action::read(form, self.kit) {
             Ok(action) => action,
             Err(wrong) => {
-                let page = self.at_desk().change(&self.glance(), Some(wrong));
+                let page = self.at_desk().change(&self.glance(), Some(wrong), form);
                 return self.page(request, 422, &page);
             }
         };

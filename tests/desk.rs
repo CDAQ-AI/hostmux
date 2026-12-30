@@ -736,3 +736,35 @@ fn a_command_that_was_left_keeps_the_answers_to_setup() {
         thread::sleep(Duration::from_millis(5));
     }
 }
+
+/// What was sent stays in the form that is refused.
+#[test]
+fn a_refused_form_keeps_what_was_sent() {
+    let (host, world) = (ready(), World::new(1, &[Scope::Gpu]));
+    let coordinator = world.start();
+    let page = page_of(&host, &world, &coordinator);
+    let sent = [("what", "reserve"), ("name", "second"), ("count", "two")];
+    let reply = page.form("/do", &sent);
+    // The recipes of this build may not know the marketplace, and the number is looked at first.
+    assert_eq!(reply.status, 422);
+    reply.says("This has to be a number");
+    let form = |id: &str| {
+        let part = reply
+            .body
+            .split_once(&format!("id=\"{id}-name\""))
+            .expect(id)
+            .1;
+        part.split_once("</form>").expect("its end").0.to_owned()
+    };
+    let is_chosen = |form: &str| {
+        let option = form.split("<option").find(|it| it.contains("selected"));
+        option.is_some_and(|it| it.contains("value=\"second\""))
+    };
+    let reserve = form("reserve");
+    assert!(is_chosen(&reserve), "{reserve}");
+    assert!(reserve.contains("value=\"two\""), "{reserve}");
+    // The other forms have a choice of their own.
+    assert!(!is_chosen(&form("list")) && !is_chosen(&form("remove")));
+    let reply = page.form("/do", &[("what", "upgrade"), ("version", "newest")]);
+    assert_eq!(reply.value("version").as_deref(), Some("newest"));
+}

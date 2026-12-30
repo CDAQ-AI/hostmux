@@ -15,7 +15,7 @@ use crate::setup::desk::{
     Action, Kind, NotTaken, Paragraph, Question, Said, Shown, what_a_rehearsal_is,
 };
 use crate::setup::glance::{Cell, Glance, Has, HoldNow, MarketplaceNow, Way};
-use crate::setup::page::Row;
+use crate::setup::page::{Form, Row};
 
 /// What the pages of this file are made with.
 pub(super) struct Desk<'a> {
@@ -288,10 +288,18 @@ impl Desk<'_> {
     }
 
     /// Everything else that the commands can do.
-    pub(super) fn change(&self, it: &Glance, wrong: Option<(&str, &str)>) -> Page {
+    /// What was typed into the form that is refused stays in it.
+    pub(super) fn change(&self, it: &Glance, wrong: Option<(&str, &str)>, sent: &Form) -> Page {
+        let given = |name: &str| sent.get(name).map_or("", String::as_str);
         let connected = |id: &'static str| {
             let known = it.marketplaces.iter();
-            let options = known.map(|it| el("option", &[("value", &it.name)], &it.title));
+            let options = known.map(|it| {
+                let mut about = vec![("value", it.name.as_str())];
+                if given("what") == id && given("name") == it.name {
+                    about.push(("selected", ""));
+                }
+                el("option", &about, &it.title)
+            });
             let id = format!("{id}-name");
             let label = el("label", &[("for", &id)], "Marketplace");
             let choice = el(
@@ -307,7 +315,7 @@ impl Desk<'_> {
                 name,
                 label,
                 says: said(says),
-                value: "",
+                value: given(name),
                 kind: "text",
                 mode,
                 unit: "",
