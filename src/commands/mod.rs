@@ -82,6 +82,13 @@ It prints a link that opens the page once, within 10 minutes, and the ssh line t
 need if your browser is on another computer. The page answers on this machine's own
 address alone, and only to the browser that opened the link.
 
+Many machines have an sshd that refuses such a line. ssh then stays up, says
+`administratively prohibited` once the browser connects, and the browser says that the
+connection was reset. Setup, status and the other commands do the same at the terminal, and
+a browser on the machine itself needs no ssh line. Whoever runs the machine can allow it for
+one user and one port, which docs/web.md shows:
+https://github.com/CDAQ-AI/hostmux/blob/main/docs/web.md
+
 With root, the page sets the machine up as `hostmux setup` does: the same questions, the
 same plan, a tick for each risk and a typed yes. A setup that was stopped in one goes on in
 the other. On a machine that is set up it shows how the machine stands, as `hostmux status`

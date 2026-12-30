@@ -134,6 +134,11 @@ pub fn ui(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result<Exi
             "If your browser is on another computer, run this there first and leave it running:"
         )?;
         writeln!(out, "\n  {}\n", tunnel(&*look, port))?;
+        writeln!(
+            out,
+            "If that line then says `administratively prohibited`, this machine's `sshd` does not \
+             allow it. `hostmux help ui` says what you can do.\n"
+        )?;
         if let Some(note) = note {
             writeln!(out, "{note}.\n")?;
         }

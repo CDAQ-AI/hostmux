@@ -13,6 +13,7 @@ use hostmux::adapter::DESTINATIONS;
 
 /// Links that the tool prints for a person, and opens nowhere.
 const PRINTED: &[(&str, &str)] = &[
+    ("src/commands/mod.rs", "://github.com"),
     ("src/lib.rs", "://github.com"),
     ("src/lib.rs", "://www.cdaq.ai"),
     ("src/recipe/vast.rs", "://cloud.vast.ai"),

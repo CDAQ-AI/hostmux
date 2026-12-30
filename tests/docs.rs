@@ -264,6 +264,38 @@ fn the_page_on_the_web_page_says_what_the_server_does() {
     }
     assert!(help.contains(&idle), "{help}");
     assert!(help.contains(&link.replace("for", "within")), "{help}");
+    // What a host sees if `sshd` refuses the `ssh` line, and the ways on from there, in their order.
+    let (_, refused) = page
+        .split_once("\n### If the machine's `sshd` refuses the `ssh` line\n")
+        .expect("a section");
+    let refused = refused.split("\n## ").next().expect("its text");
+    let mut rest = refused;
+    for what in [
+        "connection was reset",
+        "`open failed: administratively prohibited`",
+        "Do the same at the terminal",
+        "Use a browser on the machine itself",
+        "Allow it for one user and one port",
+        "AllowTcpForwarding local\n    PermitOpen 127.0.0.1:40123\n",
+        "What this opens",
+        "sudo rm /etc/ssh/sshd_config.d/hostmux-ui.conf\n",
+    ] {
+        let found = rest.split_once(what);
+        rest = found
+            .unwrap_or_else(|| panic!("{what} is not in its place"))
+            .1;
+    }
+    for what in [
+        "administratively prohibited",
+        "at the terminal",
+        "docs/web.md",
+    ] {
+        assert!(help.contains(what), "{what}: {help}");
+    }
+    for other in ["README.md", "docs/agent-setup.md"] {
+        let way = "web.md#if-the-machines-sshd-refuses-the-ssh-line";
+        assert!(read(other).contains(way), "{other}");
+    }
     for status in ["0", "4", "1", "2"] {
         assert!(page.contains(&format!("| `{status}` |")), "{status}");
         assert!(ui.details.contains(&format!("\n  {status}  ")), "{status}");

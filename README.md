@@ -102,7 +102,7 @@ sudo hostmux check
 sudo hostmux setup
 ```
 
-To answer setup's questions in a browser instead, run [`sudo hostmux ui`](docs/web.md). Afterwards the same page shows who has each GPU, and does what the other commands do.
+To answer setup's questions in a browser instead, run [`sudo hostmux ui`](docs/web.md). Afterwards the same page shows who has each GPU, and does what the other commands do. If the machine's `sshd` refuses the `ssh` line that leads a browser on another computer there, [these are the ways on](docs/web.md#if-the-machines-sshd-refuses-the-ssh-line). The terminal always works.
 
 This build prepares the machine and connects no marketplace. One with Vast in it needs a C compiler, and is made with `cargo build --release --locked --features vast,vast-listing`. Without `vast-listing` it never lists, and shows you the values instead. [Setup](docs/setup.md) says what it changes, and [Uninstalling](docs/uninstall.md) how to undo it.
 
