@@ -29,6 +29,7 @@ use crate::engine::host::Look;
 use crate::local::{self, Limits, Server};
 use crate::machine::{RealMachine, SystemExec};
 use crate::names::{Marketplace, REHEARSAL_HOLDER};
+use crate::threads;
 
 /// Where the settings are, unless the command line says otherwise.
 pub const SETTINGS: &str = "/etc/hostmux/coordinator.json";
@@ -549,22 +550,17 @@ pub fn run(
     // what is there.
     let coordinator = Arc::new(Coordinator::start(parts, book));
     let server = Server::new(Arc::clone(&coordinator), callers, Limits::default());
-    thread::Builder::new()
-        .name("callers".to_owned())
-        .spawn(move || server.serve(&listener))
-        .map_err(StartError::Thread)?;
+    threads::start("callers", move || server.serve(&listener)).map_err(StartError::Thread)?;
     // On a thread of their own: a look can take as long as Docker does, and no hold waits for
     // one.
     let checked = Arc::clone(&coordinator);
-    thread::Builder::new()
-        .name("checks".to_owned())
-        .spawn(move || {
-            loop {
-                let pause = checked.check();
-                thread::sleep(pause);
-            }
-        })
-        .map_err(StartError::Thread)?;
+    threads::start("checks", move || {
+        loop {
+            let pause = checked.check();
+            thread::sleep(pause);
+        }
+    })
+    .map_err(StartError::Thread)?;
     loop {
         thread::sleep(TICK);
         coordinator.tick();

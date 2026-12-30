@@ -27,6 +27,7 @@ use crate::coordinator::{Alert, Alerts};
 use crate::engine::change::NAME;
 use crate::engine::host::{ENTER, Found, HostError, Kind, Look, READ, Runner};
 use crate::machine::{HOME, PATH};
+use crate::threads;
 
 /// The host's file that names the command.
 pub const FILE: &str = "alerts.json";
@@ -71,9 +72,7 @@ impl Teller {
     /// Fails if the system gives it no thread.
     pub fn with(runs: Runs, waiting: usize, log: fn(&str)) -> io::Result<Self> {
         let (line, alerts) = sync_channel(waiting);
-        thread::Builder::new()
-            .name("alerts".to_owned())
-            .spawn(move || work(&alerts, &runs, log))?;
+        threads::start("alerts", move || work(&alerts, &runs, log))?;
         Ok(Self {
             clock: SystemClock::default(),
             line,

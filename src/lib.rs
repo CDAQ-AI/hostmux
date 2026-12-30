@@ -24,6 +24,7 @@ pub mod secret;
 pub mod service;
 pub mod setup;
 mod text;
+pub mod threads;
 pub mod ui;
 #[cfg(any(feature = "vast", feature = "upgrade"))]
 mod web;

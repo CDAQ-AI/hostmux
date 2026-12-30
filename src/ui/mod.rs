@@ -16,9 +16,10 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::panic::resume_unwind;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, LazyLock, Mutex, PoisonError};
-use std::thread::{self, Scope};
+use std::thread::{self, Scope, ScopedJoinHandle};
 use std::time::{Duration, Instant};
 
 use self::gate::{Gate, Refusal};
@@ -241,26 +242,34 @@ pub fn serve(
     let ended = thread::scope(|scope| {
         // Nothing has begun yet, so without it there is only no page.
         let door = thread::Builder::new().spawn_scoped(scope, || {
+            // None is detached. `src/threads.rs` says why.
+            let mut threads: Vec<ScopedJoinHandle<'_, ()>> = Vec::new();
             while server.is_awake.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((stream, _)) if server.is_awake.load(Ordering::SeqCst) => {
-                        server.take(scope, stream);
+                        let (ended, going) =
+                            threads.into_iter().partition(ScopedJoinHandle::is_finished);
+                        threads = going;
+                        join(ended);
+                        threads.extend(server.take(scope, stream));
                     }
                     Ok(_) => break,
                     // Mostly that too many files are open, which passes.
                     Err(_) => thread::sleep(Duration::from_millis(50)),
                 }
             }
+            threads
         })?;
         let ended = server.work(hosts);
         server.is_awake.store(false, Ordering::SeqCst);
         // The other thread waits for a connection, and this is one.
         let _ = TcpStream::connect(address);
-        let _ = door.join();
+        let threads = door.join().unwrap_or_else(|why| resume_unwind(why));
         // Browsers keep some open that they do not use, and nobody waits for those.
         for stream in locked(&server.open).streams.values() {
             let _ = stream.shutdown(Shutdown::Read);
         }
+        join(threads);
         Ok::<_, io::Error>(ended)
     })?;
     Ok(ended)
@@ -268,6 +277,13 @@ pub fn serve(
 
 fn locked<T>(what: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     what.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn join(threads: Vec<ScopedJoinHandle<'_, ()>>) {
+    for thread in threads {
+        // One that panicked ends the server with it, as one that nobody joins would.
+        thread.join().unwrap_or_else(|why| resume_unwind(why));
+    }
 }
 
 /// An answer to a browser.
@@ -355,14 +371,16 @@ impl Server<'_> {
     }
 
     /// Answers one connection on a thread of its own. With too many open, it is closed.
-    fn take<'scope>(&'scope self, scope: &'scope Scope<'scope, '_>, stream: TcpStream) {
-        let Ok(known) = stream.try_clone() else {
-            return;
-        };
+    fn take<'scope>(
+        &'scope self,
+        scope: &'scope Scope<'scope, '_>,
+        stream: TcpStream,
+    ) -> Option<ScopedJoinHandle<'scope, ()>> {
+        let known = stream.try_clone().ok()?;
         let number = {
             let mut open = locked(&self.open);
             if open.streams.len() >= self.limits.connections {
-                return;
+                return None;
             }
             open.last += 1;
             let number = open.last;
@@ -399,6 +417,7 @@ impl Server<'_> {
         if started.is_err() {
             drop(locked(&self.open).streams.remove(&number));
         }
+        started.ok()
     }
 
     /// Has an answer to the session show that it is ours, if it was asked to.

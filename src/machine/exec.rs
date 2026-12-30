@@ -7,6 +7,7 @@ use std::thread;
 use std::time::Duration;
 
 use super::MachineError;
+use crate::threads;
 
 /// The most output that is read from a command.
 const LONGEST_OUTPUT: u64 = 8 * 1024 * 1024;
@@ -114,22 +115,20 @@ impl Exec for SystemExec {
         let run = Arc::new(Mutex::new(Run::default()));
         let (send, receive) = mpsc::channel();
         let (theirs, stuck, name) = (run.clone(), self.stuck.clone(), program.to_owned());
-        thread::Builder::new()
-            .name("command".to_owned())
-            .spawn(move || {
-                let result = work(&mut command, &theirs);
-                let mut run = lock(&theirs);
-                run.has_ended = true;
-                if run.is_given_up {
-                    let mut stuck = lock(&stuck);
-                    if let Some(at) = stuck.iter().position(|stuck| *stuck == name) {
-                        stuck.swap_remove(at);
-                    }
+        threads::start("command", move || {
+            let result = work(&mut command, &theirs);
+            let mut run = lock(&theirs);
+            run.has_ended = true;
+            if run.is_given_up {
+                let mut stuck = lock(&stuck);
+                if let Some(at) = stuck.iter().position(|stuck| *stuck == name) {
+                    stuck.swap_remove(at);
                 }
-                // Nobody is listening once the limit has passed.
-                let _ = send.send(result);
-            })
-            .map_err(|error| failed(format!("cannot be waited for: {error}")))?;
+            }
+            // Nobody is listening once the limit has passed.
+            let _ = send.send(result);
+        })
+        .map_err(|error| failed(format!("cannot be waited for: {error}")))?;
 
         let result = receive.recv_timeout(self.limit).or_else(|late| {
             let mut run = lock(&run);
