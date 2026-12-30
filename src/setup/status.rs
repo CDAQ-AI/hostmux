@@ -18,7 +18,7 @@ use super::verify::in_words;
 use super::{book_of, exit_of, half_done, kept_for_nobody, options, show, usage};
 use crate::cli::{Exit, Session};
 use crate::clock::{SystemClock, Timestamp};
-use crate::coordinator::book::Sharing;
+use crate::coordinator::book::{Book, Sharing};
 use crate::coordinator::view::HoldView;
 use crate::engine::host::{Found, Look};
 use crate::engine::record::{Listing, Record, RecordError, State};
@@ -232,6 +232,10 @@ pub(super) fn look_at(look: &dyn Look, kit: &Kit, now: Timestamp) -> Picture {
         },
         Ok(Found::Nothing) => {
             let is_lost = Record::read(look).is_ok_and(|it| it.last_text(settings).is_some());
+            // Setup writes other settings, and ends no hold.
+            if let (true, true, Ok(book)) = (is_lost, look.is_root(), book_of(look)) {
+                picture.holds = Some(written_down(&book, now));
+            }
             let why = match is_lost {
                 true => format!(
                     "{settings} is not there, and the coordinator does not start without it. \
@@ -485,11 +489,7 @@ impl Picture {
         match book_of(look) {
             Ok(book) => {
                 self.sharing = Some(book.sharing);
-                let holds = book.holds.iter().map(|hold| {
-                    let hold = serde_json::to_value(HoldView::of_the_book(hold));
-                    with_age(fit(hold.unwrap_or_default()), now)
-                });
-                self.holds = Some(holds.collect());
+                self.holds = Some(written_down(&book, now));
             }
             Err((standing, why)) => self.note(standing, why),
         }
@@ -545,6 +545,15 @@ impl Picture {
         });
         self.marketplaces = marketplaces.collect();
     }
+}
+
+/// The holds that the coordinator wrote down last.
+fn written_down(book: &Book, now: Timestamp) -> Vec<Value> {
+    let holds = book.holds.iter().map(|hold| {
+        let hold = serde_json::to_value(HoldView::of_the_book(hold));
+        with_age(fit(hold.unwrap_or_default()), now)
+    });
+    holds.collect()
 }
 
 fn with_age(mut hold: Value, now: Timestamp) -> Value {

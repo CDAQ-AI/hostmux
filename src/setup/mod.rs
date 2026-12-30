@@ -370,6 +370,20 @@ fn survey(
     survey
 }
 
+/// Whether setup finds nothing in its way on the machine itself. What is on a marketplace is not
+/// looked at, so nobody but the machine and its coordinator is asked.
+fn can_be_set_up(look: &dyn Look, kit: &Kit) -> bool {
+    let (choices, keys) = (preselected(look, kit), Keys::new());
+    let (Ok(record), Ok(false)) = (Record::read(look), look.is_locked(record::DIRECTORY)) else {
+        return false;
+    };
+    let mut steps = Task::Setup.steps(kit, &choices, At { look, keys: &keys });
+    steps.retain(|step| step.marketplace.is_none());
+    let is_free = |plan: &Plan| !plan.is_blocked() && !plan.is_unknown();
+    let plan = Plan::build(&steps, &Heard::new(look), &record);
+    is_free(&plan) && notes(look, kit, &Task::Setup, &choices, &record).is_ok()
+}
+
 /// What a host has to know of the marketplaces that are not connected before they say yes to
 /// this run. The error says that it cannot be told.
 fn notes(
@@ -2223,6 +2237,36 @@ fn sweep(act: &dyn Act) {
     }
 }
 
+/// What has to go before an uninstall, as the error. Otherwise whether somebody started the service
+/// that setup did not start.
+fn goes_first(look: &dyn Look, kit: &Kit, record: &Record) -> Result<bool, one::Refusal> {
+    let attention = |why: &str| (Standing::NeedsAttention, why.to_owned());
+    let failed = |error: HostError| (Standing::Failed, error.0);
+    nobody_holds(&|name| kit.has_recipe(name), look)
+        .map_err(|why| attention(why.trim_end_matches('.')))?;
+    nobody_asks(kit, look, record).map_err(|why| attention(&why))?;
+    let mut services = record.changes.iter().map(|row| &row.change);
+    let starts_it = services.any(|it| matches!(it, Change::Service { name, .. } if name == NAME));
+    let service = look.service(NAME).map_err(failed)?;
+    // Without the service's file, systemd refuses to disable it.
+    if service.is_active && !starts_it && !record.has_unit() {
+        return Err(attention(
+            "the service hostmux runs, and setup did not start it. Stop it first, with \
+             `systemctl stop hostmux`",
+        ));
+    }
+    match engine::keeps_its_service(look, record).map_err(failed)? {
+        Some(why) => Err(attention(&why)),
+        None => Ok(!starts_it && record.has_unit() && (service.is_active || service.is_changing)),
+    }
+}
+
+/// Whether an uninstall has something to undo, and nothing goes before it.
+fn can_be_uninstalled(look: &dyn Look, kit: &Kit) -> bool {
+    Record::read(look).is_ok_and(|it| !it.is_empty() && goes_first(look, kit, &it).is_ok())
+        && look.is_locked(record::DIRECTORY) == Ok(false)
+}
+
 /// Shows what an uninstall would undo. What comes back can be undone: the record, and what an
 /// upgrade that was stopped had kept.
 fn plan_uninstall(
@@ -2277,34 +2321,15 @@ fn plan_uninstall(
         }
         return Ok(Err(attention(session, "there is no record to undo")?));
     }
-    if let Err(why) = nobody_holds(&|name| kit.has_recipe(name), look) {
-        return Ok(Err(attention(session, why.trim_end_matches('.'))?));
-    }
-    if let Err(why) = nobody_asks(kit, look, &record) {
-        return Ok(Err(attention(session, &why)?));
-    }
-    let mut services = record.changes.iter().map(|row| &row.change);
-    let starts_it = services.any(|it| matches!(it, Change::Service { name, .. } if name == NAME));
-    match look.service(NAME) {
-        // Without the service's file, systemd refuses to disable it.
-        Ok(service) if service.is_active && !starts_it && !record.has_unit() => {
-            let why = "the service hostmux runs, and setup did not start it. Stop it first, with \
-                       `systemctl stop hostmux`";
-            return Ok(Err(attention(session, why)?));
-        }
-        Ok(service) => {
-            match engine::keeps_its_service(look, &record) {
-                Ok(None) => {}
-                Ok(Some(why)) => return Ok(Err(attention(session, &why)?)),
-                Err(error) => return Ok(Err(failed(session, &error.0)?)),
-            }
-            writeln!(session.out, "This is undone, in this order:")?;
-            if !starts_it && record.has_unit() && (service.is_active || service.is_changing) {
-                let text = "the service hostmux, which somebody started again";
-                show::wrapped(session.out, "  - ", text)?;
-            }
-        }
-        Err(error) => return Ok(Err(failed(session, &error.0)?)),
+    let is_started_again = match goes_first(look, kit, &record) {
+        Ok(is_started_again) => is_started_again,
+        Err((Standing::Failed, why)) => return Ok(Err(failed(session, &why)?)),
+        Err((_, why)) => return Ok(Err(attention(session, &why)?)),
+    };
+    writeln!(session.out, "This is undone, in this order:")?;
+    if is_started_again {
+        let text = "the service hostmux, which somebody started again";
+        show::wrapped(session.out, "  - ", text)?;
     }
     // The host is told of the listings that are there below.
     // The coordinator's own records stay, which its end says.

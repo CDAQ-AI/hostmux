@@ -2,6 +2,9 @@
 //! the settings, the coordinator and its hold, somebody who does what hostmux says gets the
 //! machine set up, and gets hostmux off it. The coordinator is the real one.
 
+#[path = "support/page.rs"]
+#[allow(dead_code)]
+mod page;
 #[path = "support/setup.rs"]
 #[allow(dead_code)]
 mod support;
@@ -27,6 +30,7 @@ use hostmux::local::client::Silence;
 use hostmux::machine::simulated::SimulatedMachine;
 use hostmux::names::{Class, Reference};
 use hostmux::recipe::{At, Choices, ReadsKey, Recipe, Setting};
+use page::{Page, Reply, limits};
 use serde_json::{Value, json};
 use support::{BOOK, Run, SETUP, Typist, UNINSTALL, kit, kit_with, run_at};
 use world::{Heard, name};
@@ -953,4 +957,204 @@ fn an_uninstall_asks_first_whom_it_would_leave() {
     scene.systemctl("stop");
     // The settings are gone, so what they last had is looked at, and the host is told.
     scene.run(UNINSTALL).says("hostmux is uninstalled");
+}
+
+/// A command on the page, once it asks something or has ended.
+fn begun(page: &Page, fields: &[(&str, &str)]) -> Reply {
+    let reply = page.form("/do", fields);
+    assert_eq!(reply.status, 303, "{}", reply.whole_text());
+    loop {
+        let reply = page.get("/doing");
+        if !reply.body.contains("id=\"poll\"") {
+            return reply;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+/// Whether a command asks something on the page, which is left then.
+fn asks(page: &Page, fields: &[(&str, &str)]) -> bool {
+    let question = begun(page, fields).value("question");
+    if let Some(question) = &question {
+        page.form("/leave", &[("question", question)]);
+    }
+    question.is_some()
+}
+
+fn plain(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    words.join(" ").replace('`', "").to_lowercase()
+}
+
+/// What a command said at a terminal, by sentence. What it printed and what it printed as a
+/// trouble can stand between each other on the page. The heading of the
+/// whole program is on every page.
+fn pieces(text: &str) -> Vec<String> {
+    let mut pieces = vec![String::new()];
+    let is_heading =
+        |line: &&str| line.starts_with("hostmux 0") || line.starts_with("hostmux was ");
+    for line in text.lines().filter(|line| !is_heading(line)) {
+        let is_in_a_list = pieces.last().is_some_and(|it| it.starts_with("  - "));
+        if line.starts_with("  - ") || line.is_empty() || is_in_a_list && !line.starts_with(' ') {
+            pieces.push(String::new());
+        }
+        let last = pieces.last_mut().expect("a piece");
+        last.push_str(line.trim_start_matches("hostmux: "));
+        last.push('\n');
+    }
+    let pieces = pieces.iter();
+    let pieces = pieces.map(|it| plain(it.trim_start_matches("  - ")));
+    let pieces = pieces.flat_map(|it| it.split(". ").map(str::to_owned).collect::<Vec<_>>());
+    pieces.filter(|it| !it.is_empty()).collect()
+}
+
+/// Every piece is in the text, one after the other.
+#[track_caller]
+fn has_in_order(text: &str, pieces: &[String], row: &str) {
+    let text = plain(text);
+    let mut from = 0;
+    for piece in pieces {
+        let piece = piece.trim_end_matches('.');
+        let at = text[from..].find(piece);
+        let at = at.unwrap_or_else(|| panic!("{row}: {piece:?} is not in its place in: {text}"));
+        from += at + piece.len();
+    }
+}
+
+impl Scene {
+    fn page(&self) -> Page {
+        let kit = match self.knows_beta {
+            true => kit_with(false, vec![Box::new(Beta)]),
+            false => kit(false),
+        };
+        let page = Page::start_at(self.clock.clone(), &self.host, kit, true, limits());
+        page.open();
+        page
+    }
+}
+
+/// The page on every such machine: what is refused at a terminal is refused there in the same
+/// words, no button is for what would be refused, and the marketplace and its hold have a name.
+#[test]
+fn the_page_says_the_same_and_offers_nothing_that_is_refused() {
+    let edits = [None, Some(Edit::Marketplace), Some(Edit::Number)];
+    for (edit, settings) in edits.iter().flat_map(|it| ALL_SETTINGS.map(|of| (*it, of))) {
+        if edit.is_some() && matches!(settings, Settings::Gone | Settings::Damaged) {
+            continue;
+        }
+        for runs in ALL_RUNS {
+            for hold in [None, Some(Kind::Renter), Some(Kind::Standing)] {
+                for missing in ALL_MISSING {
+                    // What is missing says nothing of the kind of a hold.
+                    if hold == Some(Kind::Standing) && missing != Missing::Nothing {
+                        continue;
+                    }
+                    let row = format!("{edit:?} {settings:?} {runs:?} {hold:?} {missing:?}");
+                    let (of, title) = match edit {
+                        None => ("beta", "Beta"),
+                        Some(_) => ("omega", "omega"),
+                    };
+                    let mut scene = Scene::new(of, settings, runs, hold);
+                    if let Some(edit) = edit {
+                        scene.edits(edit);
+                    }
+                    scene.loses(missing);
+                    let id = format!("{of}-1");
+                    let hold = hold.map(|_| &*id);
+                    let is_named = match settings {
+                        // The other number comes first, and the one that runs knows of nobody.
+                        Settings::Named => {
+                            edit != Some(Edit::Number) || runs != Runs::NotKnowing || hold.is_some()
+                        }
+                        Settings::NotNamed => hold.is_some() || runs == Runs::Knowing,
+                        Settings::Gone => hold.is_some(),
+                        Settings::Damaged => false,
+                    };
+                    let page = scene.page();
+                    offers_what_goes_on(&page, &row);
+                    let status = page.get("/status");
+                    if is_named {
+                        status.says(title);
+                    }
+                    match hold {
+                        Some(_) if settings == Settings::Damaged => {
+                            status.says("Which holds there are cannot be told.");
+                        }
+                        Some(id) => drop(status.says(id)),
+                        None => {}
+                    }
+                    refuses_in_the_same_words(&mut scene, &page, hold, &row);
+                }
+            }
+        }
+    }
+}
+
+/// Each button beside what is wrong, and the one beside a hold, leads where something can be done,
+/// or says that it does not.
+fn offers_what_goes_on(page: &Page, row: &str) {
+    let status = page.get("/status");
+    let needs = status.body.split_once("aria-labelledby=\"needs\"");
+    let needs = needs.map_or("", |(_, rest)| {
+        rest.split("</section>").next().expect("one")
+    });
+    let (_, ways) = needs.split_once("class=\"ways\"").unwrap_or_default();
+    let can_be_set_up = page.get("/").headline() == "This machine can be shared";
+    let has = |words: &str| ways.contains(&format!(">{words}<"));
+    if has("Set up this machine") || has("Set up again") {
+        assert!(can_be_set_up, "{row}");
+    }
+    if has("See what stops setup") {
+        assert!(!can_be_set_up, "{row}");
+    }
+    for (words, what, goes_on) in [
+        ("Uninstall", "uninstall", true),
+        ("See what stops the uninstall", "uninstall", false),
+        ("Review the repair", "repair", true),
+    ] {
+        if has(words) {
+            assert_eq!(asks(page, &[("what", what)]), goes_on, "{row}: {words}");
+        }
+    }
+    if let Some(id) = status.value("hold") {
+        let fields = [("what", "release"), ("hold", id.as_str())];
+        assert!(asks(page, &fields), "{row}");
+    }
+}
+
+/// Each refusal, on the page and then at a terminal, where it changes nothing either.
+fn refuses_in_the_same_words(scene: &mut Scene, page: &Page, hold: Option<&str>, row: &str) {
+    let first = page.get("/");
+    let status = page.get("/status");
+    let mut all = vec![
+        (&["uninstall"][..], vec![("what", "uninstall")]),
+        (&["repair"], vec![("what", "repair")]),
+        (&["add", "alpha"], vec![("what", "add"), ("name", "alpha")]),
+    ];
+    let release = ["release", hold.unwrap_or("none-1")];
+    all.push((&release, vec![("what", "release"), ("hold", release[1])]));
+    for (args, fields) in all {
+        let reply = begun(page, &fields);
+        if let Some(question) = reply.value("question") {
+            page.form("/leave", &[("question", &question)]);
+            continue;
+        }
+        let run = scene.run(args);
+        let row = format!("{row} {args:?}");
+        has_in_order(&reply.whole_text(), &pieces(&run.out), &row);
+        has_in_order(&reply.whole_text(), &pieces(&run.err), &row);
+    }
+    let run = scene.run(&["status"]);
+    has_in_order(&status.whole_text(), &pieces(&run.err), row);
+    if first.headline() != "This machine can be shared" {
+        let run = scene.run(SETUP);
+        assert_ne!(run.exit, Exit::Ok, "{row}");
+        // The page names the step behind what is in the way, and what is on a marketplace later.
+        let steps = run.out.split("\n  - ").skip(1);
+        let steps = steps.filter_map(|it| it.strip_prefix("machine-")?.split_once(": "));
+        let steps = steps.map(|(_, why)| why.split("\nNothing").next().expect("a reason"));
+        let said: Vec<String> = steps.flat_map(pieces).collect();
+        assert!(!said.is_empty(), "{row}: {}", run.text());
+        has_in_order(&first.whole_text(), &said, row);
+    }
 }

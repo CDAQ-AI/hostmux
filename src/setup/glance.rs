@@ -11,6 +11,7 @@ use super::status::{
 };
 use super::upgrade::newer;
 use super::verify::in_words;
+use super::{can_be_set_up, can_be_uninstalled};
 use crate::clock::{Clock, SystemClock, Timestamp};
 use crate::coordinator::book::{Evidence, Proof};
 use crate::engine::host::{Found, Look};
@@ -98,8 +99,12 @@ pub enum Way {
     Remove,
     /// `hostmux uninstall`.
     Uninstall,
+    /// The same while it would refuse, which says why.
+    UninstallRefused,
     /// `hostmux setup`.
     Setup,
+    /// The same while something is in its way, which its first page names.
+    SetupRefused,
 }
 
 /// The command that a text names, and where the page has it. What contains another is before it.
@@ -160,6 +165,14 @@ pub fn glance(look: &dyn Look, kit: &Kit, clock: Option<&dyn Clock>) -> Glance {
     let own = SystemClock::default();
     let now = clock.unwrap_or(&own).now();
     let mut it = of(&look_at(look, kit, now), kit, now);
+    // The text can send the host to a command that has to wait for something else.
+    for way in &mut it.ways {
+        match way {
+            Way::Setup if !can_be_set_up(look, kit) => *way = Way::SetupRefused,
+            Way::Uninstall if !can_be_uninstalled(look, kit) => *way = Way::UninstallRefused,
+            _ => {}
+        }
+    }
     it.is_set_up = is_set_up(look);
     if !look.is_root() {
         it.is_root = false;

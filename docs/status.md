@@ -66,6 +66,8 @@ A coordinator does not always say what it read:
 
 If setup's record is gone, only the coordinator can be compared with.
 
+If the settings themselves are gone, `status` still shows the holds that the coordinator wrote down last. New settings end none of them.
+
 **If `holds.json` is gone or damaged while the coordinator runs, leave the coordinator running.** It has every hold in memory, and writes the file again when a hold begins or ends. `status` still shows who has a GPU. A new start would fail: no coordinator starts without that file, because it would know of nobody, and could give a renter's GPU to somebody else. If the whole directory is gone, the coordinator that runs cannot write there and takes no new hold. Wait until no marketplace has a renter on this machine, stop it with `sudo systemctl stop hostmux`, and go on as below.
 
 **If the coordinator is stopped and `holds.json` is gone or damaged,** it does not start, also not with the machine, and no GPU is protected from a double booking meanwhile. `status`, `repair` and `setup` say so, and none of them writes a new file. [`hostmux repair --lost-holds`](#if-the-holds-are-lost) does.

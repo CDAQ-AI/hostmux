@@ -182,7 +182,12 @@ impl Desk<'_> {
             Way::Upgrade => self.starts(&[("what", "upgrade")], "", "Look at the upgrade"),
             Way::Remove => link("button", "/change", "Remove a marketplace"),
             Way::Uninstall => link("button", "/change", "Uninstall"),
+            Way::UninstallRefused => {
+                let words = "See what stops the uninstall";
+                self.starts(&[("what", "uninstall")], "", words)
+            }
             Way::Setup => link("button", "/", sets_up(it)),
+            Way::SetupRefused => link("button", "/", "See what stops setup"),
         }
     }
 
@@ -196,7 +201,9 @@ impl Desk<'_> {
             false => "Holds",
         };
         let line = |hold: &HoldNow| {
-            let clear = self.cannot_change.is_none().then(|| {
+            // One that does not answer ends none.
+            let can_clear = self.cannot_change.is_none() && !it.is_from_the_file;
+            let clear = can_clear.then(|| {
                 let fields = [("what", "release"), ("hold", hold.id.as_str())];
                 self.starts(&fields, "quiet", &format!("Clear {}", hold.id))
             });
@@ -205,7 +212,16 @@ impl Desk<'_> {
         let inside = match &it.holds {
             None => el("p", &[], "Which holds there are cannot be told."),
             Some(holds) if holds.is_empty() => el("p", &[], "There are none."),
-            Some(holds) => list("holds", holds.iter().map(line)),
+            Some(holds) => {
+                let says = "Once the coordinator runs with its settings and answers, a button \
+                             here clears a hold.";
+                let later = it.is_from_the_file && self.cannot_change.is_none();
+                let holds = list("holds", holds.iter().map(line));
+                Html::from([
+                    holds,
+                    later.then(|| el("p", &[("class", "hint")], says)).into(),
+                ])
+            }
         };
         section("holds", title, inside)
     }

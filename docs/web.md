@@ -12,11 +12,11 @@ A release makes and changes no [listing](listing.md). The page then shows the va
 
 ## How the machine stands
 
-The status is a sentence and a grid: the GPUs across, the marketplaces down, and in each cell who has that GPU. Above it is what needs you, with a button for the command that puts it right. Below it are the holds, whether sharing was shown to work, and the last alerts.
+The status is a sentence and a grid: the GPUs across, the marketplaces down, and in each cell who has that GPU. Above it is what needs you, with a button for the command that puts it right. If something is in the way of that command first, the button is called "See what stops setup" or "See what stops the uninstall", and leads to where that is said. Below it are the holds, whether sharing was shown to work, and the last alerts.
 
 It says what [`hostmux status`](status.md) says, from the same place: hostmux's own coordinator on your machine. The page asks it again every few seconds by itself. No marketplace is asked for that, however many pages are open. "Blocked by hostmux" means that the marketplace itself showed the block at the coordinator's last look. Before that the cell says "Being blocked", and once nobody needs the block any more "Being unblocked". A marketplace that can only be blocked as a whole, as Vast, has the other GPUs blocked too while one is taken elsewhere. "Free" means that nobody has the GPU and hostmux blocks nothing there. Whether renters see your offer, only the marketplace knows, and "Ask the marketplaces" asks it.
 
-Each status has the time that it is from, and the time at which the coordinator last looked. If the coordinator does not run, or cannot be asked, the page says that and not that all is well. If hostmux itself no longer answers, the page says that what it shows is not current any more.
+Each status has the time that it is from, and the time at which the coordinator last looked. If the coordinator does not run, or cannot be asked, the page says that and not that all is well. The holds are then those that it wrote down last, and none can be cleared before it answers again. If hostmux itself no longer answers, the page says that what it shows is not current any more.
 
 ## Everything else
 

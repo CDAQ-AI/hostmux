@@ -683,7 +683,7 @@ pub(super) fn choice(
 fn in_the_way(troubles: &[Trouble]) -> Html {
     let lines = troubles.iter().map(|it| {
         let text = match it.is_known {
-            true => it.why.clone(),
+            true => sentence_case(&it.why),
             false => format!("This cannot be told: {}", it.why),
         };
         let step = (!it.step.is_empty()).then(|| el("small", &[], format!(" ({})", it.step)));
