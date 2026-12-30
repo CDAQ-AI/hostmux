@@ -9,7 +9,7 @@ use crate::VERSION;
 use crate::recipe::{Answer, ByHand, ListingChoice, Priority, Standing};
 use crate::setup::page::{
     End, Ended, Form, How, KeysOf, LastQuestions, ListingOf, OnMachine, Prices, RailLine, Review,
-    Row, RunShown, Screen, ShownStep, Trouble, ValueField, Wizard, Wrong,
+    Row, RunShown, Screen, ShownStep, Trouble, ValueField, Wizard, Wrong, brief,
 };
 
 /// One page of ours.
@@ -1435,7 +1435,7 @@ fn progress(it: &RunShown) -> Html {
                 el(
                     "span",
                     &[],
-                    Html::from([Html::from(says), el("span", &[("class", "hint")], whose)]),
+                    Html::from([brief(says).into(), el("span", &[("class", "hint")], whose)]),
                 ),
                 el("span", &[("class", "state")], word),
             ]),
@@ -1454,7 +1454,7 @@ pub(super) fn run(it: &RunShown) -> Page {
     let now = it.steps.iter().find(|(_, _, how)| *how == How::Now);
     let headline = match (it.is_rehearsing, now) {
         (true, _) => "Showing that sharing works".to_owned(),
-        (false, Some((_, says, _))) => says.clone(),
+        (false, Some((_, says, _))) => brief(says),
         (false, None) if all > 0 && done == all => "Looking at how it stands now".to_owned(),
         (false, None) => "Starting".to_owned(),
     };

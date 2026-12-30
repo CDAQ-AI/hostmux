@@ -10,14 +10,14 @@
 
   const CLEARED = " What was typed as a key was cleared from this page.";
   const LOST =
-    "hostmux does not answer. If it ended, close this page, start `hostmux ui` again and open its " +
+    "hostmux does not answer. If it ended, close this page, start “hostmux ui” again and open its " +
     "new link. A setup that was running may have stopped: the new page says how far it came.";
   const STRANGER =
     "What answers here now is not the hostmux that made this page, so nothing from it is shown. " +
-    "Close this page. Stop `hostmux ui` if it still runs, start it again and open its new link.";
+    "Close this page. Stop “hostmux ui” if it still runs, start it again and open its new link.";
   const UNABLE =
     "This browser cannot check that it is hostmux that answers, so this page sends nothing. Open " +
-    "a new link of `hostmux ui` in another browser, or run `hostmux setup`.";
+    "a new link of “hostmux ui” in another browser, or run “hostmux setup”.";
 
   class Stranger extends Error {}
   class Unable extends Error {}

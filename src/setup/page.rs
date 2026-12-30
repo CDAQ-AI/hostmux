@@ -579,6 +579,13 @@ pub struct Wizard<'a> {
     run: Mutex<Option<Arc<Progress>>>,
 }
 
+/// The first sentence of what a step says, for where the whole of it would be too much. All of it
+/// is in the plan that the host reads.
+#[must_use]
+pub fn brief(says: &str) -> String {
+    says.split(". ").next().unwrap_or_default().to_owned()
+}
+
 impl<'a> Wizard<'a> {
     /// One that nobody has answered yet.
     #[must_use]
@@ -1213,7 +1220,6 @@ impl<'a> Wizard<'a> {
             let steps = steps.filter(|it| it.marketplace.as_deref() == name);
             let steps = steps.filter(|it| it.phase != Phase::PreFlight);
             // The first sentence is what it does. The plan itself has the rest.
-            let brief = |it: &str| it.split(". ").next().unwrap_or_default().to_owned();
             steps.map(|it| line(&brief(&it.says), false)).collect()
         };
         let mut groups = vec![("This machine".to_owned(), of_step(None))];
