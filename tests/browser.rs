@@ -1303,6 +1303,25 @@ fn a_server_that_hangs_is_given_up() {
     }
 }
 
+/// Whoever is not hostmux is asked nothing more, whatever is pressed.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_stranger_is_not_asked_again() {
+    let mut browser = Browser::start();
+    let (machine, world) = (served::ready(), World::new(1, &[]));
+    let mut page = status_of(&mut browser, &machine, &world, &world.start());
+    ends(&mut browser, &mut page);
+    let got = stranger(&page.address);
+    is_not_fooled(&mut browser, &got);
+    let count = got.lock().expect("what he got").len();
+    browser.eval(
+        "document.querySelectorAll('main button, main a, header a').forEach((it) => it.click())",
+    );
+    // Longer than between two looks.
+    thread::sleep(Duration::from_secs(5));
+    assert_eq!(got.lock().expect("what he got").len(), count);
+}
+
 /// An answer that comes after the page went on is not shown over the next screen.
 #[test]
 #[ignore = "needs a browser: make browser"]

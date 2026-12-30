@@ -63,7 +63,13 @@ pub fn serve(host: &SimulatedHost, coordinator: &Arc<Coordinator>) {
         }
     }
     let settings = settings.to_string();
-    host.put(SETTINGS, &settings);
+    // As setup writes them, for root and the coordinator alone.
+    host.change(|content| {
+        let Some(Item::File(file)) = content.items.get_mut(SETTINGS) else {
+            panic!("the settings");
+        };
+        file.bytes = settings.clone().into_bytes();
+    });
     // It was started with them.
     let (coordinator, digest) = (Arc::clone(coordinator), sha256(settings.as_bytes()));
     host.set_coordinator(Some(Arc::new(move |method, path, _| {

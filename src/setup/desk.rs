@@ -752,6 +752,11 @@ mod tests {
         );
     }
 
+    fn asked(talk: &Talk) -> io::Result<Option<String>> {
+        let is_alone = &|| false;
+        AtThePage { talk, is_alone }.ask()
+    }
+
     /// Whoever has an older page open answers nothing that they did not read.
     #[test]
     fn only_the_question_that_was_read_is_answered() {
@@ -759,13 +764,7 @@ mod tests {
         let asks = |text: &str| {
             talk.says(text);
             let (answer, seen) = std::thread::scope(|scope| {
-                let person = std::thread::Builder::new().spawn_scoped(scope, || {
-                    AtThePage {
-                        talk: &talk,
-                        is_alone: &|| false,
-                    }
-                    .ask()
-                });
+                let person = std::thread::Builder::new().spawn_scoped(scope, || asked(&talk));
                 talk.settles(Duration::from_secs(20));
                 let seen = talk.shown().question.expect("a question");
                 assert_eq!(talk.answer("other", "yes"), Err(NotTaken::Another));
@@ -782,5 +781,42 @@ mod tests {
         assert_ne!(first, second);
         assert!(talk.is_at_work());
         assert!(!talk.leave());
+        // The same command, begun again, asks the same in the same words.
+        let digest_of = |once: &str| {
+            let talk = Talk::new(Action::Repair, once);
+            talk.says("Go? Type \"yes\" to go on: ");
+            std::thread::scope(|scope| {
+                scope.spawn(|| asked(&talk));
+                talk.settles(Duration::from_secs(20));
+                let seen = talk.shown().question.expect("a question");
+                assert!(talk.leave());
+                seen.digest
+            })
+        };
+        assert_eq!(digest_of("one"), digest_of("one"));
+        assert_ne!(digest_of("one"), digest_of("two"));
+    }
+
+    /// A key in a field that shows what is typed is shown nowhere again, and an answer is one line.
+    #[test]
+    fn what_was_typed_is_not_repeated() {
+        let talk = Talk::new(Action::Repair, "once");
+        talk.says("Which one?\n> ");
+        let answer = std::thread::scope(|scope| {
+            let asks = scope.spawn(|| asked(&talk));
+            talk.settles(Duration::from_secs(20));
+            let digest = talk.shown().question.expect("a question").digest;
+            for lines in ["a-key\nmore", "a-key\r", "a-key\n"] {
+                assert_eq!(talk.answer(&digest, lines), Err(NotTaken::NoLine));
+            }
+            assert_eq!(talk.answer(&digest, "a-key"), Ok(()));
+            asks.join().expect("it ends").expect("no terminal")
+        });
+        assert_eq!(answer.as_deref(), Some("a-key"));
+        let shown = locked(&talk.state).text.clone();
+        assert!(
+            shown.contains("an answer") && !shown.contains("a-key"),
+            "{shown}"
+        );
     }
 }

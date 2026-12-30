@@ -189,3 +189,17 @@ fn text(line: Vec<u8>) -> io::Result<String> {
     // The error of the conversion would hold the line.
     String::from_utf8(line).map_err(|_| io::Error::other("the line is not text"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What stands between this program and the person passes on no key.
+    #[test]
+    fn no_key_goes_through_a_relay() {
+        let mut person = Terminal::default();
+        person.is_relayed();
+        assert_eq!(person.ask_unseen().expect("nobody is asked"), None);
+        assert!(person.open.is_none());
+    }
+}

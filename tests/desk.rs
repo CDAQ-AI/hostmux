@@ -644,8 +644,19 @@ fn a_key_that_a_command_asks_for_is_never_shown() {
 /// nothing, also if it is told to.
 #[test]
 fn a_page_without_root_changes_nothing() {
-    for (is_root, can_change) in [(false, true), (true, false)] {
+    let world = World::new(1, &[Scope::Gpu]);
+    for (is_root, can_change, is_readable) in [
+        (false, true, false),
+        (false, true, true),
+        (true, false, false),
+    ] {
         let host = ready();
+        serve(&host, &world.start());
+        if is_readable {
+            // Then it is the coordinator that tells this to root alone.
+            let settings = host.text(SETTINGS).expect("the settings");
+            host.put(SETTINGS, &settings);
+        }
         if !is_root {
             host.become_user();
         }
@@ -663,6 +674,10 @@ fn a_page_without_root_changes_nothing() {
                 shown.says("Without root, how this machine stands cannot be told");
                 shown.says("the holds and the state of sharing are told to root alone");
                 assert!(!shown.whole_text().contains("GPU 0"));
+                shown.says(match is_readable {
+                    true => "The coordinator tells this to root alone",
+                    false => "coordinator.json: it cannot be read: permission denied",
+                });
             }
         }
         for what in ["repair", "uninstall", "rehearse", "verify", "upgrade"] {
@@ -903,4 +918,20 @@ fn an_address_from_a_marketplace_is_no_link() {
     host.set_coordinator(Some(Arc::new(move |_, _, _| Ok((200, report.clone())))));
     let shown = until(&page, |it| it.whole_text().contains("example.com/now"));
     assert!(!shown.body.contains("href=\"https://example.com"));
+}
+
+/// A command is refused by the program of before also if no page has looked since.
+#[test]
+fn a_command_looks_first_which_program_is_there() {
+    let host = ready();
+    let page = Page::opened(&host, kit());
+    page.get("/status");
+    let before_it = host.content();
+    is_replaced(&host);
+    let replaced = host.content();
+    assert_ne!(before_it, replaced);
+    let reply = page.form("/do", &[("what", "uninstall")]);
+    assert_eq!(reply.status, 403);
+    assert_eq!(page.get("/doing").header("location"), Some("/status"));
+    assert_same(&replaced, &host.content(), "an old program");
 }
