@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 /// How long an answer to a read may take.
-const READ_LIMIT: Duration = Duration::from_secs(20);
+pub(crate) const READ_LIMIT: Duration = Duration::from_secs(20);
 /// How long an answer to a hold or a release may take: the coordinator asks each
 /// marketplace, and may wait for it.
 pub(crate) const CHANGE_LIMIT: Duration = Duration::from_secs(600);

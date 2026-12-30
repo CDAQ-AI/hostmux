@@ -36,6 +36,22 @@ fn an_address_of_others_is_no_link() {
     }
 }
 
+/// A page that keeps itself current waits longer for hostmux than hostmux does for the
+/// coordinator, so one that hangs is told as that.
+#[test]
+fn a_page_waits_longer_than_a_look_takes() {
+    let script = INLINE.iter().find(|it| it.contains("POLL_LIMIT = "));
+    let limit = script
+        .expect("page.js")
+        .split_once("POLL_LIMIT = ")
+        .expect("it")
+        .1;
+    let limit = limit.split_once(';').expect("its end").0;
+    let limit = Duration::from_millis(limit.parse().expect("a number"));
+    // As long to send as to read.
+    assert!(limit > 2 * crate::local::client::READ_LIMIT, "{limit:?}");
+}
+
 fn gate() -> Gate {
     Gate::new(PORT, LONG).expect("a gate")
 }

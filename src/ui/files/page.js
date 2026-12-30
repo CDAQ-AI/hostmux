@@ -32,6 +32,10 @@
   // The most bytes of a form that fit into a request once they are sealed.
   const LONGEST_FORM = 32716;
 
+  // How long the status may take, in milliseconds. hostmux itself waits up to 40 seconds for a
+  // coordinator that hangs, and then says so.
+  const POLL_LIMIT = 45000;
+
   // Only here, and in no request: whoever has it can pass for hostmux.
   const meta = document.querySelector('meta[name="hostmux-key"]');
   const key = meta.content;
@@ -98,12 +102,12 @@
     return hex(joined([once, text, tag]));
   };
 
-  // A page that keeps itself current asks often, so it waits only for a short time. An answer that
+  // A page that keeps itself current asks often, so it does not wait for ever. An answer that
   // comes after the page went on to another screen has no place left to be shown.
   const look = (address, request) => {
     const { pathname } = new URL(address, location.href);
     const isPoll = byId("poll")?.getAttribute("hx-get") === pathname;
-    return ask(address, isPoll ? { ...request, signal: AbortSignal.timeout(20000) } : request);
+    return ask(address, isPoll ? { ...request, signal: AbortSignal.timeout(POLL_LIMIT) } : request);
   };
 
   // What htmx sends with. A form goes out only after hostmux has shown that it is there. If it

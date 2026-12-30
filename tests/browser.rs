@@ -32,6 +32,7 @@ use hostmux::adapter::Scope;
 use hostmux::coordinator::Coordinator;
 use hostmux::coordinator::drift::{Finding, SURE};
 use hostmux::engine::simulated::{Fault, SimulatedHost};
+use hostmux::local::client::Silence;
 use hostmux::ui::Ended;
 use page::{Page, limits};
 use serde_json::json;
@@ -1232,6 +1233,74 @@ fn a_status_that_is_not_kept_current_says_so() {
     let count = got.lock().expect("what he got").len();
     thread::sleep(Duration::from_secs(5));
     assert_eq!(got.lock().expect("what he got").len(), count, "asked again");
+}
+
+/// Each time limit of the page is this many times shorter for a test.
+const FASTER: u32 = 10;
+
+/// Has the page wait a shorter time for each answer, by the same share.
+fn hurry(browser: &mut Browser) {
+    browser.eval(&format!(
+        "(() => {{ const real = AbortSignal.timeout.bind(AbortSignal); \
+         AbortSignal.timeout = (time) => real(time / {FASTER}); }})()"
+    ));
+}
+
+/// hostmux gives a coordinator that hangs 20 seconds. The page waits for that, and does not say
+/// that hostmux is gone.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_coordinator_that_hangs_is_told_as_that() {
+    let mut browser = Browser::start();
+    let (machine, world) = (served::ready(), World::new(1, &[]));
+    let _page = status_of(&mut browser, &machine, &world, &world.start());
+    hurry(&mut browser);
+    browser.eval(
+        "new MutationObserver(() => { window.wasLost ||= document.querySelector('#trouble')\
+         .innerText.includes('does not answer'); }).observe(document.body, { subtree: true, \
+         childList: true, characterData: true })",
+    );
+    machine.set_coordinator(Some(Arc::new(|_, _, _| {
+        // Both share the time.
+        thread::sleep(Duration::from_secs(20) / FASTER);
+        let why = "the coordinator did not answer: it took too long";
+        Err(Silence::Unclear(why.to_owned()))
+    })));
+    browser.wait(&format!("{HEADLINE}.includes('cannot be told')"));
+    assert_eq!(browser.eval("window.wasLost ?? false"), false);
+}
+
+/// Something that takes a connection and never answers does not keep the page waiting for ever,
+/// neither a status that is open nor a form.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_server_that_hangs_is_given_up() {
+    for is_form in [false, true] {
+        let mut browser = Browser::start();
+        let (machine, world) = (served::ready(), World::new(1, &[]));
+        let mut page = status_of(&mut browser, &machine, &world, &world.start());
+        if is_form {
+            browser.click("a[href='/change']");
+            at(&mut browser, "/change", "change");
+        }
+        hurry(&mut browser);
+        ends(&mut browser, &mut page);
+        let limit = Instant::now() + Duration::from_secs(20);
+        let _silent = loop {
+            match TcpListener::bind(&page.address) {
+                Ok(listener) => break listener,
+                Err(error) => assert!(Instant::now() < limit, "{error}"),
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
+        if is_form {
+            browser.click("main form button");
+        } else {
+            // It may have asked while nobody was there.
+            browser.eval("document.querySelector('#trouble').textContent = ''");
+        }
+        browser.wait("document.querySelector('#trouble').innerText.includes('does not answer')");
+    }
 }
 
 /// An answer that comes after the page went on is not shown over the next screen.
