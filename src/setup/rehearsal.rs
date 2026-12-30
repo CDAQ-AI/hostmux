@@ -18,8 +18,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::Standing;
-use crate::clock::Clock;
-use crate::coordinator::book::Proof;
+use crate::clock::{Clock, Timestamp};
+use crate::coordinator::book::{Proof, Sharing};
 use crate::engine::host::{Act, Found, Look};
 use crate::engine::record;
 use crate::local::client::{CHANGE_LIMIT, Silence};
@@ -172,7 +172,18 @@ impl Watched<'_> {
             let mut holds = gpu["holds"].as_array().into_iter().flatten();
             is_other(&gpu["holder"]) || holds.any(|hold| is_other(&hold["marketplace"]))
         };
-        Some(if gpus.iter().any(has_other) {
+        let mut holds = gpus
+            .iter()
+            .flat_map(|gpu| gpu["holds"].as_array().into_iter().flatten());
+        let kept = holds.find(|it| it["kind"] == "standing" && is_other(&it["marketplace"]));
+        Some(if let Some(kept) = kept {
+            let name = kept["marketplace"].as_str().unwrap_or_default();
+            let why = format!(
+                "GPUs of this machine are kept for {name}, so {title} has its free ones blocked \
+                 already. `hostmux reserve {name} 0` ends that"
+            );
+            (why, false)
+        } else if gpus.iter().any(has_other) {
             let why = "has a GPU or asks for one, so the free ones are blocked already";
             (format!("another marketplace than {title} {why}"), false)
         } else if before.gpus != gpus.len() {
@@ -220,7 +231,7 @@ struct Stage<'a> {
     socket: String,
     tell: &'a mut dyn FnMut(&str),
     /// When the state was written that was there before.
-    noted: Option<String>,
+    noted: Option<Timestamp>,
 }
 
 fn stop<T>(end: End, why: impl Into<String>) -> Result<T, Stop> {
@@ -290,17 +301,16 @@ impl Stage<'_> {
     }
 
     /// Whether sharing works, as the coordinator has it.
-    fn sharing(&self) -> Result<(Proof, Option<String>), String> {
+    fn sharing(&self) -> Result<Sharing, String> {
         let status = self.read("/v1/status")?;
-        let sharing = &status["sharing"];
-        let state = serde_json::from_value(sharing["state"].clone());
-        let state = state.map_err(|_| "it did not say whether sharing works".to_owned())?;
-        Ok((state, sharing["since"].as_str().map(str::to_owned)))
+        let sharing = serde_json::from_value(status["sharing"].clone());
+        sharing.map_err(|_| "it did not say whether sharing works".to_owned())
     }
 
     /// Whether the coordinator wrote down a failure since this began.
     fn has_failed(&self) -> bool {
-        matches!(self.sharing(), Ok((Proof::Failed, since)) if since != self.noted)
+        let sharing = self.sharing();
+        sharing.is_ok_and(|now| now.state == Proof::Failed && now.since != self.noted)
     }
 
     /// How it ends if the offers did not tell. The coordinator can have seen by itself what
@@ -354,7 +364,7 @@ impl Stage<'_> {
             let id = hold["id"].as_str().unwrap_or_default().to_owned();
             if self.noted.is_none() {
                 // Its end can show the coordinator that a block did not work.
-                self.noted = self.sharing()?.1;
+                self.noted = self.sharing()?.since;
             }
             self.release(&id, None)?;
             has_ended = true;
@@ -526,17 +536,18 @@ fn settings(look: &dyn Look) -> Result<(String, Vec<Named>), Stop> {
     Ok((socket.to_owned(), entries))
 }
 
-/// Rehearses. With `only_if_unproven`, not on a machine on which sharing was shown to
-/// work: a setup that runs again blocks no GPU for it.
+/// Rehearses. With `only_if_none_passed`, not on a machine on which one has passed: a setup
+/// that runs again blocks no GPU for it. A hold that ended well is no rehearsal, because
+/// nobody looked at what was offered meanwhile.
 pub(super) fn rehearse(
     kit: &Kit,
     act: &dyn Act,
     clock: &dyn Clock,
-    only_if_unproven: bool,
+    only_if_none_passed: bool,
     tell: &mut dyn FnMut(&str),
 ) -> Rehearsal {
     let mut seen = Vec::new();
-    let (state, says) = match run(kit, act, clock, only_if_unproven, tell, &mut seen) {
+    let (state, says) = match run(kit, act, clock, only_if_none_passed, tell, &mut seen) {
         Ok(says) => (End::Passed, says),
         Err(stopped) => stopped,
     };
@@ -551,7 +562,7 @@ fn run(
     kit: &Kit,
     act: &dyn Act,
     clock: &dyn Clock,
-    only_if_unproven: bool,
+    only_if_none_passed: bool,
     tell: &mut dyn FnMut(&str),
     seen: &mut Vec<Seen>,
 ) -> Result<String, Stop> {
@@ -587,13 +598,17 @@ fn run(
             );
         }
     }
-    let (proof, since) = stage.sharing().map_err(unclear)?;
-    stage.noted.clone_from(&since);
-    if only_if_unproven && proof == Proof::Proven {
+    let sharing = stage.sharing().map_err(unclear)?;
+    let proof = sharing.state;
+    stage.noted = sharing.since;
+    if only_if_none_passed && sharing.is_rehearsed() {
         return Ok(format!(
-            "Sharing was shown to work already{}, so no GPU was taken. `hostmux verify --rehearse` \
-             does it again",
-            since.map(|at| format!(", at {at}")).unwrap_or_default()
+            "A rehearsal has passed already{}, so no GPU was taken. `hostmux verify --rehearse` does \
+             it again",
+            sharing
+                .since
+                .map(|at| format!(", at {at}"))
+                .unwrap_or_default()
         ));
     }
 
@@ -758,7 +773,7 @@ fn run(
         (stage.tell)("The GPU was given back");
         // If someone else ended the hold first, the coordinator learned nothing of this.
         return match stage.sharing() {
-            Ok((Proof::Failed, _)) => stop(End::Failed, why),
+            Ok(now) if now.state == Proof::Failed => stop(End::Failed, why),
             Ok(_) => stop(
                 End::Unclear,
                 format!(
@@ -796,7 +811,7 @@ fn run(
     // The coordinator looked by itself too, and has the last word.
     let told = stage.release(&hold, Some("passed"));
     match (told, stage.sharing().map_err(unclear)?) {
-        (_, (Proof::Proven, since)) if since != stage.noted => Ok(
+        (_, now) if now.is_rehearsed() && now.since != stage.noted => Ok(
             "Sharing works: nothing of the machine was offered while the GPU was held, and it \
              came back"
                 .to_owned(),
@@ -830,7 +845,9 @@ mod tests {
                 rented,
                 displaceable: 0,
                 blocked,
+                blocks: blocked,
                 own: 0,
+                renters: rented,
                 short_of: None,
                 who: Vec::new(),
             };

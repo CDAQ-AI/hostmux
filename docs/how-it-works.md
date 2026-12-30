@@ -49,7 +49,7 @@ A marketplace's agent that leaves before its request is granted gets nothing, be
 
 **A machine that a marketplace does not offer needs no block there,** as long as no renter has a contract on it, running or stored. Once it is on offer again, the next look blocks it. A rehearsal proves nothing about such a marketplace.
 
-**You can keep some GPUs for one marketplace.** Until you say otherwise, they are blocked on every other one, and only that marketplace's renters get them.
+**You can keep some GPUs for one marketplace.** Until you say otherwise, they are blocked on every other one, and only that marketplace's renters get them. [`hostmux reserve`](priority-and-reserve.md#gpus-that-you-keep-for-one-marketplace) does it. A marketplace that can be blocked only as a whole machine then rents out none of the free GPUs, unless they are kept for that one.
 
 The rule is first come, first served. A watched marketplace wins a tie only because its rental cannot be undone.
 
@@ -64,7 +64,7 @@ One setting per machine:
 | Never displace (the default) | A running renter keeps the GPU until they finish, on every marketplace. |
 | On-demand over interruptible | An on-demand renter on one marketplace may take a GPU from an interruptible renter on another. hostmux uses the losing marketplace's own mechanism for this. |
 
-An on-demand renter is never displaced under either setting. Idle GPUs are always used first. A new setting applies to new requests only. Nobody is asked to make way before every other block is confirmed, so that no renter goes for a hold that is then refused because of another block. Whether the renter's own marketplace does as it is asked shows only when it is asked, each time anew. If that marketplace fails each time, its renter may be paused and resumed at each request that is then refused. The new renter gets the GPU once the old one has gone from it. If that takes too long, the request is refused and the old renter keeps the GPU. A request that does not say how long it will wait displaces nobody. The second setting can be left out of a build altogether. Setup states what the second setting risks on each marketplace before you can turn it on.
+An on-demand renter is never displaced under either setting. Idle GPUs are always used first. A new setting applies to new requests only. Nobody is asked to make way before every other block is confirmed, so that no renter goes for a hold that is then refused because of another block. Whether the renter's own marketplace does as it is asked shows only when it is asked, each time anew. If that marketplace fails each time, its renter may be paused and resumed at each request that is then refused. The new renter gets the GPU once the old one has gone from it. If that takes too long, the request is refused and the old renter keeps the GPU. A request that does not say how long it will wait displaces nobody. The second setting can be left out of a build altogether. Setup states what the second setting risks on each marketplace before you can turn it on, and so does [`hostmux set priority`](priority-and-reserve.md), which changes it later.
 
 ## Whether sharing works here
 
@@ -73,10 +73,10 @@ A machine is in one of three states:
 | State | When | What the coordinator does |
 | --- | --- | --- |
 | Not yet proven | Nothing has shown it yet | Grants holds. Each one confirms its own blocks before it is granted. |
-| Proven | A rehearsal passed, its GPU's return included, or a hold was granted and released, stayed blocked everywhere else meanwhile and had no other renter seen on it | Grants holds. |
+| Proven | A rehearsal passed, its GPU's return included, or a hold was granted and released, stayed blocked everywhere else meanwhile and had no other renter seen on it. `status` says which of the two | Grants holds. |
 | Failed | A rehearsal ran and a block did nothing, was lost meanwhile, did not come off, or let a renter in | Refuses holds until a rehearsal passes, those that were already waiting for a renter to clear included. |
 
-A **rehearsal** takes one free GPU, looks that each marketplace that hostmux watches offers nothing of the machine meanwhile, gives the GPU back, and looks that everything is offered again. It says how long each took. Nobody can rent that GPU meanwhile. A marketplace that can only be blocked on every free GPU at once, as Vast, rents out none of the machine's free GPUs meanwhile. That is some seconds, and can be some minutes. Only you can start one: `sudo hostmux verify --rehearse`, or `rehearse` in setup.
+A **rehearsal** takes one free GPU, looks that each marketplace that hostmux watches offers nothing of the machine meanwhile, gives the GPU back, and looks that everything is offered again. It says how long each took. Nobody can rent that GPU meanwhile. A marketplace that can only be blocked on every free GPU at once, as Vast, rents out none of the machine's free GPUs meanwhile. That is some seconds, and can be some minutes. Only you can start one: `sudo hostmux verify --rehearse`, or `rehearse` in setup. Setup offers it until one has passed, also after a hold that ended well: such a hold shows that the blocks came and went, and nobody looked whether a marketplace stopped offering the GPU. No hold is refused because there was no rehearsal.
 
 It ends in one of four ways:
 
@@ -124,22 +124,30 @@ Each failure has a chosen direction, and the direction is always away from a dou
 | The machine's GPUs cannot be read, or the driver does not answer in time | Holds are refused, the service's log says so, and cooperating agents treat every GPU as taken. |
 | The coordinator cannot write to its disk | Nothing is granted or released, and agents are told that no holds can be taken. If the disk may have kept a grant that was refused, its block stays until the disk works again. |
 | What is known of the blocks on Vast is lost or damaged | The coordinator starts. If the file was there and could not be used, the service's log says so. Each block is looked at anew and none that a held GPU may rest on is removed. If one may have paused a renter, no new hold is granted until that is settled, and the service's log names the renter. |
-| The record of holds is damaged | The coordinator does not start, and leaves the file and every block as they are. Starting without it could free a GPU that has a renter. |
+| The record of holds is gone or damaged | The coordinator does not start, and leaves every block as it is. Starting without it could free a GPU that has a renter. Setup writes the first one, so one that is missing was lost, whatever else went with it. [`repair --lost-holds`](status.md#if-the-holds-are-lost) shows what is still known, and begins with a new one after your yes. |
 | A block is taken away by someone else while a GPU is held | The GPU is on offer there until it is blocked again. That comes before anything else that is open at that marketplace. |
 | A marketplace shows something that is wrong and can still be read | No new hold is granted and the service's log says why. Its renters are still seen, and keep their GPUs on every other marketplace. |
-| A marketplace fails in several ways, one after the other | The service's log tells you once when it starts and once when all of it is over. |
-| A key is revoked or lacks a permission | That marketplace is marked unhealthy, holds are refused, and `status` says how to fix it. |
-| A setup step no longer holds | `status` names it, new holds that depend on it are refused, and `repair` re-applies it after your yes. |
+| A marketplace fails in several ways, one after the other | The service's log tells you once when it starts and once when all of it is over. If it stopped no hold at first and then does, it tells you that too. |
+| A key is revoked or lacks a permission | That marketplace is marked unhealthy, holds are refused, and [`status`](status.md) says how to fix it. |
+| A setup step no longer holds | The coordinator looks every three minutes, and twice before it says so. `status` names the step, new holds that depend on it are refused, and `repair` re-applies it after your yes. Running renters are untouched, and an agent that does not need the step goes on. |
+| Whether a setup step holds cannot be told | `status` says so. What was known of the step before still counts. |
+| Your own command for alerts fails or hangs | The service's log says so. No grant waits for it. |
+
+## When something on the machine is undone
+
+Setup makes the machine fit to be shared: a user, a service, sometimes a runtime in Docker's configuration, the key of a marketplace. Other software can undo that later. The coordinator looks at each of those steps again and again. It reads the machine alone, without root, and asks no marketplace.
+
+It never repairs, because putting something back changes the machine, and that needs your yes. [Status, repair and alerts](status.md) has the steps, what each one stops, and how you are told.
 
 ## Setup: plan, then apply
 
 Each marketplace, and the machine itself, has a **recipe**: a list of steps. A step can probe (read whether it is needed, without changing anything), apply (make the change and record it) and revert (undo the record).
 
-`check` builds the plan and stops. `setup` builds it, asks, and applies it. `repair` re-applies recorded steps that no longer hold. `uninstall` runs the recorded steps' reverts in reverse order.
+`check` builds the plan and stops. `setup` builds it, asks, and applies it. `repair` re-applies the steps that marketplaces need and that no longer hold. `list`, `add` and `remove` do the same for [one marketplace](add-and-remove.md). `uninstall` runs the recorded steps' reverts in reverse order.
 
 - **Only what was shown is applied.** Each step is probed again just before it runs. If the machine has changed, the run stops and shows the new plan. A dry run prints a digest of the plan, and `setup --plan <digest>` does that plan and no other.
 - **Every applied step is recorded** before the next one starts, with enough to undo it.
-- **A step that fails is taken back,** to how the machine was before that run. What an earlier run had set up stays. If the coordinator ran before and does not run any more, the output says so.
+- **A step that fails is taken back,** to how the machine was before that run. What an earlier run had set up stays. If the coordinator ran before and does not run any more, the output says so. One thing is not taken back: if the coordinator was started, and it cannot be told whether it stays up or whether the step did what it was to do, what was done stays and the output says so. The coordinator is looked at a second time before that, and if it is down then, the step is taken back after all. That coordinator may work and have given somebody a GPU, so it is not stopped on a guess. The next run goes on from there.
 - **A key is there before the settings that name it,** and goes after them, so that the coordinator can start again at any moment. Settings that you edited are the exception at an uninstall: they stay, the key goes, and the service has stopped by then.
 - **A run can be continued.** Each change is written down before it is made. After a failure or a reboot, running `setup` again picks up where it stopped.
 - **A file that setup did not write is never replaced.** In Docker's configuration, one entry is added as text and the rest is left as it is.
@@ -152,20 +160,20 @@ Each marketplace, and the machine itself, has a **recipe**: a list of steps. A s
 | Key | What it can do | Where it lives |
 | --- | --- | --- |
 | A watched marketplace's coordinator key | Read the machine and its rentals, and block and release. It cannot list, unlist or price. | A file that only the coordinator's user or root can read. |
-| A watched marketplace's setup key, only if you want hostmux to create or change a [listing](listing.md) | Create or change the listing. | In memory until that run of setup ends. Never written to disk. Setup tells you to revoke it afterwards. |
+| A watched marketplace's setup key, only if you want hostmux to create or change a [listing](listing.md) | Create or change the listing. | In memory until that run of `setup`, `add` or `list` ends. Never written to disk. Setup tells you to revoke it afterwards. |
 
 A key is typed at a prompt that does not echo, or read from a file or environment variable you name. It is never accepted as a command-line argument, because arguments are visible to other users and kept in the shell's history.
 
 ## What is stored, and where
 
-hostmux has no database. It keeps plain files on the machine, under `/var/lib/hostmux`, which only its own user can enter: the current holds with the renters last seen (`holds.json`), what is known of the blocks on Vast (`vast-blocks.json`), and, once usage is built, one small file per month of who held each GPU and when. Nothing is sent anywhere.
+hostmux has no database. It keeps plain files on the machine, under `/var/lib/hostmux`, which only its own user can enter: the current holds with the renters last seen and the steps of setup that no longer hold (`holds.json`), what is known of the blocks on Vast (`vast-blocks.json`), and, once usage is built, one small file per month of who held each GPU and when. Nothing is sent anywhere.
 
 The record of setup's changes is apart from them, in `/var/lib/hostmux-setup/changes.json`, which only root can read or write. Root undoes what it says, so the coordinator's user may not be able to change it.
 
 ## How it is built
 
 - **Rust, kept small.** One static binary, synchronous code, few dependencies, each one justified. Their source is in `vendor/`, so everything a release contains can be read in one place.
-- **The coordinator is a service,** `hostmux run`, which the system starts and starts again if it stops. It runs as a user of its own, `hostmux`, who cannot log in. That user is in the group `docker`, because Docker is how the coordinator sees containers, and whoever is in that group can do on the machine what root can. So a fault in the coordinator is as serious as one in a program of root's. Its settings are in `/etc/hostmux/coordinator.json`, which setup writes.
+- **The coordinator is a service,** `hostmux run`, which the system starts and starts again if it stops. It runs as a user of its own, `hostmux`, who cannot log in. That user is in the group `docker`, because Docker is how the coordinator sees containers, and whoever is in that group can do on the machine what root can. So a fault in the coordinator is as serious as one in a program of root's. Its settings are in `/etc/hostmux/coordinator.json`, which setup writes. It tells you of trouble in the service's log, in `status`, and [through a command of yours](status.md#alerts) if you name one.
 - **The web page is served by the tool itself,** from the machine's loopback address, with the pages rendered on the server and no build step for the front end.
 - **Everything is tested without hardware.** Each adapter has a double that plays its marketplace's API, and a simulated machine plays Docker and the GPUs, so the whole hold-and-release cycle runs in CI. Real machines are used to measure a marketplace before its adapter is written, and to check a release.
-- **A marketplace can be left out.** The adapter for [Vast](marketplaces/vast.md) and the network client it uses are in a build only if they are asked for. Without them, hostmux has no code that opens a network connection.
+- **A marketplace can be left out.** The adapter for [Vast](marketplaces/vast.md) and the network client it uses are in a build only if they are asked for. Without them, and without [`upgrade`](upgrade.md), hostmux has no code that opens a network connection.

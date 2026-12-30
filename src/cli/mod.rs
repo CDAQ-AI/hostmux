@@ -6,11 +6,13 @@ mod tests;
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use crate::clock::Clock;
 use crate::commands::{COMMANDS, Command, SERVICE, Status, find, to_json};
+use crate::engine::host::Look;
 use crate::recipe::Kit;
-use crate::service::{self, StartError};
+use crate::service::{self, Known, StartError};
 use crate::setup::person::Person;
 use crate::setup::{self, Hosts};
 use crate::{CREDIT, REPOSITORY, VERSION};
@@ -91,8 +93,8 @@ fn dispatch(args: &[String], session: &mut Session<'_>) -> io::Result<Exit> {
             write_service_help(out)?;
             Ok(Exit::Ok)
         }
-        (SERVICE, []) => serve(err, service::SETTINGS),
-        (SERVICE, ["--settings", file]) => serve(err, file),
+        (SERVICE, []) => serve(err, session.hosts, service::SETTINGS),
+        (SERVICE, ["--settings", file]) => serve(err, session.hosts, file),
         ("help", [name]) => match find(name) {
             Some(command) => {
                 write_command_help(out, command)?;
@@ -119,7 +121,16 @@ fn dispatch(args: &[String], session: &mut Session<'_>) -> io::Result<Exit> {
         }
         ("check", args) => setup::check(args, &Kit::of_this_build(), session),
         ("setup", args) => setup::setup(args, &Kit::of_this_build(), session),
+        ("list", args) => setup::list(args, &Kit::of_this_build(), session),
+        ("add", args) => setup::add(args, &Kit::of_this_build(), session),
+        ("remove", args) => setup::remove(args, &Kit::of_this_build(), session),
+        ("set", args) => setup::set(args, &Kit::of_this_build(), session),
+        ("reserve", args) => setup::reserve(args, &Kit::of_this_build(), session),
+        ("status", args) => setup::status(args, &Kit::of_this_build(), session),
+        ("repair", args) => setup::repair(args, &Kit::of_this_build(), session),
+        ("release", args) => setup::release(args, &Kit::of_this_build(), session),
         ("verify", args) => setup::verify(args, &Kit::of_this_build(), session),
+        ("upgrade", args) => setup::upgrade(args, &Kit::of_this_build(), session),
         ("uninstall", args) => setup::uninstall(args, &Kit::of_this_build(), session),
         (name, _) => match find(name) {
             Some(command) => not_built(err, command),
@@ -128,12 +139,30 @@ fn dispatch(args: &[String], session: &mut Session<'_>) -> io::Result<Exit> {
     }
 }
 
-fn serve(err: &mut dyn Write, settings: &str) -> io::Result<Exit> {
-    let Err(error) = service::run(Path::new(settings));
+/// How the coordinator looks at a step of setup, by what this build knows of it.
+fn known(kit: &Kit, look: &Arc<dyn Look>, step: &str) -> Option<Known> {
+    let kept = kit.kept();
+    let (_, kept) = *kept.iter().find(|(_, kept)| kept.step == step)?;
+    let look = Arc::clone(look);
+    Some(Known {
+        says: kept.says.to_owned(),
+        fix: kept.fix.to_owned(),
+        probe: Box::new(move || kept.look(&*look)),
+    })
+}
+
+fn serve(err: &mut dyn Write, hosts: &dyn Hosts, settings: &str) -> io::Result<Exit> {
+    let kit = Kit::of_this_build();
+    let look: Arc<dyn Look> = hosts.look().into();
+    let known = |step: &str| known(&kit, &look, step);
+    let Err(error) = service::run(Path::new(settings), hosts.look(), &known);
     writeln!(err, "hostmux: the coordinator did not start: {error}.")?;
     Ok(match error {
         StartError::NotInThisBuild(_) => Exit::NotBuilt,
-        StartError::Settings(..) | StartError::Storage(_) | StartError::Socket(..) => Exit::Failed,
+        StartError::Settings(..)
+        | StartError::Storage(_)
+        | StartError::Socket(..)
+        | StartError::Thread(_) => Exit::Failed,
     })
 }
 

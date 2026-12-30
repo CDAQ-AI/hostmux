@@ -3,11 +3,13 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-use super::change::Change;
+use super::change::{Change, UNIT};
 use super::host::{Act, FileAt, Found, HostError, Look};
 use crate::VERSION;
 use crate::clock::Timestamp;
+use crate::service::{self, Named, SETTINGS};
 
 /// The directory of the record. It is root's alone, and not the coordinator's:
 /// root undoes what the record says.
@@ -16,8 +18,9 @@ pub const DIRECTORY: &str = "/var/lib/hostmux-setup";
 pub const FILE: &str = "/var/lib/hostmux-setup/changes.json";
 
 /// The version of the file's format. Version 1 had no listing among the changes, and
-/// not what an uninstall found. It is read as well.
-const FORMAT: u32 = 2;
+/// not what an uninstall found. Version 2 had no first file of holds. Version 3 did not keep
+/// what a `remove` took out of the settings. All of them are read as well.
+const FORMAT: u32 = 4;
 
 /// How far a change has come.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +78,55 @@ pub struct Elsewhere {
     pub found: Vec<String>,
 }
 
+/// A marketplace that a `remove` took out of the coordinator's settings, or the host did and
+/// another command wrote them after that.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Removed {
+    /// The marketplace's name.
+    pub marketplace: String,
+    /// Its entry among those that the coordinator watched, as long as its key is there: it
+    /// takes both to find the blocks. `None` once the key has gone.
+    pub entry: Option<Value>,
+    /// Whether it listed the machine then. `None` if that could not be told.
+    pub is_listed: Option<bool>,
+    /// Somebody was on the machine there then, whose contract may have stopped and can start
+    /// again.
+    #[serde(default)]
+    pub has_someone: bool,
+    /// The blocks that this entry led to are dealt with: every one was seen to have gone, or
+    /// the key went and the host was told what to look for. In the first case the key can still
+    /// be there: hostmux deletes none that was changed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_clear: bool,
+    /// When it was taken out.
+    pub at: Timestamp,
+}
+
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde asks for it")]
+const fn is_false(it: &bool) -> bool {
+    !*it
+}
+
+/// Where blocks may be left on a marketplace that the settings do not name.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Left {
+    /// Nowhere that hostmux knows of: the settings never named it, or its blocks are dealt with.
+    Nowhere,
+    /// Where this entry of the coordinator's settings says.
+    At(Value),
+    /// Nothing says any more what the coordinator was told of it.
+    Unknown,
+}
+
+impl Removed {
+    /// Whether somebody can get a GPU there although hostmux does not watch it.
+    #[must_use]
+    pub fn may_go_on(&self) -> bool {
+        self.is_listed != Some(false) || self.has_someone
+    }
+}
+
 /// Why the record cannot be used.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecordError {
@@ -115,6 +167,10 @@ pub struct Record {
     /// one has looked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elsewhere: Option<Elsewhere>,
+    /// The watched marketplaces that are out of the settings and that may still matter: their
+    /// key is there, or they may go on renting the machine out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<Removed>,
 }
 
 impl Default for Record {
@@ -125,6 +181,7 @@ impl Default for Record {
             changes: Vec::new(),
             listings: Vec::new(),
             elsewhere: None,
+            removed: Vec::new(),
         }
     }
 }
@@ -155,6 +212,12 @@ impl Record {
         parse(&file.bytes).map_err(RecordError::Unusable)
     }
 
+    /// Whether the file has an older form than the one that this build writes.
+    #[must_use]
+    pub fn is_in_an_older_form(&self) -> bool {
+        self.format != FORMAT
+    }
+
     /// Whether nothing is in it.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -178,6 +241,90 @@ impl Record {
         let mut after = self.clone();
         after.add_listing(listing);
         after.listings == self.listings
+    }
+
+    /// Notes a marketplace that is taken out of the settings, in place of an earlier note.
+    pub fn note_removed(&mut self, removed: Removed) {
+        self.removed
+            .retain(|it| it.marketplace != removed.marketplace);
+        self.removed.push(removed);
+    }
+
+    /// Keeps the entry of each watched marketplace that `last`, the settings of the row that
+    /// goes, names and `text`, which takes their place, does not. The host can have taken it out
+    /// by hand, and with that row goes the last word on which machine there its blocks are on.
+    /// Without its key nothing can be asked there, so that one is not kept.
+    pub(super) fn keep_unnamed(&mut self, last: &str, text: &str, at: Timestamp) {
+        let named = watched(text);
+        for it in watched(last) {
+            let is_named = named.iter().any(|now| now.name == it.name);
+            if is_named || !self.has_key_of(&it.name) {
+                continue;
+            }
+            let mut notes = self.removed.iter();
+            // A `remove` has just written down more than is known here.
+            if notes
+                .any(|note| note.marketplace == it.name && note.entry.is_some() && !note.is_clear)
+            {
+                continue;
+            }
+            self.keep_entry(it, at);
+        }
+    }
+
+    /// Notes where a marketplace's blocks can be, with what an earlier note says of who was
+    /// there.
+    fn keep_entry(&mut self, it: Named, at: Timestamp) {
+        let mut notes = self.removed.iter();
+        let has_someone = notes.any(|note| note.marketplace == it.name && note.has_someone);
+        self.note_removed(Removed {
+            marketplace: it.name,
+            entry: Some(it.entry),
+            is_listed: None,
+            has_someone,
+            is_clear: false,
+            at,
+        });
+    }
+
+    /// Keeps the entry of the marketplace whose key is about to be written, if the settings on the
+    /// machine, `now`, have it watched and nothing on record says so: the host put them there. The
+    /// coordinator can block GPUs as soon as it has the key.
+    pub(super) fn keep_put_back(&mut self, marketplace: &str, now: &str, at: Timestamp) {
+        let mut now = watched(now).into_iter();
+        if let Some(it) = now.find(|it| it.name == marketplace) {
+            if self.left_on(marketplace) == Left::Nowhere {
+                self.keep_entry(it, at);
+            }
+        }
+    }
+
+    /// Forgets the notes of marketplaces that the settings name again. Says whether there
+    /// were any.
+    pub fn forget_removed(&mut self, is_named: impl Fn(&str) -> bool) -> bool {
+        let before = self.removed.len();
+        self.removed.retain(|it| !is_named(&it.marketplace));
+        self.removed.len() < before
+    }
+
+    /// Takes out a change that is undone. Once no key of a marketplace's is left, nothing more
+    /// can be asked there, and whoever took the key away has told the host what to look for.
+    /// What stays noted is that it may go on renting the machine out. A key that comes later
+    /// says nothing of those blocks.
+    pub(super) fn drop_change(&mut self, at: usize) {
+        let Change::Key { marketplace, .. } = self.changes.remove(at).change else {
+            return;
+        };
+        if self.has_key_of(&marketplace) {
+            return;
+        }
+        let notes = self.removed.iter_mut();
+        for it in notes.filter(|it| it.marketplace == marketplace) {
+            it.entry = None;
+            it.is_clear = true;
+        }
+        self.removed
+            .retain(|it| it.marketplace != marketplace || it.may_go_on());
     }
 
     /// What setup wrote to a file, the last first.
@@ -250,6 +397,15 @@ impl Record {
         })
     }
 
+    /// The making of this user, and how far it has come.
+    #[must_use]
+    pub fn user(&self, name: &str) -> Option<(&Change, State)> {
+        let mut rows = self.changes.iter();
+        let row =
+            rows.find(|row| matches!(&row.change, Change::User { name: it, .. } if it == name));
+        row.map(|row| (&row.change, row.state))
+    }
+
     /// The start of this service.
     #[must_use]
     pub fn service(&self, name: &str) -> Option<&Change> {
@@ -257,11 +413,75 @@ impl Record {
         rows.find(|change| matches!(change, Change::Service { name: it, .. } if it == name))
     }
 
+    /// Whether the coordinator's service is there because setup installed it.
+    #[must_use]
+    pub fn has_unit(&self) -> bool {
+        self.last_text(UNIT).is_some()
+    }
+
     /// Whether setup wrote a key to this file.
     #[must_use]
     pub fn has_key_at(&self, path: &str) -> bool {
+        self.key_at(path).is_some()
+    }
+
+    /// Whether a key of this marketplace's is on record. Its file can have gone since.
+    fn has_key_of(&self, marketplace: &str) -> bool {
         let mut rows = self.changes.iter();
-        rows.any(|row| matches!(&row.change, Change::Key { path: at, .. } if at == path))
+        rows.any(
+            |row| matches!(&row.change, Change::Key { marketplace: of, .. } if of == marketplace),
+        )
+    }
+
+    /// Where blocks may be left on a marketplace that the settings do not name, as long as the
+    /// key that ends them is on record, whatever became of its file: where the settings that
+    /// setup wrote last say, which somebody edited since, or where it was when it went out of
+    /// them.
+    #[must_use]
+    pub fn left_on(&self, marketplace: &str) -> Left {
+        match self.has_key_of(marketplace) {
+            true => self.left_by_a_key(marketplace),
+            false => Left::Nowhere,
+        }
+    }
+
+    /// The same, as if a key of the marketplace's was on record.
+    fn left_by_a_key(&self, marketplace: &str) -> Left {
+        let last = self.last_text(SETTINGS).map(|(last, _)| watched(last));
+        let mut last = last.unwrap_or_default().into_iter();
+        if let Some(it) = last.find(|it| it.name == marketplace) {
+            return Left::At(it.entry);
+        }
+        let mut notes = self.removed.iter();
+        match notes.find(|it| it.marketplace == marketplace && !it.is_clear) {
+            Some(it) => it.entry.clone().map_or(Left::Unknown, Left::At),
+            // An `add` that was stopped before the settings named it.
+            None => Left::Nowhere,
+        }
+    }
+
+    /// The marketplace that `now`, the coordinator's settings, name with another number for this
+    /// machine than the one on which blocks may be left. If setup took them over, the only word on
+    /// those would go.
+    #[must_use]
+    pub fn other_machine(&self, now: &str) -> Option<String> {
+        other_than(now, |name| self.left_on(name))
+    }
+
+    /// The marketplace that [`Self::other_machine`] names once every one of them has its key on
+    /// record. So whoever is about to write a key and then the settings knows before.
+    #[must_use]
+    pub fn other_machine_with_a_key(&self, now: &str) -> Option<String> {
+        other_than(now, |name| self.left_by_a_key(name))
+    }
+
+    /// How far the writing of a key to this file has come, if setup began it.
+    #[must_use]
+    pub fn key_at(&self, path: &str) -> Option<State> {
+        let mut rows = self.changes.iter();
+        let row =
+            rows.find(|row| matches!(&row.change, Change::Key { path: at, .. } if at == path));
+        row.map(|row| row.state)
     }
 
     /// Writes the record down. One with nothing in it goes, with its directory.
@@ -293,6 +513,24 @@ impl Record {
         };
         act.write(FILE, &file)
     }
+}
+
+/// The marketplace that these settings name with another number for this machine than the one that
+/// `left` gives.
+fn other_than(settings: &str, left: impl Fn(&str) -> Left) -> Option<String> {
+    let is_other = |now: &Named| match left(&now.name) {
+        Left::At(entry) => entry.get("machine") != now.entry.get("machine"),
+        Left::Nowhere | Left::Unknown => false,
+    };
+    let mut now = watched(settings).into_iter();
+    now.find(is_other).map(|it| it.name)
+}
+
+/// The marketplaces that these settings have the coordinator watch.
+fn watched(settings: &str) -> Vec<Named> {
+    let mut entries = service::entries(settings.as_bytes()).unwrap_or_default();
+    entries.retain(|it| it.is_watched);
+    entries
 }
 
 fn parse(bytes: &[u8]) -> Result<Record, String> {

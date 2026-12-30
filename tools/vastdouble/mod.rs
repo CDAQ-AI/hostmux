@@ -29,6 +29,13 @@
 //! What Vast documents and nobody saw yet is played both ways: how it refuses a
 //! listing, and whether it extends renters' contracts.
 
+#[allow(
+    clippy::duplicate_mod,
+    reason = "a test can include more than one double"
+)]
+#[path = "../hangup.rs"]
+mod hangup;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -472,10 +479,11 @@ impl Server {
             let (double, is_over) = (double.clone(), is_over.clone());
             spawn(move || {
                 for stream in listener.incoming() {
+                    let Ok(stream) = stream else { continue };
                     if is_over.load(Ordering::SeqCst) {
+                        hangup::after_a_knock(stream);
                         break;
                     }
-                    let Ok(stream) = stream else { continue };
                     // A connection serves many requests, or random histories
                     // would use up the computer's ports. Its thread ends when
                     // the client goes, which is the client's own affair.
@@ -523,6 +531,14 @@ fn spawn(work: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
 }
 
 struct Reply(u16, Value);
+
+/// The same address with a slash at the end of its path.
+fn slashed(target: &str) -> String {
+    match target.split_once('?') {
+        Some((path, query)) => format!("{path}/?{query}"),
+        None => format!("{target}/"),
+    }
+}
 
 fn refusal(status: u16, words: &str) -> Reply {
     Reply(
@@ -950,6 +966,7 @@ impl Double {
     fn serve(&self, reader: &mut BufReader<TcpStream>) -> std::io::Result<bool> {
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 {
+            hangup::after_the_client(reader.get_mut());
             return Ok(false);
         }
         let mut words = line.split_whitespace();
@@ -984,9 +1001,13 @@ impl Double {
             return Ok(false);
         };
         let text = answer.to_string();
+        let location = match status {
+            301 => format!("Location: {}\r\n", slashed(&target)),
+            _ => String::new(),
+        };
         // In one piece, or the system waits between the parts.
         let answer = format!(
-            "HTTP/1.1 {status} Answer\r\nContent-Type: application/json\r\n\
+            "HTTP/1.1 {status} Answer\r\nContent-Type: application/json\r\n{location}\
              Content-Length: {}\r\n\r\n{text}",
             text.len()
         );
@@ -1016,6 +1037,10 @@ impl Double {
                 *left = left.checked_sub(1)?;
             }
             state.log.push((method.to_owned(), path.to_owned()));
+            // As Vast answers these two.
+            if matches!(kind, "machine" | "contracts") && !path.ends_with('/') {
+                return Some(Reply(301, Value::Null));
+            }
             if let ("create", (1.., wait)) = (kind, state.faults.too_soon) {
                 state.faults.too_soon.0 -= 1;
                 let words = "API requests too frequent";

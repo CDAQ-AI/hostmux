@@ -12,13 +12,14 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::{
-    Answer, At, Choice, Choices, Existing, ListingChoice, Offers, Recipe, Setting, Standing, Wait,
+    Advanced, Amount, Answer, At, Choice, Choices, Existing, Kept, ListingChoice, Offers, Options,
+    ReadsKey, Recipe, SETUP_AGAIN, Setting, Standing, Wait,
 };
 use crate::adapter::AdapterError;
 #[cfg(feature = "vast-listing")]
 use crate::adapter::vast::Lister;
 use crate::adapter::vast::{
-    Key, KeyReport, NAME, Others, PERMISSIONS, PROOFS, Pace, Parts, Shown, Vast, Verdict,
+    Key, KeyReport, MOVED, NAME, Others, PERMISSIONS, PROOFS, Pace, Parts, Shown, Vast, Verdict,
     disk_beside_blocks, is_about_the_key,
 };
 use crate::clock::{Clock, SystemClock, Timestamp};
@@ -27,9 +28,9 @@ use crate::engine::host::{Found, HostError, Kind, Look, user};
 use crate::engine::listing::Term;
 #[cfg(feature = "vast-listing")]
 use crate::engine::listing::{NotMade, Offer};
-use crate::engine::record::Record;
+use crate::engine::record::{Left, Record, State};
 use crate::engine::{Phase, Probe, Step};
-use crate::machine::{Inventory, Machine, MachineError, Reading};
+use crate::machine::{Container, Inventory, Machine, MachineError, Reading};
 use crate::secret::Secret;
 use crate::service;
 
@@ -62,9 +63,65 @@ const MINIMUM_BID: (&str, &str) = (
 );
 const END_DATE: (&str, &str) = ("end_date", "when the offer ends");
 
+/// The values that a host sets only if they want to, under the names of Vast's call. Vast
+/// documents what each one is and no least or largest value.
+const ADVANCED: &[Advanced] = &[
+    Advanced {
+        name: "price_disk",
+        kind: Amount::Dollars,
+        usual: 0.1,
+        says: "dollars for a GB of disk in a month",
+        from: "Vast's default (https://docs.vast.ai/host/cli/list-machine)",
+        otherwise: "A renter pays this for their disk, besides the GPU-hours",
+    },
+    Advanced {
+        name: "price_inetu",
+        kind: Amount::Dollars,
+        usual: 0.0,
+        says: "dollars for a GB that a renter sends",
+        from: "hostmux, which charges nothing beyond your price",
+        otherwise: "A renter pays this for each GB that leaves the machine, besides the GPU-hours",
+    },
+    Advanced {
+        name: "price_inetd",
+        kind: Amount::Dollars,
+        usual: 0.0,
+        says: "dollars for a GB that a renter receives",
+        from: "hostmux, which charges nothing beyond your price",
+        otherwise: "A renter pays this for each GB that comes to the machine, besides the GPU-hours",
+    },
+    Advanced {
+        name: "credit_discount_max",
+        kind: Amount::Fraction,
+        usual: 0.0,
+        says: "the largest discount for a renter who pays in advance, as a part of 1",
+        from: "hostmux, so that your price stays what you gave. Vast's default is 0.4 \
+               (https://docs.vast.ai/host/cli/list-machine)",
+        otherwise: "A renter who pays long in advance can get the GPUs for up to that part less \
+                    than your price",
+    },
+    Advanced {
+        name: "vol_size",
+        kind: Amount::Gigabytes,
+        usual: 0.0,
+        says: "GB of disk that are offered by themselves",
+        from: "hostmux, which offers none. Vast's default is half of the free disk \
+               (https://docs.vast.ai/host/cli/list-machine)",
+        otherwise: "Vast offers so much of your disk as volumes, at your price for disk, and it is \
+                    not left for whoever rents a GPU",
+    },
+];
+
 /// What becomes of a listing whose values are there already.
-const NOTHING_SENT: &str = "If Vast shows your price, minimum bid and end date already, nothing is \
-                            sent, and its other values stay as they are, which hostmux cannot see";
+const NOTHING_SENT: &str = "If Vast shows your price, minimum bid and end date already, and hostmux \
+                            neither sent others than these before nor sent these without seeing \
+                            what became of them, nothing is sent, and its other values stay as \
+                            they are, which hostmux cannot see";
+/// The same if the host gave some of the others.
+const NOTHING_SENT_AGAIN: &str = "Vast does not show the values that you set under `advanced`. If it \
+                                  shows your price, minimum bid and end date already, and by \
+                                  hostmux's record the last listing that it sent had the others \
+                                  too and arrived, nothing is sent";
 
 /// How long a listing that was sent is looked for.
 #[cfg(feature = "vast-listing")]
@@ -107,6 +164,23 @@ impl Machine for NoMachine {
 
     fn containers(&self) -> Result<Inventory, MachineError> {
         Err(MachineError("setup does not read them here".to_owned()))
+    }
+}
+
+/// This machine as it was read once: what ends blocks has to know its GPUs and what runs on
+/// them.
+struct AsRead(Reading, Vec<Container>);
+
+impl Machine for AsRead {
+    fn read(&self) -> Result<Reading, MachineError> {
+        Ok(self.0.clone())
+    }
+
+    fn containers(&self) -> Result<Inventory, MachineError> {
+        Ok(Inventory {
+            gpus: self.0.gpus.clone(),
+            containers: self.1.clone(),
+        })
     }
 }
 
@@ -153,7 +227,9 @@ impl From<AdapterError> for Trouble {
                 "{TITLE} refused the request and did not say that it is because of the key: {said}. \
                  Run this again later"
             )),
-            AdapterError::Unreachable(_) | AdapterError::Failed(_) => Self::Unknown(why),
+            AdapterError::Unreachable(_) | AdapterError::Moved(_) | AdapterError::Failed(_) => {
+                Self::Unknown(why)
+            }
         }
     }
 }
@@ -249,6 +325,33 @@ fn key_there(look: &dyn Look, record: &Record) -> Result<Option<Secret>, Trouble
     read_key(look, KEY_FILE).map(Some)
 }
 
+/// Whether the coordinator's key is still as setup wrote it, by the file alone. What the
+/// key can do is Vast's to say, and Vast is not asked. Setup is what writes it again: it
+/// needs the key, and asks Vast what it can do.
+fn still_there(look: &dyn Look) -> Result<Probe, Trouble> {
+    let again = "Run `hostmux setup` again, with the key";
+    let Some(it) = look.about(KEY_FILE)? else {
+        return blocked(format!("{KEY_FILE} is not there. {again}"));
+    };
+    let owner = user(look, USER)?.map(|user| user.uid);
+    if owner.is_none() && it.kind == Kind::File && it.mode & 0o077 == 0 {
+        // Nobody else has seen it.
+        return blocked(format!(
+            "the user {USER}, whom {KEY_FILE} belongs to, is not there. `hostmux repair` makes the \
+             user, and says then whether the file has to be written again"
+        ));
+    }
+    if it.kind != Kind::File || it.mode & 0o077 != 0 || Some(it.uid) != owner {
+        return blocked(format!(
+            "{KEY_FILE} is not as setup wrote it, as a file that belongs to {USER} and that nobody \
+             else can read. Others may have the key: make a new one, remove the file, and run \
+             `hostmux setup` again with it"
+        ));
+    }
+    read_key(look, KEY_FILE)?;
+    Ok(Probe::Satisfied)
+}
+
 /// Reads a key's file. What it holds is in no message.
 fn read_key(look: &dyn Look, path: &str) -> Result<Secret, Trouble> {
     let text = match look.find(path)? {
@@ -292,6 +395,9 @@ fn objection(report: KeyReport) -> Option<Trouble> {
             "the coordinator's key can list, unlist and price machines, and the coordinator takes \
              no such key. Make one with {wanted} alone, and revoke this one"
         ))),
+        (Verdict::Moved, _) | (Verdict::Cannot, Verdict::Moved) => {
+            Some(Trouble::Unknown(MOVED.to_owned()))
+        }
         (Verdict::Unknown, _) => unknown("list, unlist and price machines"),
         (Verdict::Cannot, Verdict::Unknown) => unknown("make and remove blocks"),
         (Verdict::Cannot, Verdict::Cannot) => Some(Trouble::Key(format!(
@@ -375,6 +481,60 @@ fn is_as_wanted(shown: &[Term], wanted: &[Term]) -> bool {
         })
 }
 
+/// How the listing that is there stands to the values that are wanted.
+enum Fit {
+    /// Nothing is to be sent.
+    Same,
+    /// The three values that Vast shows are there. The others are not, or it cannot be told.
+    ShownAlone,
+    /// The same, because a run sent all of them or was about to, and saw no end of it.
+    Unseen,
+    /// Vast shows others.
+    Other,
+}
+
+/// Compares them. Vast shows three values. What the others are, only setup's record can say:
+/// they are what was sent last, unless the host changed them since.
+fn fit(machine: u64, there: &[Term], wanted: &[Term], choice: &Choice, record: &Record) -> Fit {
+    if !is_as_wanted(there, wanted) {
+        return Fit::Other;
+    }
+    if !cfg!(feature = "vast-listing") {
+        // The host enters all of them, and there is no record of what they entered.
+        return Fit::Same;
+    }
+    let mut rows = record.changes.iter().rev();
+    let sent = rows.find_map(|row| match &row.change {
+        Change::Listing(offer) if offer.marketplace == NAME && offer.machine == machine => {
+            Some((offer, row.state))
+        }
+        _ => None,
+    });
+    let Some((sent, state)) = sent else {
+        return match choice.advanced.is_empty() {
+            true => Fit::Same,
+            false => Fit::ShownAlone,
+        };
+    };
+    let value = |terms: &[Term], name: &str| {
+        let mut terms = terms.iter();
+        terms
+            .find(|term| term.field == name)
+            .map(|term| term.value.clone())
+    };
+    let has_all = ADVANCED.iter().all(|it| {
+        let last = value(&sent.terms, it.name);
+        last.is_some() && last == value(wanted, it.name)
+    });
+    // The values that Vast shows say nothing of the others: the host can have entered these
+    // three in Vast's console after a request that never arrived.
+    match (state, has_all) {
+        (State::Started, _) => Fit::Unseen,
+        (State::Done, true) => Fit::Same,
+        (State::Done, false) => Fit::ShownAlone,
+    }
+}
+
 /// Dollars with two digits after the point, or more if there are more.
 fn dollars(value: f64) -> String {
     let short = format!("{value:.2}");
@@ -420,6 +580,15 @@ fn step(
     }
 }
 
+/// Said if blocks may be left, and which machine they are on is not known.
+fn unknown_before() -> Trouble {
+    Trouble::Blocked(format!(
+        "an earlier `remove` of Vast did not come to its end, and nothing says any more on which \
+         machine there hostmux may have left blocks. Run `hostmux remove {NAME}` first, at a \
+         terminal, and do what it says. It names what to look for on Vast"
+    ))
+}
+
 /// The step that looks whether what the coordinator watches on Vast now is what the
 /// answers say. Without it, its blocks on what it no longer watches would stay, and
 /// nobody would be told.
@@ -451,11 +620,25 @@ fn machine_step(choice: Option<Choice>) -> Step {
             };
             let number = number(look, Some(choice))?;
             match watched {
+                None => match record.left_on(NAME) {
+                    Left::Nowhere => Ok(Probe::Satisfied),
+                    Left::At(entry) => match entry.get("machine").and_then(Value::as_u64) {
+                        Some(before) if before == number => Ok(Probe::Satisfied),
+                        Some(before) => blocked(format!(
+                            "hostmux may have left blocks on machine {before} on Vast, which the \
+                             settings do not name any more, and this is machine {number}. Run \
+                             `hostmux remove {NAME}` first, which ends them, or says what to look \
+                             for on Vast if it cannot"
+                        )),
+                        None => Err(unknown_before()),
+                    },
+                    Left::Unknown => Err(unknown_before()),
+                },
                 Some(Some(watched)) if watched != number => blocked(format!(
                     "the coordinator watches machine {watched} on Vast, and this is machine {number}. \
                  {first}"
                 )),
-                _ => Ok(Probe::Satisfied),
+                Some(_) => Ok(Probe::Satisfied),
             }
         },
     )
@@ -576,8 +759,10 @@ impl VastRecipe {
                     other => other,
                 })?;
         }
-        Ok(match is_there {
+        let is_read = record.key_at(KEY_FILE) != Some(State::Started);
+        Ok(match is_there && is_read {
             true => Probe::Satisfied,
+            // Also if a run was stopped before a coordinator that runs had read it.
             false => Probe::Needed(vec![Change::Key {
                 path: KEY_FILE.to_owned(),
                 marketplace: NAME.to_owned(),
@@ -628,15 +813,39 @@ impl VastRecipe {
                      answers are `create` and `later`",
                 );
             }
-            (_, Some(wanted), Some(there)) if is_as_wanted(&there, &wanted) => {
-                return Ok(Probe::Satisfied);
-            }
-            (Some(ListingChoice::Create), _, Some(there)) => {
-                return blocked(format!(
-                    "Vast lists this machine already, {}. `keep` leaves it as it is, and `change` \
+            (Some(make), Some(wanted), Some(there)) => {
+                match (fit(machine, &there, &wanted, &choice, record), make) {
+                    (Fit::Same, _) => return Ok(Probe::Satisfied),
+                    (Fit::ShownAlone, ListingChoice::Create) => {
+                        return blocked(
+                            "Vast lists this machine already, with your price, minimum bid and end \
+                             date. By hostmux's record it does not have the other values that you \
+                             want, or that cannot be told. `keep` leaves it as it is, and `change` \
+                             sends all of your values",
+                        );
+                    }
+                    (Fit::Unseen, ListingChoice::Create) => {
+                        return blocked(format!(
+                            "Vast lists this machine, with your price, minimum bid and end date. An \
+                             earlier run sent this listing or was about to, and did not see what \
+                             became of it. So whether it has your other values is not known, and \
+                             Vast does not show them to hostmux: a price for disk, for example, or \
+                             the discount for who pays in advance. Look at the listing in \
+                             {MACHINES}. If it is as you want it, `keep` leaves it. If not, or to \
+                             be sure, `change` sends all of your values again"
+                        ));
+                    }
+                    (Fit::ShownAlone | Fit::Unseen | Fit::Other, ListingChoice::Change) => {
+                        (wanted, Some(there))
+                    }
+                    _ => {
+                        return blocked(format!(
+                            "Vast lists this machine already, {}. `keep` leaves it as it is, and `change` \
                      gives it your values",
-                    in_words(&there)
-                ));
+                            in_words(&there)
+                        ));
+                    }
+                }
             }
             (Some(ListingChoice::Change), _, None) => {
                 return blocked(
@@ -675,6 +884,7 @@ impl VastRecipe {
                      that has it, and nothing else",
                 );
             }
+            Verdict::Moved => return Err(Trouble::Unknown(MOVED.to_owned())),
             Verdict::Unknown => {
                 return Err(Trouble::Unknown(
                     "Vast did not say whether the key `setup` can list the machine. It may be a wrong or \
@@ -898,6 +1108,7 @@ impl Recipe for VastRecipe {
     fn steps(&self, choices: &Choices, at: At<'_>) -> Vec<Step> {
         let choice = choices.chosen.get(NAME).cloned().unwrap_or_default();
         let listing = choice.listing;
+        let given_more = !choice.advanced.is_empty();
         let mut steps = vec![machine_step(Some(choice.clone()))];
         let (recipe, keys) = (self.clone(), at.keys.clone());
         steps.push(step(
@@ -918,11 +1129,15 @@ impl Recipe for VastRecipe {
                 "Give your listing on Vast new values. The ones that are there now are lost"
             }
         };
+        let nothing = match given_more {
+            true => NOTHING_SENT_AGAIN,
+            false => NOTHING_SENT,
+        };
         let says = match listing {
             Some(ListingChoice::Change) if self.can_list() => {
-                format!("{says}. {NOTHING_SENT}. {ON_CHANGE}")
+                format!("{says}. {nothing}. {ON_CHANGE}")
             }
-            Some(ListingChoice::Create) if self.can_list() => format!("{says}. {NOTHING_SENT}"),
+            Some(ListingChoice::Create) if self.can_list() => format!("{says}. {nothing}"),
             _ => says.to_owned(),
         };
         let (recipe, keys, choices) = (self.clone(), at.keys.clone(), choices.clone());
@@ -937,6 +1152,20 @@ impl Recipe for VastRecipe {
         }
         steps.push(list);
         steps
+    }
+
+    fn kept(&self) -> Vec<Kept> {
+        vec![Kept {
+            step: "vast-key",
+            phase: Phase::Connect,
+            says: "Keep Vast's key for the coordinator",
+            fix: SETUP_AGAIN,
+            probe: |look, _| still_there(look).unwrap_or_else(Into::into),
+        }]
+    }
+
+    fn can_be_watched(&self, options: &Options, read: ReadsKey<'_>) -> Option<Result<(), String>> {
+        Some(crate::adapter::vast::Vast::check_options(options, read))
     }
 
     fn setting(&self, choices: &Choices, at: At<'_>) -> Option<Setting> {
@@ -968,8 +1197,11 @@ impl Recipe for VastRecipe {
                 .is_ok_and(|it| it.1.is_none()),
             // Nothing is sent if the values are the ones that are there.
             ListingChoice::Change => self.terms(choices, at.look).is_ok_and(|wanted| {
-                let there = self.listed(choice, at, record).ok().and_then(|it| it.1);
-                there.is_some_and(|there| !is_as_wanted(&there, &wanted))
+                let there = self.listed(choice, at, record).ok();
+                let there = there.and_then(|(machine, there)| Some((machine, there?)));
+                there.is_some_and(|(machine, there)| {
+                    !matches!(fit(machine, &there, &wanted, choice, record), Fit::Same)
+                })
             }),
             ListingChoice::Keep | ListingChoice::Later => false,
         };
@@ -995,6 +1227,10 @@ impl Recipe for VastRecipe {
 
     fn can_list(&self) -> bool {
         cfg!(feature = "vast-listing")
+    }
+
+    fn advanced(&self) -> &'static [Advanced] {
+        ADVANCED
     }
 
     fn terms(&self, choices: &Choices, look: &dyn Look) -> Result<Vec<Term>, String> {
@@ -1032,7 +1268,7 @@ impl Recipe for VastRecipe {
             true => format!("{}. It is above your price on demand", MINIMUM_BID.1),
             false => MINIMUM_BID.1.to_owned(),
         };
-        Ok(vec![
+        let mut terms = vec![
             fixed(PRICE.0, price, PRICE.1, yours),
             fixed(MINIMUM_BID.0, bid, &bid_says, yours),
             fixed(
@@ -1042,44 +1278,25 @@ impl Recipe for VastRecipe {
                 yours,
             ),
             fixed(
-                "price_disk",
-                json!(0.1),
-                "dollars for a GB of disk in a month",
-                "Vast's default (https://docs.vast.ai/host/cli/list-machine)",
-            ),
-            fixed(
-                "price_inetu",
-                json!(0),
-                "dollars for a GB that a renter sends",
-                "hostmux, which charges nothing beyond your price",
-            ),
-            fixed(
-                "price_inetd",
-                json!(0),
-                "dollars for a GB that a renter receives",
-                "hostmux, which charges nothing beyond your price",
-            ),
-            fixed(
                 "min_chunk",
                 json!(1),
                 "the fewest GPUs that a renter can take",
                 "Vast's default (https://docs.vast.ai/api-reference/machines/list-machine)",
             ),
-            fixed(
-                "credit_discount_max",
-                json!(0),
-                "the largest discount for a renter who pays in advance",
-                "hostmux, so that your price stays what you gave. Vast's default is 0.4 \
-                 (https://docs.vast.ai/host/cli/list-machine)",
-            ),
-            fixed(
-                "vol_size",
-                json!(0),
-                "GB of disk that are offered by themselves",
-                "hostmux, which offers none. Vast's default is half of the free disk \
-                 (https://docs.vast.ai/host/cli/list-machine)",
-            ),
-        ])
+        ];
+        terms.extend(ADVANCED.iter().map(|it| {
+            let usual = written(it.usual);
+            let given = choice.advanced.get(it.name);
+            match given.map(|text| written(text.parse().unwrap_or(it.usual))) {
+                None => fixed(it.name, usual, it.says, it.from),
+                Some(given) if given == usual => fixed(it.name, given, it.says, yours),
+                Some(given) => {
+                    let says = format!("{}. {}", it.says, it.otherwise);
+                    fixed(it.name, given, &says, yours)
+                }
+            }
+        }));
+        Ok(terms)
     }
 
     #[cfg(feature = "vast-listing")]
@@ -1116,6 +1333,16 @@ impl Recipe for VastRecipe {
         if let Err(refused @ NotMade::Refused(_)) = sent {
             return Err(refused);
         }
+        // If only others change than those that Vast shows, its answer is all there is.
+        let was = offer.was.as_ref();
+        let shows_nothing_new = was.is_some_and(|was| is_as_wanted(was, &offer.terms));
+        if let (true, Err(NotMade::Unclear(why))) = (shows_nothing_new, &sent) {
+            return Err(NotMade::Unclear(format!(
+                "{why}. Vast does not show the values that were to change, so whether it took them \
+                 cannot be told. They were sent once and are not sent again by themselves. A later \
+                 run of setup sends them again"
+            )));
+        }
         let until = self.clock.elapsed() + LISTING_IS_LATE;
         loop {
             let shown = session.vast.shown();
@@ -1142,6 +1369,12 @@ impl Recipe for VastRecipe {
                 "Vast shows the listing. It says that it extended {extended} contracts of renters \
                  who are there to the new end date"
             )],
+            Ok(_) if shows_nothing_new => {
+                vec![
+                    "Vast said that it took the values, and does not show those that changed"
+                        .to_owned(),
+                ]
+            }
             Ok(_) => vec!["Vast shows the listing".to_owned()],
             Err(_) => vec![
                 "Vast did not answer clearly, and shows the listing. How many renters' contracts \
@@ -1190,6 +1423,10 @@ impl Recipe for VastRecipe {
         }))
     }
 
+    fn is_blocked_whole(&self) -> bool {
+        true
+    }
+
     fn offers(&self, setting: &Value, look: &dyn Look) -> Option<Result<Offers, String>> {
         let read = || -> Result<Offers, Trouble> {
             let session = self.session_of(setting, look)?;
@@ -1207,12 +1444,32 @@ impl Recipe for VastRecipe {
                 rented: owned.firm,
                 displaceable: owned.rented - owned.firm,
                 blocked: owned.blocked,
+                blocks: owned.blocks.len(),
                 own: owned.own,
+                renters: owned.renters,
                 short_of: short_of_disk(owned.disk_left, free),
                 who,
             })
         };
         Some(read().map_err(Trouble::why))
+    }
+
+    fn end_blocks(&self, setting: &Value, look: &dyn Look) -> Result<(), String> {
+        let end = || -> Result<(), Trouble> {
+            let session = self.session_of(setting, look)?;
+            let (reading, containers) = look.on_gpus()?;
+            let vast = Vast::new(Parts {
+                address: self.address.clone(),
+                machine_id: session.machine,
+                key: self.beside(&session.key)?,
+                machine: Arc::new(AsRead(reading, containers)),
+                clock: self.clock.clone(),
+                pace: self.pace,
+                proofs: None,
+            });
+            Ok(vast.map_err(Trouble::Unknown)?.end_blocks()?)
+        };
+        end().map_err(Trouble::why)
     }
 
     fn leftover(

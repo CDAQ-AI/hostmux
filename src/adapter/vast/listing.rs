@@ -93,6 +93,10 @@ impl Lister {
                 answer.status,
                 self.client.said(&answer)
             ))),
+            (status @ 300..=399, _) => Err(NotMade::Unclear(format!(
+                "Vast answered {status}: it has moved an address that hostmux asks, which needs a \
+                 newer version of hostmux. Whether it made the listing it does not say"
+            ))),
             (status, _) => Err(NotMade::Unclear(format!(
                 "Vast's answer, with the status {status}, does not say whether it made it"
             ))),

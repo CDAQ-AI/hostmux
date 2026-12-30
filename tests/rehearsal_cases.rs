@@ -350,7 +350,9 @@ impl Market {
             rented: count(Class::OnDemand),
             displaceable: count(Class::Interruptible),
             blocked: instances.blocked.len(),
+            blocks: instances.blocked.len(),
             own: instances.own.len(),
+            renters: count(Class::OnDemand) + count(Class::Interruptible),
             short_of: None,
             who,
         }
@@ -596,6 +598,8 @@ fn play(case: &Case) -> Shown {
         storage: Box::new(SharedDisk(disk.clone())),
         alerts: Arc::new(Heard::default()),
         priority: Priority::NeverDisplace,
+        checks: Vec::new(),
+        settings_digest: None,
     };
     let coordinator = Arc::new(Coordinator::start(parts, disk.book()));
     // Holds that were there before the last rehearsal failed stay.

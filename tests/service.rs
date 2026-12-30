@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use hostmux::coordinator::book::first;
 use serde_json::{Value, json};
 use temp::TempDir;
 
@@ -44,6 +45,7 @@ impl Host {
             "socket": host.path("s"),
         });
         fs::write(host.path("settings"), settings.to_string()).expect("the settings");
+        host.prepare("state");
         host.set_gpus("0, GPU-aaaa, Model\n");
         fs::write(host.path("busy"), "").expect("no process");
         // Another process writes the program, so that no child of this one can
@@ -61,6 +63,12 @@ impl Host {
             .expect("a shell");
         assert!(made.success());
         host
+    }
+
+    /// As setup does it before the first start.
+    fn prepare(&self, state: &str) {
+        fs::create_dir(self.path(state)).expect("a directory");
+        fs::write(self.path(state).join("holds.json"), first()).expect("the first file");
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -135,6 +143,9 @@ fn a_killed_coordinator_grants_nothing_and_comes_back_with_its_holds() {
     }
     let host = Host::new();
     let service = host.start();
+    // A marketplace is not told which settings were read.
+    let (_, said) = host.ask("GET", "/v1/status", None).expect("an answer");
+    assert_eq!(said.get("settings_digest"), Some(&Value::Null), "{said}");
     let (status, granted) = host.create("lease").expect("an answer");
     assert_eq!(status, 201, "{granted}");
 
@@ -175,10 +186,43 @@ fn trouble_found_while_answering_reaches_the_log_and_the_caller() {
     assert!(line.contains("the GPUs cannot be read"), "{line}");
 }
 
+/// The steps to look at come from the settings, and the command for alerts from a file beside
+/// them. That one is this user's and not root's, so it is never run, and the log says so.
+#[test]
+fn a_command_that_root_did_not_put_there_is_not_run() {
+    if is_root() {
+        eprintln!("skipped: every file of root's is root's");
+        return;
+    }
+    let host = Host::new();
+    let settings = fs::read_to_string(host.path("settings")).expect("the settings");
+    let mut settings: Value = serde_json::from_str(&settings).expect("JSON");
+    settings["checks"] = json!([{ "step": "machine-user" }, { "step": "of-a-newer-build" }]);
+    fs::write(host.path("settings"), settings.to_string()).expect("the settings");
+    let (ran, program) = (host.path("ran"), host.path("tell"));
+    let script = format!("#!/bin/sh\ntouch {}\n", ran.display());
+    fs::write(&program, script).expect("a program");
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(&program, mode).expect("a mode");
+    let alerts = json!({ "format": 1, "command": program });
+    fs::write(host.path("alerts.json"), alerts.to_string()).expect("the file");
+
+    let mut service = host.start();
+    host.set_gpus("");
+    assert_eq!(host.create("lease").expect("an answer").0, 503);
+    let log = service.child.stderr.take().expect("the log is piped");
+    let lines = BufReader::new(log)
+        .lines()
+        .map(|line| line.expect("a line"));
+    let mut lines = lines.filter(|line| line.contains("alert command"));
+    let line = lines.next().expect("a line on it");
+    assert!(line.contains("others than root can change it"), "{line}");
+    assert!(!ran.exists());
+}
+
 #[test]
 fn a_service_that_cannot_start_says_why_and_exits() {
     let host = Host::new();
-    fs::create_dir(host.path("state")).expect("a directory");
     fs::write(host.path("state/holds.json"), "{}").expect("a damaged file");
     let run = host.command().output().expect("the service ends");
     assert_eq!(run.status.code(), Some(1));
@@ -188,6 +232,19 @@ fn a_service_that_cannot_start_says_why_and_exits() {
         "{said}"
     );
     assert!(!host.path("s").exists());
+
+    // The file is gone, and then the whole directory. None is made up, at no start.
+    fs::remove_file(host.path("state/holds.json")).expect("the file goes");
+    for _ in 0..2 {
+        for _ in 0..2 {
+            let run = host.command().output().expect("the service ends");
+            assert_eq!(run.status.code(), Some(1));
+            let said = String::from_utf8_lossy(&run.stderr);
+            assert!(said.contains("hostmux repair --lost-holds"), "{said}");
+            assert!(!host.path("s").exists() && !host.path("state/holds.json").exists());
+        }
+        fs::remove_dir_all(host.path("state")).expect("the directory goes");
+    }
 
     fs::write(
         host.path("settings"),
@@ -230,6 +287,7 @@ fn a_directory_or_a_socket_that_cannot_be_used_is_not_repeated() {
             "format": 1, "state_directory": host.path(SECRET), "socket": host.path("s"),
         });
         fs::write(host.path("settings"), settings.to_string()).expect("the settings");
+        host.prepare(SECRET);
         host.start()
     };
     let run = host.command().output().expect("the second one ends");

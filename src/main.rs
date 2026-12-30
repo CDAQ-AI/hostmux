@@ -27,6 +27,17 @@ impl Hosts for ThisMachine {
     fn act(&self) -> Option<Box<dyn Act>> {
         Some(Box::new(rooted::this_machine_to_change()))
     }
+
+    /// The other one is a release, which can change this machine.
+    #[cfg(debug_assertions)]
+    fn run(&self, _: &[u8], _: &[String]) -> io::Result<Option<i32>> {
+        Err(io::Error::other("a development build runs no release"))
+    }
+
+    #[cfg(not(debug_assertions))]
+    fn run(&self, program: &[u8], args: &[String]) -> io::Result<Option<i32>> {
+        Ok(hostmux::release::run_from_memory(program, args)?.code())
+    }
 }
 
 fn main() -> ExitCode {

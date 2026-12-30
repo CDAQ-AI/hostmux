@@ -5,21 +5,24 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
-use super::{At, Choices, Recipe, Setting};
+use super::goes_by::GoesBy;
+use super::{At, Choices, Kept, REPAIR, Recipe, Setting, start};
+use crate::coordinator::book;
 use crate::engine::change::{Change, DOCKER_DIRECTORY, configuration, fits};
-pub use crate::engine::change::{DOCKER, NAME, RUNTIME, RUNTIME_PROGRAM, SETTINGS_DIRECTORY, UNIT};
+pub use crate::engine::change::{
+    DOCKER, NAME, NEWER, RUNTIME, RUNTIME_PROGRAM, SETTINGS_DIRECTORY, UNIT,
+};
 use crate::engine::entry::{self, Standing};
-use crate::engine::host::{Found, Kind, Look, Reload, group, user};
+use crate::engine::host::{Found, HostError, Kind, Look, Reload, group, user};
 use crate::engine::record::{Record, State};
-use crate::engine::{Phase, Probe, Step};
+use crate::engine::{Phase, Probe, SERVICE_STEP, Step};
 use crate::machine::PATH;
-use crate::service;
+use crate::service::{self, CheckSetting};
 
-/// The program that the service starts.
-pub const PROGRAM: &str = "/usr/local/bin/hostmux";
+pub use crate::engine::program::PROGRAM;
 
 /// What that file holds.
-const UNIT_TEXT: &str = include_str!("../../packaging/hostmux.service");
+pub(super) const UNIT_TEXT: &str = include_str!("../../packaging/hostmux.service");
 /// The directories that the program is in. Whoever can change one of them can put
 /// another program in its place.
 const ABOVE_PROGRAM: &[&str] = &["/", "/usr", "/usr/local", "/usr/local/bin"];
@@ -34,13 +37,106 @@ const FREE: u64 = 1 << 30;
 /// The machine's recipe, for one run.
 #[derive(Clone, Debug, Default)]
 pub struct Machine {
-    /// A chosen marketplace's agent starts containers with NVIDIA's own runtime.
-    pub needs_runtime: bool,
+    /// The chosen marketplaces whose agent starts containers with NVIDIA's own runtime.
+    pub need_runtime: Vec<String>,
     /// The TCP ports that the chosen marketplaces need, each with the path that is
     /// there once the marketplace's software is installed.
     pub ports: BTreeMap<u16, Option<String>>,
     /// What the chosen marketplaces add to the settings.
     pub settings: Vec<Setting>,
+    /// The steps that the coordinator looks at again.
+    pub checks: Vec<CheckSetting>,
+    /// Whether this build can look for a newer version of itself.
+    pub can_look: bool,
+}
+
+/// What that file holds if it may.
+pub const MAY_LOOK: &str = "yes\n";
+
+const RUNTIME_STEP: &str = "machine-runtime";
+const USER_STEP: &str = "machine-user";
+/// The step that writes the coordinator's settings.
+pub const SETTINGS_STEP: &str = "machine-settings";
+
+/// The machine's own steps of [`Phase::Coexist`].
+#[must_use]
+pub fn kept() -> Vec<Kept> {
+    let kept = |step, says, probe| Kept {
+        step,
+        phase: Phase::Coexist,
+        says,
+        fix: REPAIR,
+        probe,
+    };
+    vec![
+        kept(
+            RUNTIME_STEP,
+            "Give NVIDIA's own runtime a second name in Docker, so that a marketplace's agent can \
+             use it beside another marketplace's software",
+            runtime,
+        ),
+        kept(
+            USER_STEP,
+            "Make the system user hostmux, which the coordinator runs as",
+            |look, _| the_user(look),
+        ),
+        kept(
+            "machine-service",
+            "Install the coordinator's service. It runs as the user hostmux in the group docker, \
+             through which it reads the containers. Whoever is in that group can do on this \
+             machine what root can",
+            service_files,
+        ),
+    ]
+}
+
+impl Machine {
+    /// The step that keeps what the host said to a look for a newer version, if they were
+    /// asked.
+    fn newer(&self, choices: &Choices) -> Option<Step> {
+        let may_look = choices.look_for_newer_version.filter(|_| self.can_look)?;
+        let (says, text) = match may_look {
+            true => (
+                "Keep that `status` may ask GitHub whether there is a newer version",
+                MAY_LOOK,
+            ),
+            false => ("Keep that `status` looks for no newer version", "no\n"),
+        };
+        Some(step(
+            "machine-newer",
+            Phase::Settings,
+            says,
+            move |look, record| {
+                // It does not look without the file.
+                if !may_look && look.find(NEWER) == Ok(Found::Nothing) {
+                    return Probe::Satisfied;
+                }
+                // The coordinator never reads it.
+                let file = file(NEWER, text, 0o644, "root", Reload::Coordinator);
+                needed(own_file(look, record, &file).map(|it| it.into_iter().collect()))
+            },
+        ))
+    }
+
+    /// Its own steps that these choices need.
+    fn needed(&self) -> impl Iterator<Item = Kept> {
+        let needs_runtime = !self.need_runtime.is_empty();
+        let kept = kept().into_iter();
+        kept.filter(move |kept| kept.step != RUNTIME_STEP || needs_runtime)
+    }
+
+    /// The same for the coordinator, each with the marketplaces that need it. None are
+    /// named for one that every marketplace needs.
+    pub(super) fn checks(&self) -> Vec<CheckSetting> {
+        let checks = self.needed().map(|kept| CheckSetting {
+            step: kept.step.to_owned(),
+            marketplaces: match kept.step {
+                RUNTIME_STEP => self.need_runtime.clone(),
+                _ => Vec::new(),
+            },
+        });
+        checks.collect()
+    }
 }
 
 fn step(
@@ -71,7 +167,7 @@ impl Recipe for Machine {
             step(id, Phase::PreFlight, says, move |look, _| probe(look))
         };
         let ports = self.ports.clone();
-        let settings = settings_text(choices, &self.settings);
+        let settings = settings_text(choices, &self.settings, &self.checks);
         let mut steps = vec![
             condition(
                 "machine-system",
@@ -101,34 +197,20 @@ impl Recipe for Machine {
                 program,
             ),
         ];
-        if self.needs_runtime {
-            steps.push(step(
-                "machine-runtime",
-                Phase::Coexist,
-                "Give NVIDIA's own runtime a second name in Docker, so that a marketplace's agent \
-                 can use it beside another marketplace's software",
-                runtime,
-            ));
-        }
+        steps.extend(self.needed().map(|kept| kept.as_step(None)));
         steps.extend([
+            // Before the settings, without which no coordinator starts. So if there are
+            // settings, there was a file of holds.
             step(
-                "machine-user",
+                "machine-holds",
                 Phase::Coexist,
-                "Make the system user hostmux, which the coordinator runs as",
-                |look, _| the_user(look),
-            ),
-            step(
-                "machine-service",
-                Phase::Coexist,
-                "Install the coordinator's service. It runs as the user hostmux in the group \
-                 docker, through which it reads the containers. Whoever is in that group can do on \
-                 this machine what root can",
-                service_files,
+                "Make the file in which the coordinator keeps who has each GPU",
+                holds,
             ),
             // After the keys: a coordinator that starts again finds each file that
             // its settings name.
             step(
-                "machine-settings",
+                SETTINGS_STEP,
                 Phase::Settings,
                 "Write the coordinator's settings",
                 move |look, record| {
@@ -142,13 +224,9 @@ impl Recipe for Machine {
                     needed(own_file(look, record, &file).map(|it| it.into_iter().collect()))
                 },
             ),
-            step(
-                "machine-coordinator",
-                Phase::Start,
-                "Start the coordinator",
-                running,
-            ),
+            step(SERVICE_STEP, Phase::Start, "Start the coordinator", running),
         ]);
+        steps.extend(self.newer(choices));
         steps
     }
 
@@ -158,7 +236,7 @@ impl Recipe for Machine {
 }
 
 /// The coordinator's settings for these choices.
-fn settings_text(choices: &Choices, settings: &[Setting]) -> String {
+fn settings_text(choices: &Choices, settings: &[Setting], checks: &[CheckSetting]) -> String {
     let (mut watched, mut cooperating) = (Vec::new(), Vec::new());
     for setting in settings {
         match setting {
@@ -171,6 +249,7 @@ fn settings_text(choices: &Choices, settings: &[Setting]) -> String {
         "priority": choices.priority,
         "cooperating": cooperating,
         "watched": watched,
+        "checks": checks,
     });
     format!("{settings:#}\n")
 }
@@ -311,11 +390,29 @@ fn free_ports(look: &dyn Look, needed: &BTreeMap<u16, Option<String>>) -> Probe 
     }
 }
 
-fn program(look: &dyn Look) -> Probe {
-    let fix = format!(
+pub(crate) fn program(look: &dyn Look) -> Probe {
+    match place(look) {
+        Probe::Satisfied => {}
+        other => return other,
+    }
+    match look.is_this_program(PROGRAM) {
+        Ok(true) => Probe::Satisfied,
+        Ok(false) => Probe::Blocked(format!("{PROGRAM} is another build of hostmux. {}", fix())),
+        Err(error) => Probe::Unknown(error.0),
+    }
+}
+
+fn fix() -> String {
+    format!(
         "Put it there with `install -o root -g root -m 755 <this program> {PROGRAM}` and run it \
          from there"
-    );
+    )
+}
+
+/// Whether a hostmux, this one or another, is where the service starts it, and only root can
+/// change it.
+pub(crate) fn place(look: &dyn Look) -> Probe {
+    let fix = fix();
     for path in ABOVE_PROGRAM {
         match look.about(path) {
             Err(error) => return Probe::Unknown(format!("{path}: {error}")),
@@ -334,15 +431,7 @@ fn program(look: &dyn Look) -> Probe {
         Ok(Some(it)) if it.kind == Kind::File && !it.is_roots_alone() => {
             Probe::Blocked(format!("others than root can change {PROGRAM}. {fix}"))
         }
-        Ok(Some(it)) if it.kind == Kind::File && it.mode & 0o111 == 0o111 => {
-            match look.is_this_program(PROGRAM) {
-                Ok(true) => Probe::Satisfied,
-                Ok(false) => {
-                    Probe::Blocked(format!("{PROGRAM} is another build of hostmux. {fix}"))
-                }
-                Err(error) => Probe::Unknown(error.0),
-            }
-        }
+        Ok(Some(it)) if it.kind == Kind::File && it.mode & 0o111 == 0o111 => Probe::Satisfied,
         Ok(_) => Probe::Blocked(format!("this program is not at {PROGRAM}. {fix}")),
     }
 }
@@ -496,11 +585,37 @@ fn own_file(look: &dyn Look, record: &Record, file: &Change) -> Result<Option<Ch
     };
     if there.bytes == text.as_bytes() {
         let is_as_made = there.mode == *mode && there.uid == 0 && Some(there.gid) == gid;
+        // To write the same once more has it read.
+        let again = || Change::File {
+            path: path.clone(),
+            text: text.clone(),
+            mode: *mode,
+            group: of.clone(),
+            before: Some(text.clone()),
+            reload: *reload,
+        };
         match record.file(path, text) {
             // A run was stopped before what reads it read it, or someone changed
             // who can read it.
             Some((change, state)) if state == State::Started || !is_as_made => {
                 return Ok(Some(change.clone()));
+            }
+            // The same if setup last wrote another text here, or was stopped before it had: what
+            // reads it may still have that one, and somebody put this one back.
+            _ if is_as_made
+                && record
+                    .last_text(path)
+                    .is_some_and(|(last, state)| last != text || state == State::Started) =>
+            {
+                other_machine(path, text, record)?;
+                return Ok(Some(again()));
+            }
+            // It started while somebody had others there, and says so.
+            _ if is_as_made
+                && path == service::SETTINGS
+                && GoesBy::ask(look, &there.bytes) == GoesBy::Others =>
+            {
+                return Ok(Some(again()));
             }
             _ if is_as_made => return Ok(None),
             _ => {}
@@ -515,10 +630,34 @@ fn own_file(look: &dyn Look, record: &Record, file: &Change) -> Result<Option<Ch
             reload: *reload,
         }));
     }
+    if path == service::SETTINGS && record.last_text(path).is_some() {
+        // An old one that the host put back can be setup's own, which nothing says any more.
+        return Err(Probe::Blocked(format!(
+            "{path} is not as setup left it: it was changed since, or an old one was put back. Move \
+             it away if nothing needs it, and `hostmux setup` writes it anew"
+        )));
+    }
     Err(Probe::Blocked(format!(
         "{path} is there, and setup did not write it or it was changed since. Move it away if \
          nothing needs it"
     )))
+}
+
+/// Refuses the coordinator's settings if somebody put back ones with another number for this
+/// machine than the one on which blocks may be left. If setup took them over, the only word on
+/// those would go.
+fn other_machine(path: &str, there: &str, record: &Record) -> Result<(), Probe> {
+    if path != service::SETTINGS {
+        return Ok(());
+    }
+    match record.other_machine_with_a_key(there) {
+        None => Ok(()),
+        Some(marketplace) => Err(Probe::Blocked(format!(
+            "{path} names this machine on `{marketplace}` with another number than setup did, and \
+             hostmux may have left blocks on that one. Run `hostmux uninstall` first, which looks \
+             at both, and then setup"
+        ))),
+    }
 }
 
 fn file(path: &str, text: &str, mode: u32, group: &str, reload: Reload) -> Change {
@@ -568,6 +707,44 @@ fn service_files(look: &dyn Look, record: &Record) -> Probe {
         changes.extend(unit);
         changes
     }))
+}
+
+/// Whether a coordinator can have run here before, by what survives the loss of its
+/// directory: the settings, which are written after the first file of holds, and setup's
+/// record that it started the service. An uninstall removes both, once nobody has a GPU.
+///
+/// # Errors
+///
+/// Fails if it cannot be told.
+pub(crate) fn has_run(look: &dyn Look, record: &Record) -> Result<bool, HostError> {
+    Ok(record.service(NAME).is_some() || look.about(service::SETTINGS)?.is_some())
+}
+
+/// The coordinator's file of holds. The first one is written here and nowhere else. One that
+/// was there and is gone or damaged is never made up for by setup: it said who has a GPU.
+fn holds(look: &dyn Look, record: &Record) -> Probe {
+    let at = Change::Holds.place();
+    let unknown = |error: HostError| Probe::Unknown(format!("{at}: {error}"));
+    // One that runs has every hold in memory. Whether another would come up is asked before
+    // each new start.
+    match look.service(NAME) {
+        Ok(service) if service.is_active => return Probe::Satisfied,
+        Ok(_) => {}
+        Err(error) => return Probe::Unknown(format!("the service {NAME}: {error}")),
+    }
+    match look.find(&at) {
+        Err(error) => Probe::Unknown(start::unread(&at, &error)),
+        Ok(Found::Nothing) => match has_run(look, record) {
+            Err(error) => unknown(error),
+            Ok(false) => Probe::Needed(vec![Change::Holds]),
+            Ok(true) => Probe::Blocked(start::gone(&at)),
+        },
+        Ok(Found::File(file)) => match book::read_book(&file.bytes) {
+            Ok(_) => Probe::Satisfied,
+            Err(why) => Probe::Blocked(start::unusable(&at, &file.bytes, &why)),
+        },
+        Ok(_) => Probe::Blocked(start::no_file(&at)),
+    }
 }
 
 fn running(look: &dyn Look, record: &Record) -> Probe {
@@ -626,7 +803,9 @@ pub fn traces(look: &dyn Look) -> Vec<String> {
         ),
         (
             service::STATE_DIRECTORY,
-            "the coordinator's own records. Remove it if you do not want to use hostmux again",
+            "the coordinator's own records, which say who has a GPU. Leave it as it is while the \
+             coordinator runs. Once it is stopped and no marketplace has a renter on this machine, \
+             remove it if you do not want to use hostmux again",
         ),
     ] {
         match is_there(path) {

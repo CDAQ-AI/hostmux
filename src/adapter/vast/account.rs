@@ -46,6 +46,8 @@ pub struct Owned {
     /// How many GPUs those have that may run. One of which Vast does not say it
     /// counts as having all.
     pub own: usize,
+    /// How many renters have a contract for this machine, also one that does not run now.
+    pub renters: usize,
     /// How many GPUs renters have.
     pub rented: usize,
     /// How many of them are those of renters whom an on-demand renter surely cannot
@@ -159,6 +161,7 @@ impl Vast {
             blocked: own.gpus(),
             blocks: own.blocks.into_keys().collect(),
             others: own.others.into_keys().collect(),
+            renters: contracts.len(),
             rented: rented.map(|contract| contract.slots().len()).sum(),
             firm: firm.map(|contract| contract.slots().len()).sum(),
             offer: offer.map(|offer| (offer.num_gpus.unwrap_or_default(), offer.dph_base)),

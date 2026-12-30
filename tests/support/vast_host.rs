@@ -2,7 +2,6 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use hostmux::adapter::fake::FakeAdapter;
@@ -13,6 +12,7 @@ use hostmux::coordinator::book::Kind;
 use hostmux::coordinator::{self, Alert, Coordinator, HoldRequest, Priority, TICK};
 use hostmux::names::{Class, Reference};
 
+use crate::temp::TempDir;
 use crate::vastdouble::{Double, KEY, MACHINE, Server};
 use crate::world::{Disk, Heard, SharedDisk, name};
 
@@ -25,7 +25,9 @@ pub struct Host {
     pub pace: Pace,
     pub priority: Priority,
     pub machine_id: u64,
+    /// It is not there yet.
     pub proofs: PathBuf,
+    _directory: TempDir,
     /// The other marketplaces that the coordinator watches.
     pub others: Vec<Arc<FakeAdapter>>,
 }
@@ -33,7 +35,6 @@ pub struct Host {
 /// Every request that a test made is one that the document lists.
 impl Drop for Host {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.proofs);
         if std::thread::panicking() {
             return;
         }
@@ -47,14 +48,6 @@ impl Drop for Host {
             );
         }
     }
-}
-
-/// A file of a test's own, which is not there yet.
-fn proofs_file() -> PathBuf {
-    static COUNT: AtomicU32 = AtomicU32::new(0);
-    let count = COUNT.fetch_add(1, Ordering::Relaxed);
-    let name = format!("hostmux-proofs-{}-{count}.json", std::process::id());
-    std::env::temp_dir().join(name)
 }
 
 pub fn is_listed(machine: u64, method: &str, path: &str) -> bool {
@@ -72,6 +65,7 @@ pub fn is_listed(machine: u64, method: &str, path: &str) -> bool {
 impl Host {
     pub fn new(gpus: u32) -> Self {
         let clock = Arc::new(ManualClock::default());
+        let directory = TempDir::new();
         Self {
             vast: Server::start(gpus, clock.clone()),
             clock,
@@ -80,7 +74,8 @@ impl Host {
             pace: Pace::default(),
             priority: Priority::NeverDisplace,
             machine_id: MACHINE,
-            proofs: proofs_file(),
+            proofs: directory.path().join("proofs.json"),
+            _directory: directory,
             others: Vec::new(),
         }
     }
@@ -116,6 +111,8 @@ impl Host {
             storage: Box::new(SharedDisk(self.disk.clone())),
             alerts: self.alerts.clone(),
             priority: self.priority,
+            checks: Vec::new(),
+            settings_digest: None,
         };
         Coordinator::start(parts, self.disk.book())
     }

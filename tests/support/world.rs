@@ -1,6 +1,6 @@
 //! A machine, its marketplaces and a coordinator, all in memory.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -9,6 +9,7 @@ use hostmux::adapter::Scope;
 use hostmux::adapter::fake::FakeAdapter;
 use hostmux::clock::ManualClock;
 use hostmux::coordinator::book::{Book, Kind, Storage};
+use hostmux::coordinator::drift::{Check, Finding};
 use hostmux::coordinator::view::{GpuView, HoldView};
 use hostmux::coordinator::{
     Alert, Alerts, Caller, Coordinator, HoldRequest, Parts, Priority, Refusal, TICK,
@@ -84,6 +85,12 @@ pub struct World {
     pub alerts: Arc<Heard>,
     pub disk: Arc<Disk>,
     pub priority: Priority,
+    /// The steps of setup, each with the marketplace that needs it.
+    pub steps: Vec<(&'static str, &'static str)>,
+    /// What a look at a step finds, if it does not hold.
+    pub findings: Arc<Mutex<BTreeMap<&'static str, Finding>>>,
+    /// What the coordinator says of its settings.
+    pub settings_digest: Option<String>,
 }
 
 pub fn name(text: &str) -> Marketplace {
@@ -117,6 +124,9 @@ impl World {
             alerts: Arc::default(),
             disk: Arc::default(),
             priority: Priority::NeverDisplace,
+            steps: Vec::new(),
+            findings: Arc::default(),
+            settings_digest: None,
         }
     }
 
@@ -134,8 +144,29 @@ impl World {
             storage: Box::new(SharedDisk(self.disk.clone())),
             alerts: self.alerts.clone(),
             priority: self.priority,
+            checks: self.steps.iter().map(|step| self.check(*step)).collect(),
+            settings_digest: self.settings_digest.clone(),
         };
         Arc::new(Coordinator::start(parts, self.disk.book()))
+    }
+
+    fn check(&self, (step, serves): (&'static str, &'static str)) -> Check {
+        let findings = Arc::clone(&self.findings);
+        Check {
+            step: step.to_owned(),
+            says: format!("Do {step}"),
+            serves: [name(serves)].into(),
+            fix: "hostmux repair".to_owned(),
+            probe: Box::new(move || {
+                let findings = findings.lock().unwrap();
+                findings.get(step).cloned().unwrap_or(Finding::Holds)
+            }),
+        }
+    }
+
+    /// From now on a look at this step finds this.
+    pub fn find(&self, step: &'static str, finding: Finding) {
+        self.findings.lock().unwrap().insert(step, finding);
     }
 
     pub fn gpu(&self, index: usize) -> GpuId {

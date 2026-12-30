@@ -12,11 +12,11 @@ cd hostmux
 make check
 ```
 
-`make check` runs the format check, Clippy with warnings as errors, and the tests, without and with the `priority`, `vast` and `vast-listing` features. The last two need a C compiler, because its cryptography library is partly written in C and assembly. It is what CI runs on a pull request. `make help` lists the other targets.
+`make check` runs the format check, Clippy with warnings as errors, and the tests, without and with the features of `Cargo.toml`. All but `priority` need a C compiler, because its cryptography library is partly written in C and assembly. CI runs the same on a pull request, each part in a job of its own. `make help` lists the other targets.
 
 hostmux also builds and passes its tests on Rust 1.85, the oldest version it supports. `make msrv` checks that, after `rustup toolchain install 1.85.0`.
 
-No GPU, Docker or marketplace account is needed for any test.
+No GPU, Docker or marketplace account is needed for any test. Those of `hostmux upgrade` and `install.sh` need `openssl`, and make a throwaway key with it.
 
 ## What makes a good change
 
@@ -26,6 +26,8 @@ No GPU, Docker or marketplace account is needed for any test.
 - **Free of new dependencies, or clear about why not.** hostmux is kept small on purpose. If a change needs a crate, say in the pull request what the standard library cannot do, who maintains the crate, what it pulls in and what its licence is. The build uses the copies in `vendor/` and not the network. To add, change or remove a crate, edit `Cargo.toml` and run `make vendor`. To take a newer version of one that is there, run `make update CRATE=<name>`. `cargo add` and `cargo update` do not work here, because they cannot see the registry. Commit `Cargo.lock` and `vendor/` with the change. CI makes the copies again and compares.
 
 [AGENTS.md](AGENTS.md) has the layout of the code and the rules a change must keep.
+
+A change that a host notices gets a line under "Unreleased" in [CHANGELOG.md](CHANGELOG.md). [Making a release](docs/releasing.md) is for the project's owner, who alone has the signing key.
 
 ## Asking for a marketplace
 

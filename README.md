@@ -18,7 +18,7 @@ You list the same GPUs on every marketplace you choose. When a renter on one of 
 It is open source, it runs on your own machine, and your marketplace keys never leave it.
 
 > [!IMPORTANT]
-> **hostmux is in development and has no release yet.** This repository is being built in the open, one pull request at a time. Today it holds the coordinator, which keeps one holder per GPU, and the local interface through which a marketplace's agent asks it for GPUs. `check`, `setup` and `uninstall` prepare a machine, start the coordinator and undo both. A build made for it also connects Vast, the first marketplace that hostmux watches: it checks the key, makes or keeps your listing, and `verify` says whether the machine can be rented. All of that has been tested against a double of Vast and not against Vast itself. Nothing sets CDAQ up yet, so there is no second marketplace, and no GPU is shared. [Status](#status) shows what works now and what comes next.
+> **hostmux is in development and has no release yet.** This repository is being built in the open, one pull request at a time. Today it holds the coordinator, which keeps one holder per GPU, and the local interface through which a marketplace's agent asks it for GPUs. `check`, `setup` and `uninstall` prepare a machine, start the coordinator and undo both. `status` shows who has each GPU and what needs you, and `repair` puts back what somebody undid. A build made for it also connects Vast, the first marketplace that hostmux watches: it checks the key, makes or keeps your listing, and `verify` says whether the machine can be rented. All of that is tested against a double of Vast. On one real host, `setup`, `status` and `verify` of an earlier build also ran against Vast itself, with no block, listing or renter there yet. Nothing sets CDAQ up yet, so there is no second marketplace, and no GPU is shared. [Status](#status) shows what works now and what comes next.
 
 ## Why
 
@@ -54,10 +54,13 @@ More in [How it works](docs/how-it-works.md).
 | Foundation | This repository, the command list, tests and checks | Done |
 | Live-machine test | Blocking and releasing a GPU, measured on a real listed machine | Done for Vast, with one GPU |
 | Coordinator | One holder per GPU, and the local interface for cooperating marketplaces | Done |
-| First watched marketplace | Seeing a rental on [Vast](docs/marketplaces/vast.md) and blocking GPUs there | Built, not yet run against Vast. In a build only if you ask for it |
-| Setup | [`check`, `setup`](docs/setup.md) and [`uninstall`](docs/uninstall.md), with the plan and the record of changes | Done for the machine and for Vast, tested on a simulated machine. CDAQ is next |
-| Listing | [Listing](docs/listing.md) on each marketplace you choose, `verify`, and a rehearsal that proves sharing works | Listing on Vast, `verify` and the rehearsal are built, not yet run against Vast |
-| **First release** | `status`, `repair`, the day-two commands, signed releases and an installer | Planned |
+| First watched marketplace | Seeing a rental on [Vast](docs/marketplaces/vast.md) and blocking GPUs there | Built. `setup`, `status` and `verify` of an earlier build have run against Vast itself, with no block, listing or renter there yet. In a build only if you ask for it |
+| Setup | [`check`, `setup`](docs/setup.md) and [`uninstall`](docs/uninstall.md), with the plan and the record of changes | Done for the machine and for Vast, tested on a simulated machine. An earlier build has run on one real host with one GPU, not listed and without a renter. CDAQ is next |
+| Listing | [Listing](docs/listing.md) on each marketplace you choose, `verify`, and a rehearsal that proves sharing works | Listing on Vast, `verify` and the rehearsal are built. `verify` of an earlier build has run against Vast itself, with no block, listing or renter there yet |
+| Running it | [`status`, `repair` and alerts](docs/status.md): who has each GPU, and what somebody undid on the machine | Done, tested on a simulated machine. An earlier build has run on one real host with one GPU, not listed and without a renter |
+| Changing it | [`list`, `add` and `remove`](docs/add-and-remove.md): one marketplace at a time, on a machine that is set up | Done, tested on a simulated machine. `add` and `remove` of an earlier build have also run on one real host with one GPU, not listed and without a renter, and `list` has not |
+| Who comes first | [`set priority` and `reserve`](docs/priority-and-reserve.md): whether a renter may take a GPU from another one, and GPUs that you keep for one marketplace | Done, tested on a simulated machine. An earlier build has run on one real host with one GPU, not listed and without a renter |
+| **First release** | Signed releases, an installer, and [`upgrade`](docs/upgrade.md) | Built, tested against a double of the releases page. An earlier build has run on one real host with a test key. No release has been made |
 | Web page | Setup and status in a browser, served from your machine (`ui`) | Planned |
 | Usage | Which marketplace rented your GPUs and when, with earnings where a marketplace reports them (`usage`) | Planned |
 | Fresh machines | Setup also installs each marketplace's own software | Planned |
@@ -128,17 +131,18 @@ The guide is [docs/agent-setup.md](docs/agent-setup.md). It tells the agent what
 | --- | --- | --- | --- |
 | `check` | Read the machine and show what setup would change | No | Yes |
 | `setup` | Choose marketplaces, read the plan, confirm and apply it | After you confirm | Yes |
-| `status` | Show each marketplace's state and who holds each GPU | No | Not yet |
+| `status` | Show each marketplace's state and who holds each GPU | No | Yes |
 | `verify` | Ask each marketplace whether the machine can be rented | No | Yes |
-| `repair` | Re-apply a setup step that no longer holds | After you confirm | Not yet |
-| `list` | Create or change a listing on a marketplace | After you confirm | Not yet |
-| `add` | Add a marketplace to a machine that is set up | After you confirm | Not yet |
-| `remove` | Stop sharing with one marketplace | After you confirm | Not yet |
-| `set` | Change the priority between kinds of renter | After you confirm | Not yet |
-| `reserve` | Keep some GPUs for one marketplace | After you confirm | Not yet |
+| `repair` | Re-apply a setup step that no longer holds | After you confirm | Yes |
+| `release` | Clear a hold whose renter has gone | After you confirm | Yes |
+| `list` | Create or change a listing on a marketplace | After you confirm | Yes |
+| `add` | Add a marketplace to a machine that is set up | After you confirm | Yes |
+| `remove` | Stop sharing with one marketplace | After you confirm | Yes |
+| `set` | Change the priority between kinds of renter | After you confirm | Yes |
+| `reserve` | Keep some GPUs for one marketplace | After you confirm | Yes |
 | `usage` | Show which marketplace rented the GPUs and when | No | Not yet |
 | `ui` | Serve setup and status as a local web page | After you confirm | Not yet |
-| `upgrade` | Fetch a signed release and apply its new steps | After you confirm | Not yet |
+| `upgrade` | Fetch a signed release and apply its new steps | After you confirm | Yes |
 | `uninstall` | Reverse every recorded change and say what is left | After you confirm | Yes |
 | `commands` | List every command and whether this build has it | No | Yes |
 | `help` | Show help for hostmux or for one command | No | Yes |
@@ -157,7 +161,7 @@ The coordinator is a service, not a command for you to run. The system runs it a
 - **It contacts a marketplace only if you chose it.** That includes CDAQ.
 - **It never changes a listing, a price or an end date without showing you first** and getting your yes.
 - **It never displaces a running renter** unless you turn that on, and never an on-demand renter.
-- **It never updates itself.**
+- **It never updates itself.** It asks GitHub for a release only when you run `hostmux upgrade`, and for the newest version only if you let `status` do that.
 
 ## CDAQ's part
 
@@ -172,12 +176,18 @@ If you host GPUs, [cdaq.ai/host](https://www.cdaq.ai/host) says what selling on 
 - [How it works](docs/how-it-works.md): the parts, who holds a GPU, setup, keys and what is stored
 - [Setup](docs/setup.md): what it changes, the answers file, and what to do when a run stops
 - [Listing](docs/listing.md): what hostmux sends for your listing, and whether the machine can be rented
+- [Status, repair and alerts](docs/status.md): what needs you, how it is put right, and a command of your own that is told
+- [Adding and removing a marketplace](docs/add-and-remove.md): what `list`, `add` and `remove` do, and when they refuse
+- [Who comes first](docs/priority-and-reserve.md): the priority between renters, and GPUs that you keep for one marketplace
+- [Upgrading](docs/upgrade.md): how another version takes the place of the one you have
+- [Many machines](docs/fleet.md): one file of answers, over SSH or with Ansible
 - [Uninstalling](docs/uninstall.md): what is undone and what is left
 - [Risks](docs/risks.md): what sharing can cost you on each marketplace
 - [Vast](docs/marketplaces/vast.md): what hostmux does on your Vast account, the key it needs and the risks
 - [The local interface](docs/local-interface.md): how a marketplace's own agent asks for GPUs
 - [Guide for AI agents](docs/agent-setup.md): setting hostmux up on a host's behalf
 - [Contributing](CONTRIBUTING.md): building, testing and sending a change
+- [Changelog](CHANGELOG.md): what changed for a host
 - [Requests from marketplaces](docs/marketplace-requests.md): asking for one to be added, corrected or removed
 - [Security](SECURITY.md): reporting a vulnerability
 - [AGENTS.md](AGENTS.md): for AI agents working on this code

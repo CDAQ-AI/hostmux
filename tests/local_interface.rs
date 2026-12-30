@@ -17,6 +17,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use hostmux::adapter::{AdapterError, Scope};
+use hostmux::coordinator::drift::{Finding, SURE};
 use hostmux::coordinator::view::Repair;
 use hostmux::coordinator::{Caller, Coordinator};
 use hostmux::local::{self, Limits, OPERATIONS, Server};
@@ -417,7 +418,8 @@ fn every_repair_is_in_the_document() {
         Repair::Rehearsal => Some(Repair::Blocks),
         Repair::Blocks => Some(Repair::Machine),
         Repair::Machine => Some(Repair::Storage),
-        Repair::Storage => None,
+        Repair::Storage => Some(Repair::Setup),
+        Repair::Setup => None,
     };
     let mut served: Vec<Value> = std::iter::successors(Some(Repair::Rehearsal), |last| next(*last))
         .map(|repair| json!(repair))
@@ -437,7 +439,10 @@ fn hold(world: &World, reference: &str, gpu: usize) -> Value {
 #[test]
 fn every_answer_is_as_the_document_says() {
     let document = Document::read();
-    let world = World::new(2, &[Scope::Gpu]);
+    let mut world = World::new(2, &[Scope::Gpu]);
+    world.steps = vec![("a", "watched-1"), ("b", "second")];
+    let digest = "0123456789abcdef".repeat(4);
+    world.settings_digest = Some(digest.clone());
     let coordinator = world.start();
     let agent = open_door(&coordinator, Some(cdaq()), Limits::default());
     let rival = open_door(&coordinator, Some(second()), Limits::default());
@@ -456,14 +461,28 @@ fn every_answer_is_as_the_document_says() {
         answer
     };
 
-    for door in [&agent, &rival, &host] {
-        ask(door, "GET", "/v1/status", None, 200);
+    // Which settings the coordinator read is for the host alone.
+    for (door, told) in [
+        (&agent, Value::Null),
+        (&rival, Value::Null),
+        (&host, json!(digest)),
+    ] {
+        let status = ask(door, "GET", "/v1/status", None, 200);
+        assert_eq!(status.get("settings_digest"), Some(&told), "{status}");
         ask(door, "GET", "/v1/gpus", None, 200);
     }
     for (method, path, _) in OPERATIONS {
         let path = path.replace("{id}", "cdaq-1");
         let answer = ask(&nobody, method, &path, None, 403);
         assert_eq!(code(&answer), "unknown_caller");
+    }
+
+    // The whole state is the host's alone.
+    let report = ask(&host, "GET", "/v1/report", None, 200);
+    assert_eq!(report["status"]["settings_digest"], json!(digest));
+    for door in [&agent, &rival] {
+        let refused = ask(door, "GET", "/v1/report", None, 403);
+        assert_eq!(code(&refused), "forbidden");
     }
 
     let granted = ask(
@@ -532,6 +551,63 @@ fn every_answer_is_as_the_document_says() {
     let stands = reserved["id"].as_str().expect("an id");
     let release = format!("/v1/holds/{stands}/release");
     ask(&host, "POST", &release, None, 500);
+
+    // Everything that a report can hold: a step that is undone, one that cannot be looked at,
+    // a marketplace, a machine and a disk in trouble, and the alerts of all of that.
+    world.find("a", Finding::Drifted("gone".to_owned()));
+    world.find("b", Finding::Unclear("not read".to_owned()));
+    coordinator.check();
+    world.clock.advance(SURE);
+    coordinator.check();
+    let report = ask(&host, "GET", "/v1/report", None, 200);
+    assert_eq!(report["repairs"][0]["step"], "a");
+    assert_eq!(report["unclear"][0]["step"], "b");
+    assert!(report["machine_error"].is_string() && report["storage_error"].is_string());
+    assert!(
+        report["marketplaces"][2]["problem"]["kind"].is_string(),
+        "{report}"
+    );
+    assert!(!report["alerts"].as_array().expect("alerts").is_empty());
+    world.machine.set_broken(false);
+    world.disk.set_full(false);
+    coordinator.tick();
+    let answer = ask(
+        &agent,
+        "POST",
+        "/v1/holds",
+        Some(&hold(&world, "z", 0)),
+        503,
+    );
+    assert_eq!(code(&answer), "repair_needed");
+}
+
+/// The kinds of alert that the code has are those of the document.
+#[test]
+fn every_kind_of_alert_is_in_the_document() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/coordinator/note.rs");
+    let source = fs::read_to_string(source).expect("the code");
+    let start = source
+        .find("let (kind, marketplaces) = match alert")
+        .expect("the kinds");
+    let kinds = source[start..]
+        .split("let message = ")
+        .next()
+        .expect("the kinds");
+    // Nothing else there is in quotation marks.
+    let used: BTreeSet<&str> = kinds.split('"').skip(1).step_by(2).collect();
+    let document = Document::read();
+    let written = document
+        .0
+        .pointer("/components/schemas/Alert/properties/kind/x-extensible-enum")
+        .and_then(Value::as_array)
+        .expect("the kinds");
+    let written: BTreeSet<&str> = written.iter().filter_map(Value::as_str).collect();
+    assert_eq!(used, written);
+    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/status.md");
+    let page = fs::read_to_string(page).expect("the page on alerts");
+    for kind in used {
+        assert!(page.contains(&format!("| `{kind}` |")), "no row for {kind}");
+    }
 }
 
 #[test]
@@ -640,11 +716,15 @@ fn answers_may_grow_and_requests_are_strict() {
 #[test]
 fn a_request_over_a_limit_or_out_of_shape_is_refused() {
     let world = World::new(1, &[]);
+    let coordinator = world.start();
+    let door = open_door(&coordinator, Some(cdaq()), Limits::default());
+    // Only for what never arrives in whole. Anything else could be too late here on a busy
+    // computer.
     let limits = Limits {
         read: Duration::from_millis(50),
         ..Limits::default()
     };
-    let door = open_door(&world.start(), Some(cdaq()), limits);
+    let hasty = open_door(&coordinator, Some(cdaq()), limits);
     let long = "x".repeat(9000);
     for (request, status, expected) in [
         (format!("GET /{long} HTTP/1.1\r\n\r\n"), 413, "too_long"),
@@ -667,11 +747,13 @@ fn a_request_over_a_limit_or_out_of_shape_is_refused() {
             "bad_request",
         ),
     ] {
+        let door = if status == 408 { &hasty } else { &door };
         let (got, body) = door.raw(request.as_bytes());
         let start: String = request.chars().take(40).collect();
         assert_eq!((got, code(&body)), (status, expected), "{start}");
     }
     assert_eq!(door.ask("GET", "/v1/status", None).0, 200);
+    eventually(|| (hasty.ask("GET", "/v1/status", None).0 == 200).then_some(()));
 }
 
 #[test]
@@ -708,9 +790,20 @@ fn a_user_with_too_many_connections_is_turned_away_and_nobody_else_is() {
 #[test]
 fn a_caller_that_has_left_is_granted_nothing() {
     let document = Document::read();
-    let world = World::new(1, &[Scope::Gpu]);
+    let world = World::new(2, &[Scope::Gpu]);
     let coordinator = world.start();
     let door = open_door(&coordinator, Some(cdaq()), Limits::default());
+    // Another request is being worked on until this one's caller has left. Without that, the
+    // server can be quicker than this test, and grant the hold to a caller that is still there.
+    let (reach, reached) = mpsc::channel();
+    let (go_on, may_go_on) = mpsc::channel();
+    world.markets[0].before_next_block(move |_| {
+        reach.send(()).expect("the test is waiting");
+        may_go_on.recv().expect("the test goes on");
+    });
+    let other = (coordinator.clone(), world.request("b", &[1]));
+    let other = std::thread::spawn(move || other.0.create_hold(&second(), &other.1));
+    reached.recv().expect("a block");
     let body = hold(&world, "a", 0).to_string();
     let length = body.len();
     let mut stream = door.connect();
@@ -720,10 +813,15 @@ fn a_caller_that_has_left_is_granted_nothing() {
     )
     .expect("a request");
     stream.shutdown(Shutdown::Write).expect("half a close");
+    go_on.send(()).expect("the block is waiting");
     let (status, answer) = answer(&mut stream);
     document.check_answer("POST", "/v1/holds", "application/json", status, &answer);
     assert_eq!((status, code(&answer)), (409, "caller_gone"));
-    assert!(world.disk.book().counts.is_empty(), "nothing was written");
+    let other = other.join().expect("no panic").expect("a hold");
+    let book = world.disk.book();
+    let holds: Vec<_> = book.holds.iter().map(|hold| &hold.id).collect();
+    assert_eq!(holds, [&other.id]);
+    assert_eq!(book.counts.len(), 1, "nothing was written for this caller");
     assert_eq!(
         door.ask("POST", "/v1/holds", Some(&hold(&world, "a", 0))).0,
         201

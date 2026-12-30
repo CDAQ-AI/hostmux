@@ -5,25 +5,32 @@
 //! apart is in the list and not in the code: it is first, it is labelled, and it is
 //! marked at first until the host unmarks it.
 
+pub(crate) mod goes_by;
 pub mod list;
 pub mod machine;
+mod start;
 #[cfg(test)]
 mod tests;
 #[cfg(feature = "vast")]
 pub mod vast;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use serde::Serialize;
 use serde_json::Value;
 
 use self::list::{Entry, Risk, State};
 use self::machine::Machine;
-use crate::engine::change::Keys;
+pub(crate) use self::start::{SETTINGS_ANEW, unread};
+use crate::adapter::{KeyFile, Options};
+use crate::coordinator::drift::Finding;
+use crate::engine::change::{Change, Keys};
 use crate::engine::host::{Found, Look};
 use crate::engine::listing::{NotMade, Offer, Term};
 use crate::engine::record::{Listing, Record};
 use crate::engine::{Phase, Probe, Step};
+use crate::release::Place;
 use crate::service;
 
 /// What happens when an on-demand renter wants a GPU that an interruptible
@@ -60,6 +67,35 @@ impl ListingChoice {
     }
 }
 
+/// What kind of value one of [`Advanced`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Amount {
+    /// Dollars, which can be 0.
+    Dollars,
+    /// A part of 1: 0 is nothing.
+    Fraction,
+    /// Whole gigabytes.
+    Gigabytes,
+}
+
+/// A value of a listing that has a usual one, which the host can replace.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct Advanced {
+    /// The marketplace's own name for it.
+    pub name: &'static str,
+    /// What it can be.
+    pub kind: Amount,
+    /// What is sent if the host says nothing.
+    pub usual: f64,
+    /// What it is.
+    pub says: &'static str,
+    /// Where the usual value comes from.
+    pub from: &'static str,
+    /// What another value than the usual one does, in one sentence.
+    pub otherwise: &'static str,
+}
+
 /// Where a key is read from.
 #[derive(Clone, PartialEq, Eq)]
 pub enum KeySource {
@@ -85,8 +121,13 @@ pub struct Choice {
     pub machine: Option<u64>,
     /// What the host commits to, by name.
     pub commitments: BTreeMap<String, String>,
+    /// The values of the listing that the host gave in place of the usual ones, by name.
+    pub advanced: BTreeMap<String, String>,
     /// Where its keys are, by name.
     pub keys: BTreeMap<String, KeySource>,
+    /// Its entry in the coordinator's settings, if it is connected and that is to stay as it
+    /// is. Without one, its recipe makes the entry.
+    pub setting: Option<Setting>,
 }
 
 /// Everything that setup asks a host.
@@ -186,10 +227,14 @@ pub struct Offers {
     pub rented: usize,
     /// How many have one who would make way. They are part of what is offered.
     pub displaceable: usize,
-    /// How many hostmux blocks.
+    /// How many hostmux blocks. A block that does not run has none.
     pub blocked: usize,
+    /// How many blocks of hostmux's are there, also those that do not run.
+    pub blocks: usize,
     /// How many the host's own instances have, but for those blocks.
     pub own: usize,
+    /// How many renters have a contract for it, also one that does not run now.
+    pub renters: usize,
     /// What an offer would lack once blocks are there, if a search asks for more than is
     /// left then. It could leave the offers for that, also if the block does nothing.
     pub short_of: Option<String>,
@@ -210,6 +255,63 @@ pub struct ByHand {
     pub terms: Vec<Term>,
 }
 
+/// A step of [`Phase::Coexist`] or [`Phase::Connect`], as it is looked at again once it was
+/// applied: by the coordinator every few minutes, and by `status` and `repair`.
+#[derive(Clone, Copy)]
+pub struct Kept {
+    /// The step's name.
+    pub step: &'static str,
+    /// When it runs.
+    pub phase: Phase,
+    /// The sentence that the host reads.
+    pub says: &'static str,
+    /// The command that puts it right.
+    pub fix: &'static str,
+    /// Whether it still holds. It is given the machine to read and has nothing to ask a
+    /// marketplace with. The coordinator cannot read setup's record and gives an empty one,
+    /// so it can tell that a step does not hold, and not always what is missing.
+    pub probe: fn(&dyn Look, &Record) -> Probe,
+}
+
+/// The command that puts most steps right.
+pub const REPAIR: &str = "hostmux repair";
+/// The command for what the host has to be asked for.
+pub const SETUP_AGAIN: &str = "hostmux setup";
+
+impl Kept {
+    /// The step for a plan.
+    #[must_use]
+    pub fn as_step(&self, marketplace: Option<&str>) -> Step {
+        Step {
+            id: self.step.to_owned(),
+            marketplace: marketplace.map(str::to_owned),
+            phase: self.phase,
+            says: self.says.to_owned(),
+            risks: Vec::new(),
+            cannot_be_undone: None,
+            listing: None,
+            probe: Box::new(self.probe),
+        }
+    }
+
+    /// Whether the step holds, by what can be read without root.
+    #[must_use]
+    pub fn look(&self, look: &dyn Look) -> Finding {
+        match (self.probe)(look, &Record::default()) {
+            Probe::Satisfied => Finding::Holds,
+            Probe::Needed(changes) => {
+                let places: Vec<String> = changes.iter().map(Change::place).collect();
+                Finding::Drifted(format!("{} is not as setup left it", places.join(" and ")))
+            }
+            Probe::Blocked(why) => Finding::Drifted(why),
+            Probe::Unknown(why) => Finding::Unclear(why),
+        }
+    }
+}
+
+/// Reads the file of a coordinator's key, as the coordinator would.
+pub type ReadsKey<'a> = &'a dyn Fn(&Path) -> Result<Option<KeyFile>, String>;
+
 /// The knowledge of one marketplace, or of the machine.
 pub trait Recipe: Send + Sync {
     /// The marketplace's name. `None` for the machine.
@@ -219,8 +321,26 @@ pub trait Recipe: Send + Sync {
     /// changes nothing: their probes do the reading.
     fn steps(&self, choices: &Choices, at: At<'_>) -> Vec<Step>;
 
+    /// Each of its steps of [`Phase::Coexist`] and [`Phase::Connect`], to be looked at again.
+    /// A test holds this to [`Self::steps`].
+    fn kept(&self) -> Vec<Kept> {
+        Vec::new()
+    }
+
     /// What it adds to the coordinator's settings.
     fn setting(&self, choices: &Choices, at: At<'_>) -> Option<Setting>;
+
+    /// Whether the coordinator could watch the marketplace with these settings, as far as the
+    /// machine alone says. `read` gives the key's file, or `None` if it is about to be
+    /// written. `None` is for a marketplace that this build has no adapter for, as with
+    /// [`crate::adapter::find`].
+    ///
+    /// # Errors
+    ///
+    /// Says what is wrong with them. The marketplace is not asked.
+    fn can_be_watched(&self, _: &Options, _read: ReadsKey<'_>) -> Option<Result<(), String>> {
+        None
+    }
 
     /// The steps of a marketplace that is not chosen: what is in the way of doing
     /// without it.
@@ -248,6 +368,12 @@ pub trait Recipe: Send + Sync {
     /// Whether this build makes listings there.
     fn can_list(&self) -> bool {
         true
+    }
+
+    /// The values of a listing that have a usual one. The host sets them only if they want
+    /// to.
+    fn advanced(&self) -> &'static [Advanced] {
+        &[]
     }
 
     /// Every value of the listing that the choices describe, or why there is none.
@@ -280,10 +406,27 @@ pub trait Recipe: Send + Sync {
         None
     }
 
+    /// Whether a block there takes all of the machine that is free, because it cannot be told
+    /// which GPU is meant.
+    fn is_blocked_whole(&self) -> bool {
+        false
+    }
+
     /// What it offers of this machine now, for a rehearsal. `None` if this is no
     /// marketplace that hostmux blocks GPUs on. It changes nothing.
     fn offers(&self, _setting: &Value, _: &dyn Look) -> Option<Result<Offers, String>> {
         None
+    }
+
+    /// Ends every block of hostmux's there, and waits until none is shown. It is asked only
+    /// once the coordinator no longer watches the marketplace, which would make them again,
+    /// and while nobody can rent the machine there.
+    ///
+    /// # Errors
+    ///
+    /// Some blocks may remain, or that cannot be told.
+    fn end_blocks(&self, _setting: &Value, _: &dyn Look) -> Result<(), String> {
+        Err("this build cannot end blocks there".to_owned())
     }
 
     /// What hostmux made there that stays when it goes, for the host. `is_after` says
@@ -314,6 +457,8 @@ pub struct Kit {
     /// The marketplaces that could be chosen if this build was not made without
     /// them.
     pub left_out: BTreeSet<String>,
+    /// Where this build finds a newer one, or why it can use none.
+    pub releases: Result<Place, String>,
 }
 
 impl Kit {
@@ -325,11 +470,15 @@ impl Kit {
     #[must_use]
     pub fn of_this_build() -> Self {
         let list = list::read(include_str!("../../marketplaces.yaml"));
-        Self::new(
+        let kit = Self::new(
             list.expect("the list is read by a test"),
             is_in_this_build,
             recipes(),
-        )
+        );
+        Self {
+            releases: Place::of_this_build(),
+            ..kit
+        }
     }
 
     /// A kit from a list, what a build leaves in, and its recipes.
@@ -352,6 +501,8 @@ impl Kit {
             recipes,
             can_displace: cfg!(feature = "priority"),
             left_out,
+            // Only the build itself knows the real ones. A kit that is made up never asks them.
+            releases: Err("this kit knows no releases".to_owned()),
         }
     }
 
@@ -391,19 +542,25 @@ impl Kit {
     #[must_use]
     pub fn watches(&self, choices: &Choices, at: At<'_>) -> bool {
         self.connected(choices)
-            .any(|(_, recipe, _)| matches!(recipe.setting(choices, at), Some(Setting::Watched(_))))
+            .any(|(_, recipe, _)| matches!(setting(recipe, choices, at), Some(Setting::Watched(_))))
     }
 
     /// Every step for these choices: the machine's own, and then each
     /// marketplace's. Nothing is planned for one that this build cannot connect.
     #[must_use]
     pub fn steps(&self, choices: &Choices, at: At<'_>) -> Vec<Step> {
-        let connected: Vec<_> = self.connected(choices).collect();
+        let mut connected: Vec<_> = self.connected(choices).collect();
+        // One whose agent asks for each GPU comes after those that hostmux blocks, so
+        // that its first renter does not keep a listing of theirs from being made.
+        connected.sort_by_key(|(_, recipe, _)| {
+            matches!(setting(*recipe, choices, at), Some(Setting::Cooperating(_)))
+        });
         let settings = connected
             .iter()
-            .filter_map(|(_, recipe, _)| recipe.setting(choices, at));
-        let machine = Machine {
-            needs_runtime: connected.iter().any(|(entry, ..)| entry.needs_runtime),
+            .filter_map(|(_, recipe, _)| setting(*recipe, choices, at));
+        let need_runtime = connected.iter().filter(|(entry, ..)| entry.needs_runtime);
+        let mut machine = Machine {
+            need_runtime: need_runtime.map(|(entry, ..)| entry.name.clone()).collect(),
             ports: connected
                 .iter()
                 .flat_map(|(entry, ..)| {
@@ -412,10 +569,23 @@ impl Kit {
                 })
                 .collect(),
             settings: settings.collect(),
+            checks: Vec::new(),
+            can_look: self.releases.is_ok(),
         };
+        machine.checks = machine.checks();
+        for (_, recipe, _) in &connected {
+            let name = recipe.marketplace().map(str::to_owned);
+            let kept = recipe.kept().into_iter();
+            machine
+                .checks
+                .extend(kept.map(|kept| service::CheckSetting {
+                    step: kept.step.to_owned(),
+                    marketplaces: name.clone().into_iter().collect(),
+                }));
+        }
         let mut steps = machine.steps(choices, at);
         let is_watched = |it: &(&Entry, &dyn Recipe, &Choice)| {
-            matches!(it.1.setting(choices, at), Some(Setting::Watched(_)))
+            matches!(setting(it.1, choices, at), Some(Setting::Watched(_)))
         };
         steps.push(self.watched_step(connected.iter().any(is_watched)));
         for entry in &self.marketplaces {
@@ -432,6 +602,18 @@ impl Kit {
             }));
         }
         steps
+    }
+
+    /// Every step that can be looked at again, the machine's own first, each with its
+    /// marketplace.
+    #[must_use]
+    pub fn kept(&self) -> Vec<(Option<&str>, Kept)> {
+        let own = machine::kept().into_iter().map(|kept| (None, kept));
+        let theirs = self.recipes.iter().flat_map(|recipe| {
+            let kept = recipe.kept().into_iter();
+            kept.map(|kept| (recipe.marketplace(), kept))
+        });
+        own.chain(theirs).collect()
     }
 
     /// The step that looks whether the coordinator watches a marketplace that this
@@ -557,6 +739,14 @@ fn recipes() -> Vec<Box<dyn Recipe>> {
         #[cfg(feature = "vast")]
         Box::new(vast::VastRecipe::of_this_build()),
     ]
+}
+
+/// What a chosen marketplace adds to the coordinator's settings: what is there already, or
+/// what its recipe makes of the choices.
+fn setting(recipe: &dyn Recipe, choices: &Choices, at: At<'_>) -> Option<Setting> {
+    let choice = choices.chosen.get(recipe.marketplace()?)?;
+    let there = choice.setting.clone();
+    there.or_else(|| recipe.setting(choices, at))
 }
 
 /// The listing that a choice makes or keeps.

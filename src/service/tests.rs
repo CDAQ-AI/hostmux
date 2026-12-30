@@ -1,5 +1,11 @@
-use super::{Fault, SETTINGS, SOCKET, STATE_DIRECTORY, read_settings};
-use crate::coordinator::{Caller, Priority};
+use std::io;
+use std::sync::Arc;
+
+use super::{Fault, SETTINGS, SOCKET, STATE_DIRECTORY, parts, read_settings};
+use crate::coordinator::book::{Book, Storage};
+use crate::coordinator::drift::Finding;
+use crate::coordinator::{Alert, Alerts, Caller, Priority};
+use crate::digest::sha256;
 use crate::names::Marketplace;
 
 fn wrong(text: &str) -> String {
@@ -24,6 +30,38 @@ fn the_settings_say_who_may_ask() {
     assert_eq!(settings.priority, Priority::NeverDisplace);
     assert_eq!(settings.state_directory.to_str(), Some(STATE_DIRECTORY));
     assert_eq!(settings.socket.to_str(), Some("/tmp/s"));
+}
+
+/// The digest is of what was read, to the last space, and not of what it means.
+#[test]
+fn the_digest_is_of_the_very_text_that_was_read() {
+    let read = |text: &str| {
+        let settings = read_settings(text).map_err(|fault| format!("{fault:?}"));
+        settings.expect("settings").digest
+    };
+    let text = "{ \"format\": 1 }\n";
+    let known = "b73f2b880f679da6e9e916d37766a8f96256fb2c633b957ddbce75a1a33eac3d";
+    assert_eq!(read(text), known);
+    assert_ne!(read("{ \"format\": 1 }"), known);
+}
+
+/// The coordinator is given that digest, to tell the host.
+#[test]
+fn the_coordinator_is_given_the_digest_of_its_settings() {
+    struct Nowhere;
+    impl Storage for Nowhere {
+        fn save(&self, _: &Book) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Alerts for Nowhere {
+        fn raise(&self, _: &Alert) {}
+    }
+    let text = "{ \"format\": 1 }\n";
+    let settings = read_settings(text).map_err(|fault| format!("{fault:?}"));
+    let settings = settings.expect("settings");
+    let parts = parts(settings, Vec::new(), Box::new(Nowhere), Arc::new(Nowhere));
+    assert_eq!(parts.settings_digest, Some(sha256(text.as_bytes())));
 }
 
 #[test]
@@ -224,8 +262,15 @@ fn the_unit_and_the_service_agree() {
     assert_eq!(value("StateDirectoryMode"), "0700");
     let run = format!("/run/{}/", value("RuntimeDirectory"));
     assert!(SOCKET.starts_with(&run));
+    // It can write nowhere else, which is why settings that name another place are refused.
+    assert_eq!(value("ProtectSystem"), "strict");
+    assert!(!unit.contains("ReadWritePaths"));
     assert_eq!(value("ConditionPathExists"), SETTINGS);
     assert_ne!(value("User"), "root");
+    // However often it ended before, systemd starts it. The setting counts in `[Unit]` alone.
+    assert_eq!(value("Restart"), "always");
+    let (head, _) = unit.split_once("[Service]").expect("both parts");
+    assert!(head.contains("\nStartLimitIntervalSec=0\n"));
 }
 
 /// The settings a reader copies from the page are settings that work.
@@ -239,4 +284,42 @@ fn the_settings_in_the_documents_are_accepted() {
         .expect("an example");
     let settings = read_settings(example);
     assert!(settings.is_ok(), "{:?}", settings.err());
+}
+
+#[test]
+fn the_checks_say_whom_each_step_serves() {
+    let read = |checks: &str| {
+        let text = format!(
+            r#"{{"format":1,"cooperating":[{{"marketplace":"a","uid":5}},{{"marketplace":"b","uid":6}}],"checks":{checks}}}"#
+        );
+        match read_settings(&text) {
+            Ok(settings) => Ok(settings.checks),
+            Err(Fault::Wrong(why)) => Err(why),
+            Err(Fault::NotBuilt(what)) => panic!("{what}"),
+        }
+    };
+    let checks = read(r#"[{"step":"one"},{"step":"two","marketplaces":["b"]}]"#).expect("checks");
+    let served: Vec<usize> = checks.iter().map(|(_, serves)| serves.len()).collect();
+    assert_eq!(served, [2, 1]);
+    for (text, why) in [
+        (
+            r#"[{"step":"one","marketplaces":["planted"]}]"#,
+            "neither in",
+        ),
+        (r#"[{"step":"one"},{"step":"one"}]"#, "named twice"),
+        (r#"[{"step":"Planted key"}]"#, "no step's name"),
+        (r#"[{"step":""}]"#, "no step's name"),
+        (r#"[{"step":"one","fix":"planted"}]"#, "unknown field"),
+    ] {
+        let found = read(text).expect_err("a refusal");
+        assert!(found.contains(why), "{text}: {found}");
+        assert!(!found.contains("lanted"), "{found}");
+    }
+    // A step of a newer build stops nothing. The host is told that nobody looks at it.
+    let known = super::known_checks(checks, &|_| None);
+    assert!(
+        known
+            .iter()
+            .all(|check| matches!((check.probe)(), Finding::Unclear(_)))
+    );
 }

@@ -5,13 +5,14 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::sync::{Arc, Mutex};
 
-use hostmux::clock::ManualClock;
+use hostmux::adapter::Options;
+use hostmux::clock::{Clock, ManualClock};
 use hostmux::engine::change::Change;
 use hostmux::engine::host::{Act, Found, Look};
-use hostmux::engine::record::{DIRECTORY, FILE, Record};
-use hostmux::engine::simulated::{Content, Item, SimulatedHost};
+use hostmux::engine::record::{DIRECTORY, FILE, Record, State};
+use hostmux::engine::simulated::{Content, Fault, Item, SimulatedHost};
 use hostmux::engine::{Phase, Probe, Step};
-use hostmux::recipe::{At, Choices, Kit, ListingChoice, Recipe, Setting, list};
+use hostmux::recipe::{At, Choices, Kit, ListingChoice, ReadsKey, Recipe, Setting, list};
 use hostmux::setup::person::Person;
 use hostmux::setup::{self, Hosts};
 use hostmux::{Exit, Session};
@@ -106,13 +107,18 @@ impl Recipe for Alpha {
             Phase::Connect,
             "Keep Alpha's key for the coordinator",
             |look, record| match look.find(KEY_FILE) {
-                Ok(Found::File(_)) if record.has_key_at(KEY_FILE) => Probe::Satisfied,
-                Ok(Found::Nothing) => Probe::Needed(vec![Change::Key {
-                    path: KEY_FILE.to_owned(),
-                    marketplace: "alpha".to_owned(),
-                    key: "main".to_owned(),
-                    owner: "hostmux".to_owned(),
-                }]),
+                Ok(Found::File(_)) if record.key_at(KEY_FILE) == Some(State::Done) => {
+                    Probe::Satisfied
+                }
+                // Also if the coordinator has not read it yet.
+                Ok(found) if found == Found::Nothing || record.has_key_at(KEY_FILE) => {
+                    Probe::Needed(vec![Change::Key {
+                        path: KEY_FILE.to_owned(),
+                        marketplace: "alpha".to_owned(),
+                        key: "main".to_owned(),
+                        owner: "hostmux".to_owned(),
+                    }])
+                }
                 Ok(_) => Probe::Blocked("another key is there".to_owned()),
                 Err(error) => Probe::Unknown(error.0),
             },
@@ -140,40 +146,31 @@ impl Recipe for Alpha {
         steps
     }
 
+    fn can_be_watched(&self, options: &Options, read: ReadsKey<'_>) -> Option<Result<(), String>> {
+        let file = options.key_file.as_ref()?;
+        Some(read(file).map(drop))
+    }
+
     fn setting(&self, _: &Choices, _: At<'_>) -> Option<Setting> {
         Some(Setting::Watched(json!({
-            "marketplace": "vast",
+            "marketplace": "alpha",
             "machine": 1,
             "key_file": KEY_FILE,
         })))
     }
 }
 
-/// What the coordinator's settings name for Alpha, because its service has to know
-/// it. Nothing is ever left there.
-struct Quiet;
-
-impl Recipe for Quiet {
-    fn marketplace(&self) -> Option<&str> {
-        Some("vast")
-    }
-
-    fn steps(&self, _: &Choices, _: At<'_>) -> Vec<Step> {
-        Vec::new()
-    }
-
-    fn setting(&self, _: &Choices, _: At<'_>) -> Option<Setting> {
-        None
-    }
-}
-
 /// The kit of a build without Epsilon, and with a recipe for Alpha alone.
 pub fn kit(is_final: bool) -> Kit {
-    let mut kit = Kit::new(
-        list::read(LIST).expect("the list"),
-        |name| name != "epsilon",
-        vec![Box::new(Alpha { is_final }), Box::new(Quiet)],
-    );
+    kit_with(is_final, Vec::new())
+}
+
+/// The same with the recipes of others beside Alpha's.
+pub fn kit_with(is_final: bool, others: Vec<Box<dyn Recipe>>) -> Kit {
+    let mut recipes: Vec<Box<dyn Recipe>> = vec![Box::new(Alpha { is_final })];
+    recipes.extend(others);
+    let list = list::read(LIST).expect("the list");
+    let mut kit = Kit::new(list, |name| name != "epsilon", recipes);
     kit.can_displace = true;
     kit
 }
@@ -211,6 +208,26 @@ impl Person for Typist {
 /// The simulated machine as the tool reaches it.
 struct Machines(SimulatedHost, bool);
 
+/// The hostmux that a release has, which a test plays in its own process.
+type Release<'a> = &'a dyn Fn(&[u8], &[String]) -> io::Result<Option<i32>>;
+
+/// The same with somebody who runs a release's program.
+struct WithRelease<'a>(Machines, Release<'a>);
+
+impl Hosts for WithRelease<'_> {
+    fn look(&self) -> Box<dyn Look> {
+        self.0.look()
+    }
+
+    fn act(&self) -> Option<Box<dyn Act>> {
+        self.0.act()
+    }
+
+    fn run(&self, program: &[u8], args: &[String]) -> io::Result<Option<i32>> {
+        (self.1)(program, args)
+    }
+}
+
 impl Hosts for Machines {
     fn look(&self) -> Box<dyn Look> {
         Box::new(self.0.clone())
@@ -218,6 +235,10 @@ impl Hosts for Machines {
 
     fn act(&self) -> Option<Box<dyn Act>> {
         self.1.then(|| Box::new(self.0.clone()) as Box<dyn Act>)
+    }
+
+    fn run(&self, _: &[u8], _: &[String]) -> io::Result<Option<i32>> {
+        Err(io::Error::other("there is no release here"))
     }
 }
 
@@ -281,23 +302,67 @@ pub fn run_at(
     host: &SimulatedHost,
     kit: &Kit,
     args: &[&str],
-    mut person: Typist,
+    person: Typist,
     can_change: bool,
 ) -> Run {
-    let (out, err) = (Paper::default(), Paper::default());
+    run_by(clock, host, kit, args, person, can_change)
+}
+
+/// The same with any clock.
+pub fn run_by(
+    clock: &dyn Clock,
+    host: &SimulatedHost,
+    kit: &Kit,
+    args: &[&str],
+    person: Typist,
+    can_change: bool,
+) -> Run {
     let machines = Machines(host.clone(), can_change);
+    run_on(clock, &machines, kit, args, person)
+}
+
+/// The same for an upgrade, which runs another program.
+pub fn run_with_release(
+    clock: &dyn Clock,
+    host: &SimulatedHost,
+    kit: &Kit,
+    args: &[&str],
+    person: Typist,
+    release: Release<'_>,
+) -> Run {
+    let machines = WithRelease(Machines(host.clone(), true), release);
+    run_on(clock, &machines, kit, args, person)
+}
+
+fn run_on(
+    clock: &dyn Clock,
+    machines: &dyn Hosts,
+    kit: &Kit,
+    args: &[&str],
+    mut person: Typist,
+) -> Run {
+    let (out, err) = (Paper::default(), Paper::default());
     let mut session = Session {
         out: &mut out.clone(),
         err: &mut err.clone(),
         person: &mut person,
-        hosts: &machines,
+        hosts: machines,
         clock: Some(clock),
     };
     let exit = match args[0] {
         "check" => setup::check(&args[1..], kit, &mut session),
         "setup" => setup::setup(&args[1..], kit, &mut session),
+        "list" => setup::list(&args[1..], kit, &mut session),
+        "add" => setup::add(&args[1..], kit, &mut session),
+        "remove" => setup::remove(&args[1..], kit, &mut session),
+        "set" => setup::set(&args[1..], kit, &mut session),
+        "reserve" => setup::reserve(&args[1..], kit, &mut session),
         "uninstall" => setup::uninstall(&args[1..], kit, &mut session),
         "verify" => setup::verify(&args[1..], kit, &mut session),
+        "status" => setup::status(&args[1..], kit, &mut session),
+        "release" => setup::release(&args[1..], kit, &mut session),
+        "repair" => setup::repair(&args[1..], kit, &mut session),
+        "upgrade" => setup::upgrade(&args[1..], kit, &mut session),
         other => panic!("{other}"),
     };
     let run = Run {
@@ -349,6 +414,15 @@ pub fn host() -> SimulatedHost {
     host.set_variable("ALPHA_KEY", KEY);
     host
 }
+
+/// Everything that can become of a call.
+pub const FAULTS: [Fault; 5] = [
+    Fault::FailsBefore,
+    Fault::FailsAfter,
+    Fault::EndsBefore,
+    Fault::EndsWithin,
+    Fault::EndsAfter,
+];
 
 pub const SETUP: &[&str] = &["setup", "--answers", "/answers", "--yes"];
 pub const UNINSTALL: &[&str] = &["uninstall", "--yes"];

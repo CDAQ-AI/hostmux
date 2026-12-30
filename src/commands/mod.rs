@@ -71,7 +71,8 @@ Options:
 Exit status:
   0  Ready: setup can do what the plan says, or there is nothing left to do
   4  Needs attention: something has to be put right or accepted first
-  1  Failed: something could not be read, so nobody can tell";
+  1  Failed: something could not be read, so nobody can tell. That is so too if the
+     coordinator runs and does not answer. One that has just started may need a minute";
 
 const SETUP: &str = "\
 Options:
@@ -102,6 +103,12 @@ The answers file is YAML. Only `format` and `marketplaces` are always needed:
       commitments:                  # for create and change, with no default
         end_date: 2027-03-01        # the offer ends as this day begins, in UTC
         minimum_bid: 0.10           # dollars for one GPU-hour
+      advanced:                     # only for other values than the usual ones
+        price_disk: 0.10            # dollars for a GB of disk in a month
+        price_inetu: 0              # dollars for a GB that a renter sends
+        price_inetd: 0              # dollars for a GB that a renter receives
+        credit_discount_max: 0      # the largest discount for paying in advance
+        vol_size: 0                 # GB of disk that are offered as volumes
       keys:
         coordinator:
           file: /root/vast-key      # or: variable: VAST_KEY
@@ -116,10 +123,228 @@ The answers file is YAML. Only `format` and `marketplaces` are always needed:
   accept_risks: []                  # each risk by its id
 
 `machine`, beside `listing`, is for a marketplace's number for this machine that setup
-cannot find. `installer_may_report` and `look_for_newer_version` are read and do
-nothing in this build. `hostmux check --json` says of each marketplace whether
-this build `connects` it and `lists` there. Where it does not list, setup shows every
-value and where you enter it.";
+cannot find. `installer_may_report` is read and does nothing in this build. With
+`look_for_newer_version: true`, `status` asks GitHub each time whether there is a newer
+version, in a build that can fetch one. `hostmux check --json` says of each marketplace
+whether this build `connects` it and `lists` there. Where it does not list, setup shows
+every value and where you enter it.
+
+Exit status:
+  0  It is set up, as the answers say
+  4  Needs attention: something has to be put right or accepted first
+  1  Failed: a step failed, or something could not be read, such as an answer of a
+     coordinator that runs. One that has just started may need a minute
+  3  This build cannot do what the answers ask for";
+
+const STATUS: &str = "\
+Options:
+  --json     Print it for a program
+  --changes  List what setup changed on this machine, from its record, and nothing else
+
+It shows each marketplace's state, who has each GPU, every hold with its age, whether
+sharing was shown to work, and the last alerts. It names each step of setup that no
+longer holds, with the command that puts it right. It needs root, and changes
+nothing. It asks the coordinator and no marketplace. If the coordinator does not
+answer, it looks at the machine by itself, and shows the holds that were written down
+last. If you said in setup that it may, it asks GitHub whether there is a newer version.
+
+Exit status:
+  0  Ready: nothing needs you
+  4  Needs attention: it says what, and what to do about it
+     That is so too for a step or the GPUs that could not be looked at
+  1  Failed: the coordinator does not answer although it runs, or its settings or holds
+     could not be read, so nobody can tell";
+
+const REPAIR: &str = "\
+Options:
+  --yes         Say yes to the plan as it is at that moment, for a scheduler of yours
+  --dry-run     Show the plan and stop
+  --lost-holds  Begin with a new file of holds, if the one of the coordinator is gone or
+                damaged and it does not start. Not with --yes
+
+It looks at each step of setup that the marketplaces need, shows what no longer holds
+and what it would do, and does it after a yes. It needs root, also with --dry-run. Each
+step is repaired by itself, so one that fails keeps no other from being repaired. It
+asks no marketplace. Some steps start the coordinator again, which keeps every hold. If
+that would not come up again, such a step is left and the coordinator goes on. One that
+is stopped is not started: it says so. What only you can put right, such as a key that
+is gone, it names with what to do.
+
+With --lost-holds it does nothing of that. It shows what is still known of who has a
+GPU, and what is not. A renter whom nobody knows could then be double-booked, so only
+a yes that you type goes on. What could be read stays, the damaged file is kept, and
+the coordinator is started. If a rehearsal had failed, that can be lost too: run
+`sudo hostmux verify --rehearse` afterwards.
+
+The coordinator never repairs anything by itself.
+
+Exit status:
+  0  Every step holds, or with --dry-run the plan would put all of it right
+  4  Needs attention: there was no yes, or something is left for you to do
+  1  Failed: a step could not be repaired, or something could not be read, such as an
+     answer of a coordinator that runs. One that has just started may need a minute";
+
+const LIST: &str = "\
+Usage: hostmux list <marketplace> [options]
+
+Options:
+  --answers <file>  Take the values from this file and ask none of the questions
+  --yes             Say yes to the plan as it is at that moment. Only with --answers
+  --plan <digest>   With --yes: only to the plan with this digest, which the dry run
+                    prints
+  --dry-run         Show the plan and stop
+  --json            Print the plan for a program. Only with --answers and --dry-run
+
+It makes your listing on a marketplace that is connected, or gives the one that is there
+new values. It shows what is there beside what would be sent, and asks as setup does. A
+listing that is there changes only after a yes that names it, or with `change` in the
+file. It never ends one, and touches no other marketplace.
+
+The file is the one that setup takes. Only that marketplace's part, `prices` and
+`accept_risks` are used, and its `listing` has to be `create` or `change`.
+
+It needs root and a machine that is set up and whole, with a coordinator that runs. It
+does not start or repair anything. On a marketplace that hostmux blocks GPUs on, nothing
+is sent while someone has a GPU.
+
+Exit status:
+  0  The listing is there with these values, or you left it as it is
+  4  Needs attention: something has to be put right or accepted first
+  1  Failed: something could not be read, or what became of the listing cannot be told
+  3  This build cannot connect that marketplace";
+
+const ADD: &str = "\
+Usage: hostmux add <marketplace> [options]
+
+Options:
+  --answers <file>  Take the answers from this file and ask none of the questions
+  --yes             Say yes to the plan as it is at that moment. Only with --answers
+  --plan <digest>   With --yes: only to the plan with this digest, which the dry run
+                    prints
+  --dry-run         Show the plan and stop
+  --json            Print the plan for a program. Only with --answers and --dry-run
+
+It connects one more marketplace to a machine that is set up: its key, its risks, each
+with a yes, its steps and its listing, by the rules of setup. The marketplaces that are
+connected stay as they are. A run that was stopped goes on when you run it again.
+
+The file is the one that setup takes. Only that marketplace's part, `prices`,
+`accept_risks` and `rehearse` are used. The priority stays the one that you have:
+`hostmux set priority` changes it.
+
+It needs root, and a coordinator that runs: it does not start one that is stopped. The
+coordinator starts again with its new settings, which keeps every hold.
+
+Exit status:
+  0  It is connected
+  4  Needs attention: something has to be put right or accepted first
+  1  Failed: a step failed, or something could not be read, such as an answer of a
+     coordinator that runs. One that has just started may need a minute
+  3  This build cannot connect that marketplace";
+
+const REMOVE: &str = "\
+Usage: hostmux remove <marketplace> [options]
+
+Options:
+  --yes      Say yes to the plan as it is at that moment
+  --dry-run  Show the plan and stop
+
+It takes one marketplace out of the coordinator's settings, ends the blocks that hostmux
+has there, and deletes its key from this machine. The marketplace's own software stays.
+It never ends a listing: it says where you do. As long as a block is left, or it cannot be
+told although the marketplace answered before, the key stays and it is run again.
+
+Without hostmux watching it, a marketplace could rent out a GPU that another one's renter
+has. So as long as another marketplace is connected, it refuses while this one lists the
+machine or has anyone on it. End the listing first, and wait until its renters have gone.
+If nobody can tell, because the key is refused for example, only a second yes that you
+type goes on, and --yes does not say it. If no other marketplace stays, it says what goes
+on without hostmux and asks.
+
+A marketplace whose own agent asks hostmux for each GPU keeps the machine until you have
+removed that agent, whoever installed it. It names the command.
+
+It needs root, and a coordinator that runs. A run that was stopped goes on when you run
+it again.
+
+Exit status:
+  0  It is removed, or it was not connected
+  4  Needs attention: it cannot go yet, there was no yes, or it is removed and something
+     that needs you is left
+  1  Failed: it stopped on the way, or something could not be read
+  3  This build cannot connect that marketplace";
+
+const SET: &str = "\
+Usage: hostmux set priority <never_displace|on_demand_first> [options]
+
+Options:
+  --answers <file>  Take the risks that you accept from this file's `accept_risks`.
+                    Nothing else of the file is used
+  --yes             Say yes to the plan as it is at that moment. It accepts no risk
+  --dry-run         Show the plan and stop
+
+With never_displace, the default, a renter keeps their GPU until they finish. With
+on_demand_first, an on-demand renter of one marketplace may take a GPU from an
+interruptible renter of another one.
+
+It shows what is set and what would be. on_demand_first has risks on the marketplaces that
+are connected, and each needs a yes of its own: typed, or in the file. To go back to the
+default always works.
+
+It applies to new requests only, and ends no rental. The coordinator starts again to read
+it, which keeps every hold. One that is stopped is not started. A `hostmux setup` that you
+run later writes the priority of its own answers.
+
+Exit status:
+  0  It is set
+  4  Needs attention: a risk was not accepted, there was no yes, something has to be put
+     right first, or it is set and the coordinator does not run or may not have read it
+  1  Failed: it stopped on the way, or something could not be read, such as an answer of
+     the coordinator's
+  3  This build cannot displace a renter";
+
+const RESERVE: &str = "\
+Usage: hostmux reserve <marketplace> <number> [options]
+
+Options:
+  --yes             Say yes to the plan as it is at that moment
+  --dry-run         Show the plan and stop
+
+It keeps this number of the machine's GPUs for one marketplace, until you say otherwise.
+Only a renter of that marketplace gets them, also after a restart. The number is how many
+are to be kept, not how many more. A smaller one gives some back, and 0 ends it.
+
+hostmux picks the GPUs: first those that a renter of this marketplace has already, then
+free ones. The plan names them. Nobody is made to go, and no rental ends.
+
+A marketplace that can only be blocked as a whole, as Vast, rents out none of the machine's
+free GPUs while one is kept for another marketplace. The plan says so before you say yes.
+
+Exit status:
+  0  As many are kept as you asked for
+  4  Needs attention: there are not that many to keep, there was no yes, the coordinator
+     does not run, or it refused one. What was done before that stays
+  1  Failed: something could not be read, or the coordinator did not answer. Run it again:
+     nothing is done twice
+  3  This build cannot connect that marketplace";
+
+const RELEASE: &str = "\
+Usage: hostmux release <hold>
+
+`hostmux status` shows each hold with its name. This is for one that nobody ends, for
+example because the marketplace's agent lost its memory of it.
+
+It shows the hold, who has it and since when, and asks for a typed yes. Clearing a hold
+frees its GPUs on every marketplace. A renter still running there would then be
+double-booked. So if a process or a container is on the GPUs, or that cannot be told,
+it asks for a second yes. It needs root and a person at a terminal: nothing says yes
+to it in advance.
+
+Exit status:
+  0  The hold is cleared
+  4  Needs attention: there is no such hold, it is not granted yet, there was no yes, or
+     the coordinator does not run
+  1  Failed: the coordinator did not clear it, or that cannot be told";
 
 const UNINSTALL: &str = "\
 Options:
@@ -136,6 +361,34 @@ Exit status:
   4  Needs attention: it did not start, or hostmux is gone and something that needs
      you is left on a marketplace, or that cannot be told
   1  Failed: it stopped on the way, or something could not be read";
+
+const UPGRADE: &str = "\
+Options:
+  --to <version>    That version, and not the newest one. The only way to an older one
+  --answers <file>  Take the risks that you accept from this file's `accept_risks`.
+                    Nothing else of the file is used
+  --yes             Say yes to the plan as it is at that moment. It accepts no risk
+  --dry-run         Fetch and check the release, show the plan and stop
+
+It fetches a release from the project's page on GitHub and checks its signature, its
+version and its checksum. Nothing of it is run or written before that. The new hostmux
+then looks whether it would come up on this machine, and shows its own plan: usually its
+program alone, and the files of setup that it has otherwise. A risk that the installed one
+did not name needs a yes of its own: typed, or in the file.
+
+The coordinator starts again with the new program, which keeps every hold and touches no
+renter. If it does not stay up, the old program is put back. One that is stopped is not
+started. A run that was stopped goes on when you run it again.
+
+It needs root, also with --dry-run. hostmux never does this by itself.
+
+Exit status:
+  0  It is installed, or there is nothing newer
+  4  Needs attention: something has to be put right or accepted first, there was no yes,
+     or it is installed and something is left for you to do
+  1  Failed: the release could not be fetched or is not the signed one, the old program
+     was put back, or something could not be read
+  3  This build cannot fetch a release, or has no key to check one with";
 
 const VERIFY: &str = "\
 Options:
@@ -175,10 +428,11 @@ pub const COMMANDS: &[Command] = &[
         true,
         SETUP,
     ),
-    planned(
+    available(
         "status",
         "Show each marketplace's state and who holds each GPU",
         false,
+        STATUS,
     ),
     available(
         "verify",
@@ -186,22 +440,54 @@ pub const COMMANDS: &[Command] = &[
         false,
         VERIFY,
     ),
-    planned("repair", "Re-apply a setup step that no longer holds", true),
-    planned("list", "Create or change a listing on a marketplace", true),
-    planned("add", "Add a marketplace to a machine that is set up", true),
-    planned("remove", "Stop sharing with one marketplace", true),
-    planned("set", "Change the priority between kinds of renter", true),
-    planned("reserve", "Keep some GPUs for one marketplace", true),
+    available(
+        "repair",
+        "Re-apply a setup step that no longer holds",
+        true,
+        REPAIR,
+    ),
+    available(
+        "release",
+        "Clear a hold whose renter has gone",
+        true,
+        RELEASE,
+    ),
+    available(
+        "list",
+        "Create or change a listing on a marketplace",
+        true,
+        LIST,
+    ),
+    available(
+        "add",
+        "Add a marketplace to a machine that is set up",
+        true,
+        ADD,
+    ),
+    available("remove", "Stop sharing with one marketplace", true, REMOVE),
+    available(
+        "set",
+        "Change the priority between kinds of renter",
+        true,
+        SET,
+    ),
+    available(
+        "reserve",
+        "Keep some GPUs for one marketplace",
+        true,
+        RESERVE,
+    ),
     planned(
         "usage",
         "Show which marketplace rented the GPUs and when",
         false,
     ),
     planned("ui", "Serve setup and status as a local web page", true),
-    planned(
+    available(
         "upgrade",
         "Fetch a signed release and apply its new steps",
         true,
+        UPGRADE,
     ),
     available(
         "uninstall",

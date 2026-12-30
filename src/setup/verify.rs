@@ -10,7 +10,7 @@ use super::{Options, book_of, exit_of, options, show, to_change, usage};
 use crate::VERSION;
 use crate::cli::{Exit, Session};
 use crate::clock::SystemClock;
-use crate::coordinator::book::{Kind, Proof, Sharing};
+use crate::coordinator::book::{Evidence, Kind, Proof, Sharing};
 use crate::engine::host::{Found, Look};
 use crate::recipe::machine::NAME;
 use crate::recipe::{Answer, Choices, Kit, Standing, Wait};
@@ -193,10 +193,14 @@ pub(super) fn told(out: &mut dyn Write, rehearsal: &Rehearsal) -> io::Result<()>
     writeln!(out)
 }
 
-fn in_words(sharing: Sharing) -> String {
+pub(super) fn in_words(sharing: Sharing) -> String {
     let since = sharing.since.map(|at| format!(", at {at}"));
     let since = since.unwrap_or_default();
     match sharing.state {
+        Proof::Proven if sharing.shown_by == Some(Evidence::Hold) => format!(
+            "Sharing: a hold was granted and ended well{since}. Whether the marketplaces stopped \
+             offering its GPU meanwhile, nobody looked. `sudo hostmux verify --rehearse` does."
+        ),
         Proof::Proven => format!("Sharing: shown to work{since}."),
         Proof::NotYetProven => "Sharing: not shown to work yet. Holds are granted, and each \
                                 confirms its own blocks. `sudo hostmux verify --rehearse` shows it."

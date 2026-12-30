@@ -19,7 +19,7 @@ pub const COMMAND_LIMIT: Duration = Duration::from_secs(10);
 pub const PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin";
 /// The home that setup's commands get. There is none, so no file of a person's
 /// tells them what to do: `docker` runs programs that it finds in one.
-const HOME: &str = "/nonexistent";
+pub const HOME: &str = "/nonexistent";
 
 /// Runs a command of the machine.
 pub trait Exec: Send + Sync {

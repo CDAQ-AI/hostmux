@@ -11,17 +11,20 @@ pub mod cli;
 pub mod clock;
 pub mod commands;
 pub mod coordinator;
-mod digest;
+pub mod digest;
 pub mod engine;
 mod file;
 pub mod local;
 pub mod machine;
 pub mod names;
 pub mod recipe;
+pub mod release;
 pub mod secret;
 pub mod service;
 pub mod setup;
 mod text;
+#[cfg(any(feature = "vast", feature = "upgrade"))]
+mod web;
 pub mod yaml;
 
 pub use cli::{Exit, Session, run};

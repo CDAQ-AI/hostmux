@@ -94,6 +94,9 @@ pub enum AdapterError {
     Unreachable(String),
     /// The key was refused or lacks a permission.
     Denied(String),
+    /// It has moved an address where it is asked about the key, which says nothing against the
+    /// key. What is rented there can still be read.
+    Moved(String),
     /// It answered with something else.
     Failed(String),
 }
@@ -103,7 +106,7 @@ impl fmt::Display for AdapterError {
         match self {
             Self::Unreachable(why) => write!(f, "it cannot be reached: {why}"),
             Self::Denied(why) => write!(f, "it refused the key: {why}"),
-            Self::Failed(why) => write!(f, "it failed: {why}"),
+            Self::Moved(why) | Self::Failed(why) => write!(f, "it failed: {why}"),
         }
     }
 }
@@ -206,6 +209,47 @@ pub struct Options {
     /// The coordinator's directory. It is not a setting of the marketplace's.
     #[serde(skip)]
     pub state_directory: Option<PathBuf>,
+}
+
+/// More than any key is long.
+const LONGEST_KEY: usize = 4096;
+
+/// A coordinator's key file as it was found. The coordinator at its start, and whoever asks
+/// beforehand whether it would start, judge it here.
+#[derive(Clone)]
+pub struct KeyFile {
+    /// It is a plain file.
+    pub is_file: bool,
+    /// Who may do what with it.
+    pub mode: u32,
+    /// Its owner.
+    pub uid: u32,
+    /// The user that the coordinator runs as.
+    pub user: u32,
+    /// What it holds.
+    pub bytes: Vec<u8>,
+}
+
+impl KeyFile {
+    /// What it holds, if only its owner can read it, who is the coordinator's user or root.
+    ///
+    /// # Errors
+    ///
+    /// Says what is wrong with the file, and not what it holds.
+    pub fn text(&self) -> Result<String, String> {
+        let user = self.user;
+        if !self.is_file || self.mode & 0o077 != 0 || ![0, user].contains(&self.uid) {
+            return Err(format!(
+                "it must be a file that only its owner can read (chmod 600). It must belong to the \
+                 coordinator's user, here number {user}: a file of root's that only root can read \
+                 is no use to it"
+            ));
+        }
+        let longest = self.bytes.len().min(LONGEST_KEY);
+        let text = std::str::from_utf8(&self.bytes[..longest]);
+        text.map(str::to_owned)
+            .map_err(|_| "it is not text".to_owned())
+    }
 }
 
 /// The adapter for a marketplace, if this build has one.

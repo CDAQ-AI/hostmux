@@ -2,7 +2,7 @@
 
 How setup handles your listing on a marketplace, what it sends, and what `hostmux verify` tells you afterwards. Today that is [Vast](marketplaces/vast.md) alone.
 
-**This was tested against a double of Vast, not against Vast itself.** Look at the listing in Vast's console after hostmux made one.
+**Making and changing a listing was tested against a double of Vast, not against Vast itself.** On one real host, `verify` of an earlier build ran against Vast itself, for a machine that was not listed. Look at the listing in Vast's console after hostmux made one.
 
 ## Your choices
 
@@ -17,9 +17,9 @@ At a terminal, setup reads first whether there is a listing, shows it, and asks 
 
 **A listing without an end date is no obstacle.** One that was made in Vast's console may lack an end date or a minimum bid. Setup says that Vast does not show it, and you can keep or change the listing.
 
-**With `create` or `change`, hostmux compares three values:** the price, the minimum bid and the end date. If Vast shows all three as you gave them, nothing is sent and hostmux asks for no `setup` key. The other six values stay as they are then, and hostmux cannot see what they are. Setup says so.
+**With `create` or `change`, hostmux compares three values:** the price, the minimum bid and the end date. If Vast shows all three as you gave them, nothing is sent and hostmux asks for no `setup` key. The other values stay as they are then, and hostmux cannot see what they are. Setup says so. There are exceptions, [below](#simple-or-advanced).
 
-**Set `change` to `keep` in your answers file once it is done.** A file that still says `change` puts its values back at the next run, over whatever you changed in Vast's console since.
+**Set `change` to `keep` in your answers file once it is done, and take `commitments` and `advanced` out.** A file that still says `change` puts its values back at the next run, over whatever you changed in Vast's console since.
 
 ## What you decide
 
@@ -48,9 +48,40 @@ The plan shows every value under Vast's own name for it, with where it comes fro
 | `credit_discount_max` = 0 | The largest discount for a renter who pays in advance | hostmux: your price stays what you gave. [Vast's default is 0.4](https://docs.vast.ai/host/cli/list-machine) |
 | `vol_size` = 0 | GB of disk that are offered by themselves | hostmux: none. [Vast's default is half of the free disk](https://docs.vast.ai/host/cli/list-machine) |
 
-You cannot give the last six another value here. If one does not suit you, list the machine in Vast's console and answer `keep`.
+`min_chunk` is always 1. If that does not suit you, list the machine in Vast's console and answer `keep`.
 
-**If you `change` a listing, these six are sent too,** and Vast does not show hostmux what they were before. The plan shows the price, the minimum bid and the end date that are there now.
+### Simple or advanced
+
+At a terminal, setup asks for these after your price. **Simple**, which you get by pressing Enter, sends the values above. **Advanced** asks you for five of them, one after another, and Enter keeps the one above. In the answers file, `advanced` beside `commitments` does the same. All of its fields are optional, and a file without it means simple. With `listing: keep` nothing is sent, so setup refuses a file that has `commitments` or `advanced` beside it:
+
+```yaml
+    advanced:
+      price_disk: 0.15          # dollars for a GB of disk in a month
+      price_inetu: 0.01         # dollars for a GB that a renter sends
+      price_inetd: 0.01         # dollars for a GB that a renter receives
+      credit_discount_max: 0.2  # 0.2 is a discount of a fifth
+      vol_size: 100             # GB
+```
+
+| Value | It can be | Another value than the one above |
+| --- | --- | --- |
+| `price_disk` | Dollars, from 0 and below 1000, with four digits after the point | A renter pays it for their disk, besides the GPU-hours |
+| `price_inetu`, `price_inetd` | The same | A renter pays it for each GB, besides the GPU-hours |
+| `credit_discount_max` | A part of 1, from 0 and below 1 | A renter who pays long in advance can get the GPUs for up to that part less than your price |
+| `vol_size` | A whole number of GB, from 0 | Vast offers so much of your disk as volumes, and it is not left for whoever rents a GPU. Their price is `price_disk`: [Vast's default](https://docs.vast.ai/host/cli/list-machine), because hostmux sends no other |
+
+Vast documents what each value is, and no least or largest one. So hostmux checks the kind of number, and Vast can still refuse one. hostmux does not compare `vol_size` with the disk that is free. The plan shows each value, that it comes from you, and what it does.
+
+Vast does not show hostmux these values. What hostmux sent last is in its record, so with your price, minimum bid and end date unchanged:
+
+- **`change` sends all values again** if you give others than hostmux sent last, or if you use `advanced` and it sent none. If Vast's answer is lost then, setup cannot see whether the values arrived: it says so, exits with `1`, and the next run sends them again.
+- **`create` stops** in the same cases, because it changes no listing that is there.
+
+**The same holds if a run did not see what became of a listing that it sent,** in the simple way too: Vast's answer was lost, or the run was cut off. Your price, minimum bid and end date can be there because you entered them in the console since. hostmux does not call values done that it does not know. `create` stops, says so and exits with `4`. Look at the listing in Vast's console: `keep` leaves it as it is, and `change` sends all of your values again.
+
+What you changed in Vast's console since is not noticed.
+
+**If you `change` a listing, these are sent too,** and Vast does not show hostmux what they were before. The plan shows the price, the minimum bid and the end date that are there now.
 
 **New values can reach renters who are there.** Vast: ["To extend the current rental contracts for all clients on a given machine, change the offer end date to a later time with the same or lower pricing."](https://docs.vast.ai/host/hosting-overview) So a later end date can keep them, at their price, until then. Setup shows that sentence before a change. Afterwards it says how many contracts Vast extended.
 
@@ -62,7 +93,7 @@ You cannot give the last six another value here. If one does not suit you, list 
 4. It sends the listing once.
 5. It says that the listing is there only when Vast shows its price, minimum bid and end date as you gave them. The other values are not shown by Vast in a way that hostmux knows, so it cannot check them.
 
-If no clear answer comes and Vast does not show the listing within 30 seconds, setup says so, exits with `1`, and does not send it again. Look in Vast's console, and run setup again: it looks first what is there, and sends the listing only if Vast does not show it as you want it. If the first one shows only after that, the same values were sent twice, which gives the listing nothing new.
+If no clear answer comes and Vast does not show the listing within 30 seconds, setup says so, exits with `1`, and does not send it again. Look in Vast's console, and run setup again: it looks first what is there, and sends the listing only if Vast does not show one. If Vast shows one by then, `create` stops and leaves the choice to you, and `change` [sends your values again](#simple-or-advanced). If the first one shows only after that, the same values were sent twice, which gives the listing nothing new.
 
 **What changes on Vast in the last moment is overwritten.** A moment lies between hostmux's last look and its request, and Vast's call takes no condition, so a change that you make in the console just then is lost.
 
@@ -84,7 +115,7 @@ hostmux keeps it in memory for the one run and never writes it down. Revoke it a
 
 ## A build that lists nowhere
 
-`--features vast` alone makes a build without the call that lists. With `create` or `change` it shows every value and where you enter it, stops at a listing that is in the way, asks for no `setup` key, and connects Vast as usual. `--features vast,vast-listing` makes one that lists. `hostmux check --json` says it: `lists` is `true` or `false` for each marketplace.
+`--features vast` alone makes a build without the call that lists. With `create` or `change` it shows every value and where you enter it, those under `advanced` in an answers file included. It does not ask for those, stops at a listing that is in the way, asks for no `setup` key, and connects Vast as usual. `--features vast,vast-listing` makes one that lists. `hostmux check --json` says it: `lists` is `true` or `false` for each marketplace.
 
 ## Whether it can be rented
 
@@ -103,13 +134,17 @@ It asks each marketplace that setup connected, and changes nothing. With `--rehe
 
 With several of these at once, the exit status is `3` before `1`, and `1` before `4`.
 
-`hostmux verify --json` prints one line: `status`, `problem`, `coordinator_runs`, and `marketplaces[]` with `state` (`ready`, `needs_attention`, `failed` or `not_in_this_build`), `says`, `listed`, `terms`, `waits[]` (`what` and `who`) and `notes`. `sharing` has the `state` (`not_yet_proven`, `proven` or `failed`) and `since`, and `rehearsal_left_a_hold` says whether one that was cut off still holds a GPU. After `--rehearse`, `rehearsal` has its `state` (`passed`, `deferred`, `failed` or `unclear`), `says`, and `marketplaces[]` with `listed`, `gone_after_s` and `back_after_s`. What it does meanwhile goes to the error stream.
+`hostmux verify --json` prints one line: `status`, `problem`, `coordinator_runs`, and `marketplaces[]` with `state` (`ready`, `needs_attention`, `failed` or `not_in_this_build`), `says`, `listed`, `terms`, `waits[]` (`what` and `who`) and `notes`. `sharing` has the `state` (`not_yet_proven`, `proven` or `failed`), `since` and, once it is proven, `shown_by` (`hold` or `rehearsal`), and `rehearsal_left_a_hold` says whether one that was cut off still holds a GPU. After `--rehearse`, `rehearsal` has its `state` (`passed`, `deferred`, `failed` or `unclear`), `says`, and `marketplaces[]` with `listed`, `gone_after_s` and `back_after_s`. What it does meanwhile goes to the error stream.
 
 It needs your attention too if Vast counts another number of GPUs than the driver here, or none, and if your own instances on the machine have every GPU that is left.
 
 **Do not run `verify` in a loop.** It asks Vast for the same lists and searches as the coordinator, whose blocks need them. Vast refuses requests that come too soon after one another, and then the coordinator may have to wait as well.
 
 A new listing can take a while to be on offer. Then the move is Vast's, and you run `verify` again later. Whether Vast [verifies](https://docs.vast.ai/host/understanding-verification) the machine is Vast's own decision. `verify` repeats what Vast shows and does not wait for it.
+
+## Later
+
+`sudo hostmux list <marketplace>` makes or changes the listing of one marketplace that is connected, by everything that this page says. It touches no other marketplace. [Adding and removing a marketplace](add-and-remove.md#list) has its options.
 
 ## How it ends
 

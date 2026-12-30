@@ -24,6 +24,8 @@ const NAMES: &[(&str, &str)] = &[
     // Versions of Ubuntu.
     ("src/recipe/machine.rs", "22.04"),
     ("src/recipe/machine.rs", "24.04"),
+    // The signature of a release's list.
+    ("src/release/mod.rs", "SHA256SUMS.sig"),
     // Prices in an example, and a default of Vast's.
     ("src/commands/mod.rs", "0.42"),
     ("src/commands/mod.rs", "0.10"),
@@ -50,9 +52,17 @@ const CONNECTIONS: &[&str] = &[
 /// The client that one adapter is allowed, in that file alone, and the only
 /// places that name its marketplace's address: the client and the list of all.
 const CLIENTS: &[(&str, &str)] = &[
+    // The settings that every connection has. It names no address.
+    ("src/web.rs", "ureq"),
     ("src/adapter/vast/client.rs", "ureq"),
     ("src/adapter/vast/client.rs", "://console.vast.ai"),
     ("src/adapter/mod.rs", "console.vast.ai"),
+    // The project's own releases, for `hostmux upgrade` and for `status` if the host allowed
+    // it. The first is asked, and sends whoever asks on to one of the others.
+    ("src/release/client.rs", "ureq"),
+    ("src/release/mod.rs", "://github.com"),
+    ("src/release/mod.rs", "release-assets.githubusercontent.com"),
+    ("src/release/mod.rs", "objects.githubusercontent.com"),
 ];
 
 /// The text of every string in some code. A quotation mark in a comment, in a
@@ -237,9 +247,55 @@ fn a_recipe_reaches_only_its_own_marketplace() {
     }
     let known = fs::read_dir(&recipes).expect("the recipes");
     let known = known.map(|it| it.expect("a file").file_name().into_string().expect("text"));
-    let shared = ["list.rs", "machine.rs", "mod.rs", "tests.rs"];
-    let own = known.filter(|name| !shared.contains(&name.as_str()));
+    let shared = [
+        "goes_by.rs",
+        "list.rs",
+        "machine.rs",
+        "mod.rs",
+        "start.rs",
+        "tests.rs",
+    ];
+    let own = known.filter(|name| name.ends_with(".rs") && !shared.contains(&name.as_str()));
     assert_eq!(own.count(), count, "a recipe that is not looked at here");
+}
+
+/// The coordinator and its adapters know no recipe: what setup may ask of a marketplace is
+/// out of their reach.
+#[test]
+fn only_setup_knows_the_recipes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    for part in ["coordinator", "adapter", "local", "service", "machine"] {
+        code_under(&root.join(part), &mut files);
+    }
+    assert!(files.len() > 10);
+    for file in files {
+        let text = fs::read_to_string(&file).expect("readable code");
+        assert!(!text.contains("crate::recipe"), "{}", file.display());
+    }
+}
+
+/// Only the two commands that may ask for a release know how to: the coordinator, the adapters
+/// and the recipes never do.
+#[test]
+fn only_upgrade_and_status_ask_for_a_release() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    code_under(&root, &mut files);
+    for file in files {
+        let text = fs::read_to_string(&file).expect("readable code");
+        let name = file.strip_prefix(&root).expect("a file of ours");
+        // What fetches: `Place::list` and `Place::program`.
+        let fetches = text.contains("place.list(") || text.contains("place.program(");
+        let may = name == Path::new("setup/upgrade.rs");
+        assert_eq!(fetches, may, "{}", name.display());
+        let knows = text.contains("release::Place") || text.contains("release::{Place");
+        let may = may || name == Path::new("recipe/mod.rs");
+        assert_eq!(knows, may, "{}", name.display());
+    }
+    // `status` asks through one function, which looks first whether the host allowed it.
+    let status = fs::read_to_string(root.join("setup/status.rs")).expect("readable code");
+    assert_eq!(status.matches("newer(&*look, kit)").count(), 1);
 }
 
 #[test]

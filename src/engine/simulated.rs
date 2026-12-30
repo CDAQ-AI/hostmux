@@ -9,12 +9,19 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::Value;
 
-use super::host::{About, Act, FileAt, Found, HostError, Kind, LONGEST, Look, Reload, Service};
-use crate::coordinator::book::{self, Book};
+use super::host::{
+    About, Act, BESIDE, FileAt, Found, HostError, Kind, LONGEST, Look, Reload, Service,
+};
+use super::program::PROGRAM;
+use crate::coordinator::book;
+use crate::digest::sha256;
 use crate::local::client::Silence;
-use crate::machine::Gpu;
+use crate::machine::{Container, Gpu, Reading};
 use crate::names::GpuId;
 use crate::service::{SETTINGS, STATE_DIRECTORY};
+
+/// The file by which systemd knows the coordinator.
+const UNIT: &str = "/etc/systemd/system/hostmux.service";
 
 /// What goes wrong with a call that changes something.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,13 +62,18 @@ pub enum Item {
 
 impl Item {
     fn about(&self) -> About {
-        let (kind, mode, uid) = match self {
-            Self::File(file) => (Kind::File, file.mode, file.uid),
-            Self::Program { mode, uid, .. } => (Kind::File, *mode, *uid),
-            Self::Directory(mode, uid, _) => (Kind::Directory, *mode, *uid),
-            Self::Link => (Kind::Other, 0o777, 0),
+        let (kind, mode, uid, gid) = match self {
+            Self::File(file) => (Kind::File, file.mode, file.uid, file.gid),
+            Self::Program { mode, uid, .. } => (Kind::File, *mode, *uid, 0),
+            Self::Directory(mode, uid, gid) => (Kind::Directory, *mode, *uid, *gid),
+            Self::Link => (Kind::Other, 0o777, 0, 0),
         };
-        About { kind, mode, uid }
+        About {
+            kind,
+            mode,
+            uid,
+            gid,
+        }
     }
 }
 
@@ -87,6 +99,16 @@ pub struct Content {
 pub type Answers =
     Arc<dyn Fn(&str, &str, Option<&Value>) -> Result<(u16, Value), Silence> + Send + Sync>;
 
+/// Who is at the coordinator's socket.
+#[derive(Clone, Default)]
+enum At {
+    /// The coordinator, as far as it runs. All that it says is which settings it read.
+    #[default]
+    Itself,
+    Nobody,
+    Someone(Answers),
+}
+
 type Meanwhile = Box<dyn FnOnce(&mut Content) + Send>;
 
 #[derive(Default)]
@@ -101,6 +123,14 @@ struct Inner {
     is_user: bool,
     /// The coordinator ends soon after each start if its settings hold this text.
     crashes_on: Option<String>,
+    /// The same for one that is started from this build of the program.
+    crashing_build: Option<String>,
+    /// From which call on it does.
+    crashing_from: usize,
+    /// The build that the coordinator was started from last.
+    runs_build: Option<String>,
+    /// systemd refuses every start of the coordinator.
+    refuses_starts: bool,
     /// The one that was started last does so, and systemd starts it again.
     is_crashing: bool,
     /// How often a crashing one was looked at since it was started.
@@ -108,11 +138,30 @@ struct Inner {
     deaf_docker: bool,
     fault: Option<(usize, Fault)>,
     has_ended: bool,
+    /// The settings that the coordinator read when it was started last.
+    has_read: Option<String>,
     calls: Vec<String>,
     reads: usize,
+    /// The read that gets no answer.
+    silent_read: Option<usize>,
     meanwhile: BTreeMap<usize, Meanwhile>,
+    /// The same before a read.
+    before_reads: BTreeMap<usize, Meanwhile>,
+    /// Another process has the lock.
+    is_anothers_lock: bool,
+    /// The version that a build calls itself. Any other is this build's.
+    versions: BTreeMap<String, String>,
+    /// How many questions a coordinator of a build leaves without an answer after its start.
+    silent_for: BTreeMap<String, usize>,
+    /// How many looks a coordinator of a build runs for before it ends, without an answer.
+    ends_after: BTreeMap<String, usize>,
+    /// How often it was asked since it was started.
+    asked: usize,
     /// Who answers at the coordinator's socket.
-    coordinator: Option<Answers>,
+    coordinator: At,
+    /// The GPUs that a process computes on, and the running containers that have some.
+    busy: BTreeSet<GpuId>,
+    running: Vec<Container>,
 }
 
 /// The machine.
@@ -120,6 +169,8 @@ struct Inner {
 pub struct SimulatedHost {
     inner: Arc<Mutex<Inner>>,
     is_locked: Arc<Mutex<bool>>,
+    /// The build that this process runs, if it is not the one of whoever set the machine up.
+    runs: Option<String>,
 }
 
 struct Lock(Arc<Mutex<bool>>);
@@ -299,6 +350,12 @@ impl SimulatedHost {
         self.inner().gpus = gpus;
     }
 
+    /// A process computes on these GPUs, and these containers run.
+    pub fn set_on_gpus(&self, busy: BTreeSet<GpuId>, running: Vec<Container>) {
+        let mut inner = self.inner();
+        (inner.busy, inner.running) = (busy, running);
+    }
+
     /// Leaves this much free space, in bytes.
     pub fn set_free_space(&self, free: u64) {
         self.inner().free = free;
@@ -320,14 +377,115 @@ impl SimulatedHost {
         self.inner().crashes_on = Some(text.to_owned());
     }
 
+    /// The same machine as a process sees it that runs another build of hostmux.
+    #[must_use]
+    pub fn as_build(&self, build: &str) -> Self {
+        Self {
+            runs: Some(build.to_owned()),
+            ..self.clone()
+        }
+    }
+
+    /// Has a coordinator end soon after each start if it is started from this build.
+    pub fn set_crashing_build(&self, build: Option<&str>) {
+        self.set_crashing_from(build, 0);
+    }
+
+    /// The same for each start after this call that changes something, the first being number 0.
+    pub fn set_crashing_from(&self, build: Option<&str>, call: usize) {
+        let mut inner = self.inner();
+        inner.crashing_build = build.map(str::to_owned);
+        inner.crashing_from = call;
+    }
+
+    /// Has a build call itself this version.
+    pub fn set_version(&self, build: &str, version: &str) {
+        let mut inner = self.inner();
+        inner.versions.insert(build.to_owned(), version.to_owned());
+    }
+
+    /// Has a coordinator of this build answer nothing for so many questions after each start, as
+    /// one that is at its first look.
+    pub fn set_silent_for(&self, build: &str, questions: usize) {
+        let mut inner = self.inner();
+        inner.silent_for.insert(build.to_owned(), questions);
+    }
+
+    /// Has a coordinator of this build end after it was seen running so often, each time before it
+    /// has answered anything.
+    pub fn set_ends_after(&self, build: &str, looks: usize) {
+        self.inner().ends_after.insert(build.to_owned(), looks);
+    }
+
+    /// A coordinator that ended again and again stays up from now on, without another start.
+    pub fn settle(&self) {
+        self.inner().is_crashing = false;
+    }
+
+    /// The build that the coordinator was started from last.
+    #[must_use]
+    pub fn build_in_use(&self) -> Option<String> {
+        self.inner().runs_build.clone()
+    }
+
+    /// Which build is at a path.
+    #[must_use]
+    pub fn build_at(&self, path: &str) -> Option<String> {
+        match self.inner().content.items.get(path) {
+            Some(Item::Program { build, .. }) => Some(build.clone()),
+            _ => None,
+        }
+    }
+
+    fn put_program(
+        &self,
+        name: String,
+        path: &str,
+        build: impl Fn(&Inner) -> Option<String>,
+    ) -> Result<(), HostError> {
+        let half = |inner: &mut Inner| {
+            let items = &mut inner.content.items;
+            if matches!(items.get(parent(path)), Some(Item::Directory(..))) {
+                let half = Item::Program {
+                    build: "half of one".to_owned(),
+                    mode: 0o600,
+                    uid: 0,
+                };
+                items.insert(beside(path), half);
+            }
+        };
+        self.call_in_two(name, half, |inner| {
+            let build = build(inner).ok_or("there is no program to copy")?;
+            let items = &mut inner.content.items;
+            if !matches!(items.get(parent(path)), Some(Item::Directory(..))) {
+                return Err("there is no such directory".to_owned());
+            }
+            items.remove(&beside(path));
+            let program = Item::Program {
+                build,
+                mode: 0o755,
+                uid: 0,
+            };
+            items.insert(path.to_owned(), program);
+            Ok(())
+        })
+    }
+
+    /// Has systemd refuse every start of the coordinator. It does so by itself after one that
+    /// ended again and again, if the service's file does not take its limit away.
+    pub fn set_refuses_starts(&self, refuses: bool) {
+        self.inner().refuses_starts = refuses;
+    }
+
     /// Has Docker keep its old configuration when it is to read it again.
     pub fn set_deaf_docker(&self, deaf: bool) {
         self.inner().deaf_docker = deaf;
     }
 
-    /// Has someone answer at the coordinator's socket. Nobody does otherwise.
+    /// Has someone answer at the coordinator's socket, or nobody. Otherwise the coordinator says
+    /// there which settings it read, as long as it runs, and nothing else.
     pub fn set_coordinator(&self, answers: Option<Answers>) {
-        self.inner().coordinator = answers;
+        self.inner().coordinator = answers.map_or(At::Nobody, At::Someone);
     }
 
     /// Something goes wrong with a call that changes something, the first being
@@ -345,7 +503,9 @@ impl SimulatedHost {
         inner.has_ended = false;
         inner.calls.clear();
         inner.reads = 0;
+        inner.silent_read = None;
         inner.meanwhile.clear();
+        inner.before_reads.clear();
     }
 
     /// Whether the process was ended by a fault.
@@ -360,10 +520,37 @@ impl SimulatedHost {
         self.inner().meanwhile.insert(call, Box::new(change));
     }
 
+    /// The same right before a read, the first being number 0. Reads are counted anew.
+    pub fn before_read(&self, read: usize, change: impl FnOnce(&mut Content) + Send + 'static) {
+        let mut inner = self.inner();
+        inner.before_reads.insert(read, Box::new(change));
+        inner.reads = 0;
+    }
+
+    /// Whether something goes wrong with a call or a read of this process.
+    #[must_use]
+    pub fn is_disturbed(&self) -> bool {
+        let inner = self.inner();
+        inner.fault.is_some() || inner.silent_read.is_some() || !inner.broken.is_empty()
+    }
+
+    /// Whether the coordinator that was started last ends again and again.
+    #[must_use]
+    pub fn is_crashing(&self) -> bool {
+        self.inner().is_crashing
+    }
+
     /// Every call that changed something, or was to.
     #[must_use]
     pub fn calls(&self) -> Vec<String> {
         self.inner().calls.clone()
+    }
+
+    /// The settings that the coordinator read when it was started last. They are what it goes
+    /// by, whatever is on the disk now.
+    #[must_use]
+    pub fn settings_in_use(&self) -> Option<String> {
+        self.inner().has_read.clone()
     }
 
     /// How often the machine was read.
@@ -372,12 +559,21 @@ impl SimulatedHost {
         self.inner().reads
     }
 
+    /// Has the machine give no answer to one read, the first being number 0.
+    /// Reads are counted anew.
+    pub fn set_silent_read(&self, read: usize) {
+        let mut inner = self.inner();
+        inner.silent_read = Some(read);
+        inner.reads = 0;
+    }
+
     /// Another setup is running, or not any more.
     pub fn set_locked(&self, locked: bool) {
         *self
             .is_locked
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = locked;
+        self.inner().is_anothers_lock = locked;
     }
 
     fn call<T>(
@@ -437,11 +633,15 @@ impl SimulatedHost {
         read: impl FnOnce(&Inner) -> Result<T, String>,
     ) -> Result<T, HostError> {
         let mut inner = self.inner();
+        let number = inner.reads;
         inner.reads += 1;
+        if let Some(change) = inner.before_reads.remove(&number) {
+            change(&mut inner.content);
+        }
         if inner.has_ended {
             return Err(HostError("the process has ended".to_owned()));
         }
-        if inner.broken.contains(part) {
+        if inner.broken.contains(part) || inner.silent_read == Some(number) {
             return Err(HostError(format!("{part} does not answer")));
         }
         read(&inner).map_err(HostError)
@@ -457,7 +657,19 @@ fn parent(path: &str) -> &str {
 
 /// Where a file is written before it takes its place.
 fn beside(path: &str) -> String {
-    format!("{path}.hostmux-new")
+    format!("{path}{BESIDE}")
+}
+
+/// The number that the system gives the next user of its own: from 997 down.
+fn free_number(content: &Content) -> u32 {
+    let mut taken = rows(content, "/etc/passwd");
+    taken.extend(rows(content, "/etc/group"));
+    let is_taken = |id: &u32| {
+        let id = id.to_string();
+        let mut rows = taken.iter();
+        rows.any(|row| row.split(':').nth(2) == Some(id.as_str()))
+    };
+    (1..=997).rev().find(|id| !is_taken(id)).expect("a number")
 }
 
 /// Docker reads its configuration again. It drops the runtimes that it had if the
@@ -486,13 +698,14 @@ fn reload_docker(content: &mut Content) {
     }
 }
 
-/// systemd reads its files again. One that runs goes on without its file.
+/// systemd reads its files again. One that runs goes on without its file, and the link of one that
+/// starts with the machine stays.
 fn reload_systemd(content: &mut Content) {
     let names = content.items.keys().filter_map(|path| unit(path));
     let names: Vec<String> = names.chain(["docker".to_owned()]).collect();
     content.services.retain(|name, service| {
         service.is_known = names.contains(name);
-        service.is_known || service.is_active
+        service.is_known || service.is_active || service.is_enabled
     });
     for name in names {
         content.services.entry(name).or_default().is_known = true;
@@ -507,10 +720,32 @@ fn lacks_a_key(content: &Content, settings: &str) -> bool {
     keys.any(|path| !content.items.contains_key(path))
 }
 
-/// systemd starts the coordinator: it makes the directory for its state, and the
-/// coordinator keeps its book there as soon as it answers.
+/// Whether the coordinator's file of holds is gone or damaged. It ends then.
+fn lacks_its_book(content: &Content) -> bool {
+    match content
+        .items
+        .get(&format!("{STATE_DIRECTORY}/{}", book::FILE))
+    {
+        Some(Item::File(file)) => book::read_book(&file.bytes).is_err(),
+        _ => true,
+    }
+}
+
+/// systemd starts the coordinator, and makes the directory for its state if it is gone. The
+/// coordinator ends at once without its book there.
 fn start_coordinator(inner: &mut Inner) -> Result<(), String> {
     let content = &mut inner.content;
+    // systemd counts the starts of its own too.
+    let unit = content.items.get(UNIT);
+    let has_limit = match unit {
+        Some(Item::File(file)) => {
+            !String::from_utf8_lossy(&file.bytes).contains("\nStartLimitIntervalSec=0\n")
+        }
+        _ => false,
+    };
+    if inner.refuses_starts || inner.is_crashing && has_limit {
+        return Err("Start request repeated too quickly".to_owned());
+    }
     let settings = match content.items.get(SETTINGS) {
         Some(Item::File(file)) => String::from_utf8_lossy(&file.bytes).into_owned(),
         // The condition of the service is not met, which is no failure.
@@ -523,25 +758,23 @@ fn start_coordinator(inner: &mut Inner) -> Result<(), String> {
         return Err("the service has no user".to_owned());
     }
     known(inner, "hostmux")?.is_active = true;
+    let build = match inner.content.items.get(PROGRAM) {
+        Some(Item::Program { build, .. }) => Some(build.clone()),
+        _ => None,
+    };
     let crashes_on = inner.crashes_on.as_ref();
-    inner.is_crashing = crashes_on.is_some_and(|text| settings.contains(text))
-        || lacks_a_key(&inner.content, &settings);
+    let is_due = build.is_some() && inner.calls.len() >= inner.crashing_from;
+    inner.is_crashing = is_due && inner.crashing_build == build
+        || crashes_on.is_some_and(|text| settings.contains(text))
+        || lacks_a_key(&inner.content, &settings)
+        || lacks_its_book(&inner.content);
+    inner.runs_build = build;
+    inner.has_read = Some(settings);
     inner.glances = 0;
+    inner.asked = 0;
     let items = &mut inner.content.items;
     let directory = Item::Directory(0o700, 997, 997);
     items.entry(STATE_DIRECTORY.to_owned()).or_insert(directory);
-    if !inner.is_crashing {
-        let book = serde_json::to_vec(&Book::default()).map_err(|error| error.to_string())?;
-        let book = Item::File(FileAt {
-            bytes: book,
-            mode: 0o600,
-            uid: 997,
-            gid: 997,
-        });
-        items
-            .entry(format!("{STATE_DIRECTORY}/{}", book::FILE))
-            .or_insert(book);
-    }
     Ok(())
 }
 
@@ -620,11 +853,42 @@ impl Look for SimulatedHost {
         self.look("free space", |inner| Ok(inner.free))
     }
 
+    fn entries(&self, path: &str) -> Result<Vec<String>, HostError> {
+        self.look(path, |inner| {
+            may_reach(inner, path)?;
+            let items = &inner.content.items;
+            if items
+                .get(path)
+                .is_some_and(|it| !matches!(it, Item::Directory(..)))
+            {
+                return Err("it is no directory".to_owned());
+            }
+            let inside = items.keys().filter(|inside| parent(inside) == path);
+            let name = |inside: &String| inside.rsplit('/').next().unwrap_or_default().to_owned();
+            Ok(inside.map(name).collect())
+        })
+    }
+
     fn is_this_program(&self, path: &str) -> Result<bool, HostError> {
         self.look(path, |inner| match inner.content.items.get(path) {
-            Some(Item::Program { build, .. }) => Ok(*build == inner.program),
+            Some(Item::Program { build, .. }) => {
+                Ok(build == self.runs.as_ref().unwrap_or(&inner.program))
+            }
             _ => Err(format!("{path} cannot be compared")),
         })
+    }
+
+    fn digest(&self, path: &str) -> Result<Option<String>, HostError> {
+        self.look(path, |inner| match inner.content.items.get(path) {
+            None => Ok(None),
+            Some(Item::Program { build, .. }) => Ok(Some(sha256(build.as_bytes()))),
+            Some(Item::File(file)) => Ok(Some(sha256(&file.bytes))),
+            Some(_) => Err(format!("{path} cannot be read")),
+        })
+    }
+
+    fn is_locked(&self, _: &str) -> Result<bool, HostError> {
+        self.look("/proc/locks", |inner| Ok(inner.is_anothers_lock))
     }
 
     fn variable(&self, name: &str) -> Option<String> {
@@ -637,6 +901,14 @@ impl Look for SimulatedHost {
 
     fn gpus(&self) -> Result<Vec<Gpu>, HostError> {
         self.look("nvidia-smi", |inner| Ok(inner.gpus.clone()))
+    }
+
+    fn on_gpus(&self) -> Result<(Reading, Vec<Container>), HostError> {
+        let gpus = self.gpus()?;
+        self.look("docker", |inner| {
+            let busy = inner.busy.clone();
+            Ok((Reading { gpus, busy }, inner.running.clone()))
+        })
     }
 
     fn docker_runtimes(&self) -> Result<BTreeSet<String>, HostError> {
@@ -671,9 +943,63 @@ impl Look for SimulatedHost {
                 // look each second seldom finds it running.
                 service.is_active = inner.glances % 3 == 0;
                 service.is_changing = !service.is_active;
+                if service.is_active {
+                    // It is started with what is on the disk by now, which may be put right.
+                    let glances = inner.glances;
+                    let _ = start_coordinator(&mut inner);
+                    inner.glances = glances;
+                }
+            } else if name == "hostmux" && service.is_active {
+                let build = inner.runs_build.clone().unwrap_or_default();
+                if let Some(looks) = inner.ends_after.get(&build).copied() {
+                    // The two seconds before systemd starts it again.
+                    service.is_active = inner.glances % (looks + 2) < looks;
+                    service.is_changing = !service.is_active;
+                    inner.glances += 1;
+                }
             }
             service
         })
+    }
+
+    fn read_coordinator(&self, _: &str, path: &str) -> Result<(u16, Value), Silence> {
+        let nobody = || Err(Silence::NotAsked("nobody is at its socket".to_owned()));
+        let at = self.inner().coordinator.clone();
+        if matches!(at, At::Nobody) {
+            return nobody();
+        }
+        let look = self.look("the coordinator", |_| Ok(()));
+        look.map_err(|error| Silence::NotAsked(error.0))?;
+        if let At::Someone(answers) = at {
+            return answers("GET", path, None);
+        }
+        let mut inner = self.inner();
+        let service = inner.content.services.get("hostmux");
+        let runs = service.is_some_and(|it| it.is_active) && !inner.is_crashing;
+        let build = inner.runs_build.clone().unwrap_or_default();
+        inner.asked += 1;
+        let is_silent = inner.ends_after.contains_key(&build)
+            || inner
+                .silent_for
+                .get(&build)
+                .is_some_and(|it| inner.asked <= *it);
+        if runs && is_silent {
+            return Err(Silence::Unclear(
+                "the coordinator did not answer".to_owned(),
+            ));
+        }
+        let version = inner.versions.get(&build);
+        let version = version.map_or(crate::VERSION, String::as_str);
+        match &inner.has_read {
+            Some(read) if runs && path == "/v1/status" => Ok((
+                200,
+                serde_json::json!({
+                    "settings_digest": sha256(read.as_bytes()),
+                    "version": version,
+                }),
+            )),
+            _ => nobody(),
+        }
     }
 }
 
@@ -703,6 +1029,21 @@ impl Act for SimulatedHost {
             items.remove(&beside(path));
             items.insert(path.to_owned(), Item::File(file.clone()));
             Ok(())
+        })
+    }
+
+    fn install_this_program(&self, path: &str) -> Result<(), HostError> {
+        self.put_program(format!("install {path}"), path, |inner| {
+            Some(self.runs.clone().unwrap_or_else(|| inner.program.clone()))
+        })
+    }
+
+    fn copy_program(&self, from: &str, to: &str) -> Result<(), HostError> {
+        self.put_program(format!("copy {from} to {to}"), to, |inner| {
+            match inner.content.items.get(from) {
+                Some(Item::Program { build, .. }) => Some(build.clone()),
+                _ => None,
+            }
         })
     }
 
@@ -753,11 +1094,13 @@ impl Act for SimulatedHost {
         // The list of users is written before the list of groups.
         let half = |inner: &mut Inner| {
             let mut users = rows(&inner.content, "/etc/passwd");
-            users.push(format!("{name}:x:997:997::{home}:/usr/sbin/nologin"));
+            let id = free_number(&inner.content);
+            users.push(format!("{name}:x:{id}:{id}::{home}:/usr/sbin/nologin"));
             set_rows(&mut inner.content, "/etc/passwd", &users);
         };
         self.call_in_two(format!("add the user {name}"), half, |inner| {
             let content = &mut inner.content;
+            let id = free_number(content);
             let mut users = rows(content, "/etc/passwd");
             let mut groups = rows(content, "/etc/group");
             if users.iter().any(|row| is_row(row, name)) {
@@ -766,13 +1109,13 @@ impl Act for SimulatedHost {
             let group = groups.iter().find(|row| is_row(row, name));
             let gid = match (group, joins_group) {
                 (Some(row), true) => row.split(':').nth(2).unwrap_or_default().to_owned(),
-                (None, false) => "997".to_owned(),
+                (None, false) => id.to_string(),
                 _ => return Err("the group is not as it was said to be".to_owned()),
             };
             if !joins_group {
                 groups.push(format!("{name}:x:{gid}:"));
             }
-            users.push(format!("{name}:x:997:{gid}::{home}:/usr/sbin/nologin"));
+            users.push(format!("{name}:x:{id}:{gid}::{home}:/usr/sbin/nologin"));
             set_rows(content, "/etc/passwd", &users);
             set_rows(content, "/etc/group", &groups);
             Ok(())
@@ -846,7 +1189,8 @@ impl Act for SimulatedHost {
         let word = if on { "start" } else { "stop" };
         self.call(format!("{word} {service}"), |inner| {
             if on {
-                let is_up = known(inner, service)?.is_active;
+                // One that waits for its next start gets it now.
+                let is_up = known(inner, service)?.is_active && !inner.is_crashing;
                 return match is_up {
                     true => Ok(()),
                     false => start_coordinator(inner),
@@ -890,14 +1234,12 @@ impl Act for SimulatedHost {
         path: &str,
         body: Option<&Value>,
     ) -> Result<(u16, Value), Silence> {
-        let Some(answers) = self.inner().coordinator.clone() else {
+        if method == "GET" {
+            return self.read_coordinator("", path);
+        }
+        let At::Someone(answers) = self.inner().coordinator.clone() else {
             return Err(Silence::NotAsked("nobody is at its socket".to_owned()));
         };
-        if method == "GET" {
-            let look = self.look("the coordinator", |_| Ok(()));
-            look.map_err(|error| Silence::NotAsked(error.0))?;
-            return answers(method, path, body);
-        }
         // The hold's own number is not in the name of the call.
         let what = path.rsplit('/').next().unwrap_or_default();
         let fault = {

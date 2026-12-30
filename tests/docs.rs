@@ -3,8 +3,13 @@
 //! Each guard sweeps the tree instead of naming files, and proves that it
 //! found something to check.
 
+#[path = "support/temp.rs"]
+mod temp;
+
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use hostmux::commands::{COMMANDS, SERVICE, Status, find};
 use hostmux::engine::change::Keys;
@@ -217,6 +222,14 @@ fn the_page_on_the_local_interface_lists_its_operations() {
     }
 }
 
+/// Whoever tries the interface by hand begins with the file that setup writes.
+#[test]
+fn the_page_on_the_local_interface_shows_the_first_file_of_holds() {
+    let first = hostmux::coordinator::book::first();
+    let first = String::from_utf8(first).expect("text");
+    assert!(read("docs/local-interface.md").contains(&format!("echo '{first}'")));
+}
+
 #[test]
 fn the_interfaces_document_has_a_licence_of_its_own() {
     assert!(read("api/local/openapi.yaml").contains("name: Apache-2.0"));
@@ -348,6 +361,12 @@ fn the_pages_say_what_a_listing_is_made_of() {
     let page = read("docs/listing.md");
     // The page about the call does not name its permission. This one does.
     assert!(page.contains("[`machine_write`](https://docs.vast.ai/api-reference/permissions)"));
+    let help = find("setup").expect("setup").details;
+    for value in recipe.advanced() {
+        let field = format!("  {}: ", value.name);
+        assert!(page.contains(&field), "{field} is not in the page");
+        assert!(help.contains(&field), "{field} is not in the help");
+    }
     for term in terms {
         let is_theirs = term.from == "you";
         let named = match is_theirs {
@@ -378,9 +397,11 @@ fn the_documents_say_which_marketplaces_can_be_connected() {
         assert_eq!(!connects, read(page).contains(says), "{page}");
     }
     // Until somebody has seen it work there.
-    for page in ["README.md", "docs/setup.md", "docs/listing.md"] {
-        assert!(read(page).contains("not against Vast itself"), "{page}");
+    for page in ["README.md", "docs/setup.md", "docs/marketplaces/vast.md"] {
+        let says = "with no block, listing or renter there yet";
+        assert!(read(page).contains(says), "{page}");
     }
+    assert!(read("docs/listing.md").contains("not against Vast itself"));
     for page in ["README.md", "docs/setup.md", "docs/marketplaces/vast.md"] {
         assert!(
             read(page).contains("--features vast,vast-listing"),
@@ -433,6 +454,113 @@ fn the_documents_say_how_a_yes_is_to_one_plan() {
     assert!(read("docs/setup.md").contains("accepts the plan as it is at that moment"));
 }
 
+/// A file that keeps a listing is refused with values beside it, so whoever is told to change
+/// it to that is told to take them out.
+#[test]
+fn the_documents_say_what_goes_once_a_listing_is_kept() {
+    for page in ["docs/agent-setup.md", "docs/listing.md"] {
+        let text = read(page);
+        let mut lines = text.lines();
+        let line = lines.find(|line| line.contains("`keep` in") && line.contains("answers file"));
+        let line = line.unwrap_or_else(|| panic!("{page}"));
+        assert!(
+            line.contains("take `commitments` and `advanced` out"),
+            "{page}: {line}"
+        );
+    }
+}
+
+/// `list`, `add` and `remove` are told of in the same way everywhere, and what cannot be told
+/// is nobody's yes but the owner's.
+#[test]
+fn the_documents_say_how_one_marketplace_comes_and_goes() {
+    let page = read("docs/add-and-remove.md");
+    let guide = read("docs/agent-setup.md");
+    for name in ["list", "add", "remove"] {
+        let command = format!("sudo hostmux {name} <marketplace>");
+        assert!(
+            page.contains(&command) && guide.contains(&command),
+            "{name}"
+        );
+        let help = find(name).expect("a command").details;
+        assert!(help.contains(&format!("Usage: hostmux {name} <marketplace>")));
+        let options = help.lines().filter_map(|line| line.trim().split_once(' '));
+        for (option, _) in options.filter(|(option, _)| option.starts_with("--")) {
+            assert!(page.contains(option), "{name}: {option}");
+        }
+        for exit in ["0", "1", "3", "4"] {
+            assert!(help.contains(&format!("\n  {exit}  ")), "{name}: {exit}");
+            assert!(page.contains(&format!("| `{exit}` |")), "{exit}");
+        }
+    }
+    for page in [&page, &guide] {
+        let given = "add <marketplace> --answers <file> --yes";
+        for part in page.split(given).skip(1) {
+            assert!(part.starts_with(" --plan <digest>"), "{part:.60}");
+        }
+    }
+    assert!(page.contains("`--yes` does not say it"));
+    assert!(
+        find("remove")
+            .expect("remove")
+            .details
+            .contains("--yes does not say it")
+    );
+    let mut lines = guide.lines();
+    let risk = lines.find(|line| line.contains("nobody can tell who is there"));
+    assert!(risk.expect("the risk").contains("the owner alone runs it"));
+}
+
+/// `set priority` is told of in the same way everywhere. No option says yes to a risk.
+#[test]
+fn the_documents_say_who_comes_first() {
+    let page = read("docs/priority-and-reserve.md");
+    let guide = read("docs/agent-setup.md");
+    let help = find("set").expect("a command").details;
+    assert!(help.contains("Usage: hostmux set priority <never_displace|on_demand_first>"));
+    let options = help.lines().filter_map(|line| line.trim().split_once(' '));
+    for (option, _) in options.filter(|(option, _)| option.starts_with("--")) {
+        assert!(page.contains(option), "{option}");
+    }
+    for exit in ["0", "1", "3", "4"] {
+        assert!(help.contains(&format!("\n  {exit}  ")), "{exit}");
+        assert!(page.contains(&format!("| `{exit}` |")), "{exit}");
+    }
+    for text in [&page, &guide] {
+        assert!(text.contains("sudo hostmux set priority"));
+        assert!(text.contains("--answers <file> --yes"));
+        assert!(text.contains("accept_risks"));
+    }
+    assert!(help.contains("It accepts no risk") && guide.contains("`--yes` alone accepts no risk"));
+}
+
+/// `reserve` says everywhere what the number is, how it ends, and what it takes from a
+/// marketplace that can only be blocked as a whole.
+#[test]
+fn the_documents_say_what_a_kept_gpu_costs() {
+    let page = read("docs/priority-and-reserve.md");
+    let guide = read("docs/agent-setup.md");
+    let help = find("reserve").expect("a command").details;
+    assert!(help.contains("Usage: hostmux reserve <marketplace> <number>"));
+    let part = page
+        .split("## GPUs that you keep")
+        .nth(1)
+        .expect("its part");
+    for exit in ["0", "1", "3", "4"] {
+        assert!(help.contains(&format!("\n  {exit}  ")), "{exit}");
+        assert!(part.contains(&format!("| `{exit}` |")), "{exit}");
+    }
+    assert!(help.contains("not how many more") && help.contains("0 ends it"));
+    assert!(help.contains("only be blocked as a whole, as Vast"));
+    for text in [part, &guide] {
+        assert!(text.contains("sudo hostmux reserve <marketplace>"));
+        assert!(text.contains("not how many more") && text.contains("`0` ends it"));
+        assert!(text.contains("Vast"));
+    }
+    assert!(part.contains("takes all of the machine's free GPUs off Vast"));
+    assert!(guide.contains("RENTS OUT NONE"));
+}
+
 /// What a yes to a plan does not cover, what a failed step does not bring back, and
 /// whose words a risk is in.
 #[test]
@@ -466,6 +594,10 @@ fn the_documents_promise_no_more_than_setup_does() {
         assert!(lines.all(|line| line.contains("quotation marks")), "{page}");
     }
     assert!(!read("docs/local-interface.md").contains("will install"));
+    // What the host can do there names the command for it, once a build has it.
+    let page = read("docs/local-interface.md");
+    let (_, host) = page.split_once("## What the host can do").expect("a part");
+    assert!(host.contains("`hostmux verify --rehearse` makes one"));
 }
 
 /// The host is told that the service's user is as good as root, and that no rule of
@@ -551,7 +683,7 @@ fn the_examples_of_answers_are_read_by_setup() {
 #[test]
 fn the_page_on_setup_has_every_step_and_the_record() {
     let machine = Machine {
-        needs_runtime: true,
+        need_runtime: vec!["cdaq".to_owned()],
         ..Machine::default()
     };
     let page = read("docs/setup.md");
@@ -567,4 +699,70 @@ fn the_page_on_setup_has_every_step_and_the_record() {
     for page in ["docs/setup.md", "docs/uninstall.md", "docs/how-it-works.md"] {
         assert!(read(page).contains(record::FILE), "{page}");
     }
+}
+
+/// The lines for a shell on the page for many machines, in the shells that people type them into,
+/// with doubles of `ssh` and `scp`.
+#[test]
+fn the_examples_for_many_machines_run_in_every_shell() {
+    let page = read("docs/fleet.md");
+    let blocks: Vec<&str> = page
+        .split("```sh\n")
+        .skip(1)
+        .map(|rest| rest.split("```").next().expect("an end"))
+        .collect();
+    let [set_up, ask] = blocks[..] else {
+        panic!("{} examples", blocks.len());
+    };
+    let directory = temp::TempDir::new();
+    let at = directory.path();
+    let double = |name: &str, text: &str| {
+        let path = at.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{text}\n")).expect("a double");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("a mode");
+    };
+    double("scp", "exit 0");
+    double("sleep", "exit 0");
+    // Each machine is named after what it exits with. `late` answers at the third question.
+    double(
+        "ssh",
+        "echo \"$2\" >>asked\n\
+         case $2 in\n\
+           root@late) printf '%s\\n' 'an\\nswer'; [ \"$(grep -c late asked)\" -ge 3 ] || exit 1 ;;\n\
+           root@*) exit \"${2#root@m}\" ;;\n\
+         esac",
+    );
+    let path = std::env::var("PATH").expect("a path");
+    let mut shells = 0;
+    for shell in ["bash", "zsh", "sh"] {
+        let run = |text: &str, host: &str| {
+            let _ = fs::remove_file(at.join("asked"));
+            let output = Command::new(shell)
+                .args(["-c", text])
+                .current_dir(at)
+                .env("PATH", format!("{}:{path}", at.display()))
+                .env("host", host)
+                .output()
+                .ok()?;
+            assert_eq!(String::from_utf8_lossy(&output.stderr), "", "{shell}");
+            Some(String::from_utf8(output.stdout).expect("text"))
+        };
+        fs::write(at.join("hosts"), "m0\nm4\nm1\nm0\n").expect("the machines");
+        let Some(said) = run(set_up, "") else {
+            assert_ne!(shell, "sh");
+            continue;
+        };
+        // A 4 concerns one machine, and a 1 ends it.
+        assert_eq!(said, "m0: 0\nm4: 4\nm1: 1\n", "{shell}");
+        assert_eq!(run(ask, "late").as_deref(), Some("an\\nswer\n"), "{shell}");
+        assert_eq!(read_at(&at.join("asked")).lines().count(), 3, "{shell}");
+        run(ask, "m4");
+        assert_eq!(read_at(&at.join("asked")).lines().count(), 1, "{shell}");
+        shells += 1;
+    }
+    assert!(shells >= 1);
+}
+
+fn read_at(path: &Path) -> String {
+    fs::read_to_string(path).expect("a file")
 }

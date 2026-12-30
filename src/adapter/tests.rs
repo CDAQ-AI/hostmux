@@ -62,3 +62,31 @@ fn a_build_has_only_the_adapters_it_was_made_with() {
     assert!(find("watched").is_none());
     assert_eq!(find("vast").is_some(), cfg!(feature = "vast"));
 }
+
+/// The coordinator at its start, and whoever asks beforehand whether it would start, take a
+/// key's file for the same reasons.
+#[test]
+fn a_keys_file_is_for_the_coordinator_alone() {
+    let file = |is_file, mode, uid, bytes: &[u8]| {
+        let bytes = bytes.to_vec();
+        super::KeyFile {
+            is_file,
+            mode,
+            uid,
+            user: 997,
+            bytes,
+        }
+    };
+    for uid in [0, 997] {
+        assert_eq!(file(true, 0o600, uid, b"key\n").text(), Ok("key\n".into()));
+    }
+    for wrong in [
+        file(true, 0o600, 500, b"planted"),
+        file(true, 0o640, 997, b"planted"),
+        file(true, 0o604, 997, b"planted"),
+        file(false, 0o600, 997, b"planted"),
+        file(true, 0o600, 997, b"planted\xff"),
+    ] {
+        assert!(wrong.text().is_err_and(|why| !why.contains("planted")));
+    }
+}

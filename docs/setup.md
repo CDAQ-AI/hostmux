@@ -2,7 +2,7 @@
 
 How to prepare a machine with hostmux, what each step does, and what to do when one stops. [How to undo it](uninstall.md) and [what sharing risks](risks.md) have pages of their own.
 
-**What a build can do.** Every build prepares the machine and starts the coordinator. One made with `--features vast` also connects [Vast](marketplaces/vast.md), and with `--features vast,vast-listing` it can make your [listing](listing.md) there. No build can connect CDAQ yet: you can choose it, and setup says that nothing was done for it. So no GPU is shared between two marketplaces yet. Connecting Vast was tested against a double of Vast and not against Vast itself.
+**What a build can do.** Every build prepares the machine and starts the coordinator. One made with `--features vast` also connects [Vast](marketplaces/vast.md), and with `--features vast,vast-listing` it can make your [listing](listing.md) there. No build can connect CDAQ yet: you can choose it, and setup says that nothing was done for it. So no GPU is shared between two marketplaces yet. Connecting Vast is tested against a double of Vast. On one real host an earlier build also connected Vast itself, with no block, listing or renter there yet.
 
 ## Before you start
 
@@ -43,7 +43,8 @@ Each takes `--dry-run`, which shows what it would do and stops. Run that with `s
 | `machine-runtime` | Adds the runtime `nvidia-stock`, which is NVIDIA's own, to `/etc/docker/daemon.json`, and has Docker read the file again. Containers keep running. Only the entry is added: the rest of the file keeps its content and its layout. **Docker reads the whole file,** so whatever else was changed in it since Docker last read it takes effect too. Planned only for a marketplace that needs it, and none that a build can connect today does: Vast does not. The program and the directories that it is in have to be root's alone, because Docker starts it as root |
 | `machine-user` | Makes the system user `hostmux`, who cannot log in |
 | `machine-service` | Makes `/etc/hostmux`, writes `/etc/systemd/system/hostmux.service`, and has systemd read its files again |
-| `machine-settings` | Writes `/etc/hostmux/coordinator.json`, after the keys that it names. For this file and for the one before, a coordinator that runs already starts again, keeps every hold, and has to stay up. If it does not, the old file is put back, and setup says so if it does not run with that either |
+| `machine-holds` | Makes `/var/lib/hostmux` and writes `holds.json` there, in which the coordinator keeps who has each GPU, with nobody in it. Only the first time. If the settings or setup's record say that there was one, and it is gone or damaged, setup stops and names [the way back](status.md#if-the-holds-are-lost), because it cannot know who had a GPU |
+| `machine-settings` | Writes `/etc/hostmux/coordinator.json`, after the keys that it names. It also names the steps that the coordinator [looks at again](status.md#what-the-coordinator-looks-at). For this file and for the one before, a coordinator that runs already starts again, keeps every hold, and has to stay up. If it does not, the old file is put back, and setup says so if it does not run with that either. Before each new start setup looks whether it would succeed, with the program, the service, the settings, the keys and the holds that are there. If something is missing that a later step writes, the start waits for that step. If setup is cut off before a start that is due, the next setup makes it. If it is something that setup does not write, setup names it and changes nothing |
 | `machine-coordinator` | Starts the service `hostmux`, now and whenever the machine starts |
 | `vast-machine` | Looks whether Vast's software is here, and which number Vast gave this machine. It changes nothing. It also stops a run that would leave the coordinator without Vast, or with another number, while its blocks may still be there: `hostmux uninstall` comes first then |
 | `vast-key` | Asks Vast what the coordinator's key can do, and refuses one that can list or price, or that cannot block. Then writes it to `/etc/hostmux/vast.key`, which only `hostmux` can read. A run that finds the key there checks it again. To give the coordinator another key, remove that file and run setup. Setup asks you to if Vast refuses the key, if it can do too much or too little, or if the file belongs to another user or others may read it |
@@ -53,7 +54,9 @@ At its end, setup says for each marketplace whether the machine can be rented th
 
 **The service's user can do what root can.** The coordinator runs as `hostmux` in the group `docker`, because it reads from Docker which containers run. Docker lets everyone in that group start a container with the whole machine in it. So whoever gets control of the coordinator has the machine.
 
-**Setup does not notice a new program by itself.** After you put a newer `hostmux` in the place of the old one, the coordinator goes on with the old one until it starts again: `sudo systemctl restart hostmux`. It keeps every hold.
+**Setup does not notice a new program by itself.** [`hostmux upgrade`](upgrade.md) puts one in place and starts the coordinator with it, once there is a release. By hand it is yours to do: after you put a newer `hostmux` in the place of the old one, the coordinator goes on with the old one until it starts again. Run `sudo hostmux status` first: it says if the coordinator would not come up again, or would lose its holds. If it names nothing of that kind, `sudo systemctl restart hostmux` keeps every hold.
+
+**If nothing is missing, setup still has to know that the coordinator goes by the settings.** If it runs and does not answer, setup says so and exits with `1`, and so does `check`. One that has just started may need a minute. If it answers and does not say it, as an older one, they name the restart and exit with `4`.
 
 **A setup that writes new settings or a new file for systemd starts the new program too,** because the coordinator starts again. If that fails, setup puts the old files back and not the old program. So keep a copy of the old program until the new one runs, and put it back yourself if setup says that the coordinator is down.
 
@@ -121,15 +124,15 @@ accept_risks:            # each by its id
 | Field | Meaning |
 | --- | --- |
 | `format` | Always `1` |
-| `marketplaces` | Each one that you choose, with its [listing](listing.md), what you commit to, and where its keys are. `machine` is the marketplace's number for this machine, only for when setup says that it cannot find it |
+| `marketplaces` | Each one that you choose, with its [listing](listing.md), what you commit to, the values under [`advanced`](listing.md#simple-or-advanced) if you want others than the usual ones, and where its keys are. With `listing: keep` neither `commitments` nor `advanced` may be there, because the listing stays as it is. `machine` is the marketplace's number for this machine, only for when setup says that it cannot find it |
 | `prices` | Your price for one on-demand GPU-hour, for each model. Needed only if hostmux makes or changes a listing. It suggests none |
-| `priority` | Whether an on-demand renter may take a GPU from another marketplace's interruptible renter. The default is `never_displace`. A build can lack the other one |
-| `rehearse` | Whether setup shows at its end that sharing works, by a [rehearsal](how-it-works.md#whether-sharing-works-here). Not again on a machine on which it was shown |
+| `priority` | Whether an on-demand renter may take a GPU from another marketplace's interruptible renter. The default is `never_displace`. A build can lack the other one. [`hostmux set priority`](priority-and-reserve.md) changes it later |
+| `rehearse` | Whether setup shows at its end that sharing works, by a [rehearsal](how-it-works.md#whether-sharing-works-here). Not again on a machine on which one has passed. After a hold that ended well it is still offered |
 | `installer_may_report` | Whether CDAQ's installer may report its steps to CDAQ |
-| `look_for_newer_version` | Whether `status` may look for a newer version |
+| `look_for_newer_version` | Whether `status` may [ask GitHub for a newer version](upgrade.md#whether-there-is-a-newer-version). Without `true` it does not |
 | `accept_risks` | The risks that you accept. A run that meets another one changes nothing and shows it |
 
-**No build uses `installer_may_report` or `look_for_newer_version` yet.** They are read and checked, and nothing acts on them. Vast is known only to a build made with `--features vast`.
+**No build uses `installer_may_report` yet.** It is read and checked, and nothing acts on it. `look_for_newer_version` does something only in a build that can fetch a release. Vast is known only to a build made with `--features vast`.
 
 **The keys are read before the plan,** also in a dry run and in `check --answers`, because Vast has to say what a key can do and what is listed. That takes some seconds. Nothing is written to Vast by it.
 

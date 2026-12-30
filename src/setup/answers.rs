@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::engine::host::{Found, Look};
 use crate::machine::Gpu;
 use crate::recipe::list::{Entry, Kind, State};
-use crate::recipe::{Choice, Choices, KeySource, Kit, ListingChoice, Priority};
+use crate::recipe::{
+    Advanced, Amount, Choice, Choices, KeySource, Kit, ListingChoice, Priority, Recipe,
+};
 use crate::secret::Secret;
 use crate::yaml::{self, Node, Wrong};
 
@@ -57,7 +59,9 @@ pub fn read(text: &str, kit: &Kit) -> Result<Choices, Wrong> {
         if entry.state != State::Ready && !kit.left_out.contains(name) {
             return Err(node.wrong(cannot_choose(entry)));
         }
-        choices.chosen.insert(name.clone(), choice(entry, node)?);
+        choices
+            .chosen
+            .insert(name.clone(), choice(entry, kit.recipe(name), node)?);
     }
     if let Some(prices) = file.get("prices") {
         for (model, price) in prices.fields("`prices`")? {
@@ -114,10 +118,10 @@ pub fn cannot_choose(entry: &Entry) -> String {
     }
 }
 
-fn choice(entry: &Entry, node: &Node) -> Result<Choice, Wrong> {
+fn choice(entry: &Entry, recipe: Option<&dyn Recipe>, node: &Node) -> Result<Choice, Wrong> {
     let fields = node.known(
         "a marketplace",
-        &["listing", "machine", "commitments", "keys"],
+        &["listing", "machine", "commitments", "advanced", "keys"],
     )?;
     let mut choice = Choice::default();
     if let Some(listing) = fields.get("listing") {
@@ -133,6 +137,16 @@ fn choice(entry: &Entry, node: &Node) -> Result<Choice, Wrong> {
         let number = machine(node.text("`machine`")?);
         choice.machine = Some(number.ok_or_else(|| node.wrong(MACHINE))?);
     }
+    if choice.listing == Some(ListingChoice::Keep) {
+        for name in ["commitments", "advanced"] {
+            if let Some(node) = fields.get(name) {
+                return Err(node.wrong(format!(
+                    "`{name}` does nothing with `listing: keep`, which leaves the listing as it is. \
+                     Remove it, or write `listing: change`, which sends your values"
+                )));
+            }
+        }
+    }
     if let Some(node) = fields.get("commitments") {
         let names: Vec<&str> = entry
             .commitments
@@ -147,6 +161,19 @@ fn choice(entry: &Entry, node: &Node) -> Result<Choice, Wrong> {
                     Kind::Date => date_of(node)?,
                 };
                 choice.commitments.insert(commitment.name.clone(), value);
+            }
+        }
+    }
+    // A build without the recipe does nothing with them, and does not know them.
+    if let (Some(node), Some(recipe)) = (fields.get("advanced"), recipe) {
+        let known = recipe.advanced();
+        let names: Vec<&str> = known.iter().map(|it| it.name).collect();
+        let fields = node.known("`advanced` here", &names)?;
+        for Advanced { name, kind, .. } in known {
+            if let Some(node) = fields.get(name) {
+                let value = amount(*kind, node.text("a value of the listing")?);
+                let value = value.ok_or_else(|| node.wrong(rule(*kind)))?;
+                choice.advanced.insert((*name).to_owned(), value);
             }
         }
     }
@@ -212,17 +239,46 @@ pub const PRICE: &str = "a price is dollars, such as 0.42, above 0 and below 100
 /// What a date looks like.
 pub const DATE: &str = "a date is written like 2027-03-01";
 
+/// What a value of this kind looks like.
+#[must_use]
+pub const fn rule(kind: Amount) -> &'static str {
+    match kind {
+        Amount::Dollars => "dollars, such as 0.15, from 0 and below 1000",
+        Amount::Fraction => "a part of 1, such as 0.25, from 0 and below 1",
+        Amount::Gigabytes => "a whole number of GB, from 0 and below 10000000",
+    }
+}
+
+/// A value of this kind as text, if it is one.
+#[must_use]
+pub fn amount(kind: Amount, text: &str) -> Option<String> {
+    let text = text.trim();
+    match kind {
+        Amount::Dollars => decimal(text),
+        Amount::Fraction => {
+            decimal(text).filter(|text| text.parse::<f64>().is_ok_and(|part| part < 1.0))
+        }
+        Amount::Gigabytes => {
+            let is_number = text.bytes().all(|byte| byte.is_ascii_digit());
+            ((1..=7).contains(&text.len()) && is_number).then(|| text.to_owned())
+        }
+    }
+}
+
 /// A price as text, if it is one.
 #[must_use]
 pub fn price(text: &str) -> Option<String> {
+    decimal(text).filter(|text| text.bytes().any(|byte| matches!(byte, b'1'..=b'9')))
+}
+
+/// A number below 1000 with four digits after the point at the most.
+fn decimal(text: &str) -> Option<String> {
     let text = text.trim();
     let (whole, part) = text.split_once('.').unwrap_or((text, "0"));
     let is_number = |text: &str, longest| {
         (1..=longest).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_digit())
     };
-    let is_zero = |text: &str| text.bytes().all(|byte| byte == b'0');
-    let is_price = is_number(whole, 3) && is_number(part, 4) && !(is_zero(whole) && is_zero(part));
-    is_price.then(|| text.to_owned())
+    (is_number(whole, 3) && is_number(part, 4)).then(|| text.to_owned())
 }
 
 /// A day as text, if it is one.

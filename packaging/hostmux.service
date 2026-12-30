@@ -10,6 +10,9 @@ Documentation=https://github.com/CDAQ-AI/hostmux
 After=docker.service network-online.target
 Wants=network-online.target
 ConditionPathExists=/etc/hostmux/coordinator.json
+# systemd counts the starts that it makes itself, and refuses the next one after five in
+# ten seconds, also one that setup or a repair asks for. No number of them is too many.
+StartLimitIntervalSec=0
 
 [Service]
 Type=exec

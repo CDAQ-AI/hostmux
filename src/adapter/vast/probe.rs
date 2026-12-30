@@ -26,10 +26,16 @@ pub enum Verdict {
     Can,
     /// Vast said that it lacks the permission.
     Cannot,
+    /// Vast answered with a redirect, so it was asked at an address that has moved.
+    Moved,
     /// Vast's answer does not tell, or there was none.
     #[default]
     Unknown,
 }
+
+/// Said of a question that Vast answered with a redirect.
+pub const MOVED: &str = "Vast has moved an address that hostmux asks. That needs a newer version of \
+                         hostmux, and no other key";
 
 /// What Vast lets a key do.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -42,6 +48,12 @@ pub struct KeyReport {
 }
 
 impl KeyReport {
+    /// Whether Vast was asked at an address that has moved. That says nothing about the key.
+    #[must_use]
+    pub fn has_moved(&self) -> bool {
+        [self.pricing, self.blocking].contains(&Verdict::Moved)
+    }
+
     /// Why the coordinator does not take this key.
     #[must_use]
     pub fn objection(&self) -> Option<String> {
@@ -54,6 +66,7 @@ impl KeyReport {
             ))
         };
         match (self.pricing, self.blocking) {
+            (Verdict::Moved, _) | (Verdict::Cannot, Verdict::Moved) => Some(MOVED.to_owned()),
             (Verdict::Can, _) => Some(format!(
                 "the key can list, unlist and price machines, and the coordinator takes no such \
                  key. Make one with {wanted} alone. Then start the coordinator again"
@@ -180,6 +193,8 @@ fn verdict(answer: Option<Answer>, permission: &str, nothing_there: (u16, &str))
         Verdict::Cannot
     } else if answer.status == status && answer.text().contains(words) {
         Verdict::Can
+    } else if (300..=399).contains(&answer.status) {
+        Verdict::Moved
     } else {
         Verdict::Unknown
     }

@@ -237,6 +237,10 @@ pub fn put_in(text: Option<&str>, name: &str, program: &str) -> Result<(String, 
     }
 }
 
+/// How an entry that hostmux does not take out goes. Nobody has looked which containers need it.
+const BY_HAND: &str = "By hand: once no container was made with it, take the entry out, then \
+                       `systemctl reload docker`";
+
 /// What is left of a configuration without an entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Without {
@@ -254,10 +258,11 @@ pub enum Without {
 ///
 /// Says why it has to stay.
 pub fn take_out(text: &str, entry: &Entry) -> Result<Without, String> {
-    let configuration = read(text)?;
+    let configuration = read(text)
+        .map_err(|why| format!("{why}. Put that right in the file, and uninstall again"))?;
     match standing(Some(text), &entry.name, &entry.program)? {
         Standing::Absent => return Ok(Without::Same),
-        Standing::Different => return Err("the entry was changed since".to_owned()),
+        Standing::Different => return Err(format!("the entry was changed since. {BY_HAND}")),
         Standing::There => {}
     }
     if configuration.data["default-runtime"] == json!(entry.name) {
@@ -307,5 +312,5 @@ pub fn take_out(text: &str, entry: &Entry) -> Result<Without, String> {
         .into_iter()
         .find(|text| serde_json::from_str::<Value>(text).is_ok_and(|data| data == expected))
         .map(Without::Text)
-        .ok_or_else(|| "the entry cannot be taken out safely".to_owned())
+        .ok_or_else(|| format!("the entry cannot be taken out safely. {BY_HAND}"))
 }

@@ -17,37 +17,45 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 | `src/lib.rs` | The library's public surface | |
 | `src/cli/` | What each argument does and what it exits with | Anything that touches a machine or a marketplace |
 | `src/commands/` | The list of commands and whether this build has each | The commands' own code |
-| `src/coordinator/` | Who holds each GPU: the grant, its undo, the release, what is kept on disk and what a caller may see | A marketplace's name or API |
+| `src/coordinator/` | Who holds each GPU: the grant, its undo, the release, what is kept on disk, what a caller may see, and the checks of setup's steps in `drift.rs` | A marketplace's name or API |
 | `src/adapter/` | What a watched marketplace must be able to do, and a double of one for tests. Every adapter passes `tests/support/contract.rs`. | |
 | `src/adapter/vast/` | The adapter for Vast. `client.rs` has every call it can make, and `docs/marketplaces/vast.md` lists them. `listing.rs` makes a listing, only with the feature `vast-listing`. | A call that is not in that list |
 | `src/machine/` | Reading the GPUs and containers, and a simulated machine for tests | Anything that changes the machine |
 | `src/engine/` | Setup's engine: steps, the plan, every change and its undo, the record, and a simulated machine for tests. `change.rs` is the one place that changes a machine. | A marketplace's name. A probe that is given more than `Look` |
 | `src/recipe/` | The machine's own steps, what a marketplace's recipe is, and Vast's. Reads `marketplaces.yaml`. | Anything that changes the machine. A marketplace's name or address in another one's recipe |
-| `src/setup/` | What `check`, `setup`, `verify` and `uninstall` ask, show and do, and the answers file | A key in any message |
+| `src/release/` | A release's version, its signed list, how one is fetched, and how its program is run from memory | A decision about the machine. A key that is not in `packaging/release-keys.pem` |
+| `src/web.rs` | The HTTPS client that each marketplace's own client is made from | An address |
+| `src/setup/` | What each of the host's commands, from `check` to `uninstall`, asks, shows and does, and the answers file | A key in any message |
 | `src/yaml/`, `src/secret.rs`, `src/digest.rs`, `src/text.rs` | Reading YAML with its lines, a key that cannot be printed, SHA-256 for the digest of a plan, and text from outside made fit to be shown | |
 | `marketplaces.yaml` | The list that setup shows, with each risk. `docs/risks.md` has the same text. | A marketplace that may not be named yet |
 | `src/local/` | The local interface's server | Decisions about holds |
 | `src/file.rs` | Writing a file that has to survive a loss of power | |
-| `src/service/` | The service's settings and start | |
+| `src/service/` | The service's settings and start, and the host's own command for alerts | |
 | `api/local/` | The local interface's document, under its own Apache-2.0 licence | |
-| `packaging/` | The systemd unit that setup installs | |
+| `packaging/` | The systemd unit that setup installs, and the public keys of the releases | A private key |
+| `install.sh` | The installer of a release. `tests/install.rs` runs it | A way to install a file that is not signed |
 | `vendor/` | The dependencies' source, made by `make vendor` | Any edit by hand |
 | `vendor-stubs/` | An empty stand-in for a large crate that only Windows builds need | Code |
 | `src/<module>/tests.rs` | Unit tests, beside the module they test | Tests that run the binary |
 | `tests/` | Tests of the built binary and guards over the documents | Unit tests |
 | `tools/vastdouble/` | A double of Vast's API, which the tests include | A real machine's or account's numbers |
+| `tools/releasedouble/` | A double of the page with the releases, and a throwaway key made with `openssl` | A key that is kept |
+| `tools/hangup.rs` | How the doubles end a connection, so that the tests do not use up a computer's ports | |
 | `docs/` | What a host, an agent or a contributor reads | Design drafts, run notes, screenshots |
 | `assets/` | The graphics the README shows | Anything a build needs |
 | `scripts/ci/` | Checks that CI runs on a pull request | |
+| `scripts/release/` | The build of a release, and the check of its tag. [docs/releasing.md](docs/releasing.md) says who does what | Signing or publishing |
+| `CHANGELOG.md` | What changed for a host, by version | |
 
 ## Commands
 
 | To | Run |
 | --- | --- |
-| Run every check CI runs | `make check` |
+| Run the format check, Clippy and every test, for each set of features. CI runs the same, each part in a job of its own | `make check` |
 | Format | `make fmt` |
-| Play many random histories against the coordinator, or one again, and every case of a rehearsal | `make model`, with `HISTORIES=<number>` or `SEED=<number>` |
+| Play many random histories against the coordinator, or one again, and every case of a rehearsal and of an upgrade that is cut twice, and random histories of upgrades | `make model`, with `HISTORIES=<number>`, `UPGRADES=<number>` or `SEED=<number>` |
 | The same for the adapter for Vast against its double | `make vast-model`, for a change to that adapter, with `VAST_HISTORIES=<number>` or `SEED=<number>` |
+| Build what a release has, unsigned | `make release`, on Linux with Rust's `x86_64-unknown-linux-musl` target |
 | Test on the oldest supported Rust | `make msrv` |
 | Check dependencies | `make deny` |
 | Update `Cargo.lock` and `vendor/` after changing `Cargo.toml` | `make vendor` |

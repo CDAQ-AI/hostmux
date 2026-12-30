@@ -80,7 +80,7 @@ Needs `check` to be `available`.
 
 `hostmux check` reads the machine and prints what it found: the operating system, Docker, the NVIDIA driver, the GPUs, which marketplace software is installed, which marketplaces can share this machine, what setup would change and what each choice risks. It changes nothing. Run it with `sudo`, so that it can read everything.
 
-`hostmux check --json` prints the same for a program: `status` is `ready`, `needs_attention` or `failed`, as the exit status says (`0`, `4` or `1`). `marketplaces[]` has each one's `state`, `keys`, `commitments` and `risks`, and `connects`, which says whether this build can connect it. `steps[]` has the plan: each step's `state` is `satisfied`, `needed`, `blocked` or `unknown`. If there is no plan, `problem` says why, and `status` is `not_in_this_build` for the exit status `3`.
+`hostmux check --json` prints the same for a program: `status` is `ready`, `needs_attention` or `failed`, as the exit status says (`0`, `4` or `1`). `marketplaces[]` has each one's `state`, `keys`, `commitments`, `advanced` (the values of a listing that have a usual one) and `risks`, and `connects`, which says whether this build can connect it. `steps[]` has the plan: each step's `state` is `satisfied`, `needed`, `blocked` or `unknown`. If there is no plan, `problem` says why, and `status` is `not_in_this_build` for the exit status `3`.
 
 **If `connects` is `false` for a marketplace that the owner wants, tell them before you go on.** Setup then prepares the machine and does nothing for that marketplace: no GPU is shared there. No build can connect CDAQ yet, and only one made with `--features vast` can connect Vast. `lists` says whether this build can make a listing there. If it is `false`, setup shows the owner the values and where to enter them.
 
@@ -94,8 +94,9 @@ Ask the owner, one question at a time, and write down exactly what they say:
 2. **For each chosen marketplace, the listing:** `keep` the one that exists, `create` one, `change` the one that exists to new values, or list it themselves `later`. Never write `change` unless the owner said that their existing listing is to change. [Listing](listing.md) says what each one does.
 3. **The price,** if hostmux is to create or change a listing: one on-demand price per GPU-hour. hostmux suggests none, and neither do you.
 4. **Any commitment a marketplace asks for,** such as an end date or a minimum bid. hostmux explains each one. Read the owner that explanation.
-5. **The priority setting.** The default is that a running renter always keeps the GPU. The other choice lets an on-demand renter take a GPU from an interruptible renter on another marketplace. Read the owner what `check` says it risks before they choose.
-6. **Whether to rehearse** at the end of setup: hostmux takes one free GPU, confirms that each marketplace it watches offers nothing of the machine meanwhile, releases the GPU and confirms that all is offered again. Nobody can rent that GPU meanwhile. A marketplace that can only be blocked on every free GPU at once, as Vast, rents out none of the machine's free GPUs meanwhile, and if the rehearsal is cut off, that stays so until it is run again. Read the owner that before they choose. Later, `sudo hostmux verify --rehearse` does the same, and needs the owner's yes each time.
+5. **Simple or advanced,** if hostmux is to create or change a listing. Simple is the default: the usual values for disk, traffic, the discount for paying in advance and volumes, which the plan shows. Leave `advanced` out of the answers file then. Only if the owner wants others, write those, with the names in `marketplaces[].advanced` of `hostmux check --json`, and read the owner what each one does. [Listing](listing.md#simple-or-advanced) has the same.
+6. **The priority setting.** The default is that a running renter always keeps the GPU. The other choice lets an on-demand renter take a GPU from an interruptible renter on another marketplace. Read the owner what `check` says it risks before they choose.
+7. **Whether to rehearse** at the end of setup: hostmux takes one free GPU, confirms that each marketplace it watches offers nothing of the machine meanwhile, releases the GPU and confirms that all is offered again. Nobody can rent that GPU meanwhile. A marketplace that can only be blocked on every free GPU at once, as Vast, rents out none of the machine's free GPUs meanwhile, and if the rehearsal is cut off, that stays so until it is run again. Read the owner that before they choose. Later, `sudo hostmux verify --rehearse` does the same, and needs the owner's yes each time.
 
 Then, only for a chosen marketplace whose `connects` is `true`, tell the owner which keys it needs, with the exact permissions in `marketplaces[].keys` of `hostmux check --json`, and where hostmux will read each one (rule 1). Ask for no key for the others: hostmux would not use it.
 
@@ -117,7 +118,9 @@ If the plan is another one than the owner saw, hostmux changes nothing, prints t
 
 **A listing is sent once.** If setup says that it is not clear whether a listing was made, do not run it again by yourself. Have the owner look in the marketplace's console first.
 
-**Once a `change` is done, set `listing` to `keep` in the answers file,** and tell the owner. Otherwise the next run puts the file's values over whatever the owner changed in the console since.
+**Once a `change` is done, set `listing` to `keep` in the answers file and take `commitments` and `advanced` out of that marketplace,** and tell the owner. hostmux refuses a file that has either of them beside `keep`. With `change` still there, the next run puts the file's values over whatever the owner changed in the console since.
+
+**For up to a minute after the coordinator has started, `status` and a repeated `setup` can exit with `1`** and say that it did not answer. It answers once its first look at the marketplaces has ended. Wait that minute and run `sudo hostmux status` before you report a failure.
 
 If a step fails, hostmux stops and says what was done and what was not. Show the owner the output, and first of all if it says that the coordinator does not stay up. What is left to do is another plan if the steps before it were done, so continue with step 2 of this list and not with the old digest.
 
@@ -127,11 +130,11 @@ Once a run has succeeded, the same command exits with `4` and `Nothing is missin
 
 ## Step 6: check the result and report
 
-Needs `verify` to be `available`. `status` may not be yet: then leave it out and say so.
+Needs `verify` and `status` to be `available`. If one is not, leave it out and say so.
 
 - `sudo hostmux verify` asks each marketplace whether the machine can be rented there now and, if not, what it is waiting on and whose move it is. With `--json`, each of `marketplaces[]` has its `state` and `waits[]`, with `what` and `who`. `4` means that something is waited for, `1` that it cannot be told, and `3` that this build cannot ask one of them.
 - If the owner wanted a rehearsal, setup's output ends with how it went. `The rehearsal is deferred` is no failure: it says what stands in the way, such as no free GPU or an interruptible renter, and the owner runs it when that is over. If it cannot be told how it went, somebody came, went or changed meanwhile, or a marketplace did not answer or did not take the block: nothing was written, and it is run again later. If a marketplace takes no block each time, no marketplace's agent gets a GPU, and `journalctl -u hostmux` says what is wrong. If it failed, no marketplace's agent gets a GPU until one passes. If it was cut off, the GPU stays held, and on Vast no free GPU of the machine can be rented: run `sudo hostmux verify --rehearse` again, which ends that hold first.
-- `hostmux status` shows each marketplace's state, who holds each GPU, and anything that needs repair.
+- `sudo hostmux status` shows each marketplace's state, who holds each GPU, and anything that needs repair. It exits with `0` if nothing needs the owner, with `4` if something does, a step that could not be looked at included, and with `1` if the coordinator does not answer although it runs, or if its settings or holds cannot be looked at. `--json` prints it for a program: `problems[]` says what needs the owner, `notes[]` what is good to know and needs nothing, and `repairs[]` has each `step` with the `command` that puts it right. `--changes` lists what setup changed. [Status, repair and alerts](status.md) explains it.
 
 Report to the owner, in plain words:
 
@@ -147,16 +150,38 @@ Each of these builds a plan first. Rules 2 and 3 apply to every one.
 
 | The owner wants to | Command |
 | --- | --- |
-| See what needs attention | `hostmux status` |
-| Fix a setup step that no longer holds | `hostmux repair` |
-| Change a listing or a price | `hostmux list` |
-| Add or drop a marketplace | `hostmux add`, `hostmux remove` |
-| Keep some GPUs for one marketplace | `hostmux reserve` |
-| Change the priority setting | `hostmux set priority` |
+| See what needs attention | `sudo hostmux status` |
+| Fix a setup step that no longer holds | `sudo hostmux repair` |
+| Clear a hold that nobody ends | `sudo hostmux release <hold>`, which the owner runs |
+| Change a listing or a price | `sudo hostmux list <marketplace>` |
+| Add a marketplace | `sudo hostmux add <marketplace>` |
+| Stop with one marketplace | `sudo hostmux remove <marketplace>` |
+| Keep some GPUs for one marketplace | `sudo hostmux reserve <marketplace> <number>` |
+| Change the priority setting | `sudo hostmux set priority <never_displace\|on_demand_first>` |
 | See which marketplace rented the GPUs | `hostmux usage` |
-| Move to a newer release | `hostmux upgrade` |
+| Move to a newer release | `sudo hostmux upgrade` |
 | Stop using hostmux | `hostmux uninstall` |
 
+To add a marketplace or to change a listing, go through step 4 for that marketplace alone and write an answers file as in step 5. Then use step 5's way with the other command: `sudo hostmux add <marketplace> --answers <file> --dry-run`, the owner's yes, and `sudo hostmux add <marketplace> --answers <file> --yes --plan <digest>`, or the same with `list`. The digest is that command's own. `add` never changes a listing that is there. `list` needs `create` or `change` in the file, and `change` only if the owner said so. Set it to `keep` afterwards, as in step 5. [Adding and removing a marketplace](add-and-remove.md) explains all three commands.
+
+To change the priority, run `sudo hostmux set priority <setting> --dry-run` and show the owner what it prints, with each risk (rule 2). Put the ids that they accept into `accept_risks` of the answers file, get their yes to the plan, and run `sudo hostmux set priority <setting> --answers <file> --yes`. `--yes` alone accepts no risk. It has no digest. Write the same into `priority` of the answers file, because a later `setup` goes by that. [Who comes first](priority-and-reserve.md) explains it.
+
+To keep GPUs for one marketplace, run `sudo hostmux reserve <marketplace> <number> --dry-run`, show the owner what it prints, and get their yes before the same with `--yes` in place of `--dry-run`. The number is how many are to be kept, not how many more, and `0` ends it. It has no digest. **If the plan says that a marketplace RENTS OUT NONE of the machine's free GPUs, or that it rents out none that is kept for it, read that to the owner in those words:** one kept GPU can take the whole machine off Vast. If it ends with `4` or `1` on the way, what it had done stays, and the same command goes on.
+
+To stop with one, run `sudo hostmux remove <marketplace> --dry-run`, show the owner what it prints, and get their yes before `sudo hostmux remove <marketplace> --yes`. It has no digest. It refuses with `4` while the marketplace lists the machine or has a renter here and another marketplace stays connected: **the owner ends the listing, you do not**, and it is run again once the renters have gone. If it says that nobody can tell who is there, going on risks a double booking, so the owner alone runs it, at a terminal of their own, and types the second yes. If it ends with `4` and says that the marketplace is removed, show the owner what is left. If it ends with `1` and says that the key stays, a block may still be there: show the owner why, and run it again once they agree.
+
+If `setup`, `add`, `set priority`, `repair` or `status` says that a marketplace is not connected and its key is still there, a `remove` or an `add` did not come to its end. Show the owner, and run the one that they choose: `remove` takes away what is left, and `add` connects the marketplace. If it names a file that hostmux does not delete, run `remove`, and the owner deletes that file once `remove` has said that the marketplace is removed. If `remove` asks for it, run it once more after that. If they say that blocks may be left and the key is not there any more, run `remove` too, and show the owner what to look for. If the plan of `setup` or `add` says that a removed marketplace may go on renting the machine out, or that somebody was on the machine there (`notes[]` with `--json`), read that to the owner before they say yes. **They look in that marketplace's console first**, because a GPU could be rented twice.
+
+To move to a newer release, run `sudo hostmux upgrade --dry-run`, show the owner what it prints, and get their yes before `sudo hostmux upgrade --yes`. It exits with `3` in a build that has no key to check a release with, which every build has until the first release: say so, and do not look for a way round it. If it names a risk that the installed version did not, that needs the owner's yes of its own (rule 2): put its id into `accept_risks` of the answers file and add `--answers <file>`. If it ends with `1`, read its last sentence to the owner: it says which version is in place. Never use `--to` for an older version unless the owner asked for that one. [Upgrading](upgrade.md) explains it.
+
+To repair, run `sudo hostmux repair --dry-run`, show the owner what it prints, and get their yes before `sudo hostmux repair --yes`. That command has no digest either: it does what is needed at that moment, so do not wait long, and show the owner its output. `4` means that something is left which only the owner can do, or that the coordinator does not run. Do not start a coordinator that the owner stopped without asking. If `repair` or `status` says that the settings are not those that setup wrote last, somebody changed or replaced them: ask the owner whether that was on purpose before you run what is named, and do not move or write that file yourself.
+
+A hold can stay after its renter has gone, if the marketplace's agent forgot it. `sudo hostmux status` shows each with its name and its age. An old hold alone proves nothing: a renter can stay for months. Tell the owner which one it is, and that clearing it frees its GPUs on every marketplace, so that a renter still running there would be double-booked. **The owner alone runs `sudo hostmux release <hold>`** and types the yes, at a terminal of their own.
+
+If `status`, `setup` or `repair` says that `holds.json` is gone or damaged, nobody knows any more who has each GPU. Run `sudo hostmux repair --lost-holds --dry-run` and show the owner everything that it prints. Going on can give a renter's GPU to a second renter, so **the owner alone runs `sudo hostmux repair --lost-holds`** and types the yes, at a terminal of their own. It has no `--yes`. Do not remove, move or write that file. If it cannot be read at all, the output says when it can be moved away: show the owner that too, and leave it to them. [If the holds are lost](status.md#if-the-holds-are-lost) explains it.
+
 Before `sudo hostmux uninstall --yes`, run `sudo hostmux uninstall --dry-run`, show the owner what it prints, and get their yes. If it exits with `4` and says that hostmux is uninstalled, something on a marketplace is left: show the owner the list, which names each block and where to destroy it. Do not destroy one for them. The command has no digest: if something else changes the machine in between, show it again.
+
+The owner can be told of trouble by a command of their own: [Alerts](status.md#alerts) says how. Ask them which program and where the messages go, and write no address or password of theirs into the conversation.
 
 hostmux never updates itself and never repairs by itself. Do not schedule either without the owner asking for it.

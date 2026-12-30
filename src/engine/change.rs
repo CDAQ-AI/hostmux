@@ -12,12 +12,13 @@ use serde::{Deserialize, Serialize};
 
 use super::entry::{self, Entry, Standing, Without};
 use super::host::{
-    Act, FileAt, Found, Group, HostError, Kind, Look, Reload, Service, User, group, user,
+    About, Act, FileAt, Found, Group, HostError, Kind, Look, Reload, Service, User, group, user,
 };
 use super::listing::Offer;
 use crate::clock::Clock;
+use crate::coordinator::book;
 use crate::secret::Secret;
-use crate::service::STATE_DIRECTORY;
+use crate::service::{SETTINGS, STATE_DIRECTORY};
 
 /// Docker's configuration.
 pub const DOCKER: &str = "/etc/docker/daemon.json";
@@ -34,6 +35,9 @@ pub const NAME: &str = "hostmux";
 pub const SETTINGS_DIRECTORY: &str = "/etc/hostmux";
 /// systemd's file for the service.
 pub const UNIT: &str = "/etc/systemd/system/hostmux.service";
+/// What the host said to `status` looking for a newer version of hostmux. The coordinator
+/// does not read it.
+pub const NEWER: &str = "/etc/hostmux/look-for-newer-version";
 /// What starts when the user logs in: nothing.
 pub(super) const SHELL: &str = "/usr/sbin/nologin";
 
@@ -41,11 +45,25 @@ pub(super) const SHELL: &str = "/usr/sbin/nologin";
 /// memory alone.
 pub type Keys = BTreeMap<(String, String), Secret>;
 
+/// Whether the coordinator would come up if it was started once these changes are made too.
+/// The error says why not, or why that cannot be told. It only reads.
+///
+/// One that runs has its settings and its keys in memory, and what is on the disk can have
+/// changed since. So everything that has a running one start again asks this first.
+pub type ComesUp<'a> = &'a dyn Fn(&dyn Look, &[&Change]) -> Result<(), String>;
+
 /// How often something that takes effect late is looked at, a second apart.
 const LOOKS: u32 = 10;
 /// How many looks in a row have to find a service running. One that starts and
 /// ends again is found running now and then.
 const STEADY: u32 = 3;
+/// After how many looks without an answer nobody looks any more.
+const UNANSWERED: u32 = 3;
+
+/// Said of each change that a running coordinator has to start again for. Several that need
+/// each other end with one start.
+const STARTS_AGAIN: &str = "If the coordinator runs, it starts again after this, or after a later \
+                            change that it needs too, and keeps every hold";
 
 /// One change of the machine. It never holds a key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +120,9 @@ pub enum Change {
         /// Its group is there already.
         joins_group: bool,
     },
+    /// The coordinator's first file of holds, with nobody in it, and the directory for it.
+    /// Both are the coordinator's from then on, so undoing it leaves them.
+    Holds,
     /// A service that runs, and starts with the machine.
     Service {
         /// Its name.
@@ -131,6 +152,37 @@ impl Before {
     }
 }
 
+/// Why something was not done, or not seen to work.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Miss {
+    /// It went wrong.
+    Failed(HostError),
+    /// Everything was done, and whether the coordinator stays up cannot be told. It may work
+    /// and have given somebody a GPU by now, so nothing that stops it follows from this.
+    Unseen(HostError),
+}
+
+impl From<HostError> for Miss {
+    fn from(error: HostError) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl Miss {
+    /// What went wrong, for the host.
+    #[must_use]
+    pub fn why(self) -> String {
+        match self {
+            Self::Failed(error) | Self::Unseen(error) => error.0,
+        }
+    }
+}
+
+const NOT_AS_MADE: &str = "it is not as setup makes it";
+/// Why a directory stays.
+pub const NOT_EMPTY: &str = "something is in it";
+const NO_DIRECTORY: &str = "it is no directory any more";
+
 /// What became of a change that was to be undone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Undone {
@@ -138,6 +190,44 @@ pub enum Undone {
     Yes,
     /// It stays, for this reason.
     Left(String),
+}
+
+/// What a look can tell of a change that an undo would leave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stays {
+    /// It stays, for this reason.
+    Because(String),
+    /// It is a directory. What stays in it, and that of which this cannot be told.
+    With {
+        /// These stay.
+        sure: Vec<String>,
+        /// These may.
+        untold: Vec<String>,
+    },
+    /// Whether it does cannot be told. An undo that still cannot tell stops there.
+    Untold(String),
+}
+
+/// What becomes of a file or a directory in an undo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fate {
+    /// It goes.
+    Goes,
+    /// It stays.
+    Stays,
+    /// Nobody can tell.
+    Untold,
+}
+
+impl Stays {
+    /// What becomes of the thing itself.
+    pub(super) fn fate(&self) -> Fate {
+        match self {
+            Self::With { sure, .. } if sure.is_empty() => Fate::Untold,
+            Self::Because(_) | Self::With { .. } => Fate::Stays,
+            Self::Untold(_) => Fate::Untold,
+        }
+    }
 }
 
 impl Change {
@@ -157,27 +247,38 @@ impl Change {
             Self::Directory { path, owner, .. } => format!("makes the directory {path} ({owner})"),
             Self::File {
                 path,
+                text,
                 before,
                 reload,
                 ..
             } => {
                 let writes = match before {
                     None => format!("writes {path}"),
+                    Some(before) if before == text => {
+                        format!("has {path} read once more, as it is there")
+                    }
                     Some(_) => format!("replaces {path}, which setup wrote before"),
                 };
                 let reads = match reload {
-                    Reload::Systemd => "systemd reads its files again, and services keep running. ",
+                    Reload::Systemd => ". systemd reads its files again, and services keep running",
                     Reload::Docker | Reload::Coordinator => "",
                 };
-                format!(
-                    "{writes}. {reads}If the coordinator runs, it starts again and keeps every hold"
-                )
+                let starts = match self.restarts() {
+                    true => format!(". {STARTS_AGAIN}"),
+                    false => String::new(),
+                };
+                format!("{writes}{reads}{starts}")
             }
-            Self::Key { path, owner, .. } => format!(
-                "writes the key to {path}, which only {owner} can read. If the coordinator runs, \
-                 it starts again and keeps every hold"
+            Self::Key { path, owner, .. } => {
+                format!("writes the key to {path}, which only {owner} can read. {STARTS_AGAIN}")
+            }
+            Self::User { name, .. } => {
+                format!("makes the system user {name}, who cannot log in")
+            }
+            Self::Holds => format!(
+                "writes {}, where the coordinator keeps who has each GPU, with nobody in it",
+                self.place()
             ),
-            Self::User { name, .. } => format!("makes the system user {name}, who cannot log in"),
             Self::Service { name, .. } => {
                 format!("starts the service {name}, now and with the machine")
             }
@@ -185,6 +286,33 @@ impl Change {
                 "sends {} these values for machine {}, once",
                 offer.title, offer.machine
             ),
+        }
+    }
+
+    /// Whether it has a coordinator that runs start again. That reads its files only when it
+    /// starts.
+    #[must_use]
+    pub fn restarts(&self) -> bool {
+        match self {
+            Self::Key { .. } => true,
+            Self::File { path, .. } => path != NEWER,
+            // Its user is there before it is.
+            Self::User { .. }
+            | Self::Runtime { .. }
+            | Self::Directory { .. }
+            | Self::Holds
+            | Self::Service { .. }
+            | Self::Listing(_) => false,
+        }
+    }
+
+    /// Whether taking it back stops a coordinator, or starts one again. Where none ran before
+    /// it and it starts none, nobody notices.
+    pub(super) fn is_felt(&self, before: Before) -> bool {
+        match self {
+            Self::Service { .. } => true,
+            // One between two crashes may be cured by it.
+            _ => self.restarts() && (before.service.is_active || before.service.is_changing),
         }
     }
 
@@ -197,6 +325,7 @@ impl Change {
                 path.clone()
             }
             Self::User { name, .. } => format!("the user {name}"),
+            Self::Holds => format!("{STATE_DIRECTORY}/{}", book::FILE),
             Self::Service { name, .. } => format!("the service {name}"),
             Self::Listing(offer) => format!("the listing on {}", offer.title),
         }
@@ -223,8 +352,8 @@ impl Change {
             Self::Key { path, owner, .. } => is_own_path(path) && is_whose(owner),
             Self::User { name, home, .. } => name == NAME && home == STATE_DIRECTORY,
             Self::Service { name, .. } => name == NAME,
-            // Undoing one does nothing.
-            Self::Listing(_) => true,
+            // Undoing one does nothing to it.
+            Self::Listing(_) | Self::Holds => true,
         }
     }
 
@@ -236,6 +365,14 @@ impl Change {
             (Self::File { path: one, .. }, Self::File { path: two, .. }) => one == two,
             (Self::Listing(one), Self::Listing(two)) => one.marketplace == two.marketplace,
             _ => self == other,
+        }
+    }
+
+    /// The coordinator's settings, if it writes them.
+    pub(super) fn settings(&self) -> Option<&str> {
+        match self {
+            Self::File { path, text, .. } if path == SETTINGS => Some(text),
+            _ => None,
         }
     }
 
@@ -261,18 +398,20 @@ impl Change {
         }
     }
 
-    /// The same without what was there before, which is of no use any more.
-    pub(super) fn settled(&self) -> Self {
+    /// The same as the file that is there again. What was there before is of no use any more.
+    /// While the coordinator has not read it, its own text is kept as that: it is still what
+    /// setup last finished with.
+    pub(super) fn settled(&self, is_read: bool) -> Self {
         let mut settled = self.clone();
-        if let Self::File { before, .. } = &mut settled {
-            *before = None;
+        if let Self::File { text, before, .. } = &mut settled {
+            *before = (!is_read).then(|| text.clone());
         }
         settled
     }
 
-    /// Writes a file of setup's own, and has what reads it start again. Whether that
-    /// stays up is not looked at.
-    pub(super) fn write_own(&self, act: &dyn Act) -> Result<(), HostError> {
+    /// Writes a file of setup's own, and has what reads it read it again, the coordinator
+    /// only if `starts_again`. Whether that stays up is not looked at.
+    pub(super) fn write_own(&self, act: &dyn Act, starts_again: bool) -> Result<(), HostError> {
         let Self::File {
             path,
             text,
@@ -294,7 +433,13 @@ impl Change {
             Found::Nothing if before.is_none() => act.write(path, &new)?,
             _ => return Err(HostError(format!("{path} is not as planned"))),
         }
-        read_again(act, *reload)
+        if *reload == Reload::Systemd {
+            act.reload(Reload::Systemd)?;
+        }
+        match starts_again && self.restarts() {
+            true => read_again(act),
+            false => Ok(()),
+        }
     }
 
     /// How its place stands now.
@@ -307,7 +452,9 @@ impl Change {
                 entry::standing(text, &entry.name, &entry.program) == Ok(Standing::There)
             }
             Self::File { path, text, .. } => {
-                service = look.service(NAME)?;
+                if self.restarts() {
+                    service = look.service(NAME)?;
+                }
                 matches!(look.find(path)?, Found::File(file) if file.bytes == text.as_bytes())
             }
             Self::Directory { path, .. } => look.about(path)?.is_some(),
@@ -320,17 +467,17 @@ impl Change {
                 service = look.service(name)?;
                 false
             }
+            Self::Holds => look.about(&self.place())?.is_some(),
             Self::Listing(_) => false,
         };
         Ok(Before { is_there, service })
     }
 
     /// Whether making it ends with a look whether the coordinator stays up.
-    pub(super) const fn is_looked_at(&self, before: Before) -> bool {
+    pub(super) fn is_looked_at(&self, before: Before) -> bool {
         match self {
             Self::Service { .. } => true,
-            Self::File { .. } | Self::Key { .. } => before.was_up(),
-            _ => false,
+            _ => self.restarts() && before.was_up(),
         }
     }
 
@@ -354,29 +501,38 @@ impl Change {
         }
     }
 
-    /// Makes the change, and returns once it is seen to have worked.
+    /// Makes the change, and returns once it is seen to have worked. Without
+    /// `starts_again` a coordinator that runs is left as it is, for a later change.
     ///
     /// # Errors
     ///
     /// It may have been made in part.
-    pub fn make(&self, act: &dyn Act, clock: &dyn Clock, keys: &Keys) -> Result<(), HostError> {
+    pub fn make(
+        &self,
+        act: &dyn Act,
+        clock: &dyn Clock,
+        keys: &Keys,
+        starts_again: bool,
+    ) -> Result<(), Miss> {
+        let failed = |why: String| Err(Miss::Failed(HostError(why)));
         match self {
-            Self::Runtime { path, entry } => add_runtime(act, clock, path, entry),
+            Self::Runtime { path, entry } => Ok(add_runtime(act, clock, path, entry)?),
             Self::Directory { path, mode, owner } => {
                 let uid = id_of(act.as_look(), owner)?;
                 match act.find(path)? {
-                    Found::Nothing => act.make_directory(path, *mode, uid, 0),
+                    Found::Nothing => Ok(act.make_directory(path, *mode, uid, 0)?),
                     Found::Directory {
                         mode: is,
                         uid: whose,
                         ..
                     } if is == *mode && whose == uid => Ok(()),
-                    _ => Err(HostError(format!("{path} is there and is not as planned"))),
+                    _ => failed(format!("{path} is there and is not as planned")),
                 }
             }
             Self::File { .. } => {
-                let was_up = act.service(NAME)?.is_active;
-                self.write_own(act)?;
+                let is_read = starts_again && self.restarts();
+                let was_up = is_read && act.service(NAME)?.is_active;
+                self.write_own(act, starts_again)?;
                 match was_up {
                     true => stays_up(act.as_look(), clock, NAME),
                     false => Ok(()),
@@ -388,29 +544,40 @@ impl Change {
                 key,
                 owner,
             } => {
-                let secret = keys.get(&(marketplace.clone(), key.clone()));
-                let secret =
-                    secret.ok_or_else(|| HostError("the key is not at hand".to_owned()))?;
                 let gid = match group(act.as_look(), owner)? {
                     Some(group) => group.gid,
-                    None => return Err(HostError(format!("there is no group {owner}"))),
+                    None => return failed(format!("there is no group {owner}")),
                 };
-                let new = FileAt {
-                    bytes: secret.line(),
-                    mode: 0o600,
-                    uid: id_of(act.as_look(), owner)?,
-                    gid,
-                };
-                match act.find(path)? {
-                    Found::Nothing => act.write(path, &new)?,
-                    Found::File(file) if file == new => {}
-                    _ => return Err(HostError(format!("{path} is there already"))),
+                let secret = keys.get(&(marketplace.clone(), key.clone()));
+                let uid = id_of(act.as_look(), owner)?;
+                // The rights that the step's probe takes too: its owner reads it, nobody else.
+                let is_closed = |file: &FileAt| file.mode & 0o477 == 0o400 && file.uid == uid;
+                match (act.find(path)?, secret) {
+                    (Found::Nothing, Some(secret)) => {
+                        let bytes = secret.line();
+                        let mode = 0o600;
+                        act.write(
+                            path,
+                            &FileAt {
+                                bytes,
+                                mode,
+                                uid,
+                                gid,
+                            },
+                        )?;
+                    }
+                    (Found::Nothing, None) => {
+                        return failed("the key is not at hand".to_owned());
+                    }
+                    (Found::File(file), Some(secret))
+                        if is_closed(&file) && file.bytes == secret.line() => {}
+                    // An earlier run wrote it, and was stopped before the coordinator read it.
+                    // Nobody is asked for the key again.
+                    (Found::File(file), None) if is_closed(&file) => {}
+                    _ => return failed(format!("{path} is there already")),
                 }
-                // The coordinator reads its keys when it starts.
-                let was_up = act.service(NAME)?.is_active;
-                read_again(act, Reload::Coordinator)?;
-                match was_up {
-                    true => stays_up(act.as_look(), clock, NAME),
+                match starts_again {
+                    true => start_over(act, clock),
                     false => Ok(()),
                 }
             }
@@ -427,17 +594,25 @@ impl Change {
                     group(act.as_look(), name)?.as_ref(),
                 ) {
                     true => Ok(()),
-                    false => Err(HostError(format!(
-                        "the user {name} was not made as planned"
-                    ))),
+                    false => failed(format!("the user {name} was not made as planned")),
                 }
             }
+            Self::Holds => match act.find(&self.place())? {
+                // It may have holds in it by now.
+                Found::File(_) => Ok(()),
+                Found::Nothing => {
+                    let look = act.as_look();
+                    let (uid, gid) = (id_of(look, NAME)?, group_id(look, NAME)?);
+                    Ok(write_holds(act, book::first(), uid, gid)?)
+                }
+                _ => failed(format!("{} is no plain file", self.place())),
+            },
             Self::Service { name, .. } => {
                 act.enable(name, true)?;
                 act.run(name, true)?;
                 stays_up(act.as_look(), clock, name)
             }
-            Self::Listing(_) => Err(HostError("a marketplace makes a listing".to_owned())),
+            Self::Listing(_) => failed("a marketplace makes a listing".to_owned()),
         }
     }
 
@@ -450,6 +625,115 @@ impl Change {
             mode: *mode,
             uid: 0,
             gid: group_id(look, group)?,
+        })
+    }
+
+    /// Whether an undo would leave this, as far as a look can tell. `fate` says of a path what the
+    /// undo has done with it by then.
+    pub fn stays(&self, look: &dyn Look, fate: &dyn Fn(&str) -> Fate) -> Option<Stays> {
+        let found = match self {
+            Self::Directory { path, .. } => match look.about(path) {
+                Ok(Some(there)) if there.kind == Kind::Directory => {
+                    look.entries(path).map(|names| {
+                        let (mut sure, mut untold) = (Vec::new(), Vec::new());
+                        for name in names {
+                            match fate(&format!("{path}/{name}")) {
+                                Fate::Goes => {}
+                                Fate::Stays => sure.push(name),
+                                Fate::Untold => untold.push(name),
+                            }
+                        }
+                        let is_empty = sure.is_empty() && untold.is_empty();
+                        (!is_empty).then_some(Stays::With { sure, untold })
+                    })
+                }
+                Ok(None) => Ok(None),
+                Ok(Some(_)) => Ok(Some(Stays::Because(NO_DIRECTORY.to_owned()))),
+                Err(error) => Err(error),
+            },
+            _ => self.is_left(look).map(|why| why.map(Stays::Because)),
+        };
+        found.unwrap_or_else(|error| Some(Stays::Untold(error.0)))
+    }
+
+    /// The file or directory that this is about.
+    pub(super) fn path(&self) -> Option<&str> {
+        match self {
+            Self::Runtime { path, .. }
+            | Self::Directory { path, .. }
+            | Self::File { path, .. }
+            | Self::Key { path, .. } => Some(path),
+            _ => None,
+        }
+    }
+
+    /// The file or directory that an undo takes away, if it does not leave it.
+    pub(super) fn takes(&self, look: &dyn Look) -> Option<&str> {
+        match self {
+            Self::Runtime { path, entry } => {
+                let now = configuration(look, path).ok()?;
+                let is_all = now
+                    .is_none_or(|(text, _)| entry::take_out(&text, entry) == Ok(Without::Nothing));
+                is_all.then_some(path)
+            }
+            _ => self.path(),
+        }
+    }
+
+    /// Why an undo leaves this, unless it is a directory, which stays with what is in it.
+    fn is_left(&self, look: &dyn Look) -> Result<Option<String>, HostError> {
+        Ok(match self {
+            Self::Runtime { path, entry } => match still_needed(look, path, entry)? {
+                Some(why) => Some(why),
+                None => match configuration(look, path) {
+                    Ok(None) => None,
+                    Ok(Some((text, _))) => entry::take_out(&text, entry).err(),
+                    Err(error) => Some(unusable(&error)),
+                },
+            },
+            Self::File {
+                path, text, before, ..
+            } => {
+                let is_own = |file: &FileAt| {
+                    let old = before.as_ref().map(String::as_bytes);
+                    file.bytes == text.as_bytes() || Some(file.bytes.as_slice()) == old
+                };
+                match look.find(path)? {
+                    Found::Nothing => None,
+                    Found::File(file) if is_own(&file) => None,
+                    _ => Some("it was changed since".to_owned()),
+                }
+            }
+            Self::Key { path, owner, .. } => match look.about(path)? {
+                None => None,
+                Some(there) if is_key_as_written(look, &there, owner)? => None,
+                Some(_) => Some(
+                    "it is not as setup wrote it, so hostmux does not delete it. Delete that file \
+                     yourself if nothing else needs it"
+                        .to_owned(),
+                ),
+            },
+            Self::User {
+                name,
+                home,
+                joins_group,
+            } => {
+                let own = group(look, name)?;
+                if let Some(there) = user(look, name)? {
+                    if !is_setups(look, &there, own.as_ref(), home, *joins_group)? {
+                        return Ok(Some(NOT_AS_MADE.to_owned()));
+                    }
+                }
+                let is_shared = own.is_some_and(|group| !group.members.is_empty());
+                (!*joins_group && is_shared).then(|| {
+                    format!(
+                        "the user goes, and its group stays, because other users are in it. Take \
+                         them out with `gpasswd --delete <user> {name}`"
+                    )
+                })
+            }
+            Self::Listing(_) => Some("hostmux ends no listing".to_owned()),
+            Self::Directory { .. } | Self::Service { .. } | Self::Holds => None,
         })
     }
 
@@ -470,47 +754,26 @@ impl Change {
             Self::Directory { path, .. } => Ok(match act.find(path)? {
                 Found::Nothing => Undone::Yes,
                 Found::Directory { .. } if act.remove_directory(path)? => Undone::Yes,
-                Found::Directory { .. } => Undone::Left("something is in it".to_owned()),
-                _ => Undone::Left("it is no directory any more".to_owned()),
+                Found::Directory { .. } => Undone::Left(NOT_EMPTY.to_owned()),
+                _ => Undone::Left(NO_DIRECTORY.to_owned()),
             }),
-            Self::File {
-                path,
-                text,
-                before,
-                reload,
-                ..
-            } => {
-                let is_own = |file: &FileAt| {
-                    let old = before.as_ref().map(String::as_bytes);
-                    file.bytes == text.as_bytes() || Some(file.bytes.as_slice()) == old
-                };
-                match act.find(path)? {
-                    // Also what a run that was stopped left beside it.
-                    Found::Nothing => act.remove_file(path)?,
-                    Found::File(file) if is_own(&file) => act.remove_file(path)?,
-                    _ => return Ok(Undone::Left("it was changed since".to_owned())),
+            Self::File { path, reload, .. } => {
+                if let Some(why) = self.is_left(act.as_look())? {
+                    return Ok(Undone::Left(why));
                 }
+                // Also what a run that was stopped left beside it.
+                act.remove_file(path)?;
                 if *reload == Reload::Systemd {
                     act.reload(Reload::Systemd)?;
                 }
                 Ok(Undone::Yes)
             }
-            Self::Key { path, owner, .. } => match act.about(path)? {
+            Self::Key { path, .. } => match self.is_left(act.as_look())? {
                 None => act.remove_file(path).map(|()| Undone::Yes),
-                // It was put there as a whole, with this owner and these rights. One
-                // that differs is someone else's, from after a run that was stopped
-                // before it wrote its own.
-                Some(there)
-                    if there.kind == Kind::File
-                        && there.mode == 0o600
-                        && Some(there.uid) == user(act.as_look(), owner)?.map(|it| it.uid) =>
-                {
-                    act.remove_file(path).map(|()| Undone::Yes)
-                }
-                Some(_) => {
+                Some(why) => {
                     // What a run that was stopped left beside it holds the key.
                     act.clear_beside(path)?;
-                    Ok(Undone::Left("it is not as setup wrote it".to_owned()))
+                    Ok(Undone::Left(why))
                 }
             },
             Self::User {
@@ -520,18 +783,10 @@ impl Change {
             } => {
                 if let Some(there) = user(act.as_look(), name)? {
                     let own = group(act.as_look(), name)?;
-                    let is_in_own = own.as_ref().is_some_and(|group| group.gid == there.gid);
-                    let has_left = *joins_group
-                        && group(act.as_look(), "nogroup")?.is_some_and(|it| it.gid == there.gid);
-                    // One that was made in part has no group yet, and one that is
-                    // half undone has left it.
-                    let is_setups = is_locked(&there)
-                        && there.home == *home
-                        && (is_in_own || own.is_none() || has_left);
-                    if !is_setups {
-                        return Ok(Undone::Left("it is not as setup makes it".to_owned()));
+                    if !is_setups(act.as_look(), &there, own.as_ref(), home, *joins_group)? {
+                        return Ok(Undone::Left(NOT_AS_MADE.to_owned()));
                     }
-                    if *joins_group && is_in_own {
+                    if *joins_group && own.is_some_and(|group| group.gid == there.gid) {
                         act.leave_group(name)?;
                     }
                     act.remove_user(name)?;
@@ -562,9 +817,52 @@ impl Change {
                 };
                 go_back(act, name, was).map(|()| Undone::Yes)
             }
+            // Nobody has a GPU by now. The host is told that the directory stays.
+            Self::Holds => {
+                act.clear_beside(&self.place())?;
+                Ok(Undone::Yes)
+            }
             Self::Listing(_) => Ok(Undone::Left("hostmux ends no listing".to_owned())),
         }
     }
+}
+
+/// Whether what is at a key's place is as setup puts it there: as a whole, with this owner and
+/// these rights. One that differs is someone else's, from after a run that was stopped before
+/// it wrote its own, or somebody changed it. It is never deleted.
+///
+/// # Errors
+///
+/// Fails if the owner cannot be looked up.
+pub(crate) fn is_key_as_written(
+    look: &dyn Look,
+    there: &About,
+    owner: &str,
+) -> Result<bool, HostError> {
+    Ok(there.kind == Kind::File
+        && there.mode == 0o600
+        && Some(there.uid) == user(look, owner)?.map(|it| it.uid))
+}
+
+/// Writes the coordinator's file of holds for this owner, and makes its directory if it is
+/// gone. systemd gives the directory the same owner and rights at each start.
+///
+/// # Errors
+///
+/// The file is then the old one or the new one.
+pub fn write_holds(act: &dyn Act, bytes: Vec<u8>, uid: u32, gid: u32) -> Result<(), HostError> {
+    match act.find(STATE_DIRECTORY)? {
+        Found::Nothing => act.make_directory(STATE_DIRECTORY, 0o700, uid, gid)?,
+        Found::Directory { .. } => {}
+        _ => return Err(HostError(format!("{STATE_DIRECTORY} is no directory"))),
+    }
+    let file = FileAt {
+        bytes,
+        mode: 0o600,
+        uid,
+        gid,
+    };
+    act.write(&Change::Holds.place(), &file)
 }
 
 /// A path that nothing but hostmux uses: its directory of settings, what is right
@@ -587,6 +885,10 @@ fn is_own_path(path: &str) -> bool {
 fn go_back(act: &dyn Act, name: &str, was: Service) -> Result<(), HostError> {
     let is = act.service(name)?;
     let is_to_stop = !was.is_active && !was.is_changing;
+    // Before it is stopped: a coordinator that is stopped for nothing protects nobody.
+    if is.is_enabled && !was.is_enabled && lacks_its_unit(act.as_look(), name) {
+        return Err(HostError(without_its_unit(act.as_look())));
+    }
     // One that is starting or failing is not active, and is stopped too. One whose
     // file is gone is not known, and can run all the same.
     if is_to_stop && (is.is_known || is.is_active) {
@@ -601,6 +903,42 @@ fn go_back(act: &dyn Act, name: &str, was: Service) -> Result<(), HostError> {
     Ok(())
 }
 
+/// Why the coordinator's service cannot be undone without its file. systemd refuses to disable it
+/// then, and leaves its link there. A repair does not put the file there under a coordinator that
+/// runs and would not start again, so it takes a stop first.
+pub(super) fn without_its_unit(look: &dyn Look) -> String {
+    // A repair goes by the settings.
+    let (again, held_back) = match look.about(SETTINGS) {
+        Ok(None) => ("setup", ""),
+        _ => (
+            "repair",
+            " If it holds that back, stop the coordinator with `systemctl stop hostmux` once \
+             nobody has a GPU, and repair again.",
+        ),
+    };
+    format!(
+        "the file of the service {NAME}, {UNIT}, is gone, and systemd does not take the service \
+         back without it. `sudo hostmux {again}` puts the file there again.{held_back} Then \
+         uninstall again"
+    )
+}
+
+/// Whether the file of the coordinator's service is gone.
+fn lacks_its_unit(look: &dyn Look, name: &str) -> bool {
+    name == NAME && look.about(UNIT) == Ok(None)
+}
+
+/// Has a coordinator that runs start again, and returns once it stays up. What it
+/// reads only at its start is new to it then: its settings and its keys.
+pub(super) fn start_over(act: &dyn Act, clock: &dyn Clock) -> Result<(), Miss> {
+    let was_up = act.service(NAME)?.is_active;
+    read_again(act)?;
+    match was_up {
+        true => stays_up(act.as_look(), clock, NAME),
+        false => Ok(()),
+    }
+}
+
 /// Starts a service that ran before and that systemd has given up or someone has
 /// stopped meanwhile. It is looked at afterwards, so an error says nothing more.
 pub(super) fn start_again(act: &dyn Act, name: &str) {
@@ -613,28 +951,46 @@ pub(super) fn start_again(act: &dyn Act, name: &str) {
 }
 
 /// Returns once a service was found running several times in a row.
-pub(super) fn stays_up(look: &dyn Look, clock: &dyn Clock, name: &str) -> Result<(), HostError> {
-    let mut steady = 0;
+///
+/// # Errors
+///
+/// [`Miss::Failed`] says that it does not stay up. Every look was answered then. If one was
+/// not, it may run as well as not, which is [`Miss::Unseen`].
+pub fn stays_up(look: &dyn Look, clock: &dyn Clock, name: &str) -> Result<(), Miss> {
+    let (mut steady, mut unanswered) = (0, 0);
+    let mut last = None;
     for _ in 0..LOOKS {
         clock.sleep(Duration::from_secs(1));
-        let is_up = look.service(name)?.is_active;
-        steady = if is_up { steady + 1 } else { 0 };
+        match look.service(name) {
+            Ok(service) if service.is_active => steady += 1,
+            Ok(_) => steady = 0,
+            Err(error) => {
+                (steady, unanswered) = (0, unanswered + 1);
+                last = Some(error);
+            }
+        }
         if steady == STEADY {
             return Ok(());
         }
+        // Each can take as long as a command may.
+        if unanswered == UNANSWERED {
+            break;
+        }
     }
-    Err(HostError(format!(
-        "the service {name} was started and does not stay up. `journalctl -u {name}` says why"
-    )))
+    Err(match last {
+        Some(error) => Miss::Unseen(HostError(format!(
+            "whether the service {name} stays up cannot be told: {error}"
+        ))),
+        None => Miss::Failed(HostError(format!(
+            "the service {name} was started and does not stay up. `journalctl -u {name}` says why"
+        ))),
+    })
 }
 
-/// Has a new file of hostmux's own take effect: systemd reads its files, and a
-/// coordinator that runs starts again.
-fn read_again(act: &dyn Act, what: Reload) -> Result<(), HostError> {
+/// Has a coordinator that runs start again. Whoever calls this has asked [`ComesUp`]
+/// before.
+fn read_again(act: &dyn Act) -> Result<(), HostError> {
     let is = act.service(NAME)?;
-    if what == Reload::Systemd {
-        act.reload(Reload::Systemd)?;
-    }
     if is.is_active || is.is_changing {
         act.reload(Reload::Coordinator)?;
     }
@@ -675,6 +1031,21 @@ pub fn fits(user: Option<&User>, group: Option<&Group>) -> bool {
         (Some(user), Some(group)) => is_locked(user) && user.gid == group.gid,
         _ => false,
     }
+}
+
+/// Whether a user that is there is as setup makes it.
+fn is_setups(
+    look: &dyn Look,
+    there: &User,
+    own: Option<&Group>,
+    home: &str,
+    joins_group: bool,
+) -> Result<bool, HostError> {
+    let is_in_own = own.is_some_and(|group| group.gid == there.gid);
+    let has_left =
+        joins_group && group(look, "nogroup")?.is_some_and(|group| group.gid == there.gid);
+    // One that was made in part has no group yet, and one that is half undone has left it.
+    Ok(is_locked(there) && there.home == home && (is_in_own || own.is_none() || has_left))
 }
 
 /// Docker's configuration as text, and the file. `None` if there is none.
@@ -776,6 +1147,13 @@ fn still_needed(look: &dyn Look, path: &str, entry: &Entry) -> Result<Option<Str
     }))
 }
 
+/// Why the entry stays in a configuration that is not even read, with the way on.
+fn unusable(error: &HostError) -> String {
+    format!(
+        "{error}. Put a plain text file with the same content in its place, and uninstall again"
+    )
+}
+
 fn remove_runtime(
     act: &dyn Act,
     clock: &dyn Clock,
@@ -786,7 +1164,7 @@ fn remove_runtime(
     act.clear_beside(path)?;
     let now = match configuration(act.as_look(), path) {
         Ok(now) => now,
-        Err(error) => return Ok(Undone::Left(error.0)),
+        Err(error) => return Ok(Undone::Left(unusable(&error))),
     };
     match now {
         None => act.remove_file(path)?,

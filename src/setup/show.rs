@@ -7,13 +7,14 @@ use serde::Serialize;
 
 use super::{Standing, Survey, answers, is_installed};
 use crate::VERSION;
+use crate::cli::Exit;
 use crate::digest::sha256;
 use crate::engine::change::Change;
 use crate::engine::host::Look;
 use crate::engine::record::{self, Listing, Record, RecordError};
-use crate::engine::{Phase, Plan, Probe, Stop};
+use crate::engine::{Coordinator, Phase, Plan, Planned, Probe, Stop};
 use crate::recipe::list::{Commitment, Named, Risk, State};
-use crate::recipe::{ByHand, Choices, KeySource, Kit};
+use crate::recipe::{Advanced, ByHand, Choices, KeySource, Kit};
 
 /// How wide a line of text is.
 const WIDTH: usize = 80;
@@ -112,20 +113,8 @@ pub(super) fn plan(out: &mut dyn Write, kit: &Kit, survey: &Survey) -> io::Resul
     let plan = &survey.plan;
     let stands_in_the_way = plan.is_blocked() || plan.is_unknown();
     if stands_in_the_way {
-        writeln!(out, "This machine cannot be set up as it is:")?;
-        // What is in the way of several steps is said once.
-        let mut said = BTreeSet::new();
-        for step in &plan.steps {
-            match &step.probe {
-                Probe::Blocked(why) | Probe::Unknown(why) if !said.insert(why) => {}
-                Probe::Blocked(why) => wrapped(out, "  - ", &format!("{}: {why}", step.id))?,
-                Probe::Unknown(why) => {
-                    let text = format!("{}: this cannot be told: {why}", step.id);
-                    wrapped(out, "  - ", &text)?;
-                }
-                Probe::Satisfied | Probe::Needed(_) => {}
-            }
-        }
+        writeln!(out, "{}", survey.why_not())?;
+        troubles(out, plan.steps.iter())?;
         if plan.is_unknown() && !survey.is_root {
             writeln!(out, "{only_root}")?;
         }
@@ -146,7 +135,14 @@ pub(super) fn plan(out: &mut dyn Write, kit: &Kit, survey: &Survey) -> io::Resul
     if !survey.has_changed {
         writeln!(out, "The plan. Nothing has changed yet.")?;
     }
-    steps(out, kit, plan)?;
+    let nothing = match survey.unread {
+        // The note at the end says why.
+        Some(_) => {
+            "Every step is as setup left it, and the coordinator may not have read all of it."
+        }
+        None => NOTHING,
+    };
+    steps_or(out, kit, plan, nothing)?;
     // One that is made is a step of its own.
     let listings = kit.listings(&survey.choices).into_iter();
     let nothing = Record::default();
@@ -155,19 +151,62 @@ pub(super) fn plan(out: &mut dyn Write, kit: &Kit, survey: &Survey) -> io::Resul
         self::listing(out, &listing, record)?;
     }
     by_hand(out, &survey.by_hand)?;
+    for note in &survey.notes {
+        writeln!(out)?;
+        wrapped(out, "  ", &format!("{note}."))?;
+    }
     if survey.choices.rehearse == Some(true) {
         let text = format!(
             "At the end, a rehearsal: hostmux takes one free GPU, looks that each marketplace that it \
              watches offers nothing of the machine meanwhile, gives it back, and looks that all is \
              offered again. {}. If it is cut off, all of that stays so until `sudo hostmux verify \
-             --rehearse` ends it. If sharing was shown to work already, no GPU is free, or it could \
+             --rehearse` ends it. If one has passed already, no GPU is free, or it could \
              not be told now, none is taken.",
             super::rehearsal::MEANWHILE
         );
         writeln!(out)?;
         wrapped(out, "  ", &text)?;
     }
+    if survey.is_untold && !survey.has_changed {
+        writeln!(out, "\nNothing was changed.")?;
+    }
     writeln!(out)
+}
+
+/// What is in the way of these steps. What is in the way of several is said once.
+pub(super) fn troubles<'a>(
+    out: &mut dyn Write,
+    steps: impl Iterator<Item = &'a Planned>,
+) -> io::Result<()> {
+    let mut said = BTreeSet::new();
+    for step in steps {
+        match &step.probe {
+            Probe::Blocked(why) | Probe::Unknown(why) if !said.insert(why) => {}
+            Probe::Blocked(why) => wrapped(out, "  - ", &format!("{}: {why}", step.id))?,
+            Probe::Unknown(why) => {
+                let text = format!("{}: this cannot be told: {why}", step.id);
+                wrapped(out, "  - ", &text)?;
+            }
+            Probe::Satisfied | Probe::Needed(_) => {}
+        }
+    }
+    Ok(())
+}
+
+/// The steps that do not hold, each with why.
+pub(super) fn unsatisfied(out: &mut dyn Write, plan: &Plan) -> io::Result<()> {
+    for step in &plan.steps {
+        if let Probe::Needed(changes) = &step.probe {
+            let places: Vec<String> = changes.iter().map(Change::place).collect();
+            let text = format!(
+                "{}: {} is not as setup left it",
+                step.id,
+                places.join(" and ")
+            );
+            wrapped(out, "  - ", &text)?;
+        }
+    }
+    troubles(out, plan.steps.iter())
 }
 
 /// The values that this build does not send, and where the host enters them.
@@ -190,7 +229,14 @@ pub(super) fn by_hand(out: &mut dyn Write, listings: &[ByHand]) -> io::Result<()
     Ok(())
 }
 
-fn steps(out: &mut dyn Write, kit: &Kit, plan: &Plan) -> io::Result<()> {
+const NOTHING: &str = "Nothing is missing.";
+
+pub(super) fn steps(out: &mut dyn Write, kit: &Kit, plan: &Plan) -> io::Result<()> {
+    steps_or(out, kit, plan, NOTHING)
+}
+
+/// The steps with something to do, or `nothing` if there is none.
+fn steps_or(out: &mut dyn Write, kit: &Kit, plan: &Plan, nothing: &str) -> io::Result<()> {
     let mut number = 0;
     let mut under = None;
     let mut satisfied = 0;
@@ -232,7 +278,8 @@ fn steps(out: &mut dyn Write, kit: &Kit, plan: &Plan) -> io::Result<()> {
         }
     }
     if number == 0 {
-        writeln!(out, "\n  Nothing is missing.")?;
+        writeln!(out)?;
+        wrapped(out, "  ", nothing)?;
     } else if satisfied > 0 {
         writeln!(out, "\n  {satisfied} other steps are done already.")?;
     }
@@ -267,9 +314,15 @@ pub(super) fn risk(out: &mut dyn Write, risk: &Risk) -> io::Result<()> {
 }
 
 pub(super) fn open_risks(out: &mut dyn Write, kit: &Kit, survey: &Survey) -> io::Result<()> {
+    let mut risks = kit.risks(&survey.choices);
+    risks.retain(|it| survey.open_risks.contains(&it.id));
+    not_accepted(out, &risks)
+}
+
+/// Shows the risks that an answers file leaves out.
+pub(super) fn not_accepted(out: &mut dyn Write, risks: &[&Risk]) -> io::Result<()> {
     writeln!(out, "The answers file does not accept these risks:")?;
-    let risks = kit.risks(&survey.choices);
-    for risk in risks.iter().filter(|it| survey.open_risks.contains(&it.id)) {
+    for risk in risks {
         writeln!(out)?;
         self::risk(out, risk)?;
     }
@@ -279,6 +332,20 @@ pub(super) fn open_risks(out: &mut dyn Write, kit: &Kit, survey: &Survey) -> io:
         "",
         "If you accept them, add each id to `accept_risks` in the file and run this again.",
     )
+}
+
+/// Shows what is in the way of a plan that cannot be done, and how the command ends then.
+pub(super) fn in_the_way(out: &mut dyn Write, plan: &Plan, what: &str) -> io::Result<Option<Exit>> {
+    if !plan.is_blocked() && !plan.is_unknown() {
+        return Ok(None);
+    }
+    wrapped(out, "", what)?;
+    troubles(out, plan.steps.iter())?;
+    writeln!(out, "Nothing was changed.")?;
+    Ok(Some(match plan.is_blocked() {
+        true => Exit::Attention,
+        false => Exit::Failed,
+    }))
 }
 
 /// Says for which chosen marketplaces nothing was done.
@@ -320,20 +387,21 @@ pub(super) fn done(out: &mut dyn Write, record: &Record) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn stop(err: &mut dyn Write, stop: &Stop, record: &Record) -> io::Result<()> {
+/// Says where a run stopped, and what is left of that step. `how` is what became of the run
+/// if the machine was not as planned.
+pub(super) fn stopped_at(err: &mut dyn Write, stop: &Stop, how: &str) -> io::Result<()> {
     match stop {
         Stop::Changed(step) => {
             writeln!(
                 err,
-                "hostmux: the machine is not as the plan had it, at {step}. Setup stopped before \
-                 that step."
+                "hostmux: the machine is not as the plan had it, at {step}. {how}."
             )?;
         }
         Stop::Failed {
             step,
             why,
             left,
-            is_down,
+            coordinator,
         } => {
             writeln!(err, "hostmux: {step} failed: {why}.")?;
             if left.is_empty() {
@@ -344,32 +412,55 @@ pub(super) fn stop(err: &mut dyn Write, stop: &Stop, record: &Record) -> io::Res
                     writeln!(err, "  - {left}")?;
                 }
             }
-            if *is_down {
-                let files = match left.is_empty() {
-                    true => {
-                        " The files are as they were before, and it does not run with them either."
-                    }
-                    false => "",
-                };
-                writeln!(
-                    err,
-                    "The coordinator ran before this, and is not seen to stay up now.{files} \
-                     Until it runs again, no marketplace's agent gets a GPU and no new rental is \
-                     blocked elsewhere. `journalctl -u hostmux` says why it ends."
-                )?;
+            match coordinator {
+                Coordinator::AsBefore => {}
+                Coordinator::Down => {
+                    let files = match left.is_empty() {
+                        true => {
+                            " The files are as they were before, and it does not run with them \
+                             either."
+                        }
+                        false => "",
+                    };
+                    writeln!(
+                        err,
+                        "The coordinator was seen to run before this, and is not seen to stay up \
+                         now.{files} \
+                         Until it runs again, no marketplace's agent gets a GPU and no new rental \
+                         is blocked elsewhere. `journalctl -u hostmux` says why it ends."
+                    )?;
+                }
+                Coordinator::Unseen => {
+                    let so = match left.is_empty() {
+                        true => "",
+                        false => ", so it was left as it is",
+                    };
+                    writeln!(
+                        err,
+                        "Whether the coordinator runs now cannot be told{so}. `systemctl status \
+                         hostmux` says it, once systemd answers."
+                    )?;
+                }
             }
         }
         Stop::Unrecorded { why, made } => {
-            writeln!(
-                err,
-                "hostmux: what setup does cannot be written down: {why}."
-            )?;
+            writeln!(err, "hostmux: what was done cannot be written down: {why}.")?;
             match made {
                 Some(step) => writeln!(err, "This was done, and the next run goes on: {step}.")?,
                 None => writeln!(err, "So the next change was not made.")?,
             }
         }
     }
+    Ok(())
+}
+
+pub(super) fn stop(
+    err: &mut dyn Write,
+    stop: &Stop,
+    record: &Record,
+    command: &str,
+) -> io::Result<()> {
+    stopped_at(err, stop, "Setup stopped before that step")?;
     let mut steps: Vec<&str> = record.changes.iter().map(|row| row.step.as_str()).collect();
     steps.dedup();
     if steps.is_empty() {
@@ -382,7 +473,7 @@ pub(super) fn stop(err: &mut dyn Write, stop: &Stop, record: &Record) -> io::Res
     )?;
     writeln!(
         err,
-        "Run `hostmux setup` again to go on, or `hostmux uninstall` to undo it all."
+        "Run `{command}` again to go on, or `hostmux uninstall` to undo it all."
     )
 }
 
@@ -424,6 +515,8 @@ struct Document<'a> {
     listings: Vec<Listing>,
     /// The values of the listings that the host makes, because this build does not.
     by_hand: &'a [ByHand],
+    /// What a `remove` left on a marketplace that is not connected.
+    notes: &'a [String],
     /// What `--plan` takes. Only for a plan from a file of answers.
     digest: Option<&'a str>,
 }
@@ -450,6 +543,8 @@ struct Marketplace<'a> {
     lists: bool,
     keys: &'a [Named],
     commitments: &'a [Commitment],
+    /// The values of a listing that have a usual one, if this build knows them.
+    advanced: &'static [Advanced],
     risks: &'a [Risk],
 }
 
@@ -479,6 +574,7 @@ pub(super) fn json(
         lists: kit.recipe(&entry.name).is_some_and(|it| it.can_list()),
         keys: &entry.keys,
         commitments: &entry.commitments,
+        advanced: kit.recipe(&entry.name).map_or(&[], |it| it.advanced()),
         risks: &entry.risks,
     });
     let risks = kit.risks(&survey.choices).into_iter().map(|risk| Accepted {
@@ -501,6 +597,7 @@ pub(super) fn json(
         risks: risks.collect(),
         listings: kit.listings(&survey.choices),
         by_hand: &survey.by_hand,
+        notes: &survey.notes,
         digest: survey.digest.as_deref(),
     };
     writeln!(out, "{}", serde_json::to_string(&document)?)
@@ -520,6 +617,7 @@ pub(super) fn json_problem(out: &mut dyn Write, standing: Standing, why: &str) -
         risks: Vec::new(),
         listings: Vec::new(),
         by_hand: &[],
+        notes: &[],
         digest: None,
     };
     writeln!(out, "{}", serde_json::to_string(&document)?)
@@ -531,6 +629,7 @@ pub(super) fn json_problem(out: &mut dyn Write, standing: Standing, why: &str) -
 pub(super) fn digest(kit: &Kit, survey: &Survey) -> io::Result<String> {
     let mut shown = Vec::new();
     writeln!(shown, "hostmux {VERSION}")?;
+    writeln!(shown, "{}", survey.task.command())?;
     machine(&mut shown, survey)?;
     plan(&mut shown, kit, survey)?;
     for risk in kit.risks(&survey.choices) {

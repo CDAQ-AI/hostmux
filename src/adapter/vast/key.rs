@@ -7,7 +7,9 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
-/// More than any key is long.
+use crate::adapter::KeyFile;
+
+/// More than any key is long. What is read is cut there.
 const LONGEST: u64 = 4096;
 
 /// A secret. It goes into the header of a request to Vast and nowhere else.
@@ -72,17 +74,27 @@ impl Key {
         })?;
         // The file that was opened is the one that is judged.
         let about = file.metadata().map_err(|error| failed(error.to_string()))?;
-        if !about.is_file() || about.mode() & 0o077 != 0 || ![0, user].contains(&about.uid()) {
-            return Err(failed(format!(
-                "it must be a file that only its owner can read (chmod 600). It must belong \
-                     to the coordinator's user, here number {user}: a file of root's that only \
-                     root can read is no use to it"
-            )));
-        }
-        let mut text = String::new();
+        let mut bytes = Vec::new();
         file.take(LONGEST)
-            .read_to_string(&mut text)
-            .map_err(|_| failed("it is not text".to_owned()))?;
+            .read_to_end(&mut bytes)
+            .map_err(|error| failed(error.to_string()))?;
+        Self::from_file(&KeyFile {
+            is_file: about.is_file(),
+            mode: about.mode(),
+            uid: about.uid(),
+            user,
+            bytes,
+        })
+    }
+
+    /// Takes the key from its file.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::read`].
+    pub fn from_file(file: &KeyFile) -> Result<Self, String> {
+        let failed = |why: String| format!("the file that `key_file` names: {why}");
+        let text = file.text().map_err(failed)?;
         Self::new(&text).map_err(failed)
     }
 
@@ -103,7 +115,6 @@ impl Key {
         for key in keys {
             text = text.replace(key, "<key>");
         }
-        // Some characters turn the text after them round, or cannot be seen.
-        crate::text::printable(&text).chars().take(200).collect()
+        crate::web::printable(&text).chars().take(200).collect()
     }
 }
