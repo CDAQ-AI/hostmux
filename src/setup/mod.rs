@@ -1812,10 +1812,14 @@ fn nobody_asks(kit: &Kit, look: &dyn Look, record: &Record) -> Result<(), String
         return Err(why);
     }
     // An agent that hostmux never had to do with is none of its business.
-    let settings = match look.find(service::SETTINGS) {
+    let mut settings = match look.find(service::SETTINGS) {
         Ok(Found::File(file)) => service::entries(&file.bytes).unwrap_or_default(),
         _ => Vec::new(),
     };
+    // The file can be gone, also since the last look.
+    if let Some((last, _)) = record.last_text(service::SETTINGS) {
+        settings.extend(service::entries(last.as_bytes()).unwrap_or_default());
+    }
     for entry in &kit.marketplaces {
         let Some(recipe) = kit.recipe(&entry.name) else {
             continue;
@@ -2008,6 +2012,13 @@ pub fn uninstall(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Res
         Ok(_) => return attention(session, "another run changed this machine meanwhile"),
         Err(error) => return failed(session, &error.to_string()),
     };
+    writeln!(
+        session.out,
+        "Looking once more whether anybody needs hostmux. If the coordinator does not answer, that \
+         takes up to {} seconds.",
+        crate::local::client::READ_LIMIT.as_secs()
+    )?;
+    session.out.flush()?;
     if let Err(why) = nobody_holds(&|name| kit.has_recipe(name), act.as_look()) {
         return attention(session, why.trim_end_matches('.'));
     }
