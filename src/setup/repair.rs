@@ -551,7 +551,7 @@ pub(super) fn other_settings(
                  put back. {read}. It lets the agent of {titles} ask, and this build of hostmux \
                  cannot connect {titles}, so setup and the commands for one marketplace do not go \
                  on from it. {}",
-                asking::keep()
+                asking::keep(&kit.comes_up(look, &[]))
             )
         }
         Other::Text => format!(

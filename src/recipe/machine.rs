@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
+use super::asking::ComesUp;
 use super::goes_by::GoesBy;
 use super::{At, Choices, Kept, REPAIR, Recipe, Setting, asking, start};
 use crate::coordinator::book;
@@ -48,6 +49,8 @@ pub struct Machine {
     pub checks: Vec<CheckSetting>,
     /// Whether this build can look for a newer version of itself.
     pub can_look: bool,
+    /// What keeps the coordinator from coming up with what is on the disk now, if anything does.
+    pub kept_down_by: Option<String>,
 }
 
 /// What that file holds if it may.
@@ -113,7 +116,7 @@ impl Machine {
                 }
                 // The coordinator never reads it.
                 let file = file(NEWER, text, 0o644, "root", Reload::Coordinator);
-                needed(own_file(look, record, &file).map(|it| it.into_iter().collect()))
+                needed(own_file(look, record, &file, &Ok(())).map(|it| it.into_iter().collect()))
             },
         ))
     }
@@ -167,6 +170,7 @@ impl Recipe for Machine {
             step(id, Phase::PreFlight, says, move |look, _| probe(look))
         };
         let ports = self.ports.clone();
+        let comes_up: ComesUp = self.kept_down_by.clone().map_or(Ok(()), Err);
         let settings = settings_text(choices, &self.settings, &self.checks);
         let mut steps = vec![
             condition(
@@ -221,7 +225,9 @@ impl Recipe for Machine {
                         NAME,
                         Reload::Coordinator,
                     );
-                    needed(own_file(look, record, &file).map(|it| it.into_iter().collect()))
+                    needed(
+                        own_file(look, record, &file, &comes_up).map(|it| it.into_iter().collect()),
+                    )
                 },
             ),
             step(SERVICE_STEP, Phase::Start, "Start the coordinator", running),
@@ -549,6 +555,13 @@ fn the_user(look: &dyn Look) -> Probe {
     }
     match fits(user.as_ref(), group.as_ref()) {
         true => Probe::Satisfied,
+        // Without that user no coordinator runs, and only one that runs can end a hold.
+        false if asking::may_keep_an_uninstall(look) => Probe::Blocked(format!(
+            "there is a user {NAME} already, and it is not a system user that cannot log in, in a \
+             group of its own name. An earlier setup or repair may have been stopped while it made \
+             it. Rename it, or remove it with `userdel {NAME}`, and run this again, which makes it \
+             anew. That ends no hold"
+        )),
         false => Probe::Blocked(format!(
             "there is a user {NAME} already, and it is not a system user that cannot log in, in a \
              group of its own name. Rename or remove it, or run `hostmux uninstall` if an earlier \
@@ -558,7 +571,12 @@ fn the_user(look: &dyn Look) -> Probe {
 }
 
 /// A file of hostmux's own: `None` if it is as it should be.
-fn own_file(look: &dyn Look, record: &Record, file: &Change) -> Result<Option<Change>, Probe> {
+fn own_file(
+    look: &dyn Look,
+    record: &Record,
+    file: &Change,
+    comes_up: &ComesUp,
+) -> Result<Option<Change>, Probe> {
     let Change::File {
         path,
         text,
@@ -634,7 +652,7 @@ fn own_file(look: &dyn Look, record: &Record, file: &Change) -> Result<Option<Ch
         return Err(Probe::Blocked(format!(
             "{path} is not as setup writes it, and lets the agent of a marketplace ask that setup \
              would leave out. {}",
-            asking::keep()
+            asking::keep(comes_up)
         )));
     }
     if path == service::SETTINGS && record.last_text(path).is_some() {
@@ -718,7 +736,7 @@ fn service_files(look: &dyn Look, record: &Record) -> Probe {
         }
     }
     let unit = file(UNIT, UNIT_TEXT, 0o644, "root", Reload::Systemd);
-    needed(own_file(look, record, &unit).map(|unit| {
+    needed(own_file(look, record, &unit, &Ok(())).map(|unit| {
         changes.extend(unit);
         changes
     }))

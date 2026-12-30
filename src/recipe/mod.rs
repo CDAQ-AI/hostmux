@@ -21,7 +21,7 @@ use std::path::Path;
 use serde::Serialize;
 use serde_json::Value;
 
-use self::asking::Asking;
+use self::asking::{Asking, ComesUp};
 use self::list::{Entry, Risk, State};
 use self::machine::Machine;
 pub(crate) use self::start::{SETTINGS_ANEW, unread};
@@ -567,6 +567,8 @@ impl Kit {
         let settings = connected
             .iter()
             .filter_map(|(_, recipe, _)| setting(*recipe, choices, at));
+        // What a refusal says depends on it.
+        let comes_up = self.comes_up(at.look, &[]);
         let need_runtime = connected.iter().filter(|(entry, ..)| entry.needs_runtime);
         let mut machine = Machine {
             need_runtime: need_runtime.map(|(entry, ..)| entry.name.clone()).collect(),
@@ -580,6 +582,7 @@ impl Kit {
             settings: settings.collect(),
             checks: Vec::new(),
             can_look: self.releases.is_ok(),
+            kept_down_by: comes_up.clone().err(),
         };
         machine.checks = machine.checks();
         for (_, recipe, _) in &connected {
@@ -604,7 +607,7 @@ impl Kit {
         let is_watched = |it: &(&Entry, &dyn Recipe, &Choice)| {
             matches!(setting(it.1, choices, at), Some(Setting::Watched(_)))
         };
-        steps.push(self.watched_step(connected.iter().any(is_watched)));
+        steps.push(self.watched_step(connected.iter().any(is_watched), comes_up));
         for entry in &self.marketplaces {
             if !choices.chosen.contains_key(&entry.name) {
                 let recipe = self.recipe(&entry.name);
@@ -638,7 +641,7 @@ impl Kit {
     /// watches would stay without anybody being told, and the agent of one that asks could ask
     /// for nothing any more. `goes_on` says that the coordinator will
     /// watch one that this build knows.
-    fn watched_step(&self, goes_on: bool) -> Step {
+    fn watched_step(&self, goes_on: bool, comes_up: ComesUp) -> Step {
         let recipes = self.recipes.iter().filter_map(|it| it.marketplace());
         let known: BTreeSet<String> = recipes.map(str::to_owned).collect();
         let entries = self.marketplaces.iter();
@@ -676,7 +679,7 @@ impl Kit {
                         let title = titles.get(name).cloned();
                         title.unwrap_or_else(|| format!("`{name}`"))
                     };
-                    match asking::look_for(look, &is_known, &title) {
+                    match asking::look_for(look, &is_known, &title, &comes_up) {
                         None => Probe::Satisfied,
                         Some(Asking::There(why)) => Probe::Blocked(why),
                         Some(Asking::Untold(why)) => Probe::Unknown(why),

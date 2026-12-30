@@ -15,10 +15,34 @@ use crate::service::{self, SETTINGS, STATE_DIRECTORY};
 const REPORT: &str = "/v1/report";
 
 /// What the host does to keep them. The other way is to end it.
-pub(crate) fn keep() -> String {
+pub(crate) fn keep(comes_up: &ComesUp) -> String {
+    let leave =
+        format!("Leave {SETTINGS} where it is. If something in it has to change, change it there");
+    match comes_up {
+        Ok(()) => format!(
+            "{leave}, and `systemctl restart {NAME}` has the coordinator read it and keeps every hold"
+        ),
+        Err(why) => format!("{leave}. {}", would_not(why)),
+    }
+}
+
+/// Whether the coordinator would come up with what is on the disk now, or what is missing.
+pub(crate) type ComesUp = Result<(), String>;
+
+/// Said instead of a restart, which would leave the machine without a coordinator.
+fn would_not(why: &str) -> String {
     format!(
-        "Leave {SETTINGS} where it is. If something in it has to change, change it there, and \
-         `systemctl restart {NAME}` has the coordinator read it and keeps every hold"
+        "The coordinator would not come up with what is on the disk now, so do not start it again \
+         before this is put right: {why}"
+    )
+}
+
+/// What always works, whatever is missing: setup writes all of it, if the settings are gone and
+/// the coordinator is stopped.
+fn anew() -> String {
+    format!(
+        "stop the coordinator with `systemctl stop {NAME}`, move {SETTINGS} away, and run `hostmux \
+         setup`. It writes everything anew, ends no hold, and says how each one ends"
     )
 }
 
@@ -81,6 +105,21 @@ fn release<'a>(holds: impl Iterator<Item = &'a Hold>) -> String {
     commands.collect::<Vec<_>>().join(" and ")
 }
 
+/// Whether `uninstall` would refuse, or could not tell whether it has to: somebody has a GPU, or
+/// an agent may ask.
+pub(super) fn may_keep_an_uninstall(look: &dyn Look) -> bool {
+    let (there, settings) = on_disk(look);
+    let entries = service::entries(&settings).unwrap_or_default();
+    let book = match look.find(&format!("{STATE_DIRECTORY}/{}", book::FILE)) {
+        Ok(Found::Nothing) => Ok(Book::default()),
+        Ok(Found::File(file)) => book::read_book(&file.bytes),
+        _ => return true,
+    };
+    there == OnDisk::Unusable
+        || entries.iter().any(|it| !it.is_watched)
+        || book.map_or(true, |book| !book.holds.is_empty())
+}
+
 /// Who has which GPUs.
 fn has(hold: &Hold, title: &dyn Fn(&str) -> String) -> String {
     let title = title(hold.marketplace.as_str());
@@ -137,6 +176,7 @@ pub(super) fn look_for(
     look: &dyn Look,
     is_known: &dyn Fn(&str) -> bool,
     title: &dyn Fn(&str) -> String,
+    comes_up: &ComesUp,
 ) -> Option<Asking> {
     let (there, settings) = on_disk(look);
     let holds = holds(look, is_known);
@@ -144,13 +184,19 @@ pub(super) fn look_for(
     let mut named = named.filter(|it| !it.is_watched && !is_known(&it.name));
     if let Some(it) = named.next() {
         let title = title(&it.name);
+        let ways = match comes_up {
+            Ok(()) => format!(
+                "{}, take {title} out of the file, and have the coordinator read that with \
+                 `systemctl restart {NAME}`",
+                its_holds_end(&holds, &it.name)
+            ),
+            Err(_) => anew(),
+        };
         return Some(Asking::There(format!(
             "the coordinator lets the agent of {title} ask for GPUs, and this build of hostmux \
              cannot connect {title}. Setup would write settings without it, and its agent could ask \
-             for nothing any more. {}. To go on without {title}, stop its agent, {}, take {title} \
-             out of the file, and have the coordinator read that with `systemctl restart {NAME}`",
-            keep(),
-            its_holds_end(&holds, &it.name)
+             for nothing any more. {}. To go on without {title}, stop its agent, {ways}",
+            keep(comes_up)
         )));
     }
     let answer = in_use(look, &settings, is_known);
@@ -168,10 +214,14 @@ pub(super) fn look_for(
             "{}, and this build of hostmux cannot connect {title}. Setup would write settings \
              without it, and {loss}. The coordinator read that when it started, and {SETTINGS} is \
              another one now or gone. Put the one back that names {title}. Or, to go on without \
-             {title}, {}",
+             {title}, {}{}",
             it.role.says(&title),
-            it.role
-                .ends(&title, there, &its_holds_end(&holds, &it.name))
+            it.role.ends(
+                &title,
+                reads_again(there, comes_up),
+                &its_holds_end(&holds, &it.name)
+            ),
+            why_no_restart(there, comes_up)
         )));
     }
     let is_answered = answer.is_ok();
@@ -209,10 +259,17 @@ pub(super) fn look_for(
             " The coordinator has to run for that, and {SETTINGS} cannot be understood. Put it \
              right, or move it away and run `hostmux setup`, which then goes on and ends no hold."
         ),
-        (_, false) => format!(
-            " The coordinator has to run for that: `systemctl restart {NAME}` starts it, also if it \
-             does not answer, and keeps every hold."
-        ),
+        (_, false) => match comes_up {
+            Ok(()) => format!(
+                " The coordinator has to run for that: `systemctl restart {NAME}` starts it, also if \
+                 it does not answer, and keeps every hold."
+            ),
+            Err(why) => format!(
+                " The coordinator has to run for that. {}. Or {}.",
+                would_not(why),
+                anew()
+            ),
+        },
     };
     Some(Asking::There(format!(
         "{}. This build of hostmux cannot connect that marketplace, and the settings do not name \
@@ -232,6 +289,20 @@ fn its_holds_end(holds: &[Hold], name: &str) -> String {
             "end what it has through the coordinator with {} once nobody is there",
             release(its.by_ref())
         ),
+    }
+}
+
+/// Whether a restart has the coordinator read what is there now. One that would not come up again
+/// is stopped instead.
+fn reads_again(there: OnDisk, comes_up: &ComesUp) -> bool {
+    there == OnDisk::Usable && comes_up.is_ok()
+}
+
+/// What is missing, if that is why no restart is named. That settings are gone is said already.
+fn why_no_restart(there: OnDisk, comes_up: &ComesUp) -> String {
+    match comes_up {
+        Err(why) if there == OnDisk::Usable => format!(". {}", would_not(why)),
+        _ => String::new(),
     }
 }
 
@@ -263,14 +334,14 @@ impl Role {
     }
 
     /// How the host goes on without it.
-    fn ends(self, title: &str, there: OnDisk, holds: &str) -> String {
+    fn ends(self, title: &str, reads_again: bool, holds: &str) -> String {
         let blocks = format!(
             "end what {NAME} has blocked there yourself, in {title}'s console, because {NAME} does \
              not find it any more"
         );
         match self {
             // What is there does not name it, so to have it read is enough.
-            Self::Asks if there == OnDisk::Usable => format!(
+            Self::Asks if reads_again => format!(
                 "stop the agent of {title} for good, {holds}, and have the coordinator read what is \
                  there now with `systemctl restart {NAME}`"
             ),
@@ -294,13 +365,22 @@ impl Role {
 /// stays there is told apart from this if the settings or the record name it.
 pub(crate) fn before_an_uninstall(kit: &Kit, look: &dyn Look, record: &Record) -> Option<String> {
     let (there, settings) = on_disk(look);
+    let comes_up = kit.comes_up(look, &[]);
     if let Some(title) = named_by(kit, &settings).into_iter().next() {
+        let then = match comes_up {
+            Ok(()) => format!(
+                "have the coordinator read that with `systemctl restart {NAME}`, and run this again"
+            ),
+            Err(why) => format!(
+                "stop the coordinator with `systemctl stop {NAME}`, and run this again. {}",
+                would_not(&why)
+            ),
+        };
         return Some(format!(
             "the coordinator lets the agent of {title} ask for GPUs, and this build of hostmux \
              cannot connect {title}, so it cannot tell whether that agent is still here. Without \
              hostmux it would ask and get no answer. Stop the agent of {title} for good first. Then \
-             take {title} out of `cooperating` in {SETTINGS}, and have the coordinator read that \
-             with `systemctl restart {NAME}`, and run this again"
+             take {title} out of `cooperating` in {SETTINGS}, and {then}"
         ));
     }
     let last = record.last_text(SETTINGS).map_or("", |(text, _)| text);
@@ -328,9 +408,14 @@ pub(crate) fn before_an_uninstall(kit: &Kit, look: &dyn Look, record: &Record) -
     };
     Some(format!(
         "{}, and this build of hostmux cannot connect {title}. {loss}. {SETTINGS} is another one \
-         now or gone. To go on, {}. Then run this again",
+         now or gone. To go on, {}. Then run this again{}",
         one.role.says(&title),
-        one.role.ends(&title, there, "wait until it has no GPU")
+        one.role.ends(
+            &title,
+            reads_again(there, &comes_up),
+            "wait until it has no GPU"
+        ),
+        why_no_restart(there, &comes_up)
     ))
 }
 

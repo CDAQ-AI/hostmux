@@ -5,9 +5,6 @@
 #[path = "support/setup.rs"]
 #[allow(dead_code)]
 mod support;
-#[path = "support/temp.rs"]
-#[allow(dead_code)]
-mod temp;
 #[path = "support/world.rs"]
 #[allow(dead_code)]
 mod world;
@@ -26,14 +23,13 @@ use hostmux::digest::sha256;
 use hostmux::engine::host::{Act, Look};
 use hostmux::engine::simulated::{Item, SimulatedHost};
 use hostmux::local::client::Silence;
-use hostmux::local::{self, Limits, Server, client};
 use hostmux::machine::simulated::SimulatedMachine;
 use hostmux::names::{Class, Reference};
 use serde_json::{Value, json};
 use support::{BOOK, Run, SETUP, Typist, UNINSTALL, kit, run_at};
-use temp::TempDir;
 use world::{Heard, name};
 
+const ADD: &[&str] = &["add", "alpha", "--answers", "/answers", "--yes"];
 const SETTINGS: &str = "/etc/hostmux/coordinator.json";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,6 +50,19 @@ enum Runs {
     BetweenStarts,
 }
 
+/// What else is gone from the machine.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Missing {
+    Nothing,
+    Key,
+    Unit,
+    User,
+    Program,
+}
+
+const PROGRAM: &str = "/usr/local/bin/hostmux";
+const UNIT: &str = "/etc/systemd/system/hostmux.service";
+
 /// The coordinator's file, on the machine that hostmux sees.
 struct Kept(SimulatedHost);
 
@@ -68,8 +77,6 @@ impl Storage for Kept {
 struct Process {
     read: String,
     coordinator: Arc<Coordinator>,
-    socket: std::path::PathBuf,
-    _directory: TempDir,
 }
 
 struct Scene {
@@ -77,6 +84,10 @@ struct Scene {
     clock: Arc<ManualClock>,
     process: Arc<Mutex<Option<Process>>>,
     is_silent: Arc<Mutex<bool>>,
+    /// The program, as it was installed.
+    program: Item,
+    /// The calls of the last command.
+    calls: usize,
     /// Everything that was done and said, for a message.
     log: Vec<String>,
 }
@@ -107,20 +118,34 @@ fn starts(host: &SimulatedHost, clock: &Arc<ManualClock>, read: &str) -> Process
     let book = host.text(BOOK).expect("the file of holds");
     let book = read_book(book.as_bytes()).expect("holds");
     let coordinator = Arc::new(Coordinator::start(parts, book));
-    let directory = TempDir::new();
-    let socket = directory.path().join("s");
-    let listener = local::bind(&socket).expect("a socket");
-    let user = nix::unistd::geteuid().as_raw();
-    let callers = BTreeMap::from([(user, Caller::Host)]);
-    let door = Server::new(coordinator.clone(), callers, Limits::default());
-    std::thread::spawn(move || door.serve(&listener));
     clock.advance(TICK);
     coordinator.tick();
     Process {
         read: read.to_owned(),
         coordinator,
-        socket,
-        _directory: directory,
+    }
+}
+
+/// Whether this command started the coordinator, so that the one that was silent is gone.
+fn has_started_another(host: &SimulatedHost) -> bool {
+    let calls = host.calls();
+    let mut calls = calls.iter();
+    calls.any(|call| call == "start hostmux" || call == "reload Coordinator")
+}
+
+/// The coordinator's answers to the host, as its server gives them.
+fn answer(of: &Coordinator, method: &str, path: &str) -> (u16, Value) {
+    let release = path.strip_prefix("/v1/holds/");
+    let release = release.and_then(|it| it.strip_suffix("/release"));
+    match (method, path, release) {
+        ("GET", "/v1/status", _) => (200, json!(of.view(&Caller::Host).status)),
+        ("GET", "/v1/gpus", _) => (200, json!({ "gpus": of.view(&Caller::Host).gpus })),
+        ("GET", "/v1/report", _) => (200, json!(of.report())),
+        ("POST", _, Some(id)) => match of.release_hold(&Caller::Host, id, None) {
+            Ok(hold) => (200, json!(hold)),
+            Err(why) => (409, json!({ "error": { "message": why.to_string() } })),
+        },
+        other => panic!("{other:?}"),
     }
 }
 
@@ -138,11 +163,14 @@ impl Scene {
                 ),
         );
         let (process, is_silent) = (Arc::default(), Arc::default());
+        let program = host.content().items[PROGRAM].clone();
         let mut scene = Self {
             host,
+            program,
             clock: Arc::default(),
             process,
             is_silent,
+            calls: 0,
             log: Vec::new(),
         };
         let run = scene.run(SETUP);
@@ -183,21 +211,21 @@ impl Scene {
         let (host, clock) = (self.host.clone(), self.clock.clone());
         let (process, is_silent) = (self.process.clone(), self.is_silent.clone());
         self.host
-            .set_coordinator(Some(Arc::new(move |method, path, body| {
+            .set_coordinator(Some(Arc::new(move |method, path, _| {
                 let mut process = process.lock().unwrap();
                 let runs = host.service("hostmux").is_ok_and(|it| it.is_active);
                 let Some(read) = host.settings_in_use().filter(|_| runs) else {
                     *process = None;
                     return Err(Silence::NotAsked("nobody is at its socket".to_owned()));
                 };
-                if *is_silent.lock().unwrap() {
+                if *is_silent.lock().unwrap() && !has_started_another(&host) {
                     return Err(Silence::Unclear("it did not answer".to_owned()));
                 }
                 if process.as_ref().is_none_or(|it| it.read != read) {
                     *process = Some(starts(&host, &clock, &read));
                 }
-                let socket = process.as_ref().expect("it runs").socket.clone();
-                client::ask(&socket, method, path, body)
+                let coordinator = &process.as_ref().expect("it runs").coordinator;
+                Ok(answer(coordinator, method, path))
             })));
         self.host.restart();
     }
@@ -259,16 +287,66 @@ impl Scene {
         });
     }
 
-    /// What systemd does. Without settings, or with damaged ones, nothing comes up.
+    fn loses(&self, missing: Missing) {
+        match missing {
+            Missing::Nothing => {}
+            Missing::Key => self.removes(support::KEY_FILE),
+            Missing::Unit => self.removes(UNIT),
+            Missing::User => self.removes_user(),
+            Missing::Program => self.removes(PROGRAM),
+        }
+        self.host.restart();
+    }
+
+    fn removes(&self, path: &str) {
+        self.host.change(|content| {
+            assert!(content.items.remove(path).is_some(), "{path}");
+        });
+    }
+
+    /// What `userdel hostmux` does.
+    fn removes_user(&self) {
+        for path in ["/etc/passwd", "/etc/group"] {
+            let rows = self.host.text(path).expect("the rows");
+            let rows = rows.lines().filter(|row| !row.starts_with("hostmux:"));
+            self.host.put(
+                path,
+                &rows.map(|row| format!("{row}\n")).collect::<String>(),
+            );
+        }
+    }
+
+    /// Whether the process that systemd starts stays up: with its user, its program, settings
+    /// that it can read, and the keys that they name.
+    fn stays_up(&self, settings: &str) -> bool {
+        let Ok(settings) = serde_json::from_str::<Value>(settings) else {
+            return false;
+        };
+        let watched = settings["watched"].as_array().cloned().unwrap_or_default();
+        let mut keys = watched.iter().filter_map(|it| it["key_file"].as_str());
+        let has = |path: &str| self.host.content().items.contains_key(path);
+        let is_there = |of: &str| {
+            let rows = self.host.text(of).expect("the rows");
+            rows.lines().any(|row| row.starts_with("hostmux:"))
+        };
+        has(PROGRAM)
+            && is_there("/etc/passwd")
+            && is_there("/etc/group")
+            && keys.all(has)
+            && self.host.text(BOOK).is_some()
+    }
+
+    /// What systemd does. Without the unit or the settings nothing is started, and what does not
+    /// stay up is started again and again.
     fn systemctl(&self, verb: &str) {
         self.is_changing(false);
         *self.is_silent.lock().unwrap() = false;
         *self.process.lock().unwrap() = None;
         self.host.run("hostmux", false).expect("it stops");
-        let settings = self.host.text(SETTINGS);
-        let is_right = |text: String| serde_json::from_str::<Value>(&text).is_ok();
+        let has_unit = self.host.text(UNIT).is_some();
+        let settings = self.host.text(SETTINGS).filter(|_| has_unit);
         if verb != "stop" {
-            match settings.map(is_right) {
+            match settings.map(|text| self.stays_up(&text)) {
                 Some(true) => self.host.run("hostmux", true).expect("it starts"),
                 Some(false) => self.is_changing(true),
                 None => {}
@@ -285,6 +363,11 @@ impl Scene {
         };
         let kit = kit(false);
         let run = run_at(&self.clock, &self.host, &kit, args, person, true);
+        self.calls = self.host.calls().len();
+        if has_started_another(&self.host) {
+            *self.is_silent.lock().unwrap() = false;
+            *self.process.lock().unwrap() = None;
+        }
         self.host.restart();
         let text = run.text();
         self.log
@@ -324,14 +407,21 @@ impl Scene {
         if depth == 0 {
             return;
         }
+        let text = &text.replace("`sudo hostmux", "`hostmux");
         let phrases = [
             "`systemctl restart hostmux`",
             "`systemctl start hostmux`",
             "`systemctl stop hostmux`",
             "`hostmux setup`",
             "`hostmux status`",
+            "`hostmux repair`",
+            "`install -o root",
+            "`userdel hostmux`",
+            "`hostmux uninstall` if an earlier setup",
+            "Delete that file yourself",
             "ove it away",
             "move the file away",
+            "coordinator.json away, and run",
             "Look again in a moment",
             "`hostmux release ",
             "`hostmux reserve ",
@@ -352,6 +442,27 @@ impl Scene {
                         self.systemctl("start");
                     }
                 }
+                "`hostmux repair`" if args[0] == "repair" => {}
+                "`hostmux repair`" => {
+                    self.follow(&["repair", "--yes"], title, depth - 1);
+                }
+                "`install -o root" => {
+                    let program = self.program.clone();
+                    self.host
+                        .change(|content| drop(content.items.insert(PROGRAM.to_owned(), program)));
+                }
+                "`hostmux uninstall` if an earlier setup" => {
+                    self.follow(UNINSTALL, title, depth - 1);
+                }
+                "`userdel hostmux`" => self.removes_user(),
+                "Delete that file yourself" => {
+                    // The one that the sentence is about.
+                    let path = text[..at].rsplit(" - ").next().expect("a line");
+                    let path = path.split(' ').next().expect("a path");
+                    if self.host.text(path).is_some() {
+                        self.removes(path);
+                    }
+                }
                 "`hostmux setup`" if args[0] == "setup" => {}
                 "`hostmux status`" if args[0] == "status" => {}
                 "`hostmux status`" => {
@@ -361,7 +472,7 @@ impl Scene {
                 "`hostmux setup`" => {
                     self.follow(SETUP, title, depth - 1);
                 }
-                "ove it away" | "move the file away" => {
+                "ove it away" | "move the file away" | "coordinator.json away, and run" => {
                     if self.host.text(SETTINGS).is_some() {
                         self.removes_settings();
                     }
@@ -384,55 +495,190 @@ impl Scene {
     }
 }
 
-/// Every state there is, and each to both ends.
+const ALL_SETTINGS: [Settings; 4] = [
+    Settings::Named,
+    Settings::NotNamed,
+    Settings::Gone,
+    Settings::Damaged,
+];
+const ALL_RUNS: [Runs; 5] = [
+    Runs::Knowing,
+    Runs::NotKnowing,
+    Runs::Silent,
+    Runs::Stopped,
+    Runs::BetweenStarts,
+];
+const ALL_MISSING: [Missing; 5] = [
+    Missing::Nothing,
+    Missing::Key,
+    Missing::Unit,
+    Missing::User,
+    Missing::Program,
+];
+
+/// Every row of the table, and each to both ends.
 #[test]
 fn no_state_is_without_a_way_out() {
-    let settings = [
-        Settings::Named,
-        Settings::NotNamed,
-        Settings::Gone,
-        Settings::Damaged,
-    ];
-    let runs = [
-        Runs::Knowing,
-        Runs::NotKnowing,
-        Runs::Silent,
-        Runs::Stopped,
-        Runs::BetweenStarts,
-    ];
-    let holds = [None, Some(Kind::Renter), Some(Kind::Standing)];
-    let mut stuck = Vec::new();
-    for (of, title) in [("beta", "Beta"), ("omega", "`omega`")] {
-        for settings in settings {
-            for runs in runs {
-                for hold in holds {
-                    for goal in [SETUP, UNINSTALL] {
-                        let row = format!("{of} {settings:?} {runs:?} {hold:?} {}", goal[0]);
-                        let mut scene = Scene::new(of, settings, runs, hold);
-                        assert_eq!(
-                            scene.book().holds.len(),
-                            usize::from(hold.is_some()),
-                            "{row}"
-                        );
-                        let mut is_done = scene.follow(goal, title, 3);
-                        if is_done && goal == SETUP {
-                            // It runs, and what is in its file it has.
-                            let gpus = scene.coordinator().view(&Caller::Host).gpus;
-                            let gpus = gpus.expect("the GPUs");
-                            let has: usize = gpus.iter().map(|gpu| gpu.holds.len()).sum();
-                            assert_eq!(has, scene.book().holds.len(), "{row}");
-                            is_done = scene.follow(UNINSTALL, title, 3);
-                        }
-                        if !is_done {
-                            stuck.push(format!("==== {row}\n{}", scene.log.join("\n")));
-                        }
+    let mut rows = Vec::new();
+    for of in ["beta", "omega"] {
+        for settings in ALL_SETTINGS {
+            for runs in ALL_RUNS {
+                for hold in [None, Some(Kind::Renter), Some(Kind::Standing)] {
+                    for missing in ALL_MISSING {
+                        rows.push((of, settings, runs, hold, missing));
                     }
                 }
             }
         }
     }
+    let mut stuck = Vec::new();
+    for (of, settings, runs, hold, missing) in rows {
+        for goal in [SETUP, UNINSTALL] {
+            let row = format!(
+                "{of} {settings:?} {runs:?} {hold:?} {missing:?} {}",
+                goal[0]
+            );
+            let mut scene = Scene::new(of, settings, runs, hold);
+            scene.loses(missing);
+            let holds = usize::from(hold.is_some());
+            assert_eq!(scene.book().holds.len(), holds, "{row}");
+            if !scene.gets_to(goal, of, &row) {
+                stuck.push(format!("==== {row}\n{}", scene.log.join("\n")));
+            }
+        }
+    }
     let count = stuck.len();
     assert!(stuck.is_empty(), "{count} are stuck:\n{}", stuck.join("\n"));
+}
+
+impl Scene {
+    /// Does what hostmux says until this is done, and after a setup until all is undone.
+    fn gets_to(&mut self, goal: &[&str], of: &str, row: &str) -> bool {
+        let title = if of == "beta" { "Beta" } else { "`omega`" };
+        if !self.follow(goal, title, 4) {
+            return false;
+        }
+        if goal == UNINSTALL {
+            return true;
+        }
+        // It runs, and what is in its file it has.
+        let gpus = self.coordinator().view(&Caller::Host).gpus;
+        let gpus = gpus.expect("the GPUs");
+        let has: usize = gpus.iter().map(|gpu| gpu.holds.len()).sum();
+        assert_eq!(has, self.book().holds.len(), "{row}");
+        self.follow(UNINSTALL, title, 4)
+    }
+}
+
+/// A coordinator that would not come up again is never told to be restarted.
+#[test]
+fn no_restart_is_named_that_would_bring_nothing_up() {
+    for settings in [Settings::Named, Settings::NotNamed, Settings::Damaged] {
+        for runs in ALL_RUNS {
+            for hold in [None, Some(Kind::Renter)] {
+                for missing in &ALL_MISSING[1..] {
+                    let row = format!("{settings:?} {runs:?} {hold:?} {missing:?}");
+                    for args in [
+                        SETUP,
+                        UNINSTALL,
+                        ADD,
+                        &["release", "beta-1"],
+                        &["status"],
+                        &["repair", "--dry-run"],
+                    ] {
+                        let mut scene = Scene::new("beta", settings, runs, hold);
+                        scene.loses(*missing);
+                        let text = scene.run(args).text();
+                        assert!(
+                            !text.contains("systemctl restart")
+                                && !text.contains("systemctl start"),
+                            "{row} {args:?}: {text}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The key is gone, a hold is there that only the host can end, and the coordinator is stopped.
+#[test]
+fn what_is_missing_is_said_first_and_then_the_way_that_works() {
+    let mut scene = Scene::new(
+        "beta",
+        Settings::NotNamed,
+        Runs::Stopped,
+        Some(Kind::Renter),
+    );
+    scene.loses(Missing::Key);
+    for args in [SETUP, ADD] {
+        let run = scene.run(args);
+        assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+        run.says(&format!("{} is not there", support::KEY_FILE));
+        run.says(&format!(
+            "stop the coordinator with `systemctl stop hostmux`, move {SETTINGS} away, and run \
+             `hostmux setup`"
+        ));
+    }
+    scene.removes_settings();
+    let run = scene.run(SETUP);
+    assert_eq!(run.exit, Exit::Ok, "{}", run.text());
+    run.says("`hostmux release beta-1` ends it");
+    assert_eq!(scene.run(&["release", "beta-1"]).exit, Exit::Ok);
+    assert_eq!(scene.run(UNINSTALL).exit, Exit::Ok);
+}
+
+/// Damaged settings, a hold, and no coordinator that answers: the file goes first.
+#[test]
+fn a_hold_beside_damaged_settings_has_its_own_way_out() {
+    for runs in [Runs::Stopped, Runs::Silent, Runs::BetweenStarts] {
+        let mut scene = Scene::new("beta", Settings::Damaged, runs, Some(Kind::Renter));
+        let run = scene.run(SETUP);
+        assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+        run.says(&format!(
+            "The coordinator has to run for that, and {SETTINGS} cannot be understood. Put it \
+             right, or move it away and run `hostmux setup`, which then goes on and ends no hold"
+        ));
+        run.says("`hostmux release beta-1` ends it, once nobody is there");
+    }
+}
+
+/// Setup is cut off at each call while it makes the user anew, with a hold there.
+#[test]
+fn a_user_that_was_made_in_part_is_removed_by_hand() {
+    let ready = |hold| {
+        let scene = Scene::new("beta", Settings::Gone, Runs::Stopped, hold);
+        scene.loses(Missing::User);
+        scene
+    };
+    for hold in [None, Some(Kind::Renter)] {
+        let mut clean = ready(hold);
+        clean.run(SETUP);
+        let calls = clean.calls;
+        let mut told = 0;
+        for at in 0..calls {
+            for fault in support::FAULTS {
+                for goal in [SETUP, UNINSTALL] {
+                    let row = format!("{hold:?} {fault:?} at {at} {}", goal[0]);
+                    let mut scene = ready(hold);
+                    scene.host.set_fault(at, fault);
+                    scene.run(SETUP);
+                    let run = scene.run(SETUP);
+                    if run.text().contains("there is a user hostmux already") {
+                        told += 1;
+                        let sends = run.text().contains("`hostmux uninstall`");
+                        assert_eq!(sends, hold.is_none(), "{row}: {}", run.text());
+                    }
+                    assert!(
+                        scene.gets_to(goal, "beta", &row),
+                        "{row}: {}",
+                        scene.log.join("\n")
+                    );
+                }
+            }
+        }
+        assert!(told > 0, "{hold:?}: no cut left such a user");
+    }
 }
 
 /// The settings are gone and the coordinator is stopped. Setup goes on, the hold is there until
