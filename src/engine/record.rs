@@ -186,6 +186,15 @@ impl Default for Record {
     }
 }
 
+/// What the coordinator's settings have watched only because somebody edited them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stranger {
+    /// A marketplace that setup did not write there.
+    Marketplace(String),
+    /// Another number of this machine on this marketplace.
+    Machine(String),
+}
+
 impl Record {
     /// Reads the record. A machine without one gives an empty one.
     ///
@@ -473,6 +482,37 @@ impl Record {
     #[must_use]
     pub fn other_machine_with_a_key(&self, now: &str) -> Option<String> {
         other_than(now, |name| self.left_by_a_key(name))
+    }
+
+    /// The first that `now`, the coordinator's settings, have watched and that setup did not write
+    /// there: whoever writes settings anew forgets it. One that is in `wanted`, the settings that
+    /// setup is to write, is not forgotten.
+    #[must_use]
+    pub fn not_from_setup(&self, now: &str, wanted: &str) -> Option<Stranger> {
+        let last = self.last_text(SETTINGS).map(|(last, _)| last);
+        let texts = last.into_iter().chain(self.settled_text(SETTINGS));
+        let written: Vec<Named> = texts.flat_map(watched).collect();
+        if let Some(name) = self.other_machine(now) {
+            return Some(Stranger::Machine(name));
+        }
+        let wanted = watched(wanted);
+        let is_in = |all: &[Named], it: &Named| {
+            let mut all = all.iter();
+            all.any(|one| {
+                one.name == it.name && one.entry.get("machine") == it.entry.get("machine")
+            })
+        };
+        watched(now).into_iter().find_map(|it| {
+            if is_in(&written, &it) {
+                return None;
+            }
+            match written.iter().any(|one| one.name == it.name) {
+                true => Some(Stranger::Machine(it.name)),
+                // One whose key is on record is not forgotten: `remove` ends what is left there.
+                false if self.has_key_of(&it.name) => None,
+                false => (!is_in(&wanted, &it)).then_some(Stranger::Marketplace(it.name)),
+            }
+        })
     }
 
     /// How far the writing of a key to this file has come, if setup began it.

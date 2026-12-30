@@ -37,14 +37,20 @@ fn would_not(why: &str) -> String {
     )
 }
 
-/// What always works, whatever is missing: setup writes all of it, if the settings are gone and
-/// the coordinator is stopped.
-fn anew() -> String {
-    format!(
-        "stop the coordinator with `systemctl stop {NAME}`, move {SETTINGS} away, and run `hostmux \
-         setup`. It writes everything anew, ends no hold, and says how each one ends"
-    )
+/// What works whatever is missing: setup writes all of it, if the settings are gone and the
+/// coordinator is stopped. `None` if it would refuse then too, or forget one that is watched.
+fn anew(can_begin_anew: &dyn Fn() -> bool) -> Option<String> {
+    can_begin_anew().then(|| {
+        format!(
+            "stop the coordinator with `systemctl stop {NAME}`, move {SETTINGS} away, and run \
+             `hostmux setup`. No GPU is protected from a double booking while the coordinator is \
+             stopped. Setup writes everything anew, ends no hold, and says how each one ends"
+        )
+    })
 }
+
+/// Said where [`anew`] is no way.
+const FIRST: &str = "put that right first and run this again, which then says how to go on";
 
 /// What keeps settings from being written, if any of them is there.
 pub(super) enum Asking {
@@ -171,12 +177,14 @@ fn untold(what: &str) -> String {
 }
 
 /// Looks for one in the settings, in what the coordinator that runs says, and among the holds.
-/// `is_known` says whether this build can connect a marketplace.
+/// `is_known` says whether this build can connect a marketplace, and `can_begin_anew` whether
+/// setup could go on without the settings and forget nothing that they name.
 pub(super) fn look_for(
     look: &dyn Look,
     is_known: &dyn Fn(&str) -> bool,
     title: &dyn Fn(&str) -> String,
     comes_up: &ComesUp,
+    can_begin_anew: &dyn Fn() -> bool,
 ) -> Option<Asking> {
     let (there, settings) = on_disk(look);
     let holds = holds(look, is_known);
@@ -186,16 +194,19 @@ pub(super) fn look_for(
         let title = title(&it.name);
         let ways = match comes_up {
             Ok(()) => format!(
-                "{}, take {title} out of the file, and have the coordinator read that with \
-                 `systemctl restart {NAME}`",
+                "stop its agent, {}, take {title} out of the file, and have the coordinator read \
+                 that with `systemctl restart {NAME}`",
                 its_holds_end(&holds, &it.name)
             ),
-            Err(_) => anew(),
+            Err(_) => match anew(can_begin_anew) {
+                Some(anew) => format!("stop its agent, {anew}"),
+                None => FIRST.to_owned(),
+            },
         };
         return Some(Asking::There(format!(
             "the coordinator lets the agent of {title} ask for GPUs, and this build of hostmux \
              cannot connect {title}. Setup would write settings without it, and its agent could ask \
-             for nothing any more. {}. To go on without {title}, stop its agent, {ways}",
+             for nothing any more. {}. To go on without {title}, {ways}",
             keep(comes_up)
         )));
     }
@@ -264,11 +275,14 @@ pub(super) fn look_for(
                 " The coordinator has to run for that: `systemctl restart {NAME}` starts it, also if \
                  it does not answer, and keeps every hold."
             ),
-            Err(why) => format!(
-                " The coordinator has to run for that. {}. Or {}.",
-                would_not(why),
-                anew()
-            ),
+            Err(why) => {
+                let why = would_not(why);
+                let way = match anew(can_begin_anew) {
+                    Some(anew) => format!("Or {anew}"),
+                    None => format!("So {FIRST}"),
+                };
+                format!(" The coordinator has to run for that. {why}. {way}.")
+            }
         },
     };
     Some(Asking::There(format!(
@@ -365,7 +379,7 @@ impl Role {
 /// stays there is told apart from this if the settings or the record name it.
 pub(crate) fn before_an_uninstall(kit: &Kit, look: &dyn Look, record: &Record) -> Option<String> {
     let (there, settings) = on_disk(look);
-    let comes_up = kit.comes_up(look, &[]);
+    let comes_up = kit.comes_up_by_hand(look);
     if let Some(title) = named_by(kit, &settings).into_iter().next() {
         let then = match comes_up {
             Ok(()) => format!(

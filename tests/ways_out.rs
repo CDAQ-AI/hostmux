@@ -14,19 +14,21 @@ use std::io;
 use std::sync::{Arc, Mutex};
 
 use hostmux::Exit;
-use hostmux::adapter::Scope;
 use hostmux::adapter::fake::FakeAdapter;
+use hostmux::adapter::{Options, Scope};
 use hostmux::clock::ManualClock;
 use hostmux::coordinator::book::{Book, Kind, Storage, read_book};
 use hostmux::coordinator::{self, Caller, Coordinator, HoldRequest, Priority, TICK};
 use hostmux::digest::sha256;
+use hostmux::engine::Step;
 use hostmux::engine::host::{Act, Look};
 use hostmux::engine::simulated::{Item, SimulatedHost};
 use hostmux::local::client::Silence;
 use hostmux::machine::simulated::SimulatedMachine;
 use hostmux::names::{Class, Reference};
+use hostmux::recipe::{At, Choices, ReadsKey, Recipe, Setting};
 use serde_json::{Value, json};
-use support::{BOOK, Run, SETUP, Typist, UNINSTALL, kit, run_at};
+use support::{BOOK, Run, SETUP, Typist, UNINSTALL, kit, kit_with, run_at};
 use world::{Heard, name};
 
 const ADD: &[&str] = &["add", "alpha", "--answers", "/answers", "--yes"];
@@ -63,6 +65,36 @@ enum Missing {
 const PROGRAM: &str = "/usr/local/bin/hostmux";
 const UNIT: &str = "/etc/systemd/system/hostmux.service";
 
+/// What somebody changed in what the settings have watched.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Edit {
+    Marketplace,
+    Number,
+}
+
+const BETAS_KEY: &str = "/etc/hostmux/beta.key";
+
+/// One that this build can have watched, and that setup never connected.
+struct Beta;
+
+impl Recipe for Beta {
+    fn marketplace(&self) -> Option<&str> {
+        Some("beta")
+    }
+
+    fn steps(&self, _: &Choices, _: At<'_>) -> Vec<Step> {
+        Vec::new()
+    }
+
+    fn setting(&self, _: &Choices, _: At<'_>) -> Option<Setting> {
+        None
+    }
+
+    fn can_be_watched(&self, options: &Options, read: ReadsKey<'_>) -> Option<Result<(), String>> {
+        Some(read(options.key_file.as_ref()?).map(drop))
+    }
+}
+
 /// The coordinator's file, on the machine that hostmux sees.
 struct Kept(SimulatedHost);
 
@@ -86,8 +118,11 @@ struct Scene {
     is_silent: Arc<Mutex<bool>>,
     /// The program, as it was installed.
     program: Item,
+    /// The key's file, as setup wrote it.
+    key: Item,
     /// The calls of the last command.
     calls: usize,
+    knows_beta: bool,
     /// Everything that was done and said, for a message.
     log: Vec<String>,
 }
@@ -166,15 +201,18 @@ impl Scene {
         let program = host.content().items[PROGRAM].clone();
         let mut scene = Self {
             host,
+            key: program.clone(),
             program,
             clock: Arc::default(),
             process,
             is_silent,
             calls: 0,
+            knows_beta: false,
             log: Vec::new(),
         };
         let run = scene.run(SETUP);
         assert_eq!(run.exit, Exit::Ok, "{}", run.text());
+        scene.key = scene.host.content().items[support::KEY_FILE].clone();
         scene.answers();
         let own = scene.settings();
         scene.write(&json!([{ "marketplace": of, "uid": 991 }]));
@@ -304,6 +342,42 @@ impl Scene {
         });
     }
 
+    /// What `install -o hostmux -g hostmux -m 600 /dev/stdin` does with the key.
+    fn puts_the_key_back(&self) {
+        let rows = self.host.text("/etc/passwd").expect("the rows");
+        let row = rows.lines().find(|row| row.starts_with("hostmux:"));
+        let row: Vec<&str> = row.expect("the user").split(':').collect();
+        let mut key = self.key.clone();
+        let Item::File(file) = &mut key else {
+            panic!("a file");
+        };
+        file.mode = 0o600;
+        file.uid = row[2].parse().expect("a number");
+        file.gid = row[3].parse().expect("a number");
+        self.host
+            .change(|content| drop(content.items.insert(support::KEY_FILE.to_owned(), key)));
+        self.host.restart();
+    }
+
+    /// Somebody edits what is watched, by hand.
+    fn edits(&mut self, edit: Edit) {
+        let mut settings: Value = serde_json::from_str(&self.settings()).expect("JSON");
+        match edit {
+            Edit::Marketplace => {
+                self.knows_beta = true;
+                let key = self.key.clone();
+                self.host
+                    .change(|content| drop(content.items.insert(BETAS_KEY.to_owned(), key)));
+                let entry = json!({ "marketplace": "beta", "machine": 7, "key_file": BETAS_KEY });
+                let watched = settings["watched"].as_array_mut();
+                watched.expect("a list").push(entry);
+            }
+            Edit::Number => settings["watched"][0]["machine"] = json!(2),
+        }
+        self.put(&format!("{settings:#}\n"));
+        self.host.restart();
+    }
+
     /// What `userdel hostmux` does.
     fn removes_user(&self) {
         for path in ["/etc/passwd", "/etc/group"] {
@@ -339,6 +413,10 @@ impl Scene {
     /// What systemd does. Without the unit or the settings nothing is started, and what does not
     /// stay up is started again and again.
     fn systemctl(&self, verb: &str) {
+        // After an uninstall there is none.
+        if !self.host.content().services.contains_key("hostmux") {
+            return;
+        }
         self.is_changing(false);
         *self.is_silent.lock().unwrap() = false;
         *self.process.lock().unwrap() = None;
@@ -361,7 +439,11 @@ impl Scene {
             lines: ["yes".to_owned(), "yes".to_owned()].into(),
             ..Typist::default()
         };
-        let kit = kit(false);
+        // Beta can be connected where nobody asks from there.
+        let kit = match self.knows_beta {
+            true => kit_with(false, vec![Box::new(Beta)]),
+            false => kit(false),
+        };
         let run = run_at(&self.clock, &self.host, &kit, args, person, true);
         self.calls = self.host.calls().len();
         if has_started_another(&self.host) {
@@ -416,9 +498,13 @@ impl Scene {
             "`hostmux status`",
             "`hostmux repair`",
             "`install -o root",
+            "`install -o hostmux",
             "`userdel hostmux`",
             "`hostmux uninstall` if an earlier setup",
+            "`hostmux uninstall` first",
             "Delete that file yourself",
+            "By hand: remove the file",
+            "By hand: look what is in it",
             "ove it away",
             "move the file away",
             "coordinator.json away, and run",
@@ -451,17 +537,23 @@ impl Scene {
                     self.host
                         .change(|content| drop(content.items.insert(PROGRAM.to_owned(), program)));
                 }
-                "`hostmux uninstall` if an earlier setup" => {
+                "`hostmux uninstall` first" if args[0] == "uninstall" => {}
+                "`install -o hostmux" => self.puts_the_key_back(),
+                "`hostmux uninstall` if an earlier setup" | "`hostmux uninstall` first" => {
                     self.follow(UNINSTALL, title, depth - 1);
                 }
                 "`userdel hostmux`" => self.removes_user(),
-                "Delete that file yourself" => {
+                "Delete that file yourself" | "By hand: remove the file" => {
                     // The one that the sentence is about.
                     let path = text[..at].rsplit(" - ").next().expect("a line");
-                    let path = path.split(' ').next().expect("a path");
+                    let path = path.split([' ', ':']).next().expect("a path");
                     if self.host.text(path).is_some() {
                         self.removes(path);
                     }
+                }
+                "By hand: look what is in it" => {
+                    self.host
+                        .change(|content| drop(content.items.remove(BETAS_KEY)));
                 }
                 "`hostmux setup`" if args[0] == "setup" => {}
                 "`hostmux status`" if args[0] == "status" => {}
@@ -626,6 +718,113 @@ fn what_is_missing_is_said_first_and_then_the_way_that_works() {
     run.says("`hostmux release beta-1` ends it");
     assert_eq!(scene.run(&["release", "beta-1"]).exit, Exit::Ok);
     assert_eq!(scene.run(UNINSTALL).exit, Exit::Ok);
+}
+
+/// Somebody had another marketplace watched by hand, or another number of this machine, and only
+/// the file says so. No sentence has the host throw that away, and there is a way out all the same.
+#[test]
+fn what_only_the_file_has_watched_is_not_forgotten() {
+    let mut stuck = Vec::new();
+    for edit in [Edit::Marketplace, Edit::Number] {
+        for settings in [Settings::Named, Settings::NotNamed] {
+            for runs in ALL_RUNS {
+                for hold in [None, Some(Kind::Renter)] {
+                    for missing in ALL_MISSING {
+                        let row = format!("{edit:?} {settings:?} {runs:?} {hold:?} {missing:?}");
+                        let ready = || {
+                            let mut scene = Scene::new("omega", settings, runs, hold);
+                            scene.edits(edit);
+                            scene.loses(missing);
+                            scene
+                        };
+                        for args in [SETUP, &["status"], &["repair", "--dry-run"]] {
+                            let run = ready().run(args);
+                            assert_ne!(run.exit, Exit::Ok, "{row}: {}", run.text());
+                            let text = run.text();
+                            for way in ["coordinator.json away", "ove it away", "the file away"] {
+                                assert!(!text.contains(way), "{row} {args:?} {way}: {text}");
+                            }
+                        }
+                        for goal in [SETUP, UNINSTALL] {
+                            let mut scene = ready();
+                            if !scene.gets_to(goal, "omega", &row) {
+                                let log = scene.log.join("\n");
+                                stuck.push(format!("==== {row} {}\n{log}", goal[0]));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let count = stuck.len();
+    assert!(stuck.is_empty(), "{count} are stuck:\n{}", stuck.join("\n"));
+}
+
+/// What the host reads for each of the two edits, with a key gone and a hold there.
+#[test]
+fn each_edit_has_its_own_words() {
+    for (edit, says) in [
+        (
+            Edit::Marketplace,
+            "has the coordinator watch `beta`, which setup did not write there",
+        ),
+        (
+            Edit::Number,
+            "names this machine on `alpha` with another number than setup did",
+        ),
+    ] {
+        let mut scene = Scene::new(
+            "omega",
+            Settings::NotNamed,
+            Runs::Stopped,
+            Some(Kind::Renter),
+        );
+        scene.edits(edit);
+        scene.loses(Missing::Key);
+        let run = scene.run(SETUP);
+        run.says(says);
+        run.says("Run `hostmux uninstall` first");
+        run.says("So put that right first and run this again, which then says how to go on");
+        run.says("`install -o hostmux -g hostmux -m 600 /dev/stdin /etc/hostmux/alpha.key`");
+        scene.puts_the_key_back();
+        let run = scene.run(SETUP);
+        run.says("`systemctl restart hostmux` starts it");
+        scene.systemctl("restart");
+        assert_eq!(scene.run(&["release", "omega-1"]).exit, Exit::Ok);
+    }
+}
+
+/// The key is gone, and the marketplace whose agent asks is to stay: the key goes back by hand,
+/// because setup, which would write it, refuses.
+#[test]
+fn a_key_goes_back_by_hand_where_setup_refuses() {
+    for runs in ALL_RUNS {
+        for hold in [None, Some(Kind::Renter)] {
+            let row = format!("{runs:?} {hold:?}");
+            let mut scene = Scene::new("beta", Settings::Named, runs, hold);
+            let settings = scene.settings();
+            scene.loses(Missing::Key);
+            let run = scene.run(SETUP);
+            assert_eq!(run.exit, Exit::Attention, "{row}: {}", run.text());
+            run.says(
+                "Put the key there yourself: `install -o hostmux -g hostmux -m 600 /dev/stdin \
+                 /etc/hostmux/alpha.key`",
+            );
+            let text = run.text();
+            assert!(!text.contains("`hostmux setup` writes it"), "{row}: {text}");
+            run.says("No GPU is protected from a double booking while the coordinator is stopped");
+            scene.puts_the_key_back();
+            let run = scene.run(SETUP);
+            run.says("`systemctl restart hostmux` has the coordinator read it");
+            scene.systemctl("restart");
+            assert_eq!(scene.settings(), settings, "{row}");
+            let status = scene.coordinator().view(&Caller::Host).status;
+            let status = json!(status).to_string();
+            assert!(status.contains("beta"), "{row}: {status}");
+            assert_eq!(scene.book().holds.len(), usize::from(hold.is_some()));
+        }
+    }
 }
 
 /// Damaged settings, a hold, and no coordinator that answers: the file goes first.

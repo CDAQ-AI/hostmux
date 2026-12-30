@@ -15,7 +15,7 @@ pub use crate::engine::change::{
 };
 use crate::engine::entry::{self, Standing};
 use crate::engine::host::{Found, HostError, Kind, Look, Reload, group, user};
-use crate::engine::record::{Record, State};
+use crate::engine::record::{Record, State, Stranger};
 use crate::engine::{Phase, Probe, SERVICE_STEP, Step};
 use crate::machine::PATH;
 use crate::service::{self, CheckSetting};
@@ -242,7 +242,11 @@ impl Recipe for Machine {
 }
 
 /// The coordinator's settings for these choices.
-fn settings_text(choices: &Choices, settings: &[Setting], checks: &[CheckSetting]) -> String {
+pub(super) fn settings_text(
+    choices: &Choices,
+    settings: &[Setting],
+    checks: &[CheckSetting],
+) -> String {
     let (mut watched, mut cooperating) = (Vec::new(), Vec::new());
     for setting in settings {
         match setting {
@@ -656,6 +660,10 @@ fn own_file(
         )));
     }
     if path == service::SETTINGS && record.last_text(path).is_some() {
+        let there = String::from_utf8_lossy(&there.bytes);
+        if let Some(stranger) = record.not_from_setup(&there, text) {
+            return Err(Probe::Blocked(edited(path, &stranger)));
+        }
         // An old one that the host put back can be setup's own, which nothing says any more.
         return Err(Probe::Blocked(format!(
             "{path} is not as setup left it: it was changed since, or an old one was put back. Move \
@@ -685,11 +693,27 @@ fn other_machine(path: &str, there: &str, record: &Record) -> Result<(), Probe> 
     }
     match record.other_machine_with_a_key(there) {
         None => Ok(()),
-        Some(marketplace) => Err(Probe::Blocked(format!(
+        Some(marketplace) => Err(Probe::Blocked(edited(
+            path,
+            &Stranger::Machine(marketplace),
+        ))),
+    }
+}
+
+/// Said of settings that somebody edited, and that setup would not have written anew without
+/// forgetting where blocks may be.
+fn edited(path: &str, stranger: &Stranger) -> String {
+    match stranger {
+        Stranger::Machine(marketplace) => format!(
             "{path} names this machine on `{marketplace}` with another number than setup did, and \
              hostmux may have left blocks on that one. Run `hostmux uninstall` first, which looks \
              at both, and then setup"
-        ))),
+        ),
+        Stranger::Marketplace(marketplace) => format!(
+            "{path} has the coordinator watch `{marketplace}`, which setup did not write there. \
+             Setup would forget it, and hostmux may have blocks there. Run `hostmux uninstall` \
+             first, which looks there too, and then setup"
+        ),
     }
 }
 

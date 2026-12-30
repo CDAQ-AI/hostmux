@@ -17,6 +17,7 @@ pub mod vast;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::rc::Rc;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -31,7 +32,7 @@ use crate::engine::change::{Change, Keys};
 use crate::engine::host::{Found, Look};
 use crate::engine::listing::{NotMade, Offer, Term};
 use crate::engine::record::{Listing, Record};
-use crate::engine::{Phase, Probe, Step};
+use crate::engine::{Phase, Probe, Read, Step};
 use crate::release::Place;
 use crate::service;
 
@@ -568,7 +569,7 @@ impl Kit {
             .iter()
             .filter_map(|(_, recipe, _)| setting(*recipe, choices, at));
         // What a refusal says depends on it.
-        let comes_up = self.comes_up(at.look, &[]);
+        let comes_up = self.comes_up_by_hand(at.look);
         let need_runtime = connected.iter().filter(|(entry, ..)| entry.needs_runtime);
         let mut machine = Machine {
             need_runtime: need_runtime.map(|(entry, ..)| entry.name.clone()).collect(),
@@ -607,20 +608,32 @@ impl Kit {
         let is_watched = |it: &(&Entry, &dyn Recipe, &Choice)| {
             matches!(setting(it.1, choices, at), Some(Setting::Watched(_)))
         };
-        steps.push(self.watched_step(connected.iter().any(is_watched), comes_up));
+        let goes_on = connected.iter().any(is_watched);
+        let wanted = machine::settings_text(choices, &machine.settings, &machine.checks);
+        let mut theirs = Vec::new();
         for entry in &self.marketplaces {
             if !choices.chosen.contains_key(&entry.name) {
                 let recipe = self.recipe(&entry.name);
-                steps.extend(recipe.into_iter().flat_map(Recipe::steps_without));
+                theirs.extend(recipe.into_iter().flat_map(Recipe::steps_without));
             }
         }
         for (entry, recipe, choice) in connected {
             let made = listing(entry, recipe, choice).filter(|listing| listing.created);
-            steps.extend(recipe.steps(choices, at).into_iter().map(|step| Step {
+            theirs.extend(recipe.steps(choices, at).into_iter().map(|step| Step {
                 listing: made.clone().filter(|_| step.phase == Phase::List),
                 ..step
             }));
         }
+        // What refuses there refuses without the settings too.
+        let mut conditions: Vec<Rc<Read>> = Vec::new();
+        for step in theirs.iter_mut().filter(|it| it.phase == Phase::PreFlight) {
+            let probe = std::mem::replace(&mut step.probe, Box::new(|_, _| Probe::Satisfied));
+            let probe = Rc::new(probe);
+            conditions.push(probe.clone());
+            step.probe = Box::new(move |look, record| probe(look, record));
+        }
+        steps.push(self.watched_step(goes_on, comes_up, conditions, wanted));
+        steps.extend(theirs);
         steps
     }
 
@@ -639,9 +652,16 @@ impl Kit {
     /// The step that looks whether the coordinator knows a marketplace that this
     /// build knows nothing of. New settings would leave it out. The blocks on one that it
     /// watches would stay without anybody being told, and the agent of one that asks could ask
-    /// for nothing any more. `goes_on` says that the coordinator will
-    /// watch one that this build knows.
-    fn watched_step(&self, goes_on: bool, comes_up: ComesUp) -> Step {
+    /// for nothing any more. `goes_on` says that the coordinator will watch one that this
+    /// build knows, `conditions` are the marketplaces' own, and `wanted` are the settings that
+    /// setup is to write.
+    fn watched_step(
+        &self,
+        goes_on: bool,
+        comes_up: ComesUp,
+        conditions: Vec<Rc<Read>>,
+        wanted: String,
+    ) -> Step {
         let recipes = self.recipes.iter().filter_map(|it| it.marketplace());
         let known: BTreeSet<String> = recipes.map(str::to_owned).collect();
         let entries = self.marketplaces.iter();
@@ -679,7 +699,17 @@ impl Kit {
                         let title = titles.get(name).cloned();
                         title.unwrap_or_else(|| format!("`{name}`"))
                     };
-                    match asking::look_for(look, &is_known, &title, &comes_up) {
+                    let can_begin_anew = || {
+                        let there = match look.find(service::SETTINGS) {
+                            Ok(Found::File(file)) => file.bytes,
+                            _ => Vec::new(),
+                        };
+                        let there = String::from_utf8_lossy(&there);
+                        let mut conditions = conditions.iter();
+                        record.not_from_setup(&there, &wanted).is_none()
+                            && conditions.all(|probe| probe(look, record) == Probe::Satisfied)
+                    };
+                    match asking::look_for(look, &is_known, &title, &comes_up, &can_begin_anew) {
                         None => Probe::Satisfied,
                         Some(Asking::There(why)) => Probe::Blocked(why),
                         Some(Asking::Untold(why)) => Probe::Unknown(why),
