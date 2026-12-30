@@ -437,13 +437,59 @@ fn one_that_is_cut_off_leaves_nothing_that_the_next_does_not_end() {
 /// A coordinator that cannot be asked is not guessed at.
 #[test]
 fn without_the_coordinator_nothing_is_taken() {
-    let scene = Scene::ready();
-    scene.host.set_coordinator(None);
-    let run = scene.run(REHEARSE);
-    assert_eq!(run.exit, Exit::Failed, "{}", run.text());
-    run.says("nobody is at its socket. See with `systemctl status hostmux`");
-    run.says("Then run `sudo hostmux verify --rehearse`.");
-    assert_eq!(scene.creates(), 0);
+    let ways: [(fn(&SimulatedHost), &str, &str); 4] = [
+        (|_| {}, "The coordinator runs. Run", "systemctl start"),
+        (
+            |host| stops(host, true),
+            "systemd is starting it again by itself",
+            "systemctl start",
+        ),
+        (
+            |host| stops(host, false),
+            "`systemctl start hostmux` starts it, and",
+            "starting it again",
+        ),
+        (
+            |host| host.break_down("systemctl"),
+            "Whether the coordinator runs cannot be told",
+            "starting it again",
+        ),
+    ];
+    // It is gone from the first question on, or only when it is asked for the hold.
+    for is_late in [false, true] {
+        for (prepare, says, not) in ways {
+            let scene = Scene::ready();
+            let host = scene.host.clone();
+            match is_late {
+                false => {
+                    host.set_coordinator(None);
+                    prepare(&host);
+                }
+                // The last thing that it asks before the hold.
+                true => scene.before("GET /v1/gpus", 2, move |_| {
+                    host.set_coordinator(None);
+                    prepare(&host);
+                }),
+            }
+            let run = scene.run(REHEARSE);
+            assert_eq!(run.exit, Exit::Failed, "{}", run.text());
+            run.says(says);
+            let text = run.text();
+            let is_begun = text.contains("Taking GPU");
+            assert_eq!((is_begun, scene.creates()), (is_late, 0), "{text}");
+            let (_, told) = text.split_once("cannot be told: ").expect("it says so");
+            let (told, _) = told.split_once("verify --rehearse`").expect("the way on");
+            assert!(!told.contains(not), "{text}");
+        }
+    }
+}
+
+/// The coordinator ends, and systemd starts it again or not.
+fn stops(host: &SimulatedHost, is_changing: bool) {
+    host.change(|content| {
+        let service = content.services.get_mut("hostmux").expect("the service");
+        (service.is_active, service.is_changing) = (false, is_changing);
+    });
 }
 
 /// Setup rehearses at its end if the answers say so, and once is enough.
