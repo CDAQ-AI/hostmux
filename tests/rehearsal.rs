@@ -163,7 +163,8 @@ impl Scene {
                     let user = nix::unistd::geteuid().as_raw();
                     let callers = BTreeMap::from([(user, Caller::Host)]);
                     let door = Door::new(coordinator.clone(), callers, Limits::default());
-                    std::thread::spawn(move || door.serve(&listener));
+                    hostmux::threads::start("test", move || door.serve(&listener))
+                        .expect("a thread");
                     *there = Some(coordinator);
                 }
                 // It looks by itself now and then.

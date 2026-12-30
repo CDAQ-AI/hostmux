@@ -49,6 +49,7 @@ use std::time::Duration;
 use hostmux::clock::{Clock, ManualClock};
 use hostmux::machine::{Container, Gpu, Inventory, Machine, MachineError, Reading};
 use hostmux::names::{Class, GpuId};
+use hostmux::threads;
 use serde_json::{Value, json};
 
 /// The machine that hostmux runs on, as Vast numbers it here.
@@ -421,8 +422,10 @@ impl Drop for Server {
         self.is_over.store(true, Ordering::SeqCst);
         // The server waits for a connection.
         let is_woken = TcpStream::connect(self.address).is_ok();
-        if let (Some(thread), true) = (self.thread.take(), is_woken) {
-            let _ = thread.join();
+        match self.thread.take() {
+            Some(thread) if is_woken => drop(thread.join()),
+            // Dropped, it would be detached.
+            still_waits => std::mem::forget(still_waits),
         }
         let unknown = self.double.state().unknown.clone();
         assert!(
@@ -479,7 +482,7 @@ impl Server {
         let is_over = Arc::new(AtomicBool::new(false));
         let thread = {
             let (double, is_over) = (double.clone(), is_over.clone());
-            spawn(move || {
+            let listen = move || {
                 for stream in listener.incoming() {
                     let Ok(stream) = stream else { continue };
                     if is_over.load(Ordering::SeqCst) {
@@ -490,12 +493,14 @@ impl Server {
                     // would use up the computer's ports. Its thread ends when
                     // the client goes, which is the client's own affair.
                     let double = double.clone();
-                    spawn(move || {
+                    let serve = move || {
                         let mut stream = BufReader::new(stream);
                         while matches!(double.serve(&mut stream), Ok(true)) {}
-                    });
+                    };
+                    started(serve, |serve| threads::start("double", serve));
                 }
-            })
+            };
+            started(listen, |listen| thread::Builder::new().spawn(listen))
         };
         Self {
             double,
@@ -517,14 +522,17 @@ impl Server {
 
 /// Starts a thread. A computer that is busy with other work may have none for a
 /// moment.
-fn spawn(work: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
+fn started<T>(
+    work: impl FnOnce() + Send + 'static,
+    start: impl Fn(Box<dyn FnOnce() + Send>) -> std::io::Result<T>,
+) -> T {
     let work = Arc::new(Mutex::new(Some(work)));
     loop {
         let shared = work.clone();
-        let thread = thread::Builder::new().spawn(move || {
+        let thread = start(Box::new(move || {
             let work = shared.lock().unwrap_or_else(PoisonError::into_inner).take();
             work.expect("it is started once")();
-        });
+        }));
         match thread {
             Ok(thread) => return thread,
             Err(_) => thread::sleep(Duration::from_millis(100)),

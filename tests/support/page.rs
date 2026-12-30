@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::{self, Read, Write as _};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{Receiver, RecvError, channel};
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use hostmux::clock::ManualClock;
@@ -14,6 +14,7 @@ use hostmux::engine::host::{Act, Look};
 use hostmux::engine::simulated::SimulatedHost;
 use hostmux::recipe::Kit;
 use hostmux::setup::Hosts;
+use hostmux::threads;
 use hostmux::ui::{Ended, Limits, serve};
 
 /// The simulated machine. The build may be one that cannot change it.
@@ -144,7 +145,7 @@ pub struct Page {
     pub note: Option<String>,
     /// The browser's cookies.
     pub cookie: Mutex<Option<String>>,
-    pub thread: Option<JoinHandle<Ended>>,
+    pub thread: Option<Served>,
     /// Everything that the server answered.
     pub answers: Mutex<String>,
 }
@@ -154,6 +155,21 @@ pub fn limits() -> Limits {
         // A test that failed does not leave it for long.
         idle: Duration::from_secs(60),
         ..Limits::default()
+    }
+}
+
+/// The end of a page, which a test need not wait for.
+pub struct Served(Receiver<Ended>);
+
+impl Served {
+    /// Fails if it panicked.
+    pub fn join(self) -> Result<Ended, RecvError> {
+        self.0.recv()
+    }
+
+    /// Waits so long for the end, and says how it ended.
+    pub fn ends_within(&self, limit: Duration) -> Option<Ended> {
+        self.0.recv_timeout(limit).ok()
     }
 }
 
@@ -172,7 +188,8 @@ impl Page {
     ) -> Self {
         let (tell, told) = channel();
         let machine = Machine(host.clone(), can_change);
-        let thread = thread::spawn(move || {
+        let (end, ends) = channel();
+        let served = move || {
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a free port");
             let ended = serve(
                 &listener,
@@ -186,8 +203,10 @@ impl Page {
                     Ok(())
                 },
             );
-            ended.expect("the page is served")
-        });
+            // A test may be over before the page is.
+            let _ = end.send(ended.expect("the page is served"));
+        };
+        threads::start("page", served).expect("a thread");
         let (link, note) = told.recv().expect("a link");
         let address = link.strip_prefix("http://").expect("an address");
         let address = address.split('/').next().expect("a host").to_owned();
@@ -196,7 +215,7 @@ impl Page {
             link,
             note,
             cookie: Mutex::default(),
-            thread: Some(thread),
+            thread: Some(Served(ends)),
             answers: Mutex::default(),
         }
     }

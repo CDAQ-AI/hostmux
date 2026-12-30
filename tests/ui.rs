@@ -516,14 +516,16 @@ fn the_server_ends_when_nobody_uses_it() {
     // Whoever has no session does not keep it here.
     let thread = page.thread.take().expect("the server");
     let limit = Instant::now() + Duration::from_secs(20);
-    while !thread.is_finished() {
+    let ended = loop {
+        if let Some(ended) = thread.ends_within(Duration::from_millis(10)) {
+            break ended;
+        }
         assert!(Instant::now() < limit, "it stays for a stranger");
         if let Ok(mut stream) = TcpStream::connect(&page.address) {
             let _ = write!(stream, "GET / HTTP/1.1\r\nHost: {}\r\n\r\n", page.address);
         }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert_eq!(thread.join().expect("it ends"), Ended::Unused);
+    };
+    assert_eq!(ended, Ended::Unused);
 }
 
 /// The system may have no thread to give. That ends a connection, and not the process, in which
@@ -825,13 +827,14 @@ fn two_yes_at_once_begin_one_run() {
         waits.recv().expect("a test that goes on");
     });
     let ended = thread::scope(|scope| {
-        scope.spawn(|| wizard.review());
+        let third = scope.spawn(|| wizard.review());
         is_reading.recv().expect("the third tab reads");
         let yes = || scope.spawn(|| wizard.agree(&form).map_err(|wrongs| wrongs[0].says.clone()));
         let both = [yes(), yes()];
         // Both are at the lock by then. One that is late sees the run all the same.
         thread::sleep(Duration::from_millis(300));
         go_on.send(()).expect("the third tab");
+        third.join().expect("no panic");
         both.map(|it| it.join().expect("no panic"))
     });
     let (begun, refused): (Vec<_>, Vec<_>) = ended.into_iter().partition(Result::is_ok);
