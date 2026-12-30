@@ -483,7 +483,7 @@ fn setup_rehearses_once_and_only_if_it_is_asked_to() {
 #[test]
 fn the_page_says_how_the_rehearsal_ended() {
     type Case = (fn(&Scene), &'static str, &'static str);
-    let cases: [Case; 4] = [
+    let cases: [Case; 5] = [
         (|_| {}, "This machine is shared", "The rehearsal passed"),
         (
             |scene| {
@@ -506,6 +506,21 @@ fn the_page_says_how_the_rehearsal_ended() {
             },
             "This machine is set up, and whether sharing works is not told",
             "",
+        ),
+        (
+            |scene| {
+                let host = scene.host.clone();
+                scene.before("POST /v1/holds", 1, move |_| {
+                    host.set_coordinator(None);
+                    host.change(|content| {
+                        let service = content.services.get_mut("hostmux").expect("the service");
+                        (service.is_active, service.is_changing) = (false, true);
+                    });
+                });
+            },
+            "This machine is set up, and whether sharing works is not told",
+            "it ends that hold first. Before that: the coordinator does not run, so no GPU is \
+             protected from a double booking. That is so now: systemd is starting it again by itself",
         ),
     ];
     for (prepare, headline, says) in cases {

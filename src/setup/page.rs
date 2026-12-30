@@ -271,6 +271,8 @@ pub struct Review {
     pub is_ready: bool,
     /// What is in the way.
     pub troubles: Vec<Trouble>,
+    /// A listing is in the way, which another answer can put right.
+    pub is_at_listing: bool,
     /// Why there is no plan, if the record of an earlier run cannot be used.
     pub problem: Option<String>,
     /// An earlier run was stopped, and this one goes on from there.
@@ -399,6 +401,8 @@ struct Seen {
     answers: Vec<Answer>,
     by_hand: Vec<ByHand>,
     to_revoke: Vec<String>,
+    /// What the coordinator has not said, if nothing was missing.
+    unread: Option<String>,
     rehearsal: Option<(Shown, Vec<String>)>,
     end: Option<End>,
 }
@@ -444,6 +448,12 @@ impl Progress {
         seen.by_hand = by_hand.to_vec();
     }
 
+    /// The coordinator has not said that it goes by the settings. At a terminal that is under the
+    /// plan, which is not on the page any more once a run has ended.
+    pub(super) fn is_unread(&self, why: Option<String>) {
+        locked(&self.0).unread = why;
+    }
+
     pub(super) fn names_keys(&self, to_revoke: Vec<String>) {
         locked(&self.0).to_revoke = to_revoke;
     }
@@ -469,7 +479,7 @@ impl Progress {
         locked(&self.0).is_applied
     }
 
-    fn ends(&self, exit: Exit, is_connected: bool, trouble: Vec<String>, notes: Vec<String>) {
+    fn ends(&self, exit: Exit, is_connected: bool, mut trouble: Vec<String>, notes: Vec<String>) {
         let mut seen = locked(&self.0);
         let how = match (seen.is_applied, seen.has_begun, exit) {
             (true, _, Exit::Ok) => Ended::Done,
@@ -478,6 +488,7 @@ impl Progress {
             (false, false, _) => Ended::NotBegun,
         };
         let last = seen.begun.checked_sub(1);
+        trouble.extend(seen.unread.take().map(|why| format!("{why}.")));
         let is_at_listing = last.is_some_and(|last| seen.listings.contains(&last));
         seen.end = Some(End {
             how,
@@ -1303,6 +1314,12 @@ impl<'a> Wizard<'a> {
             replaced: review.replaced.iter().map(|it| it.name.clone()).collect(),
             has_work: review.has_work,
         });
+        if review.is_at_listing {
+            // It can be there only since the question was asked, or another one than it was. The
+            // question is asked anew by what is there now.
+            answers.existing.clear();
+            self.refresh(&mut answers);
+        }
         review
     }
 
@@ -1376,6 +1393,11 @@ impl<'a> Wizard<'a> {
         Review {
             is_ready,
             troubles: troubles(survey),
+            is_at_listing: survey
+                .plan
+                .steps
+                .iter()
+                .any(|step| step.phase == Phase::List && matches!(step.probe, Probe::Blocked(_))),
             problem: survey.record.as_ref().err().map(ToString::to_string),
             goes_on: survey.goes_on(record),
             groups,

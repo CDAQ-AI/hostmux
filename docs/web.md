@@ -8,6 +8,8 @@ sudo hostmux ui
 
 It prints a link. Open it, press "Open setup", and answer one question at a time. Beside the questions the page shows the plan as it grows. Nothing on the machine changes until you have read the whole plan, ticked each risk and typed `yes`.
 
+A release makes and changes no [listing](listing.md). The page then shows the values to enter, and you enter them at the marketplace yourself.
+
 To see how each marketplace and each GPU is doing afterwards, use [`hostmux status`](status.md). The page does not show that yet.
 
 ## If your browser is on another computer

@@ -1226,6 +1226,12 @@ fn by_hand(all: &[ByHand]) -> Html {
     parts.collect()
 }
 
+/// The way to the question about the listing.
+fn change_the_listing() -> Html {
+    let attributes = [("class", "button quiet"), ("href", "/price")];
+    el("a", &attributes, "Change my answer on the listing")
+}
+
 fn review(it: &Review, asked: &Asked<'_>) -> Page {
     let known = it.troubles.iter().any(|trouble| trouble.is_known);
     if !it.is_ready {
@@ -1250,6 +1256,7 @@ fn review(it: &Review, asked: &Asked<'_>) -> Page {
                             &[("class", "button quiet"), ("href", "/marketplaces")],
                             "Change my answers",
                         ),
+                        it.is_at_listing.then(change_the_listing).into(),
                         el(
                             "a",
                             &[("class", "button next"), ("href", "/review")],
@@ -1603,9 +1610,7 @@ fn ended(it: &RunShown, end: &End) -> Page {
     let ways = match end.how {
         Ended::NotBegun | Ended::Stopped => Html::from([
             link("button quiet", "/", "Look at the machine"),
-            end.is_at_listing
-                .then(|| link("button quiet", "/price", "Change the listing"))
-                .into(),
+            end.is_at_listing.then(change_the_listing).into(),
             link("button next", "/review", "See the plan as it is now"),
         ]),
         _ => link("button quiet", "/", "Look at the machine"),

@@ -1470,7 +1470,12 @@ fn apply(
     if !survey.has_work(kit) {
         *has_to_rehearse = survey.choices.rehearse == Some(true);
         let answers = verify::summary(kit, &survey.choices, act.as_look(), session.out)?;
-        options.tell(|progress| progress.is_applied(answers, &survey.by_hand));
+        options.tell(|progress| {
+            progress.is_applied(answers, &survey.by_hand);
+            if survey.unread.is_some() {
+                progress.is_unread(survey.notes.last().cloned());
+            }
+        });
         show::unconnected(session.out, kit, &survey.choices)?;
         return Ok(exit_of(standing));
     }
