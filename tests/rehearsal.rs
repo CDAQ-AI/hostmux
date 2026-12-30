@@ -481,7 +481,8 @@ fn one_that_is_cut_off_leaves_nothing_that_the_next_does_not_end() {
 /// A coordinator that cannot be asked is not guessed at.
 #[test]
 fn without_the_coordinator_nothing_is_taken() {
-    let ways: [(fn(&SimulatedHost), &str, &str); 4] = [
+    type Way = (fn(&SimulatedHost), &'static str, &'static str);
+    let ways: [Way; 4] = [
         (|_| {}, "The coordinator runs. Run", "systemctl start"),
         (
             |host| stops(host, true),
