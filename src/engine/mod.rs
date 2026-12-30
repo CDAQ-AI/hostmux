@@ -871,9 +871,9 @@ fn stopped() -> Change {
 /// that was stopped: without its file it would go on, and nothing would start it again.
 ///
 /// `may_stop` is asked again once the service has stopped, because someone can
-/// get a GPU until then. `elsewhere` is asked once in each run, after the service has
-/// stopped, which can then make nothing new, and before the keys go that it takes to
-/// look. Its answer is written down before anything else is undone.
+/// get a GPU until then, or start an agent that asks for one. `elsewhere` is asked once in
+/// each run, after the service has stopped, which can then make nothing new, and before the
+/// keys go that it takes to look. Its answer is written down before anything else is undone.
 ///
 /// # Errors
 ///

@@ -1,6 +1,7 @@
 //! The machine under one directory: the real one, or a test's.
 
 use std::collections::BTreeSet;
+use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
@@ -23,6 +24,10 @@ use crate::digest::sha256;
 use crate::file::flush;
 use crate::local::client::{self, Silence};
 use crate::machine::{Container, Exec, Gpu, Machine, PATH, Reading, RealMachine, SystemExec};
+
+/// The longest program that is read for its digest. A build with everything for a debugger in it
+/// stays far below that.
+const LONGEST_PROGRAM: u64 = 512 * 1024 * 1024;
 
 /// Where systemd has the links of the services that start with the machine.
 const STARTED: &str = "/etc/systemd/system/multi-user.target.wants";
@@ -200,9 +205,14 @@ fn this_program() -> io::Result<PathBuf> {
     }
 }
 
-/// Compares two files without holding both.
+/// Compares two files without holding both. A pipe is not waited for: it has no length.
 fn are_equal(one: &Path, other: &Path) -> io::Result<bool> {
-    let (mut one, mut other) = (File::open(one)?, File::open(other)?);
+    let open = |path: &Path| {
+        let mut how = OpenOptions::new();
+        how.read(true).custom_flags(OFlag::O_NONBLOCK.bits());
+        how.open(path)
+    };
+    let (mut one, mut other) = (open(one)?, open(other)?);
     if one.metadata()?.len() != other.metadata()?.len() {
         return Ok(false);
     }
@@ -324,11 +334,35 @@ impl<E: Exec> Look for Rooted<E> {
     }
 
     fn digest(&self, path: &str) -> Result<Option<String>, HostError> {
-        match fs::read(self.at(path)?) {
-            Ok(bytes) => Ok(Some(sha256(&bytes))),
-            Err(error) if is_missing(&error) => Ok(None),
-            Err(error) => Err(HostError(format!("{path} cannot be read: {error}"))),
+        let failed = |why: &dyn fmt::Display| HostError(format!("{path} cannot be read: {why}"));
+        // Neither a link nor a pipe that took its place is followed or waited for.
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK).bits())
+            .open(self.at(path)?);
+        let file = match file {
+            Ok(file) => file,
+            Err(error) if is_missing(&error) => return Ok(None),
+            Err(_) if fs::symlink_metadata(self.at(path)?).is_ok_and(|it| it.is_symlink()) => {
+                return Err(failed(&"it is a link"));
+            }
+            Err(error) => return Err(failed(&error)),
+        };
+        let about = file.metadata().map_err(|error| failed(&error))?;
+        if !about.is_file() {
+            return Err(failed(&"it is no plain file"));
         }
+        if about.len() > LONGEST_PROGRAM {
+            return Err(failed(&"it is too large"));
+        }
+        // It can grow meanwhile.
+        let mut bytes = Vec::new();
+        let read = file.take(LONGEST_PROGRAM + 1).read_to_end(&mut bytes);
+        read.map_err(|error| failed(&error))?;
+        if bytes.len() as u64 > LONGEST_PROGRAM {
+            return Err(failed(&"it is too large"));
+        }
+        Ok(Some(sha256(&bytes)))
     }
 
     fn is_locked(&self, directory: &str) -> Result<bool, HostError> {

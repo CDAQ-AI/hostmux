@@ -674,7 +674,10 @@ pub(super) fn in_a_word(marketplace: &Value, is_known: bool) -> String {
         how.push("works. hostmux watches it and blocks there what others have".to_owned());
     } else if !is_watched {
         how.push(match marketplace["can_take_holds"] == json!(true) {
-            true => "works. Its agent asks hostmux for each GPU, and can get one".to_owned(),
+            // The coordinator hears of an agent only when that asks.
+            true => "connected. hostmux answers its agent when it asks. Whether the agent runs is \
+                     not known here"
+                .to_owned(),
             false => "its agent asks hostmux for each GPU, and gets none now".to_owned(),
         });
     }

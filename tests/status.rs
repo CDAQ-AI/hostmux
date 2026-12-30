@@ -62,7 +62,7 @@ fn a_machine_in_order_shows_who_has_each_gpu_and_asks_for_nothing() {
     let before = host.content();
     let run = status(&host, &world, &["status"]);
     assert_eq!(run.exit, Exit::Ok, "{}", run.text());
-    run.says("cdaq: works. Its agent asks hostmux");
+    run.says("cdaq: connected. hostmux answers its agent when it asks. Whether the agent runs");
     run.says("works. hostmux watches it");
     run.says("on-demand, for 3 h 2 min");
     run.says("2: Simulated GPU (GPU-00000002): free");
@@ -104,7 +104,7 @@ fn every_trouble_is_named_with_what_to_do() {
     run.says("To put it right: `sudo hostmux repair`");
     run.says("whether step-b still holds, which second needs: Docker does not answer");
     run.says("cdaq: needs repair, at step-a; its agent asks hostmux for each GPU, and gets none");
-    run.says("second: works");
+    run.says("second: connected");
     let (_, answer) = status_json(&host, &world);
     assert_eq!(answer["status"], "needs_attention");
     assert_eq!(answer["repairs"][0]["command"], "hostmux repair");

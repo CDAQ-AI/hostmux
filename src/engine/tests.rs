@@ -379,6 +379,20 @@ fn a_program_is_told_by_its_digest() {
     assert_eq!(host.digest("/program"), Ok(Some(digest)));
     fs::create_dir(directory.path().join("other")).expect("a directory");
     assert!(host.digest("/other").is_err());
+    // What is behind a link is another file, and a pipe is not waited for.
+    symlink("program", directory.path().join("link")).expect("a link");
+    let said = host.digest("/link").expect_err("a link");
+    assert!(said.0.ends_with("it is a link"), "{said}");
+    let pipe = directory.path().join("pipe");
+    nix::unistd::mkfifo(&pipe, nix::sys::stat::Mode::S_IRWXU).expect("a pipe");
+    let said = host.digest("/pipe").expect_err("a pipe");
+    assert!(said.0.ends_with("it is no plain file"), "{said}");
+    assert_eq!(host.is_this_program("/pipe"), Ok(false));
+    // It has no bytes on the disk.
+    let large = fs::File::create(directory.path().join("large")).expect("a file");
+    large.set_len(512 * 1024 * 1024 + 1).expect("its length");
+    let said = host.digest("/large").expect_err("too large");
+    assert!(said.0.ends_with("it is too large"), "{said}");
 }
 
 /// What systemd says of a service that runs and whose file is gone: `bad`, or nothing once it has

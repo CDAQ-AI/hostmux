@@ -497,6 +497,29 @@ fn an_installed_hostmux_is_replaced_by_the_new_one_itself() {
     assert!(!world.log().contains("program"));
 }
 
+/// The installed one can be a link. The script leaves that to the checked program, and the host
+/// reads its words and its exit status. `tests/upgrade.rs` has those words, for the same arguments.
+#[test]
+fn a_link_is_left_to_the_new_one_whose_words_the_host_reads() {
+    let world = World::new();
+    let old = b"#!/bin/sh\necho hostmux 1.0.0\n";
+    write(&world.at("old"), old, 0o755);
+    symlink(world.at("old"), world.place()).expect("a link");
+    let program = String::from_utf8(world.program()).expect("text");
+    let program = program.replace("exit 4\n", "echo 'it is a link' >&2\nexit 4\n");
+    let files = release(&world.keys, "ours", "1.1.0", program.as_bytes());
+    world.publish("1.1.0", &files);
+    let ran = world.run(&[]);
+    assert_eq!(ran.code, Some(4), "{}", ran.text);
+    assert!(ran.text.ends_with("it is a link\n"), "{}", ran.text);
+    let over = sha256(old);
+    let said = format!("program upgrade --take-over 1.0.0 --over {over}\n");
+    assert!(world.log().ends_with(&said), "{}", world.log());
+    assert!(world.place().is_symlink());
+    assert_eq!(fs::read(world.at("old")).expect("it is there"), old);
+    world.is_swept("a link");
+}
+
 /// The release that brings a new key is signed with the old one, and the next ones with the new.
 #[test]
 fn a_list_that_any_of_the_keys_signed_is_taken() {

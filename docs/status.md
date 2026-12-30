@@ -10,7 +10,7 @@ sudo hostmux status
 
 It changes nothing and asks no marketplace. If you said in setup that it may, it asks GitHub [whether there is a newer version](upgrade.md#whether-there-is-a-newer-version). It asks the coordinator, and shows:
 
-- **each marketplace,** and what is wrong with it if something is;
+- **each marketplace,** and what is wrong with it if something is. Of one whose own agent asks, hostmux knows only that it answers that agent, not whether the agent runs;
 - **each GPU,** who has it and since when;
 - **each hold** with its age;
 - **whether sharing works here,** as [How it works](how-it-works.md#whether-sharing-works-here) explains;
