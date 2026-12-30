@@ -6,6 +6,7 @@ use std::io::{self, Write};
 use serde::Serialize;
 
 use super::rehearsal::{End, MEANWHILE, Rehearsal, WAY_OUT, rehearse};
+use super::repair::does_not_run;
 use super::{Options, book_of, exit_of, options, show, to_change, usage};
 use crate::VERSION;
 use crate::cli::{Exit, Session};
@@ -107,7 +108,8 @@ pub fn verify(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result
             (Vec::new(), Some((standing, why)))
         }
     };
-    let runs = look.service(NAME).ok().map(|service| service.is_active);
+    let service = look.service(NAME).ok();
+    let runs = service.map(|service| service.is_active);
     let own = match runs {
         Some(true) => Standing::Ready,
         Some(false) => Standing::NeedsAttention,
@@ -162,6 +164,10 @@ pub fn verify(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result
     }
     match runs {
         Some(true) => {}
+        Some(false) if service.is_some_and(|service| service.is_changing) => {
+            let text = format!("{}.", does_not_run(kit, &*look, true));
+            show::wrapped(session.err, "hostmux: ", &text)?;
+        }
         Some(false) => writeln!(
             session.err,
             "hostmux: the coordinator does not run, so no GPU is protected from a double booking. \
