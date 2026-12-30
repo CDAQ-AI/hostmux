@@ -127,6 +127,7 @@ impl Desk<'_> {
                 as_of,
                 aloud,
                 self.cannot(),
+                without_root(it),
                 at_work.into(),
                 self.needs(it),
                 grid(it),
@@ -152,7 +153,7 @@ impl Desk<'_> {
             return Html::default();
         }
         let is_bad = it.standing != Standing::Ready;
-        let ways = it.ways.iter().map(|way| self.way(*way));
+        let ways = it.ways.iter().map(|way| self.way(*way, it));
         let ways = (self.cannot_change.is_none() && !it.ways.is_empty())
             .then(|| el("div", &[("class", "ways")], ways.collect::<Html>()));
         let (class, title) = match is_bad {
@@ -170,7 +171,7 @@ impl Desk<'_> {
         )
     }
 
-    fn way(&self, way: Way) -> Html {
+    fn way(&self, way: Way, it: &Glance) -> Html {
         match way {
             Way::Repair => self.starts(&[("what", "repair")], "", "Review the repair"),
             Way::LostHolds => {
@@ -181,11 +182,15 @@ impl Desk<'_> {
             Way::Upgrade => self.starts(&[("what", "upgrade")], "", "Look at the upgrade"),
             Way::Remove => link("button", "/change", "Remove a marketplace"),
             Way::Uninstall => link("button", "/change", "Uninstall"),
-            Way::Setup => link("button", "/", "Set up again"),
+            Way::Setup => link("button", "/", sets_up(it)),
         }
     }
 
     fn holds(&self, it: &Glance) -> Html {
+        if it.holds.is_none() && (!it.is_set_up || !it.is_root) {
+            // There are none, or it was said above that only root is told.
+            return Html::default();
+        }
         let title = match it.is_from_the_file {
             true => "Holds, as the coordinator wrote them down last",
             false => "Holds",
@@ -378,7 +383,7 @@ impl Desk<'_> {
             &[("class", "ways")],
             Html::from([
                 self.starts(&[("what", "repair")], "quiet", "Look for repairs"),
-                link("button", "/", "Set up again"),
+                link("button", "/", sets_up(it)),
             ]),
         );
         let says = "Puts back what setup did and something else undid, or goes through setup's \
@@ -586,6 +591,25 @@ impl Desk<'_> {
     }
 }
 
+/// What the page cannot show to whoever is not root, and how it can.
+fn without_root(it: &Glance) -> Html {
+    if it.is_root || it.gpus.is_some() || !it.is_set_up {
+        return Html::default();
+    }
+    let says = "Who has each GPU, the holds and the state of sharing are told to root alone, and \
+                this page runs without root. To see them, stop it and start it with `sudo hostmux \
+                ui`.";
+    el("p", &[("class", "note")], said(says))
+}
+
+/// The words of the way to setup.
+fn sets_up(it: &Glance) -> &'static str {
+    match it.is_set_up {
+        true => "Set up again",
+        false => "Set up this machine",
+    }
+}
+
 fn back() -> Html {
     let back = link("button", "/status", "Back to the status");
     el("div", &[("class", "ways")], back)
@@ -776,6 +800,7 @@ fn without_a_grid(it: &Glance) -> Html {
         Some(gpus) if gpus.is_empty() => el("p", &[], "There is no GPU."),
         Some(gpus) => {
             let line = gpus.iter();
+        None if !it.is_set_up || !it.is_root => return marketplaces.into(),
             let line = line.map(|gpu| said(&format!("{}, {}: {}", gpu.name, gpu.model, gpu.says)));
             list("notes", line)
         }

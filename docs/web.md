@@ -59,7 +59,9 @@ Run it on the computer with the browser, leave it running, and open the link the
 | Started with | What the page does |
 | --- | --- |
 | `sudo hostmux ui` | Everything that the commands do with `sudo` |
-| `hostmux ui` | Shows the status, and setup's questions and plan, as far as they can be read, and changes nothing. It says the command that can. A form that is sent all the same is refused |
+| `hostmux ui` | Changes nothing, and names the command that can. It shows setup's questions, and the plan as far as it can be read. A form that is sent all the same is refused |
+
+**Without root, a machine that is set up shows almost nothing.** Who has each GPU, the holds, whether sharing works, the coordinator's settings and the record of changes are for root alone, for the page as for `hostmux status`. The page says so. To see them, use `sudo hostmux ui`.
 
 ## While setup or a command runs
 

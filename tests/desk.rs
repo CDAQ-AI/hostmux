@@ -578,6 +578,11 @@ fn a_page_without_root_changes_nothing() {
             if !is_root {
                 shown.says("sudo hostmux ui");
             }
+            if !is_root && path == "/status" {
+                shown.says("Without root, how this machine stands cannot be told");
+                shown.says("the holds and the state of sharing are told to root alone");
+                assert!(!shown.whole_text().contains("GPU 0"));
+            }
         }
         for what in ["repair", "uninstall", "rehearse", "verify", "upgrade"] {
             let reply = page.form("/do", &[("what", what)]);
@@ -767,4 +772,17 @@ fn a_refused_form_keeps_what_was_sent() {
     assert!(!is_chosen(&form("list")) && !is_chosen(&form("remove")));
     let reply = page.form("/do", &[("what", "upgrade"), ("version", "newest")]);
     assert_eq!(reply.value("version").as_deref(), Some("newest"));
+}
+
+/// A machine that was never set up is not told of holds or of setting it up again.
+#[test]
+fn a_machine_that_was_never_set_up_is_told_so() {
+    let page = Page::opened(&support::host(), kit());
+    for path in ["/status", "/change"] {
+        let shown = page.get(path);
+        shown.says("Set up this machine");
+        for never in ["Set up again", "wrote them down last", "cannot be told"] {
+            assert!(!shown.whole_text().contains(never), "{path}: {never}");
+        }
+    }
 }

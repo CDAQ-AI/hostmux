@@ -118,6 +118,10 @@ const WAYS: [(&str, Way); 7] = [
 pub struct Glance {
     /// When it was looked at.
     pub at: Timestamp,
+    /// Whoever looks is root. Nobody else is told who has what.
+    pub is_root: bool,
+    /// Setup wrote settings here.
+    pub is_set_up: bool,
     /// When the coordinator had last looked at the GPUs and the marketplaces, if it says so.
     pub looked_at: Option<String>,
     /// What `status` would exit with, in a word.
@@ -155,7 +159,15 @@ pub struct Glance {
 pub fn glance(look: &dyn Look, kit: &Kit, clock: Option<&dyn Clock>) -> Glance {
     let own = SystemClock::default();
     let now = clock.unwrap_or(&own).now();
-    of(&look_at(look, kit, now), kit, now)
+    let mut it = of(&look_at(look, kit, now), kit, now);
+    it.is_set_up = is_set_up(look);
+    if !look.is_root() {
+        it.is_root = false;
+        if it.standing == Standing::Failed {
+            "Without root, how this machine stands cannot be told".clone_into(&mut it.headline);
+        }
+    }
+    it
 }
 
 /// Whether there is a newer version, if the host said that GitHub may be asked for it.
@@ -223,6 +235,8 @@ fn of(picture: &Picture, kit: &Kit, now: Timestamp) -> Glance {
     };
     Glance {
         at: now,
+        is_root: true,
+        is_set_up: true,
         looked_at: report["looked_at"]
             .is_string()
             .then(|| text(&report["looked_at"])),

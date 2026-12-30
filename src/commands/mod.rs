@@ -86,7 +86,7 @@ With root, the page sets the machine up as `hostmux setup` does: the same questi
 same plan, a tick for each risk and a typed yes. A setup that was stopped in one goes on in
 the other. On a machine that is set up it shows how the machine stands, as `hostmux status`
 does, keeps that current, and begins the other commands, each with its own plan and yes.
-Without root it only shows, and changes nothing.
+Without root it changes nothing, and cannot show who has the GPUs: only root is told.
 
 Leave the command running while you use the page. You can close the page while something
 runs, and not the command. It ends by itself 30 minutes after the last use, and never while
