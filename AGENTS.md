@@ -30,7 +30,7 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 | `marketplaces.yaml` | The list that setup shows, with each risk. `docs/risks.md` has the same text. | A marketplace that may not be named yet |
 | `src/setup/page.rs` | Setup as the web page asks it: the answers in memory, the plan, and the run through setup's own code | HTML. A second way to change a machine |
 | `src/ui/` | `hostmux ui`: the web server on loopback, who is let in (`gate.rs`), how a page knows its server (`proof.rs`), and the pages | A marketplace's name. A question, a risk or a check that `setup` does not have |
-| `src/ui/files/` | What the browser loads. Its `README.md` has the source, the licence and the checksum of each file by others | A change to a file by others. An address on the internet |
+| `src/ui/files/` | What the browser loads. Its `README.md` has the source, the licence and the checksum of each file by others. CDAQ's colours are in `cdaq/`, which a fork replaces | A change to a file by others. An address on the internet |
 | `src/http.rs` | The little of HTTP that both servers need | |
 | `src/local/` | The local interface's server | Decisions about holds |
 | `src/file.rs` | Writing a file that has to survive a loss of power | |

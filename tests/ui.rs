@@ -420,6 +420,7 @@ fn every_answer_is_guarded_and_no_page_is_kept() {
         );
     }
     let files = [
+        ("/files/cdaq-tokens.css", "text/css; charset=utf-8"),
         ("/files/tokens.css", "text/css; charset=utf-8"),
         ("/files/page.css", "text/css; charset=utf-8"),
         ("/files/page.js", "text/javascript; charset=utf-8"),

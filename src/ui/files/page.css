@@ -1,4 +1,4 @@
-/* The page's layout. Colours and type come from tokens.css. */
+/* The page's layout. Colours and type come from cdaq/tokens.css, by way of tokens.css. */
 
 *,
 *::before,
@@ -76,8 +76,8 @@ a {
 }
 
 :focus-visible {
-  outline: 3px solid var(--md-sys-color-secondary);
-  outline-offset: 2px;
+  outline: var(--cdaq-focus-ring-width) solid var(--cdaq-focus-ring-color);
+  outline-offset: var(--cdaq-focus-ring-offset);
 }
 
 h1:focus {
@@ -154,7 +154,7 @@ header {
 .banner,
 .note {
   padding: 0.75rem 1rem;
-  border-left: 4px solid var(--md-sys-color-tertiary);
+  border-left: 4px solid var(--md-sys-color-primary);
   background: var(--md-sys-color-surface-container);
 }
 
@@ -220,11 +220,11 @@ fieldset > .card + .card {
 }
 
 .card.ready {
-  border-color: var(--md-sys-color-secondary);
+  border-color: var(--md-sys-color-success);
 }
 
 .card.look {
-  border-color: var(--md-sys-color-tertiary);
+  border-color: var(--md-sys-color-primary);
 }
 
 .card:has(> .choice > input:checked) {
@@ -314,7 +314,7 @@ span.hint {
 
 .final {
   margin-top: 0.25rem;
-  color: var(--md-sys-color-tertiary);
+  color: var(--md-sys-color-primary);
   font-weight: 600;
 }
 
@@ -334,7 +334,7 @@ span.hint {
   width: 1.375rem;
   height: 1.375rem;
   margin: 0.0625rem 0 0;
-  accent-color: var(--md-sys-color-secondary);
+  accent-color: var(--md-sys-color-primary);
 }
 
 .field {
@@ -505,7 +505,7 @@ aside .waits {
 progress {
   width: 100%;
   height: 0.5rem;
-  accent-color: var(--md-sys-color-secondary);
+  accent-color: var(--md-sys-color-primary);
 }
 
 .progress li {
@@ -521,7 +521,7 @@ progress {
 }
 
 .progress .done .mark {
-  color: var(--md-sys-color-secondary);
+  color: var(--md-sys-color-success);
 }
 
 .progress .now {

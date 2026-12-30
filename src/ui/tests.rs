@@ -200,8 +200,9 @@ fn no_text_becomes_markup() {
 #[test]
 fn what_others_made_is_as_they_made_it() {
     let read_me = include_str!("files/README.md");
-    let known: [(&str, &[u8]); 3] = [
+    let known: [(&str, &[u8]); 4] = [
         ("htmx/htmx.min.js", include_bytes!("files/htmx/htmx.min.js")),
+        ("cdaq/tokens.css", include_bytes!("files/cdaq/tokens.css")),
         (
             "fonts/inter.woff2",
             include_bytes!("files/fonts/inter.woff2"),

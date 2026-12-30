@@ -272,7 +272,7 @@ fn the_page_on_the_web_page_says_what_the_server_does() {
     }
     // What the program has of others is named with its licence.
     let notice = read("NOTICE");
-    for name in ["htmx", "Inter", "JetBrains Mono"] {
+    for name in ["htmx", "Inter", "JetBrains Mono", "design tokens 2.0.0"] {
         assert!(notice.contains(name), "{name}");
     }
 }

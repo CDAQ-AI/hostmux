@@ -196,6 +196,7 @@ impl<'a> Site<'a> {
                         ("type", "image/svg+xml"),
                     ],
                 ),
+                style("/files/cdaq-tokens.css"),
                 style("/files/tokens.css"),
                 style("/files/page.css"),
                 void("meta", &[("name", "htmx-config"), ("content", HTMX)]),
