@@ -1612,6 +1612,9 @@ fn ended(it: &RunShown, end: &End) -> Page {
     let ways = match end.how {
         Ended::NotBegun | Ended::Stopped => Html::from([
             link("button quiet", "/", "Look at the machine"),
+            end.is_at_listing
+                .then(|| link("button quiet", "/price", "Change the listing"))
+                .into(),
             link("button next", "/review", "See the plan as it is now"),
         ]),
         _ => link("button quiet", "/", "Look at the machine"),

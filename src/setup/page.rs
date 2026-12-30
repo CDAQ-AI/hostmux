@@ -354,6 +354,8 @@ pub struct End {
     pub how: Ended,
     /// It is for a marketplace, and not for hostmux alone.
     pub is_connected: bool,
+    /// It stopped at a listing, whose values the host can change.
+    pub is_at_listing: bool,
     /// What the command line says of a failure, or of what needs the host.
     pub trouble: Vec<String>,
     /// Whether a renter can rent the machine on each marketplace.
@@ -388,6 +390,8 @@ pub(super) struct Progress(Mutex<Seen>);
 #[derive(Debug, Default)]
 struct Seen {
     steps: Vec<(String, String)>,
+    /// Which of them make a listing.
+    listings: BTreeSet<usize>,
     /// How many of them were begun.
     begun: usize,
     has_begun: bool,
@@ -411,7 +415,12 @@ impl Progress {
         let mut seen = locked(&self.0);
         let missing = plan.steps.iter();
         let missing = missing.filter(|step| matches!(step.probe, Probe::Needed(_)));
+        let missing: Vec<_> = missing.collect();
+        let listings = missing.iter().enumerate();
+        let listings = listings.filter(|(_, step)| step.phase == Phase::List);
+        seen.listings = listings.map(|(at, _)| at).collect();
         seen.steps = missing
+            .iter()
             .map(|step| (of(kit, step.marketplace.as_deref()), step.says.clone()))
             .collect();
         seen.has_begun = true;
@@ -470,9 +479,12 @@ impl Progress {
             (false, true, _) => Ended::Stopped,
             (false, false, _) => Ended::NotBegun,
         };
+        let last = seen.begun.checked_sub(1);
+        let is_at_listing = last.is_some_and(|last| seen.listings.contains(&last));
         seen.end = Some(End {
             how,
             is_connected,
+            is_at_listing: is_at_listing && how == Ended::Stopped,
             trouble,
             answers: std::mem::take(&mut seen.answers),
             rehearsal: seen.rehearsal.take(),

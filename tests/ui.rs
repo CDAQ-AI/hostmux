@@ -140,6 +140,7 @@ fn the_page_goes_on_after_a_step_that_failed() {
     machine.set_fault(8, Fault::FailsBefore);
     let end = page.does_it();
     assert!(end.whole_text().contains("Waits"), "{}", end.whole_text());
+    assert!(!end.body.contains("href=\"/price\""), "it was no listing");
     machine.restart();
     let review = page.get("/review");
     review.says("other steps are done already");

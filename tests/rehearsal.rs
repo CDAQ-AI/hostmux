@@ -441,7 +441,8 @@ fn without_the_coordinator_nothing_is_taken() {
     scene.host.set_coordinator(None);
     let run = scene.run(REHEARSE);
     assert_eq!(run.exit, Exit::Failed, "{}", run.text());
-    run.says("nobody is at its socket");
+    run.says("nobody is at its socket. See with `systemctl status hostmux`");
+    run.says("Then run `sudo hostmux verify --rehearse`.");
     assert_eq!(scene.creates(), 0);
 }
 

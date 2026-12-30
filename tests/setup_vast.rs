@@ -1530,6 +1530,9 @@ mod listing {
         end.says("hostmux has it in memory until setup is done or hostmux ui ends");
         assert!(!end.whole_text().contains("kept no copy"));
         page.get("/keys").says("hostmux has your setup key");
+        // Its values can be changed, and are there still.
+        assert!(end.body.contains("href=\"/price\""));
+        assert_eq!(page.get("/price").value("price:0").as_deref(), Some("0.42"));
         assert!(scene.vast.listing().is_none());
         scene.vast.fault(|it| it.listing = Listing::Made);
         let end = page.does_it();
