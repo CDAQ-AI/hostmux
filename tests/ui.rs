@@ -11,6 +11,8 @@ mod support;
 use std::io::{BufRead, BufReader, Read, Write as _};
 use std::net::TcpStream;
 use std::process::{Command, Stdio};
+use std::sync::mpsc::channel;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use hostmux::Exit;
@@ -805,6 +807,37 @@ fn a_whole_yes_is_refused_during_a_run_and_without_root() {
         assert_eq!(is_refused(&wizard, &whole), why);
         assert!(machine.calls().is_empty());
     }
+}
+
+/// Two tabs say yes at the same time, while a third one holds the answers. One run begins, and the
+/// other yes is refused because of that run, so it was looked for after the wait and not before.
+#[test]
+fn two_yes_at_once_begin_one_run() {
+    let kit = kit(false);
+    let machine = host();
+    let hosts = Machine(machine.clone(), true);
+    let wizard = answered_wizard(&kit, &hosts);
+    let form = every_yes(&wizard);
+    let (reads, is_reading) = channel();
+    let (go_on, waits) = channel::<()>();
+    machine.before_read(0, move |_| {
+        reads.send(()).expect("a test that listens");
+        waits.recv().expect("a test that goes on");
+    });
+    let ended = thread::scope(|scope| {
+        scope.spawn(|| wizard.review());
+        is_reading.recv().expect("the third tab reads");
+        let yes = || scope.spawn(|| wizard.agree(&form).map_err(|wrongs| wrongs[0].says.clone()));
+        let both = [yes(), yes()];
+        // Both are at the lock by then. One that is late sees the run all the same.
+        thread::sleep(Duration::from_millis(300));
+        go_on.send(()).expect("the third tab");
+        both.map(|it| it.join().expect("no panic"))
+    });
+    let (begun, refused): (Vec<_>, Vec<_>) = ended.into_iter().partition(Result::is_ok);
+    assert_eq!((begun.len(), refused.len()), (1, 1));
+    let why = refused.into_iter().find_map(Result::err).expect("why");
+    assert!(why.contains("Setup is running now"), "{why}");
 }
 
 /// Setup holds its lock for the whole run, whoever started it.

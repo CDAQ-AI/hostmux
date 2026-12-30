@@ -873,6 +873,14 @@ fn a_page_that_was_cut_off_sends_nothing() {
     load(&mut browser, &other);
     assert_eq!(browser.eval("typeof window.htmx"), "object");
     sends_nothing(&mut browser, &got, "without the page's script");
+    // htmx asks by itself then, with no form that is sent and no link that is clicked.
+    let asks = "<input id=\"asks\" type=\"hidden\" hx-get=\"/run\" hx-trigger=\"every 200ms\" \
+                hx-target=\"#page\"><main";
+    load(&mut browser, &other.replacen("<main", asks, 1));
+    assert_eq!(browser.eval("typeof window.htmx"), "object");
+    browser.wait("document.querySelector('#asks').hasAttribute('data-htmx-powered')");
+    browser.wait("document.querySelector('#trouble').innerText.includes('sends nothing')");
+    sends_nothing(&mut browser, &got, "with a page that asks by itself");
     // It fails at its start.
     let fails = "const real = document.querySelector; document.querySelector = function (what) { \
                  if (what.startsWith('meta')) throw new Error('no'); \
@@ -903,6 +911,31 @@ fn no_other_inline_code_runs() {
          b.setAttribute('onclick', 'window.isHis = 2'); document.body.append(b); b.click(); })()",
     );
     assert!(browser.eval("window.isHis").is_null());
+}
+
+/// What proves hostmux to the page is known to the page's own script alone. Nothing that is in the
+/// page later finds it there.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn the_key_of_the_page_is_not_left_in_it() {
+    let mut browser = Browser::start();
+    let machine = host();
+    let page = opened(&mut browser, &machine);
+    take_cookie(&mut browser, &page);
+    let there = "<meta name=\"hostmux-key\" content=\"";
+    let body = page.get("/marketplaces").body;
+    let (_, key) = body.split_once(there).expect("the page brings it");
+    let key = key.split('"').next().expect("its end");
+    assert!(key.len() >= 32, "{key}");
+    browser.go(&format!("http://{}/marketplaces", page.address));
+    at(&mut browser, "/marketplaces", "marketplaces");
+    assert!(
+        browser
+            .eval("document.querySelector('meta[name=hostmux-key]')")
+            .is_null()
+    );
+    let is_left = format!("document.documentElement.outerHTML.includes('{key}')");
+    assert_eq!(browser.eval(&is_left), false);
 }
 
 /// hostmux takes no form that long. The page says so, and is not over.
