@@ -390,6 +390,30 @@ fn the_server_ends_when_nobody_uses_it() {
     assert_eq!(thread.join().expect("it ends"), Ended::Unused);
 }
 
+/// The system may have no thread to give. That ends a connection, and not the process, in which
+/// a run may be.
+#[test]
+fn a_connection_that_gets_no_thread_is_closed() {
+    let none = Limits {
+        // More than any machine has.
+        stack: usize::MAX - 0xffff,
+        connections: 4,
+        link: Duration::from_secs(2),
+        ..limits()
+    };
+    let mut page = Page::start(&host(), kit(false), true, none);
+    // More than there are places: each is free again.
+    for _ in 0..8 {
+        let mut stream = TcpStream::connect(&page.address).expect("a connection");
+        let _ = write!(stream, "GET / HTTP/1.1\r\nHost: {}\r\n\r\n", page.address);
+        let mut answer = Vec::new();
+        let _ = stream.read_to_end(&mut answer);
+        assert!(answer.is_empty());
+    }
+    let ended = page.thread.take().expect("the server").join();
+    assert_eq!(ended.expect("it goes on until its end"), Ended::NotOpened);
+}
+
 /// Without root, or in a build that changes nothing, everything is shown and nothing is done,
 /// also if the page is told to.
 #[test]

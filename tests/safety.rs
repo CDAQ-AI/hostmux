@@ -143,3 +143,18 @@ fn the_program_that_tests_build_refuses_to_change_a_machine() {
 fn a_release_build_is_not_asked() {
     let _: Option<Command> = None;
 }
+
+/// To start a thread can fail, and `thread::spawn` ends the process then. That could be in the
+/// middle of a run, or while GPUs are held.
+#[test]
+fn a_thread_that_cannot_start_ends_nothing() {
+    let code = all_code();
+    let ours = code
+        .iter()
+        .filter(|(name, _)| name.starts_with("src/") && !name.ends_with("tests.rs"));
+    for (name, text) in ours {
+        for ending in ["thread::spawn(", "scope.spawn("] {
+            assert!(!text.contains(ending), "{name} has {ending}");
+        }
+    }
+}

@@ -43,6 +43,8 @@ pub struct Limits {
     pub request: Duration,
     /// How many connections there may be at a time.
     pub connections: usize,
+    /// How much memory the thread of a connection has for its calls.
+    pub stack: usize,
 }
 
 impl Default for Limits {
@@ -52,6 +54,7 @@ impl Default for Limits {
             idle: Duration::from_secs(30 * 60),
             request: Duration::from_secs(10),
             connections: 32,
+            stack: 2 * 1024 * 1024,
         }
     }
 }
@@ -228,7 +231,8 @@ pub fn serve(
     let link = format!("http://{address}/open?code={code}");
     tell(&link, server.site.wizard.cannot_change())?;
     let ended = thread::scope(|scope| {
-        let door = scope.spawn(|| {
+        // Nothing has begun yet, so without it there is only no page.
+        let door = thread::Builder::new().spawn_scoped(scope, || {
             while server.is_awake.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((stream, _)) if server.is_awake.load(Ordering::SeqCst) => {
@@ -239,7 +243,7 @@ pub fn serve(
                     Err(_) => thread::sleep(Duration::from_millis(50)),
                 }
             }
-        });
+        })?;
         let ended = server.work(hosts);
         server.is_awake.store(false, Ordering::SeqCst);
         // The other thread waits for a connection, and this is one.
@@ -249,8 +253,8 @@ pub fn serve(
         for stream in locked(&server.open).streams.values() {
             let _ = stream.shutdown(Shutdown::Read);
         }
-        ended
-    });
+        Ok::<_, io::Error>(ended)
+    })?;
     Ok(ended)
 }
 
@@ -347,7 +351,8 @@ impl Server<'_> {
             open.streams.insert(number, known);
             number
         };
-        scope.spawn(move || {
+        let connection = thread::Builder::new().stack_size(self.limits.stack);
+        let started = connection.spawn_scoped(scope, move || {
             let _ = stream.set_write_timeout(Some(self.limits.request));
             let reply = match http::read(&stream, self.limits.request) {
                 Ok(request) => Some(self.answer(&request)),
@@ -366,6 +371,11 @@ impl Server<'_> {
             // Both have to go for the connection to end.
             drop(locked(&self.open).streams.remove(&number));
         });
+        // The system may have no thread to give. Then this connection closes, and a run, which is
+        // in the same process, goes on.
+        if started.is_err() {
+            drop(locked(&self.open).streams.remove(&number));
+        }
     }
 
     /// Answers a request. Who asks is looked at before what is asked.
