@@ -10,7 +10,7 @@ sudo hostmux remove <marketplace>
 
 Each shows its plan and asks for a typed `yes`. With `--dry-run` it shows the plan and stops. Each needs a coordinator that runs, and starts none that is stopped: `sudo hostmux status` says why it is. If something else that setup made is missing, run `sudo hostmux repair` first.
 
-They are tested on a simulated machine and against a double of Vast. An earlier build also ran on one real host with one GPU: `add` and `remove` while the machine was not listed and had no renter, and `list` to make a listing and to change it while a renter had the GPU. For `list` it was a build with the call that lists, which a release leaves out.
+They are tested on a simulated machine and against a double of Vast. An earlier build also ran on one real host with one GPU: `add` and `remove` while the machine was not listed and had no renter, and `list` to make a listing and to change it, also while a renter had the GPU. For `list` it was a build with the call that lists, which a release leaves out.
 
 ## Add
 

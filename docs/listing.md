@@ -2,7 +2,7 @@
 
 How setup handles your listing on a marketplace, what it sends, and what `hostmux verify` tells you afterwards. Today that is [Vast](marketplaces/vast.md) alone.
 
-**Making and changing a listing is tested against a double of Vast, and was done on Vast itself for one machine with one GPU.** An earlier build made a listing there and changed its price for disk while a renter had the GPU. It was a build with the call that lists, which a release [leaves out](#a-build-that-lists-nowhere). No price, minimum bid or end date was changed by hostmux there, and no discount or price for traffic was set. [What was seen](marketplaces/vast.md#what-was-seen-on-a-real-host) has the rest. Look at the listing in Vast's console after hostmux made one.
+**Making and changing a listing is tested against a double of Vast, and was done on Vast itself for one machine with one GPU.** An earlier build made a listing there and changed its price for disk while a renter had the GPU, and gave it a later end date while nobody was there. It was a build with the call that lists, which a release [leaves out](#a-build-that-lists-nowhere). hostmux changed no price and no minimum bid there, and no discount or price for traffic was set. [What was seen](marketplaces/vast.md#what-was-seen-on-a-real-host) has the rest. Look at the listing in Vast's console after hostmux made one.
 
 ## Your choices
 
@@ -79,7 +79,7 @@ Vast shows hostmux all of these but `vol_size`, as long as the machine is listed
 
 **The same holds if a run did not see what became of a listing that it sent,** in the simple way too: Vast's answer was lost, or the run was cut off. What Vast shows can be there because you entered it in the console since. hostmux does not call values done that it does not know. `create` stops, says so and exits with `4`. Look at the listing in Vast's console: `keep` leaves it as it is, and `change` sends all of your values again.
 
-What you changed in Vast's console since is not noticed if Vast does not show it: the volumes.
+What you changed in Vast's console since is not noticed if hostmux does not read it there: the volumes, and the fewest GPUs that a renter can take.
 
 **If you `change` a listing, these are sent too.** The plan shows what is there now, for each value that Vast shows, and says it of each that Vast does not show.
 
@@ -156,7 +156,7 @@ What Vast documents and what was only seen, on one machine with one GPU, is not 
 
 | What hostmux takes for true | Vast says it | Seen |
 | --- | --- | --- |
-| One call makes a listing and gives it new values | [Yes](https://docs.vast.ai/api-reference/machines/list-machine) | Yes, new values also with a renter there. Only the price for disk was a new one |
+| One call makes a listing and gives it new values | [Yes](https://docs.vast.ai/api-reference/machines/list-machine) | Yes. A new price for disk with a renter there, and a later end date without one |
 | That call needs `machine_write` | [Yes](https://docs.vast.ai/api-reference/permissions) | It is enough for both |
 | It answers with `success`, and with `extended` for the contracts that it extended | [Yes](https://docs.vast.ai/api-reference/machines/list-machine) | `success` |
 | The price, the minimum bid and the end date show in the machine's own data | No | Yes |

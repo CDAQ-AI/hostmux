@@ -113,7 +113,7 @@ The tests of this repository run against a double of Vast. An earlier build also
 
 What was seen there:
 
-- `hostmux list` made a listing, sent nothing for the same values again, and changed the price for disk while a renter had the GPU.
+- `hostmux list` made a listing, sent nothing for the same values again, changed the price for disk while a renter had the GPU, and gave the listing a later end date while nobody was there. It changed no price for the GPU and no minimum bid.
 - A rehearsal blocked the GPU, saw it leave Vast's offers, ended the block and saw the GPU come back.
 - A hold and its block stayed the same through the kill of the rehearsal that had asked for them, through an upgrade of hostmux and through a crash of the coordinator. The next rehearsal ended both.
 - An interruptible renter and an on-demand renter were each seen as what they were, and were seen to leave. A rehearsal was put off while a renter had the GPU.
