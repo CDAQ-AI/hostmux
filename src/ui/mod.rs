@@ -16,9 +16,10 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::panic::resume_unwind;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, LazyLock, Mutex, PoisonError};
-use std::thread::{self, Scope};
+use std::thread::{self, Scope, ScopedJoinHandle};
 use std::time::{Duration, Instant};
 
 use self::gate::{Gate, Refusal};
@@ -209,6 +210,15 @@ struct Open {
     streams: BTreeMap<u64, TcpStream>,
 }
 
+/// The place of a connection among those that are open, which is free again once this is dropped.
+struct Place<'a>(&'a Mutex<Open>, u64);
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        drop(locked(self.0).streams.remove(&self.1));
+    }
+}
+
 /// Serves the page on this listener until it ends. `tell` is given the link, and why nothing can
 /// be changed from here if so. What is told there is for the host's terminal alone.
 ///
@@ -241,26 +251,34 @@ pub fn serve(
     let ended = thread::scope(|scope| {
         // Nothing has begun yet, so without it there is only no page.
         let door = thread::Builder::new().spawn_scoped(scope, || {
+            // None is detached. `src/threads.rs` says why.
+            let mut threads: Vec<ScopedJoinHandle<'_, ()>> = Vec::new();
             while server.is_awake.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((stream, _)) if server.is_awake.load(Ordering::SeqCst) => {
-                        server.take(scope, stream);
+                        let (ended, going) =
+                            threads.into_iter().partition(ScopedJoinHandle::is_finished);
+                        threads = going;
+                        join(ended);
+                        threads.extend(server.take(scope, stream));
                     }
                     Ok(_) => break,
                     // Mostly that too many files are open, which passes.
                     Err(_) => thread::sleep(Duration::from_millis(50)),
                 }
             }
+            threads
         })?;
         let ended = server.work(hosts);
         server.is_awake.store(false, Ordering::SeqCst);
         // The other thread waits for a connection, and this is one.
         let _ = TcpStream::connect(address);
-        let _ = door.join();
+        let threads = door.join().unwrap_or_else(|why| resume_unwind(why));
         // Browsers keep some open that they do not use, and nobody waits for those.
         for stream in locked(&server.open).streams.values() {
             let _ = stream.shutdown(Shutdown::Read);
         }
+        join(threads);
         Ok::<_, io::Error>(ended)
     })?;
     Ok(ended)
@@ -268,6 +286,13 @@ pub fn serve(
 
 fn locked<T>(what: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     what.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn join(threads: Vec<ScopedJoinHandle<'_, ()>>) {
+    for thread in threads {
+        // One that panicked has said so, and ends its own connection alone.
+        let _ = thread.join();
+    }
 }
 
 /// An answer to a browser.
@@ -355,22 +380,26 @@ impl Server<'_> {
     }
 
     /// Answers one connection on a thread of its own. With too many open, it is closed.
-    fn take<'scope>(&'scope self, scope: &'scope Scope<'scope, '_>, stream: TcpStream) {
-        let Ok(known) = stream.try_clone() else {
-            return;
-        };
-        let number = {
+    fn take<'scope>(
+        &'scope self,
+        scope: &'scope Scope<'scope, '_>,
+        stream: TcpStream,
+    ) -> Option<ScopedJoinHandle<'scope, ()>> {
+        let known = stream.try_clone().ok()?;
+        let place = {
             let mut open = locked(&self.open);
             if open.streams.len() >= self.limits.connections {
-                return;
+                return None;
             }
             open.last += 1;
             let number = open.last;
             open.streams.insert(number, known);
-            number
+            Place(&self.open, number)
         };
         let connection = thread::Builder::new().stack_size(self.limits.stack);
         let started = connection.spawn_scoped(scope, move || {
+            // Both this and the stream have to go for the connection to end, also after a panic.
+            let _place = place;
             let reply = match http::read(&stream, self.limits.request) {
                 Ok(request) => Some(self.proven(&request, self.answer(&request))),
                 // Browsers open connections ahead and never use them.
@@ -391,14 +420,10 @@ impl Server<'_> {
                     self.tell(|turn| turn.over = Some(Ended::Stopped));
                 }
             }
-            // Both have to go for the connection to end.
-            drop(locked(&self.open).streams.remove(&number));
         });
         // The system may have no thread to give. Then this connection closes, and a run, which is
         // in the same process, goes on.
-        if started.is_err() {
-            drop(locked(&self.open).streams.remove(&number));
-        }
+        started.ok()
     }
 
     /// Has an answer to the session show that it is ours, if it was asked to.

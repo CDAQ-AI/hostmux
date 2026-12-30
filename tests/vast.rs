@@ -3190,7 +3190,7 @@ fn answering(answer: Vec<u8>) -> (String, std::sync::mpsc::Receiver<String>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("a free port");
     let address = listener.local_addr().expect("an address");
     let (sender, heard) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    let serve = move || {
         for stream in listener.incoming() {
             let mut stream = stream.expect("a connection");
             let mut head = Vec::new();
@@ -3206,7 +3206,8 @@ fn answering(answer: Vec<u8>) -> (String, std::sync::mpsc::Receiver<String>) {
             }
             let _ = std::io::Write::write_all(&mut stream, &answer);
         }
-    });
+    };
+    hostmux::threads::start("test", serve).expect("a thread");
     (address.to_string(), heard)
 }
 
@@ -3323,14 +3324,15 @@ fn a_server_that_the_system_does_not_trust_never_hears_the_key() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("a free port");
     let port = listener.local_addr().expect("an address").port();
     let (sender, heard) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    let serve = move || {
         for stream in listener.incoming() {
             let connection = rustls::ServerConnection::new(config.clone()).expect("a connection");
             let mut stream = rustls::StreamOwned::new(connection, stream.expect("a stream"));
             let mut text = [0; 64];
             let _ = sender.send(stream.read(&mut text).unwrap_or(0));
         }
-    });
+    };
+    hostmux::threads::start("test", serve).expect("a thread");
     let error = asking(format!("https://localhost:{port}"))
         .health()
         .expect_err("a server that nobody knows");

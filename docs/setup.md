@@ -54,15 +54,17 @@ At its end, setup says for each marketplace whether the machine can be rented th
 
 **The service's user can do what root can.** The coordinator runs as `hostmux` in the group `docker`, because it reads from Docker which containers run. Docker lets everyone in that group start a container with the whole machine in it. So whoever gets control of the coordinator has the machine.
 
-**Setup does not notice a new program by itself.** [`hostmux upgrade`](upgrade.md) puts one in place and starts the coordinator with it, once there is a release. By hand it is yours to do: after you put a newer `hostmux` in the place of the old one, the coordinator goes on with the old one until it starts again. Run `sudo hostmux status` first: it says if the coordinator would not come up again, or would lose its holds. If it names nothing of that kind, `sudo systemctl restart hostmux` keeps every hold.
-
 **If nothing is missing, setup still has to know that the coordinator goes by the settings.** If it runs and does not answer, setup says so and exits with `1`, and so does `check`. One that has just started may need a minute. If it answers and does not say it, as an older one, they name the restart and exit with `4`.
-
-**A setup that writes new settings or a new file for systemd starts the new program too,** because the coordinator starts again. If that fails, setup puts the old files back and not the old program. So keep a copy of the old program until the new one runs, and put it back yourself if setup says that the coordinator is down.
 
 Every change is written to `/var/lib/hostmux-setup/changes.json` before it is made. Only root can read that file, because root undoes what it says. Keep it: without it, `uninstall` does not know what to undo.
 
 Setup never replaces a file that it did not write, or that someone changed since. It stops and names it.
+
+## A newer program
+
+**Setup does not notice a new program by itself.** [`hostmux upgrade`](upgrade.md) puts one in place and starts the coordinator with it, once there is a release. By hand it is yours to do: after you put a newer `hostmux` in the place of the old one, the coordinator goes on with the old one until it starts again. Run `sudo hostmux status` first: it says if the coordinator would not come up again, or would lose its holds. If it names nothing of that kind, `sudo systemctl restart hostmux` keeps every hold.
+
+**A setup that writes new settings or a new file for systemd starts the new program too,** because the coordinator starts again. If that fails, setup puts the old files back and not the old program. So keep a copy of the old program until the new one runs, and put it back yourself if setup says that the coordinator is down.
 
 ## When a run stops
 

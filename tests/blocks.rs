@@ -7,7 +7,6 @@ mod world;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::thread;
 use std::time::Duration;
 
 use hostmux::adapter::fake::Call;
@@ -15,6 +14,7 @@ use hostmux::adapter::{Adapter, AdapterError, Block, Scope};
 use hostmux::coordinator::book::{Phase, Proof, Storage};
 use hostmux::coordinator::{Alert, Caller, Coordinator, HoldRequest, Outcome, Refusal};
 use hostmux::names::{Class, GpuId};
+use hostmux::threads;
 use world::{SharedDisk, World, cdaq, name, refusal, second, see, tick_later};
 
 fn unblocks(calls: &[Call]) -> usize {
@@ -832,10 +832,11 @@ fn asking_again_is_answered_while_the_first_request_waits() {
     world.markets[0].before_next_block(move |_| {
         for _ in 0..4 {
             let (asker, request, send) = (asker.clone(), request.clone(), send.clone());
-            thread::spawn(move || {
+            let ask = move || {
                 let answer = asker.create_hold(&cdaq(), &request);
                 send.send(answer).expect("the test is waiting");
-            });
+            };
+            threads::start("test", ask).expect("a thread");
         }
         let early: Vec<_> = (0..3)
             .map(|_| answers.recv_timeout(Duration::from_secs(30)))

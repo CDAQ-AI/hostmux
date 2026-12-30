@@ -24,7 +24,8 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 | `src/engine/` | Setup's engine: steps, the plan, every change and its undo, the record, and a simulated machine for tests. `change.rs` is the one place that changes a machine. | A marketplace's name. A probe that is given more than `Look` |
 | `src/recipe/` | The machine's own steps, what a marketplace's recipe is, and Vast's. Reads `marketplaces.yaml`. | Anything that changes the machine. A marketplace's name or address in another one's recipe |
 | `src/release/` | A release's version, its signed list, how one is fetched, and how its program is run from memory | A decision about the machine. A key that is not in `packaging/release-keys.pem` |
-| `src/web.rs` | The HTTPS client that each marketplace's own client is made from | An address |
+| `src/web.rs` | The HTTPS client that each marketplace's own client is made from, and how it looks up a name | An address |
+| `src/threads.rs` | How a thread is started that nobody waits for | |
 | `src/setup/` | What each of the host's commands, from `check` to `uninstall`, asks, shows and does, and the answers file | A key in any message |
 | `src/yaml/`, `src/secret.rs`, `src/digest.rs`, `src/text.rs` | Reading YAML with its lines, a key that cannot be printed, SHA-256 for the digest of a plan, and text from outside made fit to be shown | |
 | `marketplaces.yaml` | The list that setup shows, with each risk. `docs/risks.md` has the same text. | A marketplace that may not be named yet |
@@ -62,6 +63,7 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 | Build what a release has, unsigned | `make release`, on Linux with Rust's `x86_64-unknown-linux-musl` target |
 | Test the web page in a real browser, for a change to it | `make browser`, with Chrome or Chromium. `make check` lists these tests as ignored |
 | Test on the oldest supported Rust | `make msrv` |
+| Run the tests with musl, the C library that a release has | `make musl`, on Linux with the same target as `make release` |
 | Check dependencies | `make deny` |
 | Update `Cargo.lock` and `vendor/` after changing `Cargo.toml` | `make vendor` |
 | Take a newer version of a dependency | `make update CRATE=<name>` |
@@ -74,7 +76,8 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 4. **Written before done.** The coordinator writes a hold down before it blocks for it, a grant before it answers, and a release before it unblocks. When in doubt, it refuses. A change to `src/coordinator/` keeps both, with a test for each new way to fail, and passes `make model`.
 5. **No test can change the machine it runs on.** Only `src/main.rs` reaches the real machine, and only a build without debug assertions can change it. `tests/safety.rs` holds this. A new kind of change is a variant of `Change` with its undo, and `tests/setup.rs` breaks it at every call.
 6. **`unsafe` is forbidden** unless the pull request says why the standard library cannot do the job, in a narrow block with a `// SAFETY:` comment.
-7. **Documents change with the code.** The README's command and status tables, `docs/agent-setup.md` and `hostmux help` say the same thing as the code, and `api/local/openapi.yaml` and `docs/local-interface.md` the same as the server. Tests in `tests/docs.rs` hold them to it.
+7. **No thread is detached,** because glibc can give the stack of a detached thread to another one while the first still ends, and then both write to it. To drop a `JoinHandle` detaches: join it, or start the thread with `threads::start`. On Linux `make check` fails if a test program detaches one, and says where, by `scripts/ci/no-detach.sh`.
+8. **Documents change with the code.** The README's command and status tables, `docs/agent-setup.md` and `hostmux help` say the same thing as the code, and `api/local/openapi.yaml` and `docs/local-interface.md` the same as the server. Tests in `tests/docs.rs` hold them to it.
 
 ## Done means
 

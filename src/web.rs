@@ -1,12 +1,23 @@
 //! The one HTTPS client, which the adapter for Vast and the fetch of a release are made from.
 
+#[cfg(test)]
+mod tests;
+
 use std::fs;
+use std::io;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 
+use ureq::Error;
+use ureq::config::Config;
+use ureq::http::Uri;
 use ureq::tls::{Certificate, PemItem, RootCerts, TlsConfig};
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 
-use crate::VERSION;
 pub(crate) use crate::text::printable;
+use crate::{VERSION, threads};
 
 /// The files in which the common Linux distributions, and macOS, keep the
 /// certificates they trust.
@@ -66,5 +77,74 @@ pub(crate) fn agent(address: &str) -> Result<ureq::Agent, String> {
             .build();
         config = config.tls_config(tls);
     }
-    Ok(config.build().new_agent())
+    let connector = DefaultConnector::default();
+    let names = Names { find, late: &LATE };
+    Ok(ureq::Agent::with_parts(config.build(), connector, names))
+}
+
+/// How many lookups of a name may go on that nobody waits for any more, before no other begins.
+const MOST_LATE: usize = 16;
+
+/// Those of the whole process.
+static LATE: AtomicUsize = AtomicUsize::new(0);
+
+/// How a name is looked up, which cannot be stopped and may take as long as the system likes.
+type Find = fn(&Uri, &Config) -> Result<ResolvedSocketAddrs, Error>;
+
+fn find(uri: &Uri, config: &Config) -> Result<ResolvedSocketAddrs, Error> {
+    // Without a limit ureq looks it up right here and starts no thread.
+    DefaultResolver::default().resolve(uri, config, NextTimeout::default())
+}
+
+/// Looks names up on threads that are not detached. ureq's own way detaches one for each request
+/// that has a limit, and `src/threads.rs` says what is wrong with that.
+///
+/// `ureq::unversioned` can change with any minor version of ureq. If it does, this does not
+/// compile, or the tests see that ureq goes another way.
+#[derive(Debug)]
+struct Names {
+    find: Find,
+    late: &'static AtomicUsize,
+}
+
+impl Resolver for Names {
+    fn resolve(
+        &self,
+        uri: &Uri,
+        config: &Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, Error> {
+        // A name server that hangs must not pile up threads. The request fails at once then, and
+        // nothing was sent. The next one goes on as soon as one of those lookups has ended.
+        if self.late.load(Ordering::SeqCst) >= MOST_LATE {
+            let why = format!("{MOST_LATE} earlier lookups of a name have not ended");
+            return Err(Error::Io(io::Error::other(why)));
+        }
+        let (send, receive) = sync_channel(1);
+        let (find, uri, config) = (self.find, uri.clone(), config.clone());
+        // Whoever of the two is first here, the lookup or the limit, sets it.
+        let (is_settled, late) = (Arc::new(AtomicBool::new(false)), self.late);
+        let theirs = is_settled.clone();
+        threads::start("name", move || {
+            let found = find(&uri, &config);
+            if theirs.swap(true, Ordering::SeqCst) {
+                late.fetch_sub(1, Ordering::SeqCst);
+            }
+            // Nobody is listening once the limit has passed.
+            let _ = send.send(found);
+        })?;
+        match receive.recv_timeout(*timeout.after) {
+            Ok(found) => found,
+            Err(RecvTimeoutError::Timeout) => {
+                late.fetch_add(1, Ordering::SeqCst);
+                if is_settled.swap(true, Ordering::SeqCst) {
+                    late.fetch_sub(1, Ordering::SeqCst);
+                }
+                Err(Error::Timeout(timeout.reason))
+            }
+            Err(RecvTimeoutError::Disconnected) => Err(Error::Io(io::Error::other(
+                "the lookup of the name broke off",
+            ))),
+        }
+    }
 }

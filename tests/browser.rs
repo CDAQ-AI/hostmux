@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use browser::{Browser, to_base64};
 use hostmux::engine::simulated::{Fault, SimulatedHost};
+use hostmux::threads;
 use hostmux::ui::Ended;
 use page::{Page, limits};
 use serde_json::json;
@@ -526,7 +527,7 @@ fn stranger_with(address: &str, kind: &'static str, body: &'static str) -> Arc<M
     };
     let got = Arc::new(Mutex::new(Vec::new()));
     let kept = Arc::clone(&got);
-    thread::spawn(move || {
+    let serve = move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
             let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
@@ -548,7 +549,8 @@ fn stranger_with(address: &str, kind: &'static str, body: &'static str) -> Arc<M
                 body.len()
             );
         }
-    });
+    };
+    threads::start("test", serve).expect("a thread");
     got
 }
 

@@ -922,11 +922,13 @@ fn nobody_is_paused_by_mistake_and_nothing_held_is_on_offer() {
         }
     };
     std::thread::scope(|scope| {
-        for _ in 1..threads {
-            // Without another thread, those that there are play all of them.
-            let _ = std::thread::Builder::new().spawn_scoped(scope, work);
-        }
+        // Without another thread, those that there are play all of them.
+        let start = |_| std::thread::Builder::new().spawn_scoped(scope, work).ok();
+        let others: Vec<_> = (1..threads).filter_map(start).collect();
         work();
+        for other in others {
+            other.join().expect("no panic");
+        }
     });
     let failed: Vec<String> = failed.into_inner().expect("the failures");
     let [grants, pauses, beside] =

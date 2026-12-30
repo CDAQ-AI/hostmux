@@ -26,6 +26,7 @@ use crate::coordinator::view::View;
 use crate::coordinator::{Caller, Coordinator, HoldRequest, Outcome, Refusal};
 use crate::http::{self, Request, Unread};
 use crate::names::{Class, GpuId, Marketplace, Reference};
+use crate::threads;
 
 /// The most disk one hold can ask for.
 pub const MOST_DISK_GB: u64 = 1_000_000;
@@ -155,11 +156,11 @@ impl Server {
         let server = Arc::clone(self);
         // If no thread can start, the connection closes, and the caller treats
         // that as a coordinator that is down.
-        let _ = thread::Builder::new()
-            .name("caller".to_owned())
+        let _ = threads::start("caller", move || {
             // A caller that cannot be written to is gone, whatever the reason.
             // Its holds stand, and it can ask again with the same reference.
-            .spawn(move || drop(server.answer(&stream, &caller, &slot)));
+            let _ = server.answer(&stream, &caller, &slot);
+        });
     }
 
     fn answer(&self, stream: &UnixStream, caller: &Caller, slot: &Slot) -> io::Result<()> {
