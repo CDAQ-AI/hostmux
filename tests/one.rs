@@ -3921,7 +3921,7 @@ fn settings_on_the_disk_and_those_that_the_coordinator_read() {
         (OnDisk::Foreign, "0004444444", "4444444444", "4444444444", "1114444444", "4444444444", foreign),
         (OnDisk::ForeignNumber, "4444444444", "4444444444", "4444444444", "1114444444", "4444444444", number),
         (OnDisk::Damaged, never, "4444444444", "4444444444", "4444444444", "4444444444", anew),
-        (OnDisk::Gone, never, "4444440444", "4444440444", "4444440444", "4444440444", anew),
+        (OnDisk::Gone, never, "4444440444", "4444440444", "4444441444", "4444440444", anew),
         (OnDisk::BegunNew, "4444000000", "4444000000", "4444000000", "1114000000", "4444440440", begun),
         (OnDisk::BegunOld, "4444000000", never, "4444000000", "1114000000", "4444440440", begun),
     ];
@@ -4098,7 +4098,9 @@ fn one_question_without_an_answer_is_never_taken_for_all_is_well() {
             let asked = answers(&scene, Says::Which);
             asked.anew(silent);
             let run = scene.run(args);
-            assert!(asked.count() <= most.max(1), "{when}: {}", asked.count());
+            // One that changes something looks again before it does.
+            let most_asked = if most == 0 { 3 } else { most };
+            assert!(asked.count() <= most_asked, "{when}: {}", asked.count());
             assert!(most == 0 || scene.host.calls().is_empty(), "{when}");
             let is_well = run.exit == Exit::Ok;
             assert!(is_well || silent < most, "{when}: {}", run.text());

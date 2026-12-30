@@ -23,7 +23,7 @@ use crate::engine::change::{Change, Keys, is_key_as_written};
 use crate::engine::host::{self, Act, HostError, Look};
 use crate::engine::record::{Left, Record, Removed, State};
 use crate::engine::{self, Phase, Plan, Step, UninstallStop};
-use crate::recipe::goes_by::{GoesBy, as_planned};
+use crate::recipe::goes_by::{GoesBy, Heard, as_planned};
 use crate::recipe::list::Entry;
 use crate::recipe::{At, Choice, Choices, Kit, Recipe, Setting, Standing};
 use crate::secret::keep_out_of_dumps;
@@ -365,7 +365,7 @@ fn plan(
     };
     let has_others = !rest.chosen.is_empty();
     let steps = steps(kit, name, is_asking, &rest, look);
-    let mut plan = Plan::build(&steps, look, &record);
+    let mut plan = Plan::build(&steps, &Heard::new(look), &record);
     if !plan.is_blocked() && !plan.is_unknown() {
         plan.hold_back(look, &|look, changes| kit.comes_up(look, changes));
     }

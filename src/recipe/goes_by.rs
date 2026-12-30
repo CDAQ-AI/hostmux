@@ -68,11 +68,11 @@ impl GoesBy {
     }
 }
 
-const STATUS: &str = "/v1/status";
+pub(super) const STATUS: &str = "/v1/status";
 
 /// The machine, to read, for a plan. It keeps what became of the plan's question to the
-/// coordinator. A step can only say that it holds, and to ask once more takes as long again and
-/// can get another answer.
+/// coordinator, for each step that has to know. A step can only say that it holds, and to ask
+/// once more takes as long again and can get another answer.
 pub(crate) struct Heard<'a> {
     look: &'a dyn Look,
     answer: Mutex<Option<Result<(u16, Value), Silence>>>,
@@ -193,11 +193,11 @@ impl Look for Heard<'_> {
     }
 
     fn read_coordinator(&self, socket: &str, path: &str) -> Result<(u16, Value), Silence> {
-        let answer = self.look.read_coordinator(socket, path);
-        if path == STATUS {
-            let mut heard = self.answer.lock().unwrap_or_else(PoisonError::into_inner);
-            *heard = Some(answer.clone());
+        if path != STATUS {
+            return self.look.read_coordinator(socket, path);
         }
-        answer
+        let mut heard = self.answer.lock().unwrap_or_else(PoisonError::into_inner);
+        let answer = heard.get_or_insert_with(|| self.look.read_coordinator(socket, path));
+        answer.clone()
     }
 }

@@ -4,6 +4,7 @@
 //! connected comes from the coordinator's settings, and only the steps of the machine and of
 //! the one marketplace are looked at. So the others cannot be changed.
 
+use std::collections::BTreeSet;
 use std::io;
 
 use serde_json::Value;
@@ -255,7 +256,7 @@ impl One {
             .iter()
             .any(|(_, kept)| kept.step == step.id && kept.fix == REPAIR);
         match (step.phase, self.verb) {
-            (Phase::List, verb) => guarded_by_holds(step, verb, name),
+            (Phase::List, verb) => guarded_by_holds(step, verb, name, kit),
             (Phase::Start, _) => only_if_it_runs(step),
             (_, Verb::Add) => step,
             (_, Verb::List) => guarded(step, move |look, record, changes| {
@@ -465,12 +466,16 @@ fn goes_by_others(look: &dyn Look, record: &Record) -> bool {
 
 /// A listing of a marketplace that the coordinator blocks waits until nobody has a GPU. That
 /// is looked at once more right before it is sent.
-fn guarded_by_holds(step: Step, verb: Verb, name: String) -> Step {
+fn guarded_by_holds(step: Step, verb: Verb, name: String, kit: &Kit) -> Step {
     let probe = step.probe;
+    let names = kit.marketplaces.iter().map(|entry| entry.name.clone());
+    let known: BTreeSet<String> = names.filter(|name| kit.has_recipe(name)).collect();
     Step {
         probe: Box::new(move |look, record| {
             let found = probe(look, record);
-            let (Probe::Needed(_), Err(why)) = (&found, nobody_holds(look)) else {
+            let (Probe::Needed(_), Err(why)) =
+                (&found, nobody_holds(&|name| known.contains(name), look))
+            else {
                 return found;
             };
             let how = match verb {

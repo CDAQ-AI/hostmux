@@ -16,8 +16,9 @@ use crate::cli::{Exit, Session};
 use crate::clock::{Clock, SystemClock};
 use crate::engine::change::{Change, Keys};
 use crate::engine::host::{Act, Found, HostError, Look};
-use crate::engine::record::{Record, RecordError, State};
+use crate::engine::record::{Record, RecordError, State, Stranger};
 use crate::engine::{self, Coordinator, Plan, Probe, Step, Stop};
+use crate::recipe::asking;
 use crate::recipe::goes_by::GoesBy;
 use crate::recipe::machine::{NAME, PROGRAM, SETTINGS_STEP};
 use crate::recipe::{At, Kept, Kit, SETTINGS_ANEW, SETUP_AGAIN, Standing};
@@ -513,6 +514,15 @@ pub(super) fn other_settings(
             }
         }
     };
+    let bytes = match look.find(settings) {
+        Ok(Found::File(file)) => file.bytes,
+        _ => Vec::new(),
+    };
+    let asking = asking::named_by(kit, &bytes);
+    let stranger = match record.not_from_setup(&String::from_utf8_lossy(&bytes), "") {
+        Some(Stranger::Marketplace(name)) => Some(name),
+        Some(Stranger::Machine(_)) | None => None,
+    };
     let why = match other {
         Other::Machine(marketplace) => {
             let title = kit.entry(marketplace);
@@ -537,6 +547,25 @@ pub(super) fn other_settings(
             format!(
                 "{settings} is not as setup wrote it last: another one was put there. {read}. \
                  `hostmux setup` goes on from there with your answers{add}{keep}"
+            )
+        }
+        Other::Text if !asking.is_empty() => {
+            let titles = asking.join(" and ");
+            format!(
+                "{settings} is not as setup wrote it last: it was changed since, or an old one was \
+                 put back. {read}. It lets the agent of {titles} ask, and this build of hostmux \
+                 cannot connect {titles}, so setup and the commands for one marketplace do not go \
+                 on from it. {}",
+                asking::keep(&kit.comes_up_by_hand(look))
+            )
+        }
+        Other::Text if stranger.is_some() => {
+            let title = stranger.map_or_else(String::new, |name| asking::called(kit, &name));
+            format!(
+                "{settings} is not as setup wrote it last: it has the coordinator watch {title}, \
+                 which setup did not write there. {read}. Setup would forget {title}, and hostmux \
+                 may have blocks there. To have the file as setup writes it, run `hostmux \
+                 uninstall` first, which looks there too, and then `hostmux setup`{keep}"
             )
         }
         Other::Text => format!(
