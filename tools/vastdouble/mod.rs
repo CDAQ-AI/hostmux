@@ -18,7 +18,9 @@
 //!   two shapes.
 //! - A new rental of the host's shows in the host's list only after a while.
 //! - A listing takes `machine_write` alone, is made and changed by one call, and
-//!   shows its price, minimum bid and end date in the machine's own row.
+//!   shows its price, minimum bid and end date in the machine's own row, and those for
+//!   disk and traffic and the discount too. It does not show there how much disk it offers
+//!   as volumes, and a price for disk of 0.1 can read a tiny bit less.
 //! - A listing can lack any of the three, as one that was made in Vast's console
 //!   without an end date, which stays open. One whose end date has passed takes no
 //!   new renter, and is still listed here
@@ -1205,6 +1207,9 @@ impl Double {
             true => host.terms[name].clone(),
             false => Value::Null,
         };
+        // The last digit is off, as Vast's was seen to be.
+        let disk = term("price_disk").as_f64();
+        let disk = disk.map(|price| price * (1.0 - f64::EPSILON));
         let row = json!({
             "id": machine,
             "num_gpus": host.gpus,
@@ -1213,6 +1218,11 @@ impl Double {
             "listed_gpu_cost": term("price_gpu"),
             "min_bid_price": host.terms["price_min_bid"],
             "end_date": term("end_date"),
+            "listed_storage_cost": disk,
+            "listed_inet_up_cost": term("price_inetu"),
+            "listed_inet_down_cost": term("price_inetd"),
+            "listed_volume_cost": null,
+            "credit_discount_max": term("credit_discount_max"),
             "error_description": null,
             "verification": "unverified",
         });

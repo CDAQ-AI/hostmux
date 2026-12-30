@@ -1284,7 +1284,7 @@ fn a_build_that_lists_nowhere_shows_the_values_and_where_they_go() {
     assert_eq!(json["by_hand"][0]["terms"][0]["field"], "price_gpu");
 
     // What the answers set besides is among them, and a listing that the host entered with
-    // it is no obstacle: nothing says what it has.
+    // it is no obstacle: Vast does not show how much disk it offers as volumes.
     let text = answers("create");
     let commitments = "    commitments:";
     let advanced = format!("    advanced: {{ vol_size: 100 }}\n{commitments}");
@@ -1299,6 +1299,13 @@ fn a_build_that_lists_nowhere_shows_the_values_and_where_they_go() {
         .list_with(json!({ "price_gpu": 0.42, "price_min_bid": 0.1, "end_date": ENDS }));
     let run = scene.setup();
     assert_eq!(run.exit, Exit::Ok, "{}", run.text());
+    // One that Vast shows with another discount is.
+    scene.vast.list_with(json!({
+        "price_gpu": 0.42, "price_min_bid": 0.1, "end_date": ENDS, "credit_discount_max": 0.4,
+    }));
+    let run = scene.setup();
+    assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+    run.says("credit_discount_max = 0.4 and not 0. `keep` leaves it");
 }
 
 /// A program learns which values it can ask the owner about.
@@ -1407,6 +1414,7 @@ mod listing {
         assert_eq!(dry.exit, Exit::Ok, "{}", dry.text());
         dry.says("price_gpu = 0.42, now 0.5");
         dry.says("end_date = 1803859200, now 1790000000: ");
+        // It was made without one.
         dry.says("price_disk = 0.1, and Vast does not show what it is now");
         dry.says("To extend the current rental contracts for all clients on a given machine");
         scene.vast.fault(|it| it.extended = Some(3));
@@ -1590,19 +1598,108 @@ mod listing {
         }
     }
 
-    /// Vast does not show them. So the record says what was sent last, and what it cannot
-    /// say is sent again, but only for `change`.
+    fn answer(scene: &Scene, listing: &str, advanced: &str) -> Run {
+        let text = match advanced {
+            "" => answers(listing),
+            advanced => with_advanced(listing, advanced),
+        };
+        scene.host.put("/answers", &text);
+        scene.setup()
+    }
+
+    /// Has Vast show nothing of a listing but its price, minimum bid and end date. None of the
+    /// others is a number.
+    fn show_only_the_main_ones(scene: &Scene) {
+        scene.vast.fault(|it| {
+            it.machine = Some(json!({
+                "listed_storage_cost": null,
+                "listed_inet_up_cost": "0",
+                "listed_inet_down_cost": [],
+                "credit_discount_max": null,
+            }));
+        });
+    }
+
+    /// Vast shows the prices for disk and traffic and the discount, so what the host changed in
+    /// its console since is seen, whatever the record says was sent.
+    #[test]
+    fn another_value_that_vast_shows_is_never_taken_for_the_hosts() {
+        for (name, value, says) in [
+            ("price_disk", 0.15, "price_disk = 0.15 and not 0.1"),
+            ("price_inetu", 0.01, "price_inetu = 0.01 and not 0"),
+            ("price_inetd", 0.0001, "price_inetd = 0.0001 and not 0"),
+            (
+                "credit_discount_max",
+                0.4,
+                "credit_discount_max = 0.4 and not 0",
+            ),
+        ] {
+            // One that hostmux made, and one that it knows nothing of.
+            for is_own in [true, false] {
+                let scene = Scene::new();
+                if is_own {
+                    scene.is_set_up("create");
+                }
+                let before = scene.vast.listings().len();
+                let mut others = sent();
+                others[name] = json!(value);
+                scene.vast.list_with(others);
+                let run = answer(&scene, "create", "");
+                assert_eq!(run.exit, Exit::Attention, "{name}: {}", run.text());
+                run.says(says);
+                assert_eq!(scene.vast.listings().len(), before, "{name}");
+                let run = answer(&scene, "change", "");
+                assert_eq!(run.exit, Exit::Ok, "{name}: {}", run.text());
+                run.says(&format!(", now {value}"));
+                run.says("Vast shows the listing");
+                assert_eq!(scene.vast.listings().len(), before + 1, "{name}");
+                // That is all. The price for disk reads a little less than it is.
+                assert_eq!(answer(&scene, "change", "").exit, Exit::Ok);
+                assert_eq!(answer(&scene, "create", "").exit, Exit::Ok);
+                assert_eq!(scene.vast.listings().len(), before + 1, "{name}");
+            }
+        }
+    }
+
+    /// Vast says yes and shows another value than the one that was sent.
+    #[test]
+    fn a_value_that_vast_took_otherwise_is_not_called_done() {
+        let scene = Scene::new();
+        let other = json!({ "credit_discount_max": 0.4 });
+        scene.vast.fault(|it| it.machine = Some(other));
+        let run = answer(&scene, "create", "");
+        assert_eq!(run.exit, Exit::Failed, "{}", run.text());
+        run.says("took the values, and shows credit_discount_max = 0.4 and not 0");
+        assert_eq!(scene.vast.listings().len(), 1);
+        assert_eq!(answer(&scene, "create", "").exit, Exit::Attention);
+        assert_eq!(scene.vast.listings().len(), 1);
+    }
+
+    /// How much disk it offers as volumes shows nowhere. A change of that alone looks the same
+    /// before and after.
+    #[test]
+    fn a_change_of_the_volumes_alone_is_sent_and_not_seen() {
+        let scene = Scene::new();
+        scene.is_set_up("create");
+        let run = answer(&scene, "create", "vol_size: 100");
+        assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+        run.says("does not show `vol_size` to hostmux");
+        let run = answer(&scene, "change", "vol_size: 100");
+        assert_eq!(run.exit, Exit::Ok, "{}", run.text());
+        run.says("price_disk = 0.1, now 0.1");
+        run.says("vol_size = 100, and Vast does not show what it is now");
+        run.says("does not show those that changed");
+        assert_eq!(answer(&scene, "change", "vol_size: 100").exit, Exit::Ok);
+        assert_eq!(scene.vast.listings().len(), 2);
+    }
+
+    /// If Vast shows none of the others, the record says what was sent last, and what it cannot
+    /// say is sent again, but only for `change`. That nothing is shown is never taken for the
+    /// value that is wanted.
     #[test]
     fn a_change_of_what_vast_does_not_show_is_sent() {
-        let answer = |scene: &Scene, listing: &str, advanced: &str| {
-            let text = match advanced {
-                "" => answers(listing),
-                advanced => with_advanced(listing, advanced),
-            };
-            scene.host.put("/answers", &text);
-            scene.setup()
-        };
         let scene = Scene::new();
+        show_only_the_main_ones(&scene);
         scene.is_set_up("create");
         let run = answer(&scene, "create", ALL);
         assert_eq!(run.exit, Exit::Attention, "{}", run.text());
@@ -1620,8 +1717,20 @@ mod listing {
         assert_eq!(scene.vast.listings().last(), Some(&sent()));
         assert_eq!(scene.vast.listings().len(), 3);
 
+        // One of them alone, which Vast shows at other times.
+        let scene = Scene::new();
+        show_only_the_main_ones(&scene);
+        scene.is_set_up("create");
+        let run = answer(&scene, "create", "credit_discount_max: 0.25");
+        assert_eq!(run.exit, Exit::Attention, "{}", run.text());
+        run.says("does not show `price_disk`, `price_inetu`");
+        let run = answer(&scene, "change", "credit_discount_max: 0.25");
+        assert_eq!(run.exit, Exit::Ok, "{}", run.text());
+        assert_eq!(scene.vast.listings().len(), 2);
+
         // A listing of the host's own: nobody knows what it has.
         let scene = Scene::new();
+        show_only_the_main_ones(&scene);
         let terms = json!({ "price_gpu": 0.42, "price_min_bid": 0.1, "end_date": ENDS });
         scene.vast.list_with(terms);
         assert_eq!(answer(&scene, "create", ALL).exit, Exit::Attention);
@@ -1639,6 +1748,7 @@ mod listing {
             Listing::MadeAndVague(200),
         ] {
             let scene = Scene::new();
+            show_only_the_main_ones(&scene);
             scene.is_set_up("create");
             scene.host.put("/answers", &with_advanced("change", ALL));
             scene.vast.fault(|it| it.listing = what);
@@ -1652,6 +1762,18 @@ mod listing {
             assert_eq!(scene.vast.listings().len(), 3, "{what:?}");
             assert_eq!(scene.setup().exit, Exit::Ok);
             assert_eq!(scene.vast.listings().len(), 3, "{what:?}");
+        }
+        // With the others in sight, only one that never arrived is not known to be there.
+        for (what, exit) in [
+            (Listing::Lost, Exit::Failed),
+            (Listing::MadeAndLost, Exit::Ok),
+        ] {
+            let scene = Scene::new();
+            scene.is_set_up("create");
+            scene.host.put("/answers", &with_advanced("change", ALL));
+            scene.vast.fault(|it| it.listing = what);
+            let run = scene.setup();
+            assert_eq!(run.exit, exit, "{what:?}: {}", run.text());
         }
         // One that Vast refused leaves the record as it was.
         let scene = Scene::new();
@@ -1670,6 +1792,7 @@ mod listing {
         for fault in [Fault::EndsBefore, Fault::EndsAfter] {
             for at in 0.. {
                 let scene = Scene::new();
+                show_only_the_main_ones(&scene);
                 scene.is_set_up("create");
                 scene.host.put("/answers", &with_advanced("change", ALL));
                 scene.host.set_fault(at, fault);
@@ -2028,11 +2151,11 @@ mod listing {
     }
 
     #[test]
-    fn a_listing_that_has_the_three_values_is_not_sent_and_the_step_says_so() {
+    fn a_listing_that_shows_nothing_else_is_not_sent_and_the_step_says_so() {
         for listing in ["change", "create"] {
             let scene = Scene::new();
             let mut terms = json!({ "price_gpu": 0.42, "price_min_bid": 0.1, "end_date": ENDS });
-            terms["credit_discount_max"] = json!(0.4);
+            terms["vol_size"] = json!(100);
             scene.vast.list_with(terms);
             // Nobody needs the key that lists.
             scene
@@ -2042,7 +2165,7 @@ mod listing {
                 let run = scene.answer(listing).run(args);
                 assert_eq!(run.exit, Exit::Ok, "{}", run.text());
                 run.says("Nothing is sent for this one");
-                run.says("its other values stay as they are, which hostmux cannot see");
+                run.says("What Vast does not show, such as `vol_size`, stays as it is then");
             }
             assert!(scene.vast.listings().is_empty());
             // It was there, whatever the answer was.

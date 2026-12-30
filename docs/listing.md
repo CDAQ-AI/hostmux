@@ -17,7 +17,7 @@ At a terminal, setup reads first whether there is a listing, shows it, and asks 
 
 **A listing without an end date is no obstacle.** One that was made in Vast's console may lack an end date or a minimum bid. Setup says that Vast does not show it, and you can keep or change the listing.
 
-**With `create` or `change`, hostmux compares three values:** the price, the minimum bid and the end date. If Vast shows all three as you gave them, nothing is sent and hostmux asks for no `setup` key. The other values stay as they are then, and hostmux cannot see what they are. Setup says so. There are exceptions, [below](#simple-or-advanced).
+**With `create` or `change`, hostmux compares your values with those that Vast shows:** the price, the minimum bid and the end date, and also the prices for disk and traffic and the discount for paying in advance. If Vast shows the first three as you gave them and none of the others differently, nothing is sent and hostmux asks for no `setup` key. Vast does not show how much disk it offers as volumes, and may not show each of the others. A value that it does not show is never taken for yours: it stays as it is then, and hostmux cannot see what it is. Setup says so. There are exceptions, [below](#simple-or-advanced).
 
 **Set `change` to `keep` in your answers file once it is done, and take `commitments` and `advanced` out.** A file that still says `change` puts its values back at the next run, over whatever you changed in Vast's console since.
 
@@ -72,26 +72,26 @@ At a terminal, setup asks for these after your price. **Simple**, which you get 
 
 Vast documents what each value is, and no least or largest one. So hostmux checks the kind of number, and Vast can still refuse one. hostmux does not compare `vol_size` with the disk that is free. The plan shows each value, that it comes from you, and what it does.
 
-Vast does not show hostmux these values. What hostmux sent last is in its record, so with your price, minimum bid and end date unchanged:
+Vast shows hostmux all of these but `vol_size`, as long as the machine is listed. If one that it shows is not as you want it, `change` sends all of your values and `create` stops and names it, also if you changed it in Vast's console since. For one that Vast does not show, hostmux has only its record of what it sent last. So if everything that Vast shows is as you want it:
 
-- **`change` sends all values again** if you give others than hostmux sent last, or if you use `advanced` and it sent none. If Vast's answer is lost then, setup cannot see whether the values arrived: it says so, exits with `1`, and the next run sends them again.
+- **`change` sends all values again** if one that Vast does not show is another than hostmux sent last, or if you use `advanced` and it sent none. If Vast's answer is lost then, setup cannot see whether the values arrived: it says so, exits with `1`, and the next run sends them again.
 - **`create` stops** in the same cases, because it changes no listing that is there.
 
-**The same holds if a run did not see what became of a listing that it sent,** in the simple way too: Vast's answer was lost, or the run was cut off. Your price, minimum bid and end date can be there because you entered them in the console since. hostmux does not call values done that it does not know. `create` stops, says so and exits with `4`. Look at the listing in Vast's console: `keep` leaves it as it is, and `change` sends all of your values again.
+**The same holds if a run did not see what became of a listing that it sent,** in the simple way too: Vast's answer was lost, or the run was cut off. What Vast shows can be there because you entered it in the console since. hostmux does not call values done that it does not know. `create` stops, says so and exits with `4`. Look at the listing in Vast's console: `keep` leaves it as it is, and `change` sends all of your values again.
 
-What you changed in Vast's console since is not noticed.
+What you changed in Vast's console since is not noticed if Vast does not show it: the volumes.
 
-**If you `change` a listing, these are sent too,** and Vast does not show hostmux what they were before. The plan shows the price, the minimum bid and the end date that are there now.
+**If you `change` a listing, these are sent too.** The plan shows what is there now, for each value that Vast shows, and says it of each that Vast does not show.
 
 **New values can reach renters who are there.** Vast: ["To extend the current rental contracts for all clients on a given machine, change the offer end date to a later time with the same or lower pricing."](https://docs.vast.ai/host/hosting-overview) So a later end date can keep them, at their price, until then. Setup shows that sentence before a change. Afterwards it says how many contracts Vast extended.
 
 ## How it is sent
 
 1. The listing comes last, when the coordinator runs.
-2. hostmux looks at the machine on Vast once more. If the price, the minimum bid or the end date is not the one in the plan any more, it sends nothing.
+2. hostmux looks at the machine on Vast once more. If a value that Vast shows is not the one in the plan any more, it sends nothing.
 3. It looks who holds a GPU here. While another marketplace's renter has one, it sends nothing: neither a new listing nor new values, which can open one that had ended. Someone can still get a GPU between this look and the request. Then the new listing offers it on Vast until the coordinator has blocked it there, after its next look.
 4. It sends the listing once.
-5. It says that the listing is there only when Vast shows its price, minimum bid and end date as you gave them. The other values are not shown by Vast in a way that hostmux knows, so it cannot check them.
+5. It says that the listing is there only when Vast shows its price, minimum bid and end date as you gave them, and none of the other values differently. `vol_size` and the fewest GPUs that a renter can take are not among what hostmux reads there, so it cannot check them. If Vast says that it took the values and shows another one, setup names it and exits with `1`.
 
 If no clear answer comes and Vast does not show the listing within 30 seconds, setup says so, exits with `1`, and does not send it again. Look in Vast's console, and run setup again: it looks first what is there, and sends the listing only if Vast does not show one. If Vast shows one by then, `create` stops and leaves the choice to you, and `change` [sends your values again](#simple-or-advanced). If the first one shows only after that, the same values were sent twice, which gives the listing nothing new.
 
@@ -160,6 +160,9 @@ What Vast documents and what was only seen, on one machine with one GPU, is not 
 | That call needs `machine_write` | [Yes](https://docs.vast.ai/api-reference/permissions) | It is enough to make one |
 | It answers with `success`, and with `extended` for the contracts that it extended | [Yes](https://docs.vast.ai/api-reference/machines/list-machine) | `success` |
 | The price, the minimum bid and the end date show in the machine's own data | No | Yes |
+| The price for disk shows there too, without the part that Vast puts on top for a renter, and 0.1 can read a tiny bit less | No | Yes |
+| The prices for traffic and the discount for paying in advance show there too | No | For 0 alone |
+| How much disk is offered as volumes does not show there | No | The price of volumes was empty in a listing that offers none |
 | A listing that was taken down shows no price and no end date | No | Yes |
 | A listing whose end date has passed takes no new renter | [Yes](https://docs.vast.ai/host/hosting-overview) | No |
 | Whether it still counts as listed then: hostmux takes both | Its pages disagree. One says that the machine [is unlisted on that day](https://docs.vast.ai/host/cli/list-machine), and [another](https://docs.vast.ai/host/hosting-overview) reads as if it stayed listed | No |

@@ -44,6 +44,14 @@ pub(super) struct Listed {
     pub(super) min_bid_price: Option<f64>,
     #[serde(default, deserialize_with = "number")]
     pub(super) end_date: Option<f64>,
+    #[serde(default, deserialize_with = "number")]
+    pub(super) listed_storage_cost: Option<f64>,
+    #[serde(default, deserialize_with = "number")]
+    pub(super) listed_inet_up_cost: Option<f64>,
+    #[serde(default, deserialize_with = "number")]
+    pub(super) listed_inet_down_cost: Option<f64>,
+    #[serde(default, deserialize_with = "number")]
+    pub(super) credit_discount_max: Option<f64>,
     #[serde(default, deserialize_with = "words")]
     pub(super) error_description: Option<String>,
     #[serde(default, deserialize_with = "words")]
