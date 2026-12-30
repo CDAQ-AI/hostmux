@@ -94,7 +94,7 @@ impl Person for Terminal {
 static SILENT: Mutex<Option<(File, Termios)>> = Mutex::new(None);
 
 /// Puts the terminal back as it was, if one is silent.
-fn put_back() {
+pub(super) fn put_back() {
     let silent = SILENT.lock().unwrap_or_else(PoisonError::into_inner).take();
     if let Some((terminal, before)) = silent {
         // What was typed and not read is dropped, so that no rest of a key
