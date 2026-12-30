@@ -7,12 +7,12 @@ use std::borrow::Cow;
 use super::files::{ICON, INLINE, LICENCES, MARK, SPONSOR_ON_DARK, SPONSOR_ON_LIGHT, integrity};
 use super::html::{Attribute, Html, el, void, when};
 use super::path_of;
-use crate::VERSION;
 use crate::recipe::{Answer, ByHand, ListingChoice, Priority, Standing};
 use crate::setup::page::{
     End, Ended, Form, How, KeysOf, LastQuestions, ListingOf, OnMachine, Prices, RailLine, Review,
     Row, RunShown, Screen, ShownStep, Trouble, ValueField, Wizard, Wrong, brief,
 };
+use crate::{REPOSITORY, VERSION};
 
 /// One page of ours.
 pub(super) struct Page {
@@ -526,17 +526,31 @@ pub(super) fn more(what: &str, inside: impl Into<Html>) -> Html {
     )
 }
 
-/// A text for the host: a command is set as one, and an address leads there.
+/// A text for the host: a command is set as one. A marketplace's own words can be in it, so an
+/// address leads nowhere, unless it is one of this project.
 pub(super) fn said(text: &str) -> Html {
+    set(text, &|address| {
+        let rest = address.strip_prefix(REPOSITORY);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '#']))
+    })
+}
+
+/// The same for a text that is wholly hostmux's own, as a recipe's or a risk's: each address in it
+/// leads there.
+fn told(text: &str) -> Html {
+    set(text, &|_| true)
+}
+
+fn set(text: &str, leads: &dyn Fn(&str) -> bool) -> Html {
     let parts = text.split('`').enumerate();
     let parts = parts.map(|(at, part)| match at % 2 {
         1 => el("code", &[], part),
-        _ => linked(part),
+        _ => linked(part, leads),
     });
     parts.collect()
 }
 
-fn linked(text: &str) -> Html {
+fn linked(text: &str, leads: &dyn Fn(&str) -> bool) -> Html {
     let Some(at) = text.find("https://") else {
         return Html::from(text);
     };
@@ -544,16 +558,17 @@ fn linked(text: &str) -> Html {
     let is_end = |c: char| c.is_whitespace() || matches!(c, ')' | '"' | ',' | ';');
     let end = rest.find(is_end).unwrap_or(rest.len());
     let address = rest[..end].trim_end_matches('.');
-    let link = el(
-        "a",
-        &[
-            ("href", address),
-            ("rel", "noreferrer"),
-            ("target", "_blank"),
-        ],
-        address,
-    );
-    Html::from([Html::from(before), link, linked(&rest[address.len()..])])
+    let about = [
+        ("href", address),
+        ("rel", "noreferrer"),
+        ("target", "_blank"),
+    ];
+    let link = match leads(address) {
+        true => el("a", &about, address),
+        false => Html::from(address),
+    };
+    let rest = linked(&rest[address.len()..], leads);
+    Html::from([Html::from(before), link, rest])
 }
 
 pub(super) fn list(class: &str, lines: impl IntoIterator<Item = Html>) -> Html {
@@ -787,7 +802,7 @@ pub(super) fn risks_of(row: &Row) -> Option<Html> {
             false => "",
         };
         let source = risk.source.as_deref().unwrap_or_default();
-        said(&format!("{when}{} {source}", risk.says))
+        told(&format!("{when}{} {source}", risk.says))
     });
     (!row.risks.is_empty()).then(|| more("What sharing can cost there", list("", lines)))
 }
@@ -902,7 +917,7 @@ fn keys(all: &[KeysOf], asked: &Asked<'_>) -> Page {
                 Field {
                     name: &key.field,
                     label: &label,
-                    says: said(&format!("It is {}.", key.says)),
+                    says: told(&format!("It is {}.", key.says)),
                     value: "",
                     kind: "password",
                     mode: "",
@@ -999,12 +1014,12 @@ fn listing(it: &ListingOf, asked: &Asked<'_>) -> Html {
     };
     let binds = it.commitments.iter();
     let binds =
-        binds.map(|it| Html::from([el("strong", &[], &it.name), said(&format!(": {}", it.says))]));
+        binds.map(|it| Html::from([el("strong", &[], &it.name), told(&format!(": {}", it.says))]));
     let commitments = it.commitments.iter();
     let commitments = commitments.map(|it| value(it, asked, "$", Html::default()));
     let advanced = it.advanced.iter();
     let advanced: Vec<Html> = advanced
-        .map(|it| value(it, asked, "", said(&format!("{}.", it.says))))
+        .map(|it| value(it, asked, "", told(&format!("{}.", it.says))))
         .collect();
     let has_wrong = it
         .advanced
@@ -1263,7 +1278,7 @@ fn by_hand(all: &[ByHand]) -> Html {
         let terms = it.terms.iter().map(|term| {
             Html::from([
                 el("strong", &[], format!("{} = {}", term.field, term.value)),
-                said(&format!(": {}. From: {}", term.says, term.from)),
+                told(&format!(": {}. From: {}", term.says, term.from)),
             ])
         });
         let text = format!(
@@ -1353,13 +1368,13 @@ fn review(it: &Review, asked: &Asked<'_>) -> Page {
         let source = risk
             .source
             .as_deref()
-            .map(|source| el("p", &[], said(source)));
+            .map(|source| el("p", &[], told(source)));
         el(
             "div",
             &[("class", "card risk")],
             Html::from([
                 el("h3", &[], format!("Risk on {}", risk.marketplace)),
-                el("p", &[], said(&risk.says)),
+                el("p", &[], told(&risk.says)),
                 source.into(),
                 choice("checkbox", &name, "yes", is_on, "", words),
             ]),
@@ -1568,7 +1583,7 @@ fn answer(it: &Answer) -> Html {
     let terms = it.terms.iter().map(|term| {
         Html::from([
             el("strong", &[], format!("{} = {}", term.field, term.value)),
-            said(&format!(": {}. From: {}", term.says, term.from)),
+            told(&format!(": {}. From: {}", term.says, term.from)),
         ])
     });
     let waits = it.waits.iter().map(|wait| {
@@ -1653,7 +1668,7 @@ fn ended(it: &RunShown, end: &End) -> Page {
             &[("class", "card look")],
             Html::from([
                 el("h2", &[], "Keys to revoke"),
-                list("notes", end.to_revoke.iter().map(|text| said(text))),
+                list("notes", end.to_revoke.iter().map(|text| told(text))),
             ]),
         )
     });

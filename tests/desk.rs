@@ -873,3 +873,25 @@ fn a_machine_that_was_never_set_up_is_told_so() {
         }
     }
 }
+
+/// An address in a marketplace's own words is no link on the page of a tool that runs as root.
+#[test]
+fn an_address_from_a_marketplace_is_no_link() {
+    let (host, world) = (ready(), World::new(1, &[Scope::Gpu]));
+    let coordinator = world.start();
+    tick_later(&world, &coordinator);
+    let page = page_of(&host, &world, &coordinator);
+    let settings = host.text(SETTINGS).expect("the settings");
+    let digest = hostmux::digest::sha256(settings.as_bytes());
+    let mut report = serde_json::to_value(coordinator.report()).expect("JSON");
+    report["status"]["settings_digest"] = json!(digest);
+    let says = "it says: sign in at https://example.com/now";
+    for it in report["marketplaces"].as_array_mut().expect("a list") {
+        if it["watched"] == true {
+            it["problem"] = json!({ "kind": "failed", "message": says, "stops_holds": true });
+        }
+    }
+    host.set_coordinator(Some(Arc::new(move |_, _, _| Ok((200, report.clone())))));
+    let shown = until(&page, |it| it.whole_text().contains("example.com/now"));
+    assert!(!shown.body.contains("href=\"https://example.com"));
+}
