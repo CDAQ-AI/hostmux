@@ -835,7 +835,7 @@ fn a_refused_form_keeps_what_was_sent() {
     let (host, world) = (ready(), World::new(1, &[Scope::Gpu]));
     let coordinator = world.start();
     let page = page_of(&host, &world, &coordinator);
-    let sent = [("what", "reserve"), ("name", "second"), ("count", "two")];
+    let sent = [("what", "reserve"), ("name", "second"), ("count", "1.5")];
     let reply = page.form("/do", &sent);
     // The recipes of this build may not know the marketplace, and the number is looked at first.
     assert_eq!(reply.status, 422);
@@ -854,11 +854,20 @@ fn a_refused_form_keeps_what_was_sent() {
     };
     let reserve = form("reserve");
     assert!(is_chosen(&reserve), "{reserve}");
-    assert!(reserve.contains("value=\"two\""), "{reserve}");
+    assert!(reserve.contains("value=\"1.5\""), "{reserve}");
     // The other forms have a choice of their own.
     assert!(!is_chosen(&form("list")) && !is_chosen(&form("remove")));
-    let reply = page.form("/do", &[("what", "upgrade"), ("version", "newest")]);
-    assert_eq!(reply.value("version").as_deref(), Some("newest"));
+    let reply = page.form("/do", &[("what", "upgrade"), ("version", "1.2")]);
+    assert_eq!(reply.value("version").as_deref(), Some("1.2"));
+    // A key that was pasted into the wrong field does not come back.
+    for (what, field) in [("reserve", "count"), ("upgrade", "version")] {
+        for key in [support::KEY, "12345678901234567890"] {
+            let sent = [("what", what), ("name", "second"), (field, key)];
+            let reply = page.form("/do", &sent);
+            assert_eq!(reply.status, 422);
+            assert!(!reply.body.contains(key), "{field}");
+        }
+    }
 }
 
 /// A machine that was never set up is not told of holds or of setting it up again.

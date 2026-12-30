@@ -293,7 +293,8 @@ impl Desk<'_> {
     }
 
     /// Everything else that the commands can do.
-    /// What was typed into the form that is refused stays in it.
+    /// What was typed into the form that is refused stays in it, if it can be a number or a version.
+    /// Anything else can be a key that was pasted into the wrong field, and is not sent back.
     pub(super) fn change(&self, it: &Glance, wrong: Option<(&str, &str)>, sent: &Form) -> Page {
         let given = |name: &str| sent.get(name).map_or("", String::as_str);
         let connected = |id: &'static str| {
@@ -315,12 +316,16 @@ impl Desk<'_> {
             let choice = el("div", &[("class", "input")], choice);
             el("div", &[("class", "field")], Html::from([label, choice]))
         };
+        let is_harmless =
+            |text: &str| text.len() <= 16 && text.chars().all(|c| c.is_ascii_digit() || c == '.');
         let typed = |name, label, says: &str, mode| {
             let it = Field {
                 name,
                 label,
                 says: said(says),
-                value: given(name),
+                value: Some(given(name))
+                    .filter(|it| is_harmless(it))
+                    .unwrap_or_default(),
                 kind: "text",
                 mode,
                 unit: "",
