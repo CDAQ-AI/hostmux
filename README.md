@@ -18,7 +18,7 @@ You list the same GPUs on every marketplace you choose. When a renter on one of 
 It is open source, it runs on your own machine, and your marketplace keys never leave it.
 
 > [!IMPORTANT]
-> **hostmux is in development and has no release yet.** This repository is being built in the open, one pull request at a time. Today it holds the coordinator, which keeps one holder per GPU, and the local interface through which a marketplace's agent asks it for GPUs. `check`, `setup` and `uninstall` prepare a machine, start the coordinator and undo both. `status` shows who has each GPU and what needs you, and `repair` puts back what somebody undid. A build made for it also connects Vast, the first marketplace that hostmux watches: it checks the key, makes or keeps your listing, and `verify` says whether the machine can be rented. All of that is tested against a double of Vast, and an earlier build also ran against Vast itself, on [one real host with one GPU](docs/marketplaces/vast.md#what-was-seen-on-a-real-host): with a listing, blocks and renters from a second account of the host's own. Nothing sets CDAQ up yet, so there is no second marketplace, and no GPU is shared. [Status](#status) shows what works now and what comes next.
+> **hostmux is in development and has no release yet.** This repository is being built in the open, one pull request at a time. Today it holds the coordinator, which keeps one holder per GPU, and the local interface through which a marketplace's agent asks it for GPUs. `check`, `setup` and `uninstall` prepare a machine, start the coordinator and undo both. `status` shows who has each GPU and what needs you, and `repair` puts back what somebody undid. A build made for it also connects Vast, the first marketplace that hostmux watches: it checks the key, makes or keeps your listing, or shows you what to enter in a build that cannot list, and `verify` says whether the machine can be rented. All of that is tested against a double of Vast, and an earlier build also ran against Vast itself, on [one real host with one GPU](docs/marketplaces/vast.md#what-was-seen-on-a-real-host): with a listing, blocks and renters from a second account of the host's own. Nothing sets CDAQ up yet, so there is no second marketplace, and no GPU is shared. [Status](#status) shows what works now and what comes next.
 
 ## Why
 
@@ -135,7 +135,7 @@ The guide is [docs/agent-setup.md](docs/agent-setup.md). It tells the agent what
 | `verify` | Ask each marketplace whether the machine can be rented | No | Yes |
 | `repair` | Re-apply a setup step that no longer holds | After you confirm | Yes |
 | `release` | Clear a hold whose renter has gone | After you confirm | Yes |
-| `list` | Create or change a listing on a marketplace | After you confirm | Yes |
+| `list` | Create or change a listing, or show what to enter for it | After you confirm | Yes |
 | `add` | Add a marketplace to a machine that is set up | After you confirm | Yes |
 | `remove` | Stop sharing with one marketplace | After you confirm | Yes |
 | `set` | Change the priority between kinds of renter | After you confirm | Yes |

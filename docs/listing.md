@@ -2,7 +2,7 @@
 
 How setup handles your listing on a marketplace, what it sends, and what `hostmux verify` tells you afterwards. Today that is [Vast](marketplaces/vast.md) alone.
 
-**Making and changing a listing is tested against a double of Vast, and was done on Vast itself for one machine with one GPU.** An earlier build made a listing there and changed its price for disk while a renter had the GPU, and gave it a later end date while nobody was there. It was a build with the call that lists, which a release [leaves out](#a-build-that-lists-nowhere). hostmux changed no price and no minimum bid there, and no discount or price for traffic was set. [What was seen](marketplaces/vast.md#what-was-seen-on-a-real-host) has the rest. Look at the listing in Vast's console after hostmux made one.
+**Making and changing a listing is tested against a double of Vast, and was done on Vast itself for one machine with one GPU.** An earlier build made a listing there and changed its price for disk while a renter had the GPU, and gave it a later end date while nobody was there. It was a build with the call that lists, which a release [leaves out](#a-build-that-lists-nowhere). hostmux changed no price for the GPU and no minimum bid there, and no discount or price for traffic was set. [What was seen](marketplaces/vast.md#what-was-seen-on-a-real-host) has the rest. Look at the listing in Vast's console after hostmux made one.
 
 ## Your choices
 
@@ -13,13 +13,15 @@ How setup handles your listing on a marketplace, what it sends, and what `hostmu
 | `change` | The listing that is there gets your values, and the old ones are lost. Setup stops if there is none. This answer is the only one that lets hostmux touch a listing that is there |
 | `later` | You list the machine yourself, whenever you want. hostmux sends nothing |
 
+That is so in a build that can list. A release cannot: with `create` or `change` it sends nothing and shows you [what to enter](#a-build-that-lists-nowhere).
+
 At a terminal, setup reads first whether there is a listing, shows it, and asks only what fits. For `change` it asks for a typed `yes` that names the listing, besides the one to the plan.
 
 **A listing without an end date is no obstacle.** One that was made in Vast's console may lack an end date or a minimum bid. Setup says that Vast does not show it, and you can keep or change the listing.
 
 **With `create` or `change`, hostmux compares your values with those that Vast shows:** the price, the minimum bid and the end date, and also the prices for disk and traffic and the discount for paying in advance. If Vast shows the first three as you gave them and none of the others differently, nothing is sent and hostmux asks for no `setup` key. Vast does not show how much disk it offers as volumes, and may not show each of the others. A value that it does not show is never taken for yours: it stays as it is then, and hostmux cannot see what it is. Setup says so. There are exceptions, [below](#simple-or-advanced).
 
-**Set `change` to `keep` in your answers file once it is done, and take `commitments` and `advanced` out.** A file that still says `change` puts its values back at the next run, over whatever you changed in Vast's console since.
+**Set `change` to `keep` in your answers file once it is done, and take `commitments` and `advanced` out.** In a build that can list, a file that still says `change` puts its values back at the next run, over whatever you changed in Vast's console since.
 
 ## What you decide
 
@@ -144,7 +146,7 @@ A new listing can take a while to be on offer. Then the move is Vast's, and you 
 
 ## Later
 
-`sudo hostmux list <marketplace>` makes or changes the listing of one marketplace that is connected, by everything that this page says. It touches no other marketplace. [Adding and removing a marketplace](add-and-remove.md#list) has its options.
+`sudo hostmux list <marketplace>` makes or changes the listing of one marketplace that is connected, or shows what to enter in a build that cannot list, by everything that this page says. It touches no other marketplace. [Adding and removing a marketplace](add-and-remove.md#list) has its options.
 
 ## How it ends
 

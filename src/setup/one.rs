@@ -274,7 +274,7 @@ impl One {
                 if places == [service::SETTINGS] && goes_by_others(look, record) {
                     return Probe::Blocked(format!(
                         "the coordinator goes by other settings than the ones in {}: it has not read \
-                         these since it started, and a listing is only made or changed once it has. \
+                         these since it started, and `hostmux list` goes on only once it has. \
                          `hostmux add {name}` has it read them, and `hostmux setup` too",
                         service::SETTINGS
                     ));
@@ -290,8 +290,8 @@ impl One {
                     }
                 };
                 Probe::Blocked(format!(
-                    "{} is not as setup left it, and a listing is only made or changed on a \
-                     machine that is whole. {how}",
+                    "{} is not as setup left it, and `hostmux list` goes on only on a machine \
+                     that is whole. {how}",
                     places.join(" and ")
                 ))
             }),
@@ -401,7 +401,7 @@ impl One {
         }
         if self.verb == Verb::Add && is_connected && !start.has_work(kit) {
             let Some(standing) = start.unread else {
-                self.is_whole(session)?;
+                self.is_whole(kit, session)?;
                 return Ok(Err(Exit::Ok));
             };
             show::plan(session.out, kit, &start)?;
@@ -441,10 +441,14 @@ impl One {
     }
 
     /// Says that there is nothing to add.
-    fn is_whole(&self, session: &mut Session<'_>) -> io::Result<()> {
+    fn is_whole(&self, kit: &Kit, session: &mut Session<'_>) -> io::Result<()> {
+        let lists = match kit.recipe(&self.name).is_some_and(|it| it.can_list()) {
+            true => "makes or changes the listing there",
+            false => "shows what to enter to make or change the listing there",
+        };
         let text = format!(
-            "{} is connected already, and nothing of it is missing. `hostmux list {}` makes or \
-             changes the listing there. Nothing was changed.",
+            "{} is connected already, and nothing of it is missing. `hostmux list {}` {lists}. \
+             Nothing was changed.",
             self.title, self.name
         );
         show::wrapped(session.out, "", &text)

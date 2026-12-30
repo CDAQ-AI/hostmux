@@ -614,7 +614,8 @@ impl Verb {
     }
 }
 
-/// `hostmux list <marketplace>`: makes or changes one listing, as setup does.
+/// `hostmux list <marketplace>`: makes or changes one listing, or shows what to enter for it, as
+/// setup does.
 ///
 /// # Errors
 ///
@@ -983,7 +984,7 @@ fn ask_one(
         ),
         None => (
             format!(
-                "Your listing on {title}: `create` one, `keep` the one that is there, or make one \
+                "Your listing on {title}: {make}, `keep` the one that is there, or make one \
                  yourself `later`?"
             ),
             "create, keep or later",

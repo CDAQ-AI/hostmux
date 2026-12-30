@@ -16,19 +16,21 @@ They are tested on a simulated machine and against a double of Vast. An earlier 
 
 `add` asks what setup asks, about this marketplace alone: its key, its listing, whether to rehearse, and a `yes` for each of its risks. Then it does the marketplace's steps, as [Setup](setup.md) describes them. The coordinator starts again with its new settings and keeps every hold.
 
-- **It changes no listing that is there.** `keep` leaves it, `create` makes one where there is none, and for new values there is `hostmux list`.
+- **It changes no listing that is there.** `keep` leaves it, `create` makes one where there is none, and for new values there is `hostmux list`. A build that cannot list, as a release, shows what to enter instead, for both.
 - **While another marketplace's renter has a GPU, or one is kept, it makes no listing.** Answer `later`, and make the listing with `hostmux list` once they have gone.
 - The priority between renters stays the one that you have. [`hostmux set priority`](priority-and-reserve.md) changes it.
 - A run that was stopped goes on when you run it again.
 - If a `remove` of the same marketplace did not come to its end, or you took it out of the settings yourself, and this is another machine there, `add` and `setup` refuse. Run `hostmux remove` first, because blocks may be left under the old number. That stays so if another command wrote the settings meanwhile, if an `add` failed and was taken back, and if the key's file has gone. If nothing says any more which number the old one was, they refuse every number: `remove` says what to look for then, and needs a `yes` at a terminal if another marketplace is connected and the key is still there. Once `remove` has taken the key away, any number goes on. A wrong number that you only correct after a first `add` that failed is not held up.
 - If you put settings back that name an earlier machine there, and setup wrote another one last, `add` and `setup` refuse as well. Run `hostmux uninstall` first, which looks at both, and then `hostmux setup`.
 - If you changed the settings by hand, these commands can refuse to go on from them, and say so. Move the file away, and `hostmux setup` writes it anew.
-- **`add` and `remove` start the coordinator again if it goes by other settings than those in the file,** also if nothing else is missing for them, and it keeps every hold. `remove` of a marketplace that is not connected only says it, and exits with `4`. `list` refuses then and names `add`, because a listing is only made once the coordinator has read what is there. [Status](status.md#what-needs-you) says how that is told. If the coordinator runs and does not answer, `add` does what is missing. If nothing is, it exits with `1`.
+- **`add` and `remove` start the coordinator again if it goes by other settings than those in the file,** also if nothing else is missing for them, and it keeps every hold. `remove` of a marketplace that is not connected only says it, and exits with `4`. `list` refuses then and names `add`, because it goes on only once the coordinator has read what is there. [Status](status.md#what-needs-you) says how that is told. If the coordinator runs and does not answer, `add` does what is missing. If nothing is, it exits with `1`.
 - If you changed the priority in the file and `add` or `remove` has the file read, the plan names that priority with its risks. It asks for no `yes` of its own.
 
 ## List
 
 `list` shows the listing that is there beside the one that would be sent, and makes or changes it by [the rules of setup](listing.md). It needs the marketplace's `setup` key again, which is not kept. It never ends a listing.
+
+**A release cannot list.** There `list` sends nothing and asks for no `setup` key: it shows [the values and where you enter them](listing.md#a-build-that-lists-nowhere).
 
 ## Remove
 

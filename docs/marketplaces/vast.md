@@ -2,7 +2,7 @@
 
 How hostmux works with [Vast](https://vast.ai), what it does on your account, and what it can cost you there.
 
-**What is built:** the adapter, the part of the coordinator that watches Vast and blocks GPUs there. It is tested against a double of Vast's API, and what it assumes about Vast was measured on a real listed machine with one GPU. `hostmux setup` connects it, `hostmux verify` says whether the machine can be rented, and setup can make your [listing](../listing.md). An earlier build also [ran against Vast itself](#what-was-seen-on-a-real-host), on one real host. All of it is left out of a build unless it is asked for, with `--features vast`, and the call that lists with `--features vast,vast-listing`.
+**What is built:** the adapter, the part of the coordinator that watches Vast and blocks GPUs there. It is tested against a double of Vast's API, and what it assumes about Vast was measured on a real listed machine with one GPU. `hostmux setup` connects it, `hostmux verify` says whether the machine can be rented, and setup can make your [listing](../listing.md) in a build that can list. An earlier build also [ran against Vast itself](#what-was-seen-on-a-real-host), on one real host. All of it is left out of a build unless it is asked for, with `--features vast`, and the call that lists with `--features vast,vast-listing`.
 
 hostmux is not affiliated with or endorsed by Vast.
 
