@@ -89,14 +89,15 @@ impl Browser {
         let to = OpenOptions::new().write(true).open(&to).expect("the pipe");
         let answers = BufReader::new(File::open(&from).expect("the other pipe"));
         let (tell, from) = channel();
-        thread::spawn(move || {
+        let listen = move || {
             for message in answers.split(0).map_while(Result::ok) {
                 let message = serde_json::from_slice(&message).expect("JSON");
                 if tell.send(message).is_err() {
                     break;
                 }
             }
-        });
+        };
+        hostmux::threads::start("test", listen).expect("a thread");
         let mut browser = Self {
             child,
             to,

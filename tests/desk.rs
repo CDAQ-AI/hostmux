@@ -301,13 +301,15 @@ fn an_open_status_does_not_keep_the_server_up() {
     page.open();
     let thread = page.thread.take().expect("it runs");
     let limit = Instant::now() + Duration::from_secs(20);
-    while !thread.is_finished() {
+    let ended = loop {
+        if let Some(ended) = thread.ends_within(Duration::from_millis(30)) {
+            break ended;
+        }
         assert!(Instant::now() < limit, "it does not end");
         // The last one can find nobody.
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| polled(&page)));
-        thread::sleep(Duration::from_millis(30));
-    }
-    assert_eq!(thread.join().expect("it ends"), Ended::Unused);
+    };
+    assert_eq!(ended, Ended::Unused);
 }
 
 /// The page says what `status` says, and is never better than it.

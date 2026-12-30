@@ -92,6 +92,8 @@ cargo build --release --locked
 ./target/release/hostmux commands
 ```
 
+Built like this, hostmux uses your system's C library, which is glibc on Ubuntu. Older builds of that kind have a fault that can end the coordinator or confuse it. If you have one, build it again, and [put the new program in place and restart the service](docs/setup.md#a-newer-program): until then the old one runs on.
+
 `hostmux check` reads the machine and changes nothing. To have `setup` prepare it, put the program where the service starts it, and run it from there:
 
 ```sh

@@ -188,9 +188,10 @@ impl Scene {
                     let callers = BTreeMap::from([(user, Caller::Host)]);
                     let door = Door::new(coordinator.clone(), callers, Limits::default());
                     let is_over = is_over.clone();
-                    std::thread::spawn(move || {
+                    let serve = move || {
                         door.serve_until(&listener, &|| is_over.load(Ordering::SeqCst));
-                    });
+                    };
+                    hostmux::threads::start("test", serve).expect("a thread");
                     *there = Some(coordinator);
                 }
                 // It looks by itself now and then.

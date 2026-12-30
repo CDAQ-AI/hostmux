@@ -164,7 +164,7 @@ impl Scene {
         let user = nix::unistd::geteuid().as_raw();
         let callers = BTreeMap::from([(user, Caller::Host)]);
         let door = Server::new(coordinator.clone(), callers, Limits::default());
-        std::thread::spawn(move || door.serve(&listener));
+        hostmux::threads::start("test", move || door.serve(&listener)).expect("a thread");
         *self.there.lock().unwrap() = Some(coordinator);
         self.host
             .set_coordinator(Some(Arc::new(move |method, path, body| {

@@ -763,7 +763,7 @@ fn whatever_goes_wrong_every_gpu_has_one_renter_and_the_host_is_told_the_truth()
     // For each kind of fault: the seeds that had it, and what was wrong there.
     let found: Mutex<BTreeMap<String, BTreeMap<u64, String>>> = Mutex::default();
     thread::scope(|scope| {
-        for thread in 0..threads {
+        let start = |thread| {
             let found = &found;
             scope.spawn(move || {
                 for seed in (first + thread..first + histories).step_by(threads as usize) {
@@ -778,7 +778,11 @@ fn whatever_goes_wrong_every_gpu_has_one_renter_and_the_host_is_told_the_truth()
                         found.entry(kind).or_default().insert(seed, fault);
                     }
                 }
-            });
+            })
+        };
+        let threads: Vec<_> = (0..threads).map(start).collect();
+        for thread in threads {
+            thread.join().expect("no panic");
         }
     });
     let found = found.into_inner().unwrap();

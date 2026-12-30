@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use hostmux::digest::sha256;
 use hostmux::release::{FIRST_LINE, LIST, SIGNATURE, Version, program_name};
+use hostmux::threads;
 
 /// A directory with key pairs, each under a name.
 pub struct Keys(PathBuf);
@@ -132,7 +133,7 @@ impl Page {
             let listener = TcpListener::bind(("127.0.0.1", 0)).expect("a free port");
             let host = listener.local_addr().expect("an address").to_string();
             let inner = inner.clone();
-            std::thread::spawn(move || {
+            let listen = move || {
                 for stream in listener.incoming().flatten() {
                     if inner.lock().expect("the page").is_over {
                         hangup::after_a_knock(stream);
@@ -141,12 +142,14 @@ impl Page {
                     // It serves more than one request, as GitHub's do. Its thread ends when the
                     // client goes.
                     let inner = inner.clone();
-                    std::thread::spawn(move || {
+                    let serve = move || {
                         let mut stream = BufReader::new(stream);
                         while matches!(serve(&mut stream, &inner), Ok(true)) {}
-                    });
+                    };
+                    threads::start("double", serve).expect("a thread");
                 }
-            });
+            };
+            threads::start("double", listen).expect("a thread");
             host
         };
         let (host, store) = (listen(), listen());

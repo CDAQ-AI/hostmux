@@ -1198,12 +1198,12 @@ fn a_redirect_is_not_followed() {
     let place = other.local_addr().expect("an address");
     let heard = Arc::new(AtomicUsize::new(0));
     let hears = heard.clone();
-    std::thread::spawn(move || {
+    let hears = move || {
         for _ in other.incoming() {
             hears.fetch_add(1, Ordering::SeqCst);
         }
-    });
-    std::thread::spawn(move || {
+    };
+    let leads_on = move || {
         for stream in first.incoming() {
             let mut stream = stream.expect("a connection");
             let _ = stream.read(&mut [0; 4096]);
@@ -1213,7 +1213,9 @@ fn a_redirect_is_not_followed() {
             );
             let _ = stream.write_all(answer.as_bytes());
         }
-    });
+    };
+    hostmux::threads::start("test", hears).expect("a thread");
+    hostmux::threads::start("test", leads_on).expect("a thread");
     let scene = Scene::new();
     let list = list::read(include_str!("../marketplaces.yaml")).expect("the list");
     let recipe = VastRecipe::new(&address, scene.clock.clone(), Pace::default());

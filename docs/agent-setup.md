@@ -66,6 +66,8 @@ cargo build --release --locked
 ./target/release/hostmux --version
 ```
 
+If the machine already has a hostmux that was built from source, it may be an older one with a fault: with the system's glibc, a detached thread can come to share its memory with another one, which can end the coordinator or confuse it. Build it again from the newest commit. The coordinator goes on with the old program until the new one is in its place and the service was restarted. [A newer program](setup.md#a-newer-program) says how, and what to look at first. Ask the owner before you do either.
+
 `setup` works only from `/usr/local/bin/hostmux`, owned by root, because the service starts the program from there. Ask the owner before you put it there:
 
 ```sh

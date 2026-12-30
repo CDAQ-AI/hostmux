@@ -9,7 +9,7 @@ use crate::http::{LONGEST_BODY, LONGEST_HEAD, Request, Unread, read};
 fn sent(pieces: &[&[u8]]) -> Result<Request, Unread> {
     let (mut near, far) = UnixStream::pair().expect("a pair of sockets");
     std::thread::scope(|scope| {
-        scope.spawn(move || {
+        let writer = scope.spawn(move || {
             for piece in pieces {
                 // The reader may have refused already.
                 let _ = near.write_all(piece);
@@ -17,6 +17,7 @@ fn sent(pieces: &[&[u8]]) -> Result<Request, Unread> {
         });
         let request = read(&far, Duration::from_secs(30));
         drop(far);
+        writer.join().expect("no panic");
         request
     })
 }

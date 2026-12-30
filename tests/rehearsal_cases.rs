@@ -785,8 +785,10 @@ fn play_all(look: impl Fn(usize) -> bool + Sync) {
     let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         let threads = std::thread::available_parallelism().map_or(4, usize::from);
-        for _ in 0..threads {
-            scope.spawn(|| while look(next.fetch_add(1, Ordering::Relaxed)) {});
+        let play = || while look(next.fetch_add(1, Ordering::Relaxed)) {};
+        let threads: Vec<_> = (0..threads).map(|_| scope.spawn(play)).collect();
+        for thread in threads {
+            thread.join().expect("no panic");
         }
     });
 }

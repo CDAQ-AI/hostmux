@@ -42,7 +42,7 @@ fn open_door(coordinator: &Arc<Coordinator>, caller: Option<Caller>, limits: Lim
     let user = nix::unistd::geteuid().as_raw();
     let callers: BTreeMap<u32, Caller> = caller.map(|caller| (user, caller)).into_iter().collect();
     let server = Server::new(coordinator.clone(), callers, limits);
-    std::thread::spawn(move || server.serve(&listener));
+    hostmux::threads::start("test", move || server.serve(&listener)).expect("a thread");
     Door {
         _directory: directory,
         socket,
