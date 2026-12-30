@@ -786,7 +786,8 @@ mod tests {
             let talk = Talk::new(Action::Repair, once);
             talk.says("Go? Type \"yes\" to go on: ");
             std::thread::scope(|scope| {
-                scope.spawn(|| asked(&talk));
+                let asks = std::thread::Builder::new().spawn_scoped(scope, || asked(&talk));
+                asks.expect("a thread");
                 talk.settles(Duration::from_secs(20));
                 let seen = talk.shown().question.expect("a question");
                 assert!(talk.leave());
@@ -803,7 +804,8 @@ mod tests {
         let talk = Talk::new(Action::Repair, "once");
         talk.says("Which one?\n> ");
         let answer = std::thread::scope(|scope| {
-            let asks = scope.spawn(|| asked(&talk));
+            let asks = std::thread::Builder::new().spawn_scoped(scope, || asked(&talk));
+            let asks = asks.expect("a thread");
             talk.settles(Duration::from_secs(20));
             let digest = talk.shown().question.expect("a question").digest;
             for lines in ["a-key\nmore", "a-key\r", "a-key\n"] {

@@ -1190,14 +1190,14 @@ fn the_rarer_states_are_for_everyone() {
     browser.eval(&format!(
         "document.querySelector('{reserve} [name=name]').value = 'second'"
     ));
-    browser.type_into(&format!("{reserve} [name='count']"), "two");
+    browser.type_into(&format!("{reserve} [name='count']"), "1.5");
     browser.click(&format!("{reserve} button"));
     browser.wait("document.querySelector('main').innerText.includes('This has to be a number')");
     let kept = format!(
         "[...document.querySelectorAll('{reserve} [name=name], {reserve} [name=count]')]\
          .map((it) => it.value)"
     );
-    assert_eq!(browser.eval(&kept), json!(["second", "two"]));
+    assert_eq!(browser.eval(&kept), json!(["second", "1.5"]));
     is_for_everyone(&mut browser, "33-refused");
     drop(page);
 
