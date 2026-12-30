@@ -1,21 +1,98 @@
 //! Runs a program that was checked, from memory. So a dry run leaves nothing on the disk, and
 //! nobody can change the program between the check and the run.
 
-use std::io;
-use std::process::ExitStatus;
+use std::io::{self, Read, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::process::{Command, ExitStatus, Stdio};
 
 /// Runs it with these arguments, at this process's terminal, and waits for its end.
 ///
 /// # Errors
 ///
 /// It did not run then.
-#[cfg(target_os = "linux")]
 pub fn run_from_memory(program: &[u8], args: &[String]) -> io::Result<ExitStatus> {
+    in_memory(program, args, Command::status)
+}
+
+/// Runs it with these arguments for a person who is not at this process's terminal. What it says
+/// goes to `says`. Where it asks, it has the answer of `asks`, or no more input if that is `None`.
+///
+/// # Errors
+///
+/// It did not run then, or what it said could not be read.
+pub fn run_apart(
+    program: &[u8],
+    args: &[String],
+    says: &mut dyn FnMut(&str),
+    asks: &mut dyn FnMut() -> Option<String>,
+) -> io::Result<ExitStatus> {
+    in_memory(program, args, |command| relay(command, says, asks))
+}
+
+/// What a program that is run apart writes where it waits for an answer. No text has it.
+pub(crate) const ASKS: u8 = 5;
+
+/// Runs a command between two pipes. Both of its outputs are one, so that they keep their order.
+fn relay(
+    command: &mut Command,
+    says: &mut dyn FnMut(&str),
+    asks: &mut dyn FnMut() -> Option<String>,
+) -> io::Result<ExitStatus> {
+    let (mut said, output) = UnixStream::pair()?;
+    let errors = output.try_clone()?;
+    command
+        .stdin(Stdio::piped())
+        .stdout(OwnedFd::from(output))
+        .stderr(OwnedFd::from(errors));
+    let mut child = command.spawn()?;
+    // The command holds the other end too, and it has to go for the end to be seen.
+    command.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut answers = child.stdin.take();
+    let (mut text, mut bytes) = (Vec::new(), [0; 4096]);
+    let read = loop {
+        let count = match said.read(&mut bytes) {
+            Ok(0) => break Ok(()),
+            Ok(count) => count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => break Err(error),
+        };
+        for byte in &bytes[..count] {
+            if *byte != ASKS {
+                text.push(*byte);
+            }
+            // A letter can come in two parts, and a line does not.
+            if matches!(*byte, ASKS | b'\n') {
+                says(&String::from_utf8_lossy(&text));
+                text.clear();
+            }
+            if *byte == ASKS {
+                let given = asks().zip(answers.as_mut());
+                let is_given = given.is_some_and(|(answer, to)| {
+                    to.write_all(format!("{answer}\n").as_bytes()).is_ok()
+                });
+                if !is_given {
+                    answers = None;
+                }
+            }
+        }
+    };
+    says(&String::from_utf8_lossy(&text));
+    drop(answers);
+    // Whatever was read, it is not left at work alone.
+    let status = child.wait()?;
+    read.map(|()| status)
+}
+
+#[cfg(target_os = "linux")]
+fn in_memory(
+    program: &[u8],
+    args: &[String],
+    run: impl FnOnce(&mut Command) -> io::Result<ExitStatus>,
+) -> io::Result<ExitStatus> {
     use std::fs::File;
-    use std::io::Write;
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
-    use std::process::Command;
 
     use nix::fcntl::{FcntlArg, SealFlag, fcntl};
     use nix::sys::memfd::memfd_create;
@@ -30,10 +107,8 @@ pub fn run_from_memory(program: &[u8], args: &[String]) -> io::Result<ExitStatus
         | SealFlag::F_SEAL_SEAL;
     fcntl(&file, FcntlArg::F_ADD_SEALS(seals))?;
     // The child has the same number for it, until it has become that program.
-    Command::new(format!("/proc/self/fd/{}", file.as_raw_fd()))
-        .arg0("hostmux")
-        .args(args)
-        .status()
+    let mut command = Command::new(format!("/proc/self/fd/{}", file.as_raw_fd()));
+    run(command.arg0("hostmux").args(args))
 }
 
 /// Asks for a file in memory that may be run. A system can be set to give none otherwise
@@ -54,14 +129,55 @@ fn to_be_run<T>(
     }
 }
 
-/// The same on a machine that hostmux changes nothing of.
-///
-/// # Errors
-///
-/// Always.
+/// hostmux changes nothing of another kind of machine.
 #[cfg(not(target_os = "linux"))]
-pub fn run_from_memory(_: &[u8], _: &[String]) -> io::Result<ExitStatus> {
+fn in_memory(
+    _: &[u8],
+    _: &[String],
+    _: impl FnOnce(&mut Command) -> io::Result<ExitStatus>,
+) -> io::Result<ExitStatus> {
     Err(io::Error::other("this is no Linux machine"))
+}
+
+#[cfg(test)]
+mod relay_tests {
+    use std::process::Command;
+
+    use super::relay;
+
+    /// Plays a program, and gives its status and what was said, with each question as `?`.
+    fn play(script: &str, answers: &[&str]) -> (Option<i32>, String) {
+        let said = std::cell::RefCell::new(String::new());
+        let mut answers = answers.iter();
+        let status = relay(
+            Command::new("/bin/sh").args(["-c", script]),
+            &mut |text| said.borrow_mut().push_str(text),
+            &mut || {
+                said.borrow_mut().push('?');
+                answers.next().map(|it| (*it).to_owned())
+            },
+        );
+        (status.expect("it runs").code(), said.into_inner())
+    }
+
+    #[test]
+    fn a_program_that_is_run_apart_is_heard_and_answered() {
+        let script = "echo out; echo err >&2; printf 'Go on: \\005'; read a; echo \"it was $a\"; \
+                      printf 'More: \\005'; read b || echo nobody; exit 4";
+        assert_eq!(
+            play(script, &["yes"]),
+            (
+                Some(4),
+                "out\nerr\nGo on: ?it was yes\nMore: ?nobody\n".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn a_program_that_ends_by_itself_leaves_nothing_waiting() {
+        assert_eq!(play("printf 'half a'", &[]), (Some(0), "half a".to_owned()));
+        assert_eq!(play("kill -9 $$", &[]).0, None);
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]

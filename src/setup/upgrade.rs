@@ -43,13 +43,19 @@ pub fn upgrade(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Resul
         let known = [
             "--knows",
             "--exactly",
+            "--relayed",
             "--over",
             "--answers",
             "--yes",
             "--dry-run",
         ];
         return match (Version::read(from), options(rest, &known)) {
-            (Some(from), Some(options)) => take_over(from, &options, kit, session),
+            (Some(from), Some(options)) => {
+                if options.relayed {
+                    session.person.is_relayed();
+                }
+                take_over(from, &options, kit, session)
+            }
             _ => usage(session, "upgrade"),
         };
     }
@@ -245,7 +251,21 @@ fn hand_over(
         args.push("--dry-run".to_owned());
     }
     session.out.flush()?;
-    let code = match session.hosts.run(program, &args) {
+    let ran = match session.person.is_elsewhere() {
+        false => session.hosts.run(program, &args),
+        true => {
+            args.push("--relayed".to_owned());
+            let (out, person) = (&mut *session.out, &mut *session.person);
+            let mut says = |text: &str| {
+                let _ = out.write_all(text.as_bytes());
+            };
+            let mut asks = || person.ask().ok().flatten();
+            session
+                .hosts
+                .run_apart(program, &args, &mut says, &mut asks)
+        }
+    };
+    let code = match ran {
         Ok(code) => code,
         Err(error) => {
             let why = format!(

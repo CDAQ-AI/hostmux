@@ -75,6 +75,22 @@ pub trait Hosts {
     ///
     /// It did not run then.
     fn run(&self, program: &[u8], args: &[String]) -> io::Result<Option<i32>>;
+
+    /// The same for a person who is not at this terminal: what it says goes to `says`, and what
+    /// it asks to `asks`, which gives `None` if nobody answers.
+    ///
+    /// # Errors
+    ///
+    /// It did not run then, or what it said could not be read.
+    fn run_apart(
+        &self,
+        _program: &[u8],
+        _args: &[String],
+        _says: &mut dyn FnMut(&str),
+        _asks: &mut dyn FnMut() -> Option<String>,
+    ) -> io::Result<Option<i32>> {
+        Err(io::Error::other("it can be run only at a terminal"))
+    }
 }
 
 /// What was asked for on the command line.
@@ -100,6 +116,8 @@ struct Options {
     over: Option<String>,
     /// The answers and the keys that were typed into the web page, in place of a file with them.
     given: Option<Given>,
+    /// Whoever is asked is at the page of the hostmux that started this one.
+    relayed: bool,
 }
 
 impl Options {
@@ -164,6 +182,7 @@ fn options(args: &[&str], known: &[&str]) -> Option<Options> {
                 continue;
             }
             "--exactly" => &mut options.exactly,
+            "--relayed" => &mut options.relayed,
             "--yes" => &mut options.yes,
             "--dry-run" => &mut options.dry_run,
             "--json" => &mut options.json,
