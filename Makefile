@@ -42,7 +42,7 @@ HISTORIES ?= 200000
 VAST_HISTORIES ?= 4000
 UPGRADES ?= 40000
 
-.PHONY: help check fmt format lint test $(SETS:%=lint-%) $(SETS:%=test-%) $(SETS:%=msrv-%) browser model vast-model msrv deny vendor vendor-check update build release release-check
+.PHONY: help check fmt format lint test $(SETS:%=lint-%) $(SETS:%=test-%) $(SETS:%=msrv-%) browser model vast-model msrv musl deny vendor vendor-check update build release release-check
 
 help: ## List the targets
 	@awk -F':.*## ' '/^[a-z-]+:.*## /{printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -86,6 +86,13 @@ msrv: $(SETS:%=msrv-%) ## Test on the oldest supported Rust (rustup toolchain in
 
 $(SETS:%=msrv-%): msrv-%:
 	cargo +$(MSRV) test --locked $(FEATURES_$*) $(TESTS_$*)
+
+# What ships is linked with musl, and `make check` runs with the system's C library. The C of
+# `ring` is compiled as scripts/release/build.sh does it.
+musl: export CC_x86_64_unknown_linux_musl := gcc
+musl: export CFLAGS_x86_64_unknown_linux_musl := -U_FORTIFY_SOURCE
+musl: ## Run the tests of what a release has with musl, on Linux (rustup target add x86_64-unknown-linux-musl)
+	cargo test --locked --target x86_64-unknown-linux-musl --features $(RELEASE) --workspace
 
 # Without the registry's index, cargo-deny only warns that it cannot tell which
 # crates were withdrawn. `vendor-check` fetches the index, and the option makes

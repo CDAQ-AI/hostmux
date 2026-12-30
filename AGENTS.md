@@ -63,6 +63,7 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 | Build what a release has, unsigned | `make release`, on Linux with Rust's `x86_64-unknown-linux-musl` target |
 | Test the web page in a real browser, for a change to it | `make browser`, with Chrome or Chromium. `make check` lists these tests as ignored |
 | Test on the oldest supported Rust | `make msrv` |
+| Run the tests with musl, the C library that a release has | `make musl`, on Linux with the same target as `make release` |
 | Check dependencies | `make deny` |
 | Update `Cargo.lock` and `vendor/` after changing `Cargo.toml` | `make vendor` |
 | Take a newer version of a dependency | `make update CRATE=<name>` |

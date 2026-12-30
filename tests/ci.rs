@@ -74,6 +74,20 @@ fn a_test_program_that_detaches_a_thread_fails() {
     assert!(MAKEFILE.contains(rule));
 }
 
+/// A release is linked with musl, and the other jobs test with glibc.
+#[test]
+fn what_ships_is_tested_with_its_own_c_library() {
+    let workflow = workflow();
+    let job = &workflow["jobs"]["musl"];
+    assert!(job["if"].is_badvalue());
+    let steps = job["steps"].as_vec().expect("the steps");
+    let last = steps.last().expect("a step");
+    assert_eq!(last["run"].as_str(), Some("make musl"));
+    let rule = "\n\tcargo test --locked --target x86_64-unknown-linux-musl --features $(RELEASE) \
+                --workspace\n";
+    assert!(MAKEFILE.contains(rule));
+}
+
 /// `main` requires `check`, `msrv` and `deny` by their names. A job that is skipped counts as
 /// passed on GitHub, so the first two look at what became of their parts.
 #[test]
