@@ -76,7 +76,7 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 4. **Written before done.** The coordinator writes a hold down before it blocks for it, a grant before it answers, and a release before it unblocks. When in doubt, it refuses. A change to `src/coordinator/` keeps both, with a test for each new way to fail, and passes `make model`.
 5. **No test can change the machine it runs on.** Only `src/main.rs` reaches the real machine, and only a build without debug assertions can change it. `tests/safety.rs` holds this. A new kind of change is a variant of `Change` with its undo, and `tests/setup.rs` breaks it at every call.
 6. **`unsafe` is forbidden** unless the pull request says why the standard library cannot do the job, in a narrow block with a `// SAFETY:` comment.
-7. **No thread is detached,** because glibc can give the stack of a detached thread to another one while the first still ends, and then both write to it. To drop a `JoinHandle` detaches: join it, or start the thread with `threads::start`. On Linux `make check` ends a test program that detaches one, by `scripts/ci/no-detach.sh`.
+7. **No thread is detached,** because glibc can give the stack of a detached thread to another one while the first still ends, and then both write to it. To drop a `JoinHandle` detaches: join it, or start the thread with `threads::start`. On Linux `make check` fails if a test program detaches one, and says where, by `scripts/ci/no-detach.sh`.
 8. **Documents change with the code.** The README's command and status tables, `docs/agent-setup.md` and `hostmux help` say the same thing as the code, and `api/local/openapi.yaml` and `docs/local-interface.md` the same as the server. Tests in `tests/docs.rs` hold them to it.
 
 ## Done means

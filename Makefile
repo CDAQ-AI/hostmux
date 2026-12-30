@@ -60,7 +60,7 @@ lint: $(SETS:%=lint-%) ## Clippy with warnings as errors, for each set of featur
 $(SETS:%=lint-%): lint-%:
 	cargo clippy --workspace --all-targets --locked $(FEATURES_$*) -- -D warnings
 
-# On Linux a program that detaches a thread ends there: src/threads.rs and the script say why.
+# On Linux this fails if a program detaches a thread: src/threads.rs and the script say why.
 test: $(SETS:%=test-%) ## Run every test, or those of one set of features with test-<set>
 
 $(SETS:%=test-%): test-%:

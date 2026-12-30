@@ -12,16 +12,15 @@ fi
 here=$(cd "$(dirname "$0")" && pwd)
 place=$(mktemp -d)
 trap 'rm -rf "$place"' EXIT
-compiler=${CC:-cc}
-"$compiler" -shared -fPIC -O1 -Wall -Werror -o "$place/detach.so" "$here/detach.c"
-"$compiler" -DPROGRAM -pthread -Wall -Werror -o "$place/detaches" "$here/detach.c"
+# It may be more than one word, as `ccache gcc` is.
+read -ra compiler <<<"${CC:-cc}"
+"${compiler[@]}" -shared -fPIC -O1 -Wall -Werror -o "$place/detach.so" "$here/detach.c" -ldl
+"${compiler[@]}" -DPROGRAM -pthread -Wall -Werror -o "$place/detaches" "$here/detach.c"
 
 export HOSTMUX_DETACHED=$place/told
 # One that detaches is seen, or all that follows would show nothing.
-"$place/detaches" || { echo "no-detach: the program that is to be caught does not run" >&2; exit 1; }
-caught=0
-{ LD_PRELOAD=$place/detach.so "$place/detaches" || caught=1; } >/dev/null 2>&1
-if [ "$caught" = 0 ] || [ ! -s "$place/told" ]; then
+LD_PRELOAD=$place/detach.so "$place/detaches"
+if [ ! -s "$place/told" ]; then
     echo "no-detach: a program that detaches a thread was not caught" >&2
     exit 1
 fi
@@ -34,8 +33,12 @@ export "CARGO_TARGET_${target}_RUNNER=env LD_PRELOAD=$place/detach.so"
 status=0
 "$@" || status=$?
 if [ -s "$place/told" ]; then
-    echo "no-detach: a thread was detached:" >&2
+    echo "no-detach: a thread was detached. src/threads.rs says why none may be:" >&2
     head -n 60 "$place/told" >&2
+    if [ "$status" != 0 ]; then
+        echo "no-detach: the tests failed too, which can be why: one that fails drops its handles" >&2
+        exit "$status"
+    fi
     exit 1
 fi
 exit "$status"

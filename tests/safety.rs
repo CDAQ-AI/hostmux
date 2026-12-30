@@ -223,7 +223,7 @@ fn detaches(text: &str) -> Vec<usize> {
 
 /// A thread whose handle is dropped is detached, and `src/threads.rs` says what is wrong with
 /// that. A handle that has a name and is dropped later is not seen here. `make check` sees it on
-/// Linux, where scripts/ci/no-detach.sh ends a program that detaches a thread.
+/// Linux, where scripts/ci/no-detach.sh notes each thread that a program detaches.
 #[test]
 fn no_thread_is_detached() {
     let word = "sp\u{61}wn";
