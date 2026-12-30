@@ -233,6 +233,27 @@ fn a_block_is_said_to_be_there_once_it_is() {
     }
 }
 
+/// Two renters on one GPU are what the page says first.
+#[test]
+fn a_double_booking_is_the_headline() {
+    let (host, world) = (ready(), World::new(1, &[Scope::Gpu]));
+    let coordinator = world.start();
+    tick_later(&world, &coordinator);
+    let request = world.request("one", &[0]);
+    coordinator.create_hold(&cdaq(), &request).expect("a hold");
+    world.markets[0].rent_through_a_block(&world.gpu(0), hostmux::names::Class::OnDemand);
+    tick_later(&world, &coordinator);
+    let page = page_of(&host, &world, &coordinator);
+    let shown = page.get("/status");
+    assert_eq!(
+        shown.headline(),
+        "DOUBLE BOOKING: two renters are on one GPU"
+    );
+    let words = grid(&shown).concat();
+    let twice = words.iter().filter(|word| *word == "Double booking");
+    assert_eq!(twice.count(), 2, "{words:?}");
+}
+
 /// However many pages are open, the coordinator is asked once for all of them.
 #[test]
 fn many_pages_ask_the_coordinator_once() {
@@ -769,6 +790,12 @@ fn a_second_command_says_that_it_was_not_begun() {
     })));
     let page = Page::opened(&host, kit());
     assert_eq!(page.form("/do", &[("what", "repair")]).status, 303);
+    // Setup does not begin beside it, and the page is not stopped under it.
+    for path in ["/review", "/stop"] {
+        let reply = page.form(path, &[("yes", "yes")]);
+        let leads = (reply.status, reply.header("location"));
+        assert_eq!(leads, (303, Some("/doing")), "{path}");
+    }
     let second = page.form("/do", &[("what", "uninstall")]);
     assert_eq!(second.status, 409, "{}", second.whole_text());
     assert_eq!(second.headline(), "This was not begun");

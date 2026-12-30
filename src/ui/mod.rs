@@ -393,8 +393,9 @@ impl Server<'_> {
                 turn = locked(&self.turn);
                 continue;
             }
-            // One that was said yes to is on its way here.
-            if !self.site.wizard.is_running() && !self.desk.is_at_work() {
+            // A run that was said yes to is on its way here. A command that is on its way when the
+            // page is stopped has done nothing yet, and is not begun any more.
+            if !self.site.wizard.is_running() {
                 if let Some(over) = turn.over {
                     return over;
                 }

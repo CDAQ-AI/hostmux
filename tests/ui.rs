@@ -713,6 +713,7 @@ fn nothing_is_taken_while_a_run_goes_on() {
         ("/last", &[]),
         ("/review", &yes.pairs()),
         ("/stop", &[]),
+        ("/do", &[("what", "uninstall")]),
     ] {
         let reply = page.form(path, fields);
         assert_eq!(

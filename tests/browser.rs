@@ -1155,6 +1155,64 @@ fn a_drifted_fix_is_repaired_in_the_browser() {
     at(&mut browser, "/status", "status");
 }
 
+/// While a block is made, without root, on a machine that was never set up, and with a form that is
+/// refused.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn the_rarer_states_are_for_everyone() {
+    let mut browser = Browser::start();
+    let world = World::new(2, &[Scope::Machine]);
+    let coordinator = world.start();
+    world::tick_later(&world, &coordinator);
+    let machine = served::ready();
+    let page = status_of(&mut browser, &machine, &world, &coordinator);
+    let (tell, told) = std::sync::mpsc::channel::<()>();
+    let (goes_on, waits) = std::sync::mpsc::channel::<()>();
+    world.markets[0].before_next_block(move |_| {
+        let _ = tell.send(());
+        let _ = waits.recv();
+    });
+    let request = world.request("one", &[0]);
+    thread::scope(|scope| {
+        let asks = scope.spawn(|| coordinator.create_hold(&cdaq(), &request));
+        told.recv().expect("a block is asked for");
+        browser.wait("document.querySelector('main').innerText.includes('Being blocked')");
+        is_for_everyone(&mut browser, "31-being-blocked");
+        drop(goes_on);
+        asks.join().expect("it ends").expect("a hold");
+    });
+    browser.wait("document.querySelector('main').innerText.includes('Blocked by hostmux')");
+    is_for_everyone(&mut browser, "32-blocked");
+    browser.go(&format!("http://{}/change", page.address));
+    at(&mut browser, "/change", "change");
+    let reserve = "form:has(#reserve-name)";
+    browser.eval(&format!(
+        "document.querySelector('{reserve} [name=name]').value = 'second'"
+    ));
+    browser.type_into(&format!("{reserve} [name='count']"), "two");
+    browser.click(&format!("{reserve} button"));
+    browser.wait("document.querySelector('main').innerText.includes('This has to be a number')");
+    let kept = format!(
+        "[...document.querySelectorAll('{reserve} [name=name], {reserve} [name=count]')]\
+         .map((it) => it.value)"
+    );
+    assert_eq!(browser.eval(&kept), json!(["second", "two"]));
+    is_for_everyone(&mut browser, "33-refused");
+    drop(page);
+
+    let machine = served::ready();
+    machine.become_user();
+    let _user = status_of(&mut browser, &machine, &world, &coordinator);
+    is_for_everyone(&mut browser, "34-without-root");
+    let page = Page::start(&host(), served::kit(), true, limits());
+    browser.go(&page.link);
+    browser.click("button");
+    browser.wait("document.querySelector('#page').dataset.screen === 'found'");
+    browser.go(&format!("http://{}/status", page.address));
+    at(&mut browser, "/status", "status");
+    is_for_everyone(&mut browser, "35-never-set-up");
+}
+
 /// Once nobody answers, or somebody else does, what is shown is not called current any more.
 #[test]
 #[ignore = "needs a browser: make browser"]
