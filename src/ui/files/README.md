@@ -1,0 +1,13 @@
+# The files of the page
+
+They are in the program, and the page loads nothing from anywhere else.
+
+| File | What it is | From | Licence | SHA-256 |
+| --- | --- | --- | --- | --- |
+| `htmx/htmx.min.js` | htmx 4.0.2 | `dist/htmx.min.js` of `htmx.org` 4.0.2 on npm, unchanged | Zero-Clause BSD, `htmx/LICENSE` | `fd25ba3fe5e44768756f23862a6daa4f928192199a121e825e882e719bc8aabd` |
+| `fonts/inter.woff2` | Inter 4.001, Latin, weights 400 to 700 | `files/inter-latin-opsz-normal.woff2` of `@fontsource-variable/inter` 5.3.0, with `fonttools varLib.instancer … wght=400:700` | SIL OFL 1.1, `fonts/Inter-OFL.txt` | `98895a5c958554931c5ba3b0631aaa3bc4bafb9661ccb45ebb311f1cd180c12c` |
+| `fonts/jetbrains-mono.woff2` | JetBrains Mono 2.211, Latin, weights 400 to 500 | `files/jetbrains-mono-latin-wght-normal.woff2` of `@fontsource-variable/jetbrains-mono` 5.3.0, with `fonttools varLib.instancer … wght=400:500` | SIL OFL 1.1, `fonts/JetBrainsMono-OFL.txt` | `a09171d4f10cda571ac87e9674c07b3585874162b7f5ae5039f05304ca139b81` |
+
+Nobody edits these. A newer one is taken whole, with its version and checksum here. A test compares them.
+
+`tokens.css`, `page.css` and `page.js` are hostmux's own. The marks come from `assets/`, where CDAQ's are in a folder of their own that a fork replaces.

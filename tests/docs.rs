@@ -238,6 +238,35 @@ fn the_interfaces_document_has_a_licence_of_its_own() {
     assert!(licence.contains("Version 2.0, January 2004"));
 }
 
+/// The page on the web page says what the server does: its times, and that it is on loopback.
+#[test]
+fn the_page_on_the_web_page_says_what_the_server_does() {
+    let page = read("docs/web.md");
+    let limits = hostmux::ui::Limits::default();
+    let link = format!("for {} minutes", limits.link.as_secs() / 60);
+    let idle = format!("{} minutes after the last use", limits.idle.as_secs() / 60);
+    let ui = hostmux::commands::find("ui").expect("the command");
+    assert_eq!(ui.status, Status::Available);
+    let help = ui.details.split_whitespace().collect::<Vec<_>>().join(" ");
+    for what in ["`127.0.0.1` alone", "`--port <port>`", &link, &idle] {
+        assert!(page.contains(what), "docs/web.md does not say {what}");
+    }
+    assert!(help.contains(&idle), "{help}");
+    assert!(help.contains(&link.replace("for", "within")), "{help}");
+    for status in ["0", "4", "1", "2"] {
+        assert!(page.contains(&format!("| `{status}` |")), "{status}");
+        assert!(ui.details.contains(&format!("\n  {status}  ")), "{status}");
+    }
+    for other in ["README.md", "docs/agent-setup.md", "docs/how-it-works.md"] {
+        assert!(read(other).contains("web.md"), "{other}");
+    }
+    // What the program has of others is named with its licence.
+    let notice = read("NOTICE");
+    for name in ["htmx", "Inter", "JetBrains Mono"] {
+        assert!(notice.contains(name), "{name}");
+    }
+}
+
 #[test]
 fn the_service_is_explained_wherever_the_commands_are() {
     let run = format!("`hostmux {SERVICE}`");

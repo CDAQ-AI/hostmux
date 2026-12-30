@@ -104,6 +104,8 @@ Then, only for a chosen marketplace whose `connects` is `true`, tell the owner w
 
 Needs `setup` to be `available`.
 
+Use `setup` with an answers file. `hostmux ui` serves the same setup as [a page for a person](web.md): if the owner would rather answer it themselves, tell them to run `sudo hostmux ui` in their own terminal. Its link lets in whoever opens it first, so do not run it for them, and never open or repeat the link.
+
 hostmux can take the owner's decisions from an answers file, so that a run asks nothing. The file holds no secret: it names the file or environment variable each key is read from. `hostmux help setup` gives the file's format, and [Setup](setup.md#answers-from-a-file) explains each field: `format`, `marketplaces`, `prices`, `priority`, `rehearse`, `installer_may_report`, `look_for_newer_version` and `accept_risks`. Whether CDAQ's installer may report its steps, and whether `status` may look for a newer version, are the owner's decisions too.
 
 1. Write the answers file from the owner's decisions and show it to them. Nobody but its owner may be able to write it, and on Ubuntu the group usually can, which hostmux refuses: `chmod 600 <file>`.

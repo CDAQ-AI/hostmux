@@ -15,7 +15,7 @@ use crate::recipe::Kit;
 use crate::service::{self, Known, StartError};
 use crate::setup::person::Person;
 use crate::setup::{self, Hosts};
-use crate::{CREDIT, REPOSITORY, VERSION};
+use crate::{CREDIT, REPOSITORY, VERSION, ui};
 
 /// What a run of the tool exits with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,6 +130,7 @@ fn dispatch(args: &[String], session: &mut Session<'_>) -> io::Result<Exit> {
         ("repair", args) => setup::repair(args, &Kit::of_this_build(), session),
         ("release", args) => setup::release(args, &Kit::of_this_build(), session),
         ("verify", args) => setup::verify(args, &Kit::of_this_build(), session),
+        ("ui", args) => ui::ui(args, &Kit::of_this_build(), session),
         ("upgrade", args) => setup::upgrade(args, &Kit::of_this_build(), session),
         ("uninstall", args) => setup::uninstall(args, &Kit::of_this_build(), session),
         (name, _) => match find(name) {

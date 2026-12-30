@@ -162,7 +162,7 @@ Each marketplace, and the machine itself, has a **recipe**: a list of steps. A s
 | A watched marketplace's coordinator key | Read the machine and its rentals, and block and release. It cannot list, unlist or price. | A file that only the coordinator's user or root can read. |
 | A watched marketplace's setup key, only if you want hostmux to create or change a [listing](listing.md) | Create or change the listing. | In memory until that run of `setup`, `add` or `list` ends. Never written to disk. Setup tells you to revoke it afterwards. |
 
-A key is typed at a prompt that does not echo, or read from a file or environment variable you name. It is never accepted as a command-line argument, because arguments are visible to other users and kept in the shell's history.
+A key is typed at a prompt that does not echo or into the [web page](web.md#your-keys), or read from a file or environment variable you name. It is never accepted as a command-line argument, because arguments are visible to other users and kept in the shell's history.
 
 ## What is stored, and where
 
@@ -174,6 +174,6 @@ The record of setup's changes is apart from them, in `/var/lib/hostmux-setup/cha
 
 - **Rust, kept small.** One static binary, synchronous code, few dependencies, each one justified. Their source is in `vendor/`, so everything a release contains can be read in one place.
 - **The coordinator is a service,** `hostmux run`, which the system starts and starts again if it stops. It runs as a user of its own, `hostmux`, who cannot log in. That user is in the group `docker`, because Docker is how the coordinator sees containers, and whoever is in that group can do on the machine what root can. So a fault in the coordinator is as serious as one in a program of root's. Its settings are in `/etc/hostmux/coordinator.json`, which setup writes. It tells you of trouble in the service's log, in `status`, and [through a command of yours](status.md#alerts) if you name one.
-- **The web page is served by the tool itself,** from the machine's loopback address, with the pages rendered on the server and no build step for the front end.
+- **[The web page](web.md) is served by the tool itself,** on the machine's loopback address and nowhere else. The pages are made on the server from the same questions and the same plan as at a terminal, and the plan is applied by the same code. What the browser needs is in the program: [htmx](https://htmx.org), one file that nobody edits, and a few lines of hostmux's own. Every form works without them. There is no build step for the front end.
 - **Everything is tested without hardware.** Each adapter has a double that plays its marketplace's API, and a simulated machine plays Docker and the GPUs, so the whole hold-and-release cycle runs in CI. Real machines are used to measure a marketplace before its adapter is written, and to check a release.
-- **A marketplace can be left out.** The adapter for [Vast](marketplaces/vast.md) and the network client it uses are in a build only if they are asked for. Without them, and without [`upgrade`](upgrade.md), hostmux has no code that opens a network connection.
+- **A marketplace can be left out.** The adapter for [Vast](marketplaces/vast.md) and the network client it uses are in a build only if they are asked for. Without them, and without [`upgrade`](upgrade.md), hostmux has no code that opens a connection to another machine.

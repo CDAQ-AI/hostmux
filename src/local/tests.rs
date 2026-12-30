@@ -2,8 +2,8 @@ use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
-use super::http::{LONGEST_BODY, LONGEST_HEAD, Request, Unread, read};
 use super::peer;
+use crate::http::{LONGEST_BODY, LONGEST_HEAD, Request, Unread, read};
 
 /// Sends these pieces one after another and closes.
 fn sent(pieces: &[&[u8]]) -> Result<Request, Unread> {
@@ -27,6 +27,10 @@ fn a_request_is_read_however_it_is_cut() {
     let expected = Request {
         method: "POST".to_owned(),
         path: "/v1/holds".to_owned(),
+        headers: vec![
+            ("Host".to_owned(), "x".to_owned()),
+            ("content-LENGTH".to_owned(), "4".to_owned()),
+        ],
         body: b"body".to_vec(),
     };
     for cut in 0..whole.len() {

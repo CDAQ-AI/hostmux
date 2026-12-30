@@ -1,0 +1,95 @@
+/* The colours, the type and the measures of the page. A fork that wants its own look changes this
+   file and the marks. The names of the colours are Material's roles. */
+
+@font-face {
+  font-family: "Inter";
+  src: url("/files/inter.woff2") format("woff2");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/files/jetbrains-mono.woff2") format("woff2");
+  font-weight: 400 500;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light dark;
+
+  --sans: "Inter", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, monospace;
+  --radius: 12px;
+  --radius-small: 6px;
+  --line: 1px;
+
+  --md-sys-color-surface: #fbfbfa;
+  --md-sys-color-surface-container: #f0f1ef;
+  --md-sys-color-on-surface: #14161c;
+  --md-sys-color-on-surface-variant: #4a4e5a;
+  --md-sys-color-outline: #74798a;
+  --md-sys-color-outline-variant: #d3d5da;
+  --md-sys-color-primary: #14161c;
+  --md-sys-color-on-primary: #ffffff;
+  --md-sys-color-secondary: #0b6b3f;
+  --md-sys-color-tertiary: #7a5200;
+  --md-sys-color-error: #a4201c;
+  --md-sys-color-error-container: #fdecea;
+  --md-sys-color-on-error-container: #57100d;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --md-sys-color-surface: #0b0c10;
+    --md-sys-color-surface-container: #171920;
+    --md-sys-color-on-surface: #f1f2f4;
+    --md-sys-color-on-surface-variant: #b6bac6;
+    --md-sys-color-outline: #858a9a;
+    --md-sys-color-outline-variant: #33363f;
+    --md-sys-color-primary: #2fe38a;
+    --md-sys-color-on-primary: #04210f;
+    --md-sys-color-secondary: #2fe38a;
+    --md-sys-color-tertiary: #ffb81c;
+    --md-sys-color-error: #ffb0a8;
+    --md-sys-color-error-container: #3a1412;
+    --md-sys-color-on-error-container: #ffdad5;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --line: 2px;
+    --md-sys-color-surface: #ffffff;
+    --md-sys-color-surface-container: #ffffff;
+    --md-sys-color-on-surface: #000000;
+    --md-sys-color-on-surface-variant: #1c1e24;
+    --md-sys-color-outline: #000000;
+    --md-sys-color-outline-variant: #4a4e5a;
+    --md-sys-color-primary: #000000;
+    --md-sys-color-on-primary: #ffffff;
+    --md-sys-color-secondary: #00401f;
+    --md-sys-color-tertiary: #4a3000;
+    --md-sys-color-error: #7a0c08;
+    --md-sys-color-error-container: #ffffff;
+    --md-sys-color-on-error-container: #5c0805;
+  }
+}
+
+@media (prefers-contrast: more) and (prefers-color-scheme: dark) {
+  :root {
+    --md-sys-color-surface: #000000;
+    --md-sys-color-surface-container: #000000;
+    --md-sys-color-on-surface: #ffffff;
+    --md-sys-color-on-surface-variant: #e6e8ee;
+    --md-sys-color-outline: #ffffff;
+    --md-sys-color-outline-variant: #b6bac6;
+    --md-sys-color-primary: #7dffbd;
+    --md-sys-color-on-primary: #000000;
+    --md-sys-color-secondary: #7dffbd;
+    --md-sys-color-tertiary: #ffd673;
+    --md-sys-color-error: #ffd2cc;
+    --md-sys-color-error-container: #000000;
+    --md-sys-color-on-error-container: #ffe5e1;
+  }
+}

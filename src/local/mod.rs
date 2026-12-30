@@ -3,7 +3,6 @@
 //! it, and a test holds this code to that document.
 
 pub mod client;
-mod http;
 mod peer;
 #[cfg(test)]
 mod tests;
@@ -25,8 +24,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::coordinator::book::Kind;
 use crate::coordinator::view::View;
 use crate::coordinator::{Caller, Coordinator, HoldRequest, Outcome, Refusal};
+use crate::http::{self, Request, Unread};
 use crate::names::{Class, GpuId, Marketplace, Reference};
-use http::{Request, Unread};
 
 /// The most disk one hold can ask for.
 pub const MOST_DISK_GB: u64 = 1_000_000;

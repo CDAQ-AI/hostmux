@@ -1,27 +1,88 @@
-//! The little of HTTP/1.1 that the local interface needs.
+//! The little of HTTP/1.1 that the local interface and the web page need.
 //!
 //! One request on each connection, with its length given ahead. Everything else
 //! is refused, so there is never a doubt about where a request ends.
 
 use std::io::{self, Read, Write};
+use std::net::TcpStream;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 /// The most that a request line and its headers may take.
-pub(super) const LONGEST_HEAD: usize = 8 * 1024;
+pub(crate) const LONGEST_HEAD: usize = 8 * 1024;
 /// The most that a request's body may take.
-pub(super) const LONGEST_BODY: usize = 64 * 1024;
+pub(crate) const LONGEST_BODY: usize = 64 * 1024;
+
+/// A connection that a request comes in on.
+pub(crate) trait Stream {
+    /// Limits how long the next read may wait.
+    fn wait_at_most(&self, limit: Duration) -> io::Result<()>;
+    /// Reads what is there.
+    fn take(&self, into: &mut [u8]) -> io::Result<usize>;
+    /// Writes all of it.
+    fn give(&self, bytes: &[u8]) -> io::Result<()>;
+    /// Has no read wait from here on.
+    fn never_wait(&self) -> io::Result<()>;
+}
+
+macro_rules! stream {
+    ($kind:ty) => {
+        impl Stream for $kind {
+            fn wait_at_most(&self, limit: Duration) -> io::Result<()> {
+                self.set_read_timeout(Some(limit))
+            }
+
+            fn take(&self, into: &mut [u8]) -> io::Result<usize> {
+                let mut stream = self;
+                stream.read(into)
+            }
+
+            fn give(&self, bytes: &[u8]) -> io::Result<()> {
+                let mut stream = self;
+                stream.write_all(bytes)
+            }
+
+            fn never_wait(&self) -> io::Result<()> {
+                self.set_nonblocking(true)
+            }
+        }
+    };
+}
+
+stream!(UnixStream);
+stream!(TcpStream);
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Request {
+pub(crate) struct Request {
     pub method: String,
     pub path: String,
+    /// The headers in their order, with the names as they were sent.
+    pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+impl Request {
+    /// The one header of this name. `None` if there is none, or more than one: nobody can say
+    /// then which of them was meant.
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
+        let mut all = self.headers.iter();
+        let mut all = all
+            .by_ref()
+            .filter(|(known, _)| known.eq_ignore_ascii_case(name));
+        let first = all.next()?;
+        all.next().is_none().then_some(first.1.as_str())
+    }
+
+    /// Whether there is any header of this name.
+    pub(crate) fn has_header(&self, name: &str) -> bool {
+        let mut all = self.headers.iter();
+        all.any(|(known, _)| known.eq_ignore_ascii_case(name))
+    }
 }
 
 /// Why there is no request to answer.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Unread {
+pub(crate) enum Unread {
     /// The caller went away. There is nobody to answer.
     Gone,
     /// It did not arrive in time.
@@ -33,7 +94,7 @@ pub(super) enum Unread {
 }
 
 /// Reads one request, all of it within `limit`, however slowly it trickles in.
-pub(super) fn read(stream: &UnixStream, limit: Duration) -> Result<Request, Unread> {
+pub(crate) fn read(stream: &impl Stream, limit: Duration) -> Result<Request, Unread> {
     let deadline = Instant::now() + limit;
     let mut bytes = Vec::new();
     let head = loop {
@@ -49,7 +110,7 @@ pub(super) fn read(stream: &UnixStream, limit: Duration) -> Result<Request, Unre
         more(stream, &mut bytes, deadline)?;
     };
     let body = bytes.split_off(head + 4);
-    let (method, path, length) = parse_head(&bytes[..head])?;
+    let (head, length) = parse_head(&bytes[..head])?;
     if length > LONGEST_BODY {
         return Err(Unread::TooLong);
     }
@@ -60,7 +121,7 @@ pub(super) fn read(stream: &UnixStream, limit: Duration) -> Result<Request, Unre
     if body.len() > length {
         return Err(Unread::Malformed("something follows the body"));
     }
-    Ok(Request { method, path, body })
+    Ok(Request { body, ..head })
 }
 
 fn find(bytes: &[u8], wanted: &[u8]) -> Option<usize> {
@@ -69,16 +130,16 @@ fn find(bytes: &[u8], wanted: &[u8]) -> Option<usize> {
         .position(|window| window == wanted)
 }
 
-fn more(mut stream: &UnixStream, bytes: &mut Vec<u8>, deadline: Instant) -> Result<(), Unread> {
+fn more(stream: &impl Stream, bytes: &mut Vec<u8>, deadline: Instant) -> Result<(), Unread> {
     let left = deadline.saturating_duration_since(Instant::now());
     if left.is_zero() {
         return Err(Unread::TooSlow);
     }
     // Some systems refuse this once the other end is closed. The read then
     // returns at once, so there is nothing to limit.
-    let _ = stream.set_read_timeout(Some(left));
+    let _ = stream.wait_at_most(left);
     let mut chunk = [0; 4096];
-    match stream.read(&mut chunk) {
+    match stream.take(&mut chunk) {
         Ok(0) => Err(Unread::Gone),
         Ok(count) => {
             bytes.extend_from_slice(&chunk[..count]);
@@ -92,7 +153,7 @@ fn more(mut stream: &UnixStream, bytes: &mut Vec<u8>, deadline: Instant) -> Resu
     }
 }
 
-fn parse_head(head: &[u8]) -> Result<(String, String, usize), Unread> {
+fn parse_head(head: &[u8]) -> Result<(Request, usize), Unread> {
     let head = std::str::from_utf8(head).map_err(|_| Unread::Malformed("the head is not text"))?;
     let mut lines = head.split("\r\n");
     let mut words = lines.next().unwrap_or_default().split(' ');
@@ -104,6 +165,7 @@ fn parse_head(head: &[u8]) -> Result<(String, String, usize), Unread> {
         ));
     };
     let mut length = None;
+    let mut headers = Vec::new();
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
             return Err(Unread::Malformed("a header has no colon"));
@@ -125,14 +187,22 @@ fn parse_head(head: &[u8]) -> Result<(String, String, usize), Unread> {
             // A number too large to hold is certainly too long.
             length = Some(value.parse().unwrap_or(usize::MAX));
         }
+        headers.push((name.to_owned(), value.trim().to_owned()));
     }
-    Ok((method.to_owned(), path.to_owned(), length.unwrap_or(0)))
+    let request = Request {
+        method: method.to_owned(),
+        path: path.to_owned(),
+        headers,
+        body: Vec::new(),
+    };
+    Ok((request, length.unwrap_or(0)))
 }
 
 const fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
         201 => "Created",
+        303 => "See Other",
         400 => "Bad Request",
         403 => "Forbidden",
         404 => "Not Found",
@@ -140,29 +210,42 @@ const fn reason(status: u16) -> &'static str {
         408 => "Request Timeout",
         409 => "Conflict",
         413 => "Content Too Large",
+        415 => "Unsupported Media Type",
+        422 => "Unprocessable Content",
         503 => "Service Unavailable",
         _ => "Internal Server Error",
     }
 }
 
-/// Writes a whole answer, and takes in what is left of a request that was
-/// refused unread: Linux resets a connection that is closed with something
-/// unread in it, and the caller could then lose the answer.
-pub(super) fn respond(mut stream: &UnixStream, status: u16, body: &[u8]) -> io::Result<()> {
+/// Writes a whole answer of JSON.
+pub(crate) fn respond(stream: &impl Stream, status: u16, body: &[u8]) -> io::Result<()> {
+    let headers = "Content-Type: application/json\r\nCache-Control: no-store\r\n";
+    respond_with(stream, status, headers, body)
+}
+
+/// Writes a whole answer with these headers, each with its end of a line, and
+/// takes in what is left of a request that was refused unread: Linux resets a
+/// connection that is closed with something unread in it, and the caller could
+/// then lose the answer.
+pub(crate) fn respond_with(
+    stream: &impl Stream,
+    status: u16,
+    headers: &str,
+    body: &[u8],
+) -> io::Result<()> {
     let mut answer = format!(
-        "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
-         Cache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
         reason(status),
         body.len()
     )
     .into_bytes();
     answer.extend_from_slice(body);
-    stream.write_all(&answer)?;
-    stream.set_nonblocking(true)?;
+    stream.give(&answer)?;
+    stream.never_wait()?;
     let mut left = [0; 4096];
     for _ in 0..(LONGEST_HEAD + LONGEST_BODY) / left.len() {
         // An error is an empty socket or a caller that has gone.
-        if !matches!(stream.read(&mut left), Ok(1..)) {
+        if !matches!(stream.take(&mut left), Ok(1..)) {
             break;
         }
     }
@@ -170,7 +253,7 @@ pub(super) fn respond(mut stream: &UnixStream, status: u16, body: &[u8]) -> io::
 }
 
 /// Begins an answer that ends only with the connection.
-pub(super) fn begin_stream(mut stream: &UnixStream) -> io::Result<()> {
+pub(crate) fn begin_stream(mut stream: &UnixStream) -> io::Result<()> {
     stream.write_all(
         b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n\
           Cache-Control: no-store\r\nConnection: close\r\n\r\n",
