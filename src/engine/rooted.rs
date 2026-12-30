@@ -205,9 +205,14 @@ fn this_program() -> io::Result<PathBuf> {
     }
 }
 
-/// Compares two files without holding both.
+/// Compares two files without holding both. A pipe is not waited for: it has no length.
 fn are_equal(one: &Path, other: &Path) -> io::Result<bool> {
-    let (mut one, mut other) = (File::open(one)?, File::open(other)?);
+    let open = |path: &Path| {
+        let mut how = OpenOptions::new();
+        how.read(true).custom_flags(OFlag::O_NONBLOCK.bits());
+        how.open(path)
+    };
+    let (mut one, mut other) = (open(one)?, open(other)?);
     if one.metadata()?.len() != other.metadata()?.len() {
         return Ok(false);
     }
@@ -338,6 +343,9 @@ impl<E: Exec> Look for Rooted<E> {
         let file = match file {
             Ok(file) => file,
             Err(error) if is_missing(&error) => return Ok(None),
+            Err(_) if fs::symlink_metadata(self.at(path)?).is_ok_and(|it| it.is_symlink()) => {
+                return Err(failed(&"it is a link"));
+            }
             Err(error) => return Err(failed(&error)),
         };
         let about = file.metadata().map_err(|error| failed(&error))?;

@@ -419,6 +419,20 @@ fn fix() -> String {
     )
 }
 
+/// Why a program that is reached through a link is not replaced, and what the host can do.
+pub(crate) fn is_link(look: &dyn Look) -> Option<String> {
+    let there = look.about(PROGRAM);
+    // It was run a moment ago, so it is neither a pipe nor a device.
+    let is_link = matches!(there, Ok(Some(it)) if it.kind == Kind::Other);
+    is_link.then(|| {
+        format!(
+            "{PROGRAM} is a link, and hostmux replaces only a program that is there itself. Put \
+             it there with `install -o root -g root -m 755 \"$(readlink -f {PROGRAM})\" \
+             {PROGRAM}`, and run this again"
+        )
+    })
+}
+
 /// Whether a hostmux, this one or another, is where the service starts it, and only root can
 /// change it.
 pub(crate) fn place(look: &dyn Look) -> Probe {

@@ -94,6 +94,9 @@ pub fn upgrade(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Resul
     if !look.is_root() {
         return attention(session, "this needs root. Run it with `sudo`");
     }
+    if let Some(why) = machine::is_link(&*look) {
+        return stops(session, Exit::Attention, &why, has_changed);
+    }
     match look.about(PROGRAM).map(|it| it.is_some()) {
         Ok(true) => {}
         Ok(false) => {
@@ -617,6 +620,9 @@ fn go_on(options: &Options, kit: &Kit, session: &mut Session<'_>) -> io::Result<
     if look.is_locked(DIRECTORY) == Ok(true) {
         return attention(session, BUSY).map(Next::End);
     }
+    if let Some(why) = machine::is_link(look) {
+        return attention(session, &why).map(Next::End);
+    }
     let before = match picture(look, session)? {
         Ok(picture) => picture,
         Err(exit) => return Ok(Next::End(exit)),
@@ -1036,6 +1042,9 @@ fn take_over(
             "hostmux {from} is installed, and {to} is older. It takes the place only if it is asked \
              for by its version"
         );
+        return attention(session, &why);
+    }
+    if let Some(why) = machine::is_link(look) {
         return attention(session, &why);
     }
     let there = format!("hostmux {to} is installed already.");

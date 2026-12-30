@@ -875,6 +875,40 @@ fn what_is_on_the_machine_decides_whether_it_may_be_replaced() {
     }
 }
 
+/// The program can run through a link, and `upgrade` and `install.sh`, whose arguments these are,
+/// replace only a file. Both say so, with the command that puts it there.
+#[test]
+fn a_link_in_the_programs_place_is_named_with_the_way_on() {
+    let world = World::set_up();
+    world.host.change(|content| {
+        content.items.insert(PROGRAM.to_owned(), Item::Link);
+    });
+    world.host.restart();
+    let before = everything(&world.host);
+    let over = hostmux::digest::sha256(OLD_BYTES);
+    let installed = world.host.as_build(&world.old);
+    let new = world.host.as_build(NEW);
+    for (host, version, args) in [
+        (&installed, "1.0.0", UPGRADE),
+        (&installed, "1.0.0", DRY_RUN),
+        (
+            &new,
+            "1.1.0",
+            &["upgrade", "--take-over", "1.0.0", "--over", &over][..],
+        ),
+    ] {
+        let ran = run(host, &world.kit(version), args);
+        assert_eq!(ran.exit, Exit::Attention, "{args:?}: {}", ran.text());
+        ran.says("/usr/local/bin/hostmux is a link");
+        ran.says(
+            "`install -o root -g root -m 755 \"$(readlink -f /usr/local/bin/hostmux)\" \
+             /usr/local/bin/hostmux`",
+        );
+        ran.says("Nothing was changed");
+        support::assert_same(&everything(&world.host), &before, "a link");
+    }
+}
+
 /// Without a setup it is the program alone, and nothing of setup's is made.
 #[test]
 fn a_machine_that_is_not_set_up_gets_the_program_alone() {
