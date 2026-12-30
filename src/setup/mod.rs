@@ -948,8 +948,12 @@ fn ask_one(
     };
     if let (Some(Verb::Add), Some(Some(there))) = (verb, &existing) {
         let text = format!(
-            "{there}. That stays as it is. `hostmux list {}` gives it new values.",
-            entry.name
+            "{there}. That stays as it is. `hostmux list {}` {}.",
+            entry.name,
+            match recipe.can_list() {
+                true => "gives it new values",
+                false => "shows what to enter to give it new values",
+            }
         );
         writeln!(session.out)?;
         show::wrapped(session.out, "", &text)?;
@@ -959,7 +963,13 @@ fn ask_one(
     }
     let (question, rule, usual) = match existing {
         Some(Some(there)) => (
-            format!("{there}. `keep` it as it is (press Enter), or `change` it to new values?"),
+            format!(
+                "{there}. `keep` it as it is (press Enter), or {}?",
+                match recipe.can_list() {
+                    true => "`change` it to new values",
+                    false => "have hostmux show what to enter to `change` it",
+                }
+            ),
             "keep or change",
             Some(ListingChoice::Keep),
         ),

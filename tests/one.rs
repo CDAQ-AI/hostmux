@@ -338,7 +338,10 @@ fn a_person_adds_one_by_answering_setups_questions() {
     scene.vast.list_with(listed());
     let run = scene.typing(&["add", "vast"], &["no", "yes", "yes", "yes"], &[KEY]);
     assert_eq!(run.exit, Exit::Ok, "{}", run.text());
-    run.says("That stays as it is. `hostmux list vast` gives it new values");
+    run.says(match cfg!(feature = "vast-listing") {
+        true => "That stays as it is. `hostmux list vast` gives it new values",
+        false => "`hostmux list vast` shows what to enter to give it new values",
+    });
     run.says("show that sharing works?");
     run.says("Risk vast-dedicated-machines");
     assert!(

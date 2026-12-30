@@ -321,8 +321,8 @@ impl One {
             }
             (Verb::Add, Some(ListingChoice::Change)) => {
                 return Err(format!(
-                    "`hostmux add` changes no listing. Answer `keep`, and give it new values with \
-                     `hostmux list {name}` afterwards"
+                    "`hostmux add` changes no listing. Answer `keep`, and run `hostmux list \
+                     {name}` afterwards for new values"
                 ));
             }
             _ => {}

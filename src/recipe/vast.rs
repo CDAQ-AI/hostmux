@@ -124,6 +124,15 @@ const NOTHING_SENT_AGAIN: &str = "If Vast shows your price, minimum bid and end 
                                   listing that it sent had those too that Vast does not show, such \
                                   as `vol_size`, and arrived, nothing is sent";
 
+/// What the answer `change` does about a listing that is there.
+const CHANGE: &str = match cfg!(feature = "vast-listing") {
+    true => "gives it your values",
+    false => {
+        "sends nothing and lists your values, for you to enter in Vast's console, under \
+              Machines (https://cloud.vast.ai/host/machines/)"
+    }
+};
+
 /// How long a listing that was sent is looked for.
 #[cfg(feature = "vast-listing")]
 const LISTING_IS_LATE: Duration = Duration::from_secs(30);
@@ -873,7 +882,7 @@ impl VastRecipe {
                         return blocked(format!(
                             "Vast lists this machine already, with your price, minimum bid and end \
                              date, and with other values besides: {}. `keep` leaves it as it is, \
-                             and `change` gives it your values",
+                             and `change` {CHANGE}",
                             differ.join(", ")
                         ));
                     }
@@ -895,17 +904,20 @@ impl VastRecipe {
                     _ => {
                         return blocked(format!(
                             "Vast lists this machine already, {}. `keep` leaves it as it is, and `change` \
-                     gives it your values",
+                             {CHANGE}",
                             in_words(&there)
                         ));
                     }
                 }
             }
             (Some(ListingChoice::Change), _, None) => {
-                return blocked(
-                    "Vast does not list this machine, so there is no listing to change. `create` \
-                     makes one",
-                );
+                return blocked(format!(
+                    "Vast does not list this machine, so there is no listing to change. `create` {}",
+                    match self.can_list() {
+                        true => "makes one",
+                        false => "lists the values of a new one, for you to enter",
+                    }
+                ));
             }
             (_, Some(wanted), there) => (wanted, there),
             (_, None, _) => return Ok(Probe::Satisfied),

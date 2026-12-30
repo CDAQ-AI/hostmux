@@ -115,7 +115,7 @@ hostmux keeps it in memory for the one run and never writes it down. Revoke it a
 
 ## A build that lists nowhere
 
-`--features vast` alone makes a build without the call that lists. With `create` or `change` it shows every value and where you enter it, those under `advanced` in an answers file included. It does not ask for those, stops at a listing that is in the way, asks for no `setup` key, and connects Vast as usual. `--features vast,vast-listing` makes one that lists. `hostmux check --json` says it: `lists` is `true` or `false` for each marketplace.
+`--features vast` alone makes a build without the call that lists. With `create` or `change` it shows every value and where you enter it, those under `advanced` in an answers file included. It does not ask for those, asks for no `setup` key, and connects Vast as usual. `create` stops at a listing with other values. `change` goes on and sends nothing: it lists your values, and the listing has them once you have entered them in Vast's console. `--features vast,vast-listing` makes one that lists. `hostmux check --json` says it: `lists` is `true` or `false` for each marketplace.
 
 ## Whether it can be rented
 

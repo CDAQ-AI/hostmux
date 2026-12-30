@@ -1305,7 +1305,15 @@ fn a_build_that_lists_nowhere_shows_the_values_and_where_they_go() {
     }));
     let run = scene.setup();
     assert_eq!(run.exit, Exit::Attention, "{}", run.text());
-    run.says("credit_discount_max = 0.4 and not 0. `keep` leaves it");
+    run.says(
+        "credit_discount_max = 0.4 and not 0. `keep` leaves it as it is, and `change` sends \
+         nothing and lists your values, for you to enter in Vast's console",
+    );
+    assert!(!run.text().contains("gives it"), "{}", run.text());
+    let run = scene.is_set_up("change");
+    run.says("Enter these values yourself");
+    run.says("credit_discount_max = 0: ");
+    assert!(scene.vast.listings().is_empty());
 }
 
 /// A program learns which values it can ask the owner about.
@@ -1333,6 +1341,8 @@ fn a_build_that_lists_nowhere_stops_at_a_listing_that_is_there() {
     let run = scene.answer("create").setup();
     assert_eq!(run.exit, Exit::Attention, "{}", run.text());
     run.says("Vast lists this machine already, at $0.50");
+    run.says("`change` sends nothing and lists your values, for you to enter in Vast's console");
+    assert!(!run.text().contains("gives it"), "{}", run.text());
     scene
         .is_set_up("change")
         .says("Enter these values yourself");
@@ -1340,6 +1350,13 @@ fn a_build_that_lists_nowhere_stops_at_a_listing_that_is_there() {
     let run = scene.answer("change").setup();
     assert_eq!(run.exit, Exit::Attention, "{}", run.text());
     run.says("there is no listing to change");
+    run.says("`create` lists the values of a new one, for you to enter");
+
+    // A person is asked in the same words.
+    let scene = Scene::new();
+    scene.vast.list_with(listed());
+    let run = scene.typing(&["setup"], &["vast"], &[KEY]);
+    run.says("or have hostmux show what to enter to `change` it?");
 }
 
 #[cfg(feature = "vast-listing")]
