@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 
 use super::goes_by::GoesBy;
-use super::{At, Choices, Kept, REPAIR, Recipe, Setting, start};
+use super::{At, Choices, Kept, REPAIR, Recipe, Setting, asking, start};
 use crate::coordinator::book;
 use crate::engine::change::{Change, DOCKER_DIRECTORY, configuration, fits};
 pub use crate::engine::change::{
@@ -630,6 +630,13 @@ fn own_file(look: &dyn Look, record: &Record, file: &Change) -> Result<Option<Ch
             reload: *reload,
         }));
     }
+    if path == service::SETTINGS && would_lose_one_that_asks(&there.bytes, text) {
+        return Err(Probe::Blocked(format!(
+            "{path} is not as setup writes it, and lets the agent of a marketplace ask that setup \
+             would leave out. {}",
+            asking::keep()
+        )));
+    }
     if path == service::SETTINGS && record.last_text(path).is_some() {
         // An old one that the host put back can be setup's own, which nothing says any more.
         return Err(Probe::Blocked(format!(
@@ -641,6 +648,14 @@ fn own_file(look: &dyn Look, record: &Record, file: &Change) -> Result<Option<Ch
         "{path} is there, and setup did not write it or it was changed since. Move it away if \
          nothing needs it"
     )))
+}
+
+/// Whether some settings let a marketplace's agent ask that these would not.
+fn would_lose_one_that_asks(there: &[u8], text: &str) -> bool {
+    let wanted = service::entries(text.as_bytes()).unwrap_or_default();
+    let there = service::entries(there).unwrap_or_default().into_iter();
+    let mut there = there.filter(|it| !it.is_watched);
+    there.any(|it| wanted.iter().all(|wanted| wanted.name != it.name))
 }
 
 /// Refuses the coordinator's settings if somebody put back ones with another number for this

@@ -24,7 +24,8 @@ const LONGEST_SOCKET: usize = 107;
 
 // The ways out. Each works while the coordinator runs and while it does not.
 pub(crate) const SETTINGS_ANEW: &str = "`hostmux setup` writes the settings anew. If somebody changed them by \
-                             hand, move the file away first";
+                             hand, move the file away first. If they name a marketplace in \
+                             `cooperating` that is to stay, put the file right instead";
 const KEY_ANEW: &str = "Remove it, and run `hostmux setup` again with the key";
 const HOLDS_ANEW: &str = "While a coordinator runs, leave it running: it has every hold in memory, \
                           and writes the file again when a hold begins or ends. Once it is \

@@ -50,6 +50,7 @@ To have settings that you changed as setup writes them:
 
 - If setup can go on from what is there, `hostmux setup` goes on with your answers, and `hostmux add` with a marketplace keeps what the file says.
 - If it cannot, move the file away, and `hostmux setup` writes it anew.
+- If the file names a marketplace in `cooperating` that your build cannot connect, leave it where it is. Setup would write settings without that marketplace, and its agent could ask for nothing any more. So `status` and `repair` do not send you there, and `setup` refuses. Change in the file what has to change, and `sudo systemctl restart hostmux` has it read.
 
 A coordinator does not always say what it read:
 

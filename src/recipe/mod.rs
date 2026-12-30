@@ -5,6 +5,7 @@
 //! apart is in the list and not in the code: it is first, it is labelled, and it is
 //! marked at first until the host unmarks it.
 
+pub(crate) mod asking;
 pub(crate) mod goes_by;
 pub mod list;
 pub mod machine;
@@ -20,6 +21,7 @@ use std::path::Path;
 use serde::Serialize;
 use serde_json::Value;
 
+use self::asking::Asking;
 use self::list::{Entry, Risk, State};
 use self::machine::Machine;
 pub(crate) use self::start::{SETTINGS_ANEW, unread};
@@ -623,9 +625,10 @@ impl Kit {
         own.chain(theirs).collect()
     }
 
-    /// The step that looks whether the coordinator watches a marketplace that this
-    /// build knows nothing of. New settings would leave it out, and its blocks there
-    /// would stay without anybody being told. `goes_on` says that the coordinator will
+    /// The step that looks whether the coordinator knows a marketplace that this
+    /// build knows nothing of. New settings would leave it out. The blocks on one that it
+    /// watches would stay without anybody being told, and the agent of one that asks could ask
+    /// for nothing any more. `goes_on` says that the coordinator will
     /// watch one that this build knows.
     fn watched_step(&self, goes_on: bool) -> Step {
         let recipes = self.recipes.iter().filter_map(|it| it.marketplace());
@@ -659,7 +662,18 @@ impl Kit {
             }
             let mut watched = entries.iter().filter(|it| it.is_watched);
             match watched.find(|it| !known.contains(&it.name)) {
-                None => Probe::Satisfied,
+                None => {
+                    let is_known = |name: &str| known.contains(name);
+                    let title = |name: &str| {
+                        let title = titles.get(name).cloned();
+                        title.unwrap_or_else(|| format!("`{name}`"))
+                    };
+                    match asking::look_for(look, &is_known, &title) {
+                        None => Probe::Satisfied,
+                        Some(Asking::There(why)) => Probe::Blocked(why),
+                        Some(Asking::Untold(why)) => Probe::Unknown(why),
+                    }
+                }
                 Some(it) => {
                     let title = titles.get(&it.name).map_or("a marketplace", String::as_str);
                     Probe::Blocked(format!(
@@ -674,7 +688,7 @@ impl Kit {
             id: "machine-watched".to_owned(),
             marketplace: None,
             phase: Phase::PreFlight,
-            says: "This build knows every marketplace that the coordinator watches".to_owned(),
+            says: "This build knows every marketplace that the coordinator knows".to_owned(),
             risks: Vec::new(),
             cannot_be_undone: None,
             listing: None,

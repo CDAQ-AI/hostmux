@@ -20,7 +20,7 @@ use crate::engine::change::{Change, Keys};
 use crate::engine::host::Look;
 use crate::engine::record::{Record, State};
 use crate::engine::{self, Plan, Step, Stop};
-use crate::recipe::goes_by::{GoesBy, as_planned};
+use crate::recipe::goes_by::{GoesBy, Heard, as_planned};
 use crate::recipe::list::Risk;
 use crate::recipe::machine::NAME;
 use crate::recipe::{At, Choices, Kit, Priority, Standing};
@@ -266,7 +266,7 @@ fn plan(
     let steps: Vec<Step> = steps
         .filter(|step| step.marketplace.is_none() && STEPS.contains(&step.id.as_str()))
         .collect();
-    let mut plan = Plan::build(&steps, look, &record);
+    let mut plan = Plan::build(&steps, &Heard::new(look), &record);
     if !plan.is_blocked() && !plan.is_unknown() {
         plan.hold_back(look, &|look, changes| kit.comes_up(look, changes));
     }

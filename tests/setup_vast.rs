@@ -2396,6 +2396,8 @@ mod listing {
         let scene = Scene::new();
         scene.is_set_up("later");
         support::hold(&scene.host);
+        let book = scene.host.text(HOLDS).expect("the holds");
+        scene.host.put(HOLDS, &book.replace("alpha", "vast"));
         let run = scene.answer("create").setup();
         assert_eq!(run.exit, Exit::Failed, "{}", run.text());
         run.says("this could offer a GPU that someone has, so it was not sent");
@@ -3240,6 +3242,10 @@ fn a_start_that_was_put_off_is_made_up_for() {
     let copy = SimulatedHost::ready();
     copy.change(|content| *content = scene.host.content());
     copy.restart();
+    // The coordinator of the copy names nobody but Vast.
+    copy.set_coordinator(Some(Arc::new(|_, _, _| {
+        Ok((200, json!({ "other_marketplaces": ["vast"] })))
+    })));
     let nobody = Typist::default();
     run_at(
         &scene.clock,

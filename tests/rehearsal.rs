@@ -192,6 +192,8 @@ impl Scene {
                     // It is this one after each start, and says what systemd's read last.
                     let read = host.settings_in_use();
                     status["settings_digest"] = json!(read.map(|it| sha256(it.as_bytes())));
+                    // The one that asks here is in no settings.
+                    status["other_marketplaces"] = json!(["vast"]);
                 }
                 answer
             })));

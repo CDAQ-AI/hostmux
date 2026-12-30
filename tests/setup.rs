@@ -3669,3 +3669,152 @@ fn an_uninstall_does_what_its_dry_run_said() {
     let (wrong, cases) = (wrong.len(), cases.len());
     assert_eq!(wrong, 0, "of {cases}:\n{first}");
 }
+
+/// The host lets the agents of these marketplaces ask, by hand. This build can connect neither.
+fn lets_ask(host: &SimulatedHost, names: &[&str]) {
+    let entries = names.iter();
+    let entries = entries.map(|name| json!({ "marketplace": name, "uid": 991 }));
+    let text = host.text(SETTINGS).expect("the settings");
+    let mut settings: Value = serde_json::from_str(&text).expect("JSON");
+    settings["cooperating"] = entries.collect();
+    write_settings(host, &format!("{settings:#}\n"));
+}
+
+fn write_settings(host: &SimulatedHost, text: &str) {
+    host.change(|content| {
+        let Some(Item::File(file)) = content.items.get_mut(SETTINGS) else {
+            panic!("the settings");
+        };
+        file.bytes = text.as_bytes().to_vec();
+    });
+}
+
+/// What `systemctl restart hostmux` does.
+fn starts_again(host: &SimulatedHost) {
+    host.run("hostmux", false).expect("it stops");
+    host.run("hostmux", true).expect("it starts");
+    host.restart();
+}
+
+/// Beta has a GPU through the coordinator.
+fn beta_holds(host: &SimulatedHost) {
+    const HOLDS: &str = "/var/lib/hostmux/holds.json";
+    hold(host);
+    let book = host.text(HOLDS).expect("the holds");
+    host.put(HOLDS, &book.replace("alpha", "beta"));
+}
+
+const CHECK: &[&str] = &["check", "--answers", "/answers"];
+
+/// Setup would write settings without a marketplace that it does not know, whose agent could then
+/// ask for nothing. No command sends the host there.
+#[test]
+fn a_marketplace_whose_agent_asks_is_not_lost_from_settings_that_were_changed() {
+    let kit = kit(false);
+    for (names, title) in [(["beta"], "Beta"), (["omega"], "`omega`")] {
+        let host = host();
+        set_up(&host, &kit);
+        lets_ask(&host, &names);
+        for has_read in [false, true] {
+            if has_read {
+                starts_again(&host);
+            }
+            let before = host.content();
+            for args in [&["status"][..], &["repair"], SETUP, CHECK] {
+                let ran = run(&host, &kit, args);
+                let text = ran.text();
+                assert!(!text.to_lowercase().contains("move"), "{args:?}: {text}");
+                ran.says(title);
+                ran.says(&format!("Leave {SETTINGS} where it is"));
+                assert_same(&host.content(), &before, "nothing changes");
+            }
+            assert_eq!(run(&host, &kit, SETUP).exit, Exit::Attention);
+        }
+        // The coordinator goes by them, which is a fact and no trouble.
+        assert_eq!(run(&host, &kit, &["repair"]).exit, Exit::Ok);
+    }
+}
+
+/// The settings are gone, or are setup's own again, while the coordinator goes by those that name
+/// the marketplace.
+#[test]
+fn setup_asks_the_coordinator_that_runs_whom_it_lets_ask() {
+    let kit = kit(false);
+    for is_gone in [true, false] {
+        for is_held in [false, true] {
+            let host = host();
+            set_up(&host, &kit);
+            let own = host.text(SETTINGS).expect("the settings");
+            lets_ask(&host, &["beta"]);
+            starts_again(&host);
+            if is_held {
+                beta_holds(&host);
+            }
+            match is_gone {
+                true => host.change(|content| drop(content.items.remove(SETTINGS))),
+                false => write_settings(&host, &own),
+            }
+            let before = host.content();
+            for args in [SETUP, CHECK] {
+                let ran = run(&host, &kit, args);
+                assert_eq!(ran.exit, Exit::Attention, "{}", ran.text());
+                ran.says("Beta");
+                assert_same(&host.content(), &before, "nothing changes");
+            }
+            // With the coordinator stopped only the hold still speaks of it.
+            host.run("hostmux", false).expect("it stops");
+            host.restart();
+            let ran = run(&host, &kit, SETUP);
+            match is_held {
+                true => {
+                    assert_eq!(ran.exit, Exit::Attention, "{}", ran.text());
+                    ran.says("Beta has a GPU");
+                }
+                false => assert_eq!(ran.exit, Exit::Ok, "{}", ran.text()),
+            }
+        }
+    }
+}
+
+/// The settings are gone, and the coordinator that runs does not say by which it goes.
+#[test]
+fn setup_writes_no_settings_anew_over_a_coordinator_that_does_not_answer() {
+    let kit = kit(false);
+    let host = host();
+    set_up(&host, &kit);
+    lets_ask(&host, &["beta"]);
+    starts_again(&host);
+    host.change(|content| drop(content.items.remove(SETTINGS)));
+    host.set_coordinator(Some(std::sync::Arc::new(|_, _, _| {
+        Err(hostmux::local::client::Silence::Unclear(
+            "it is late".to_owned(),
+        ))
+    })));
+    let before = host.content();
+    let ran = run(&host, &kit, SETUP);
+    assert_eq!(ran.exit, Exit::Failed, "{}", ran.text());
+    ran.says("whether it lets the agent of another marketplace ask cannot be told");
+    assert_same(&host.content(), &before, "nothing changes");
+}
+
+/// The way that the refusal names ends it, and setup goes on.
+#[test]
+fn a_marketplace_whose_agent_asks_is_ended_by_the_host() {
+    let kit = kit(false);
+    let host = host();
+    set_up(&host, &kit);
+    lets_ask(&host, &["beta"]);
+    starts_again(&host);
+    let refused = run(&host, &kit, SETUP);
+    refused.says("take Beta out of the file");
+    refused.says("`systemctl restart hostmux`");
+    lets_ask(&host, &[]);
+    starts_again(&host);
+    let ran = run(&host, &kit, SETUP);
+    if ran.exit != Exit::Ok {
+        ran.says("Move it away");
+        host.change(|content| drop(content.items.remove(SETTINGS)));
+        set_up(&host, &kit);
+    }
+    assert_eq!(run(&host, &kit, UNINSTALL).exit, Exit::Ok);
+}
