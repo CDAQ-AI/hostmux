@@ -138,6 +138,8 @@ fn the_status_shows_a_hold_while_it_is_taken_and_released() {
     assert!(blocked >= asked);
     let taken = until(&page, |it| it.headline() != before.headline());
     assert_eq!(taken.headline(), "GPU 0 is rented on cdaq");
+    // Whether its agent runs, the coordinator does not know.
+    taken.says("hostmux answers its agent when it asks. Whether the agent runs is not known here");
     let rows = grid(&taken);
     let of = |word: &str| rows.iter().filter(|row| row[0] == word).count();
     assert_eq!(
