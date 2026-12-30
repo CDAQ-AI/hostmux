@@ -6,8 +6,8 @@
 use serde_json::{Value, json};
 
 use super::status::{
-    ALERTS, Picture, as_line, cannot_be_told, in_a_word, is_only_kept, list, look_at, needs_repair,
-    text, time, title, who_has,
+    ALERTS, Picture, as_line, cannot_be_told, in_a_word, list, look_at, needs_repair, text, time,
+    title, who_has,
 };
 use super::upgrade::newer;
 use super::verify::in_words;
@@ -348,8 +348,8 @@ fn headline(picture: &Picture, kit: &Kit, gpus: Option<&[Value]>) -> String {
     }
 }
 
-/// What one marketplace has of one GPU. The coordinator says who has it. Whether the machine is
-/// listed there only the marketplace knows, which nobody asks for this.
+/// What one marketplace has of one GPU. The coordinator says who has it, and what the marketplace
+/// showed at the last look. Nobody asks the marketplace for this.
 fn cell(
     kit: &Kit,
     marketplace: &Value,
@@ -358,108 +358,180 @@ fn cell(
     twice: &[Value],
     now: Timestamp,
 ) -> Cell {
-    let cell = |has, word: &str, says: String| Cell {
-        has,
-        word: word.to_owned(),
-        says,
-    };
     let name = &marketplace["marketplace"];
     let is_watched = marketplace["watched"] == true;
-    // What is wrong there can be that a block could not be made.
-    let is_well = marketplace["problem"].is_null();
     let is_booked =
         |it: &&Value| it["gpu"] == gpu["id"] && list(&it["marketplaces"]).contains(name);
     if twice.iter().any(|it| is_booked(&it)) {
-        let says = "Renters of two marketplaces are on this GPU".to_owned();
-        return cell(Has::Twice, "Double booking", says);
+        let says = "Renters of two marketplaces are on this GPU";
+        return Cell::of(Has::Twice, "Double booking", says);
     }
     let holds = list(&gpu["holds"]);
-    if gpu["rented"] == false && holds.iter().any(|it| it["kind"] == "rehearsal") {
-        let says = "hostmux holds it, to show that sharing works".to_owned();
-        return cell(Has::Off, "Rehearsal", says);
+    let is_rented = gpu["rented"] == true;
+    if holds.iter().any(|it| it["kind"] == "rehearsal") {
+        return match (is_rented, holds.iter().any(is_granted)) {
+            (true, _) => {
+                let says = "A renter came during a rehearsal, and whose is not told here";
+                Cell::of(Has::Untold, "Not sure", says)
+            }
+            (_, true) => {
+                let says = "hostmux holds it, to show that sharing works";
+                Cell::of(Has::Off, "Rehearsal", says)
+            }
+            (_, false) => {
+                let says = "hostmux is taking it, to show that sharing works";
+                Cell::of(Has::Off, "Rehearsal", says)
+            }
+        };
+    }
+    let holder = &gpu["holder"];
+    let whose = (!holder.is_null()).then(|| {
+        let who = title(kit, &text(holder));
+        // Whoever has it has a hold that was granted, or a renter whom the marketplace showed.
+        let is_theirs = |it: &Value| it["marketplace"] == *holder && is_granted(it);
+        match (is_rented, holds.iter().any(is_theirs)) {
+            (true, _) => format!("Rented on {who}"),
+            (_, true) => format!("Kept for {who}"),
+            _ => format!("Being taken for {who}, not granted yet"),
+        }
+    });
+    if gpu["index"].is_null() {
+        return Cell::of(Has::Off, "Gone", whose.unwrap_or_default());
     }
     let since = super::status::ago(time(&gpu["since"]), now);
-    match gpu["holder"].as_str() {
-        Some(holder) if name == holder => {
-            let class = text(&gpu["class"]).replace('_', "-");
-            if gpu["rented"] == true {
-                cell(Has::Rented, "Rented", format!("{class}, {since}"))
-            } else if is_only_kept(gpu) {
-                let says = format!("No renter is on it, {since}");
-                cell(Has::Kept, "Kept for it", says)
-            } else {
-                cell(Has::Kept, "Being taken", format!("{class}, {since}"))
+    if holder == name && is_rented {
+        let class = text(&gpu["class"]).replace('_', "-");
+        return Cell::of(Has::Rented, "Rented", format!("{class}, {since}"));
+    }
+    let is_asked_for = |it: &Value| it["marketplace"] == *name && !is_granted(it);
+    if holds.iter().any(is_asked_for) {
+        let says = match &whose {
+            Some(whose) if holder != name => format!("Not granted yet. {whose}"),
+            _ => format!("Not granted yet, {since}"),
+        };
+        return Cell::of(Has::Kept, "Being taken", says);
+    }
+    let whole = is_watched.then(|| the_whole(marketplace, all)).flatten();
+    if holder == name {
+        return match whole {
+            Some(why) => there(marketplace, gpu, &format!("Kept for it. {why}")),
+            None => Cell::of(
+                Has::Kept,
+                "Kept for it",
+                format!("No renter is on it, {since}"),
+            ),
+        };
+    }
+    if let Some(whose) = whose {
+        return match is_watched {
+            true => there(marketplace, gpu, &whose),
+            false => {
+                let says = format!("{whose}. hostmux gives it to nobody else");
+                Cell::of(Has::Blocked, "Not given out", says)
             }
+        };
+    }
+    if gpu["available"] != true {
+        let says = "Nobody holds it, and something still runs on it";
+        return Cell::of(Has::Off, "In use", says);
+    }
+    if !is_watched {
+        return match marketplace["can_take_holds"] == true {
+            true => Cell::of(Has::Free, "Free", "Its agent can get it"),
+            false => Cell::of(Has::Off, "Not given out", "Its agent gets none now"),
+        };
+    }
+    if let Some(why) = whole {
+        return there(marketplace, gpu, &format!("Nobody has it. {why}"));
+    }
+    if !marketplace["problem"].is_null() {
+        let says = "Something is wrong here, which is said above";
+        return Cell::of(Has::Untold, "Not sure", says);
+    }
+    match (
+        &marketplace["off_market"],
+        is_shown_as_blocked(marketplace, gpu),
+    ) {
+        (Value::Bool(true), _) => {
+            Cell::of(Has::Off, "Not on offer", "The machine is not listed here")
         }
-        Some(holder) => {
-            let who = title(kit, &text(&json!(holder)));
-            let whose = match (gpu["rented"] == true, is_only_kept(gpu)) {
-                (true, _) => format!("Rented on {who}"),
-                (_, true) => format!("Kept for {who}"),
-                _ => format!("Being taken for {who}"),
-            };
-            // The coordinator asks for the block first, and grants the hold once it is there.
-            let is_there = gpu["rented"] == true || is_only_kept(gpu);
-            match (is_watched, is_well) {
-                (true, true) if !is_there => cell(Has::Blocked, "Being blocked", whose),
-                (true, true) => cell(Has::Blocked, "Blocked by hostmux", whose),
-                (true, false) => {
-                    let says = format!("{whose}. Whether it is blocked here is not sure");
-                    cell(Has::Untold, "Not sure", says)
-                }
-                (false, _) => {
-                    let says = format!("{whose}. hostmux gives it to nobody else");
-                    cell(Has::Blocked, "Not given out", says)
-                }
-            }
+        (_, Some(false)) => Cell::of(Has::Free, "Free", "Nobody has it"),
+        (_, Some(true)) => {
+            let says = "Nobody has it. hostmux's block was still there at the last look";
+            Cell::of(Has::Blocked, "Being unblocked", says)
         }
-        None if gpu["index"].is_null() => cell(Has::Off, "Gone", String::new()),
-        None if gpu["available"] != true => {
-            let says = "Nobody holds it, and something still runs on it".to_owned();
-            cell(Has::Off, "In use", says)
+        (_, None) => {
+            let says = "Nobody has it. Whether it is blocked here is not known";
+            Cell::of(Has::Untold, "Not sure", says)
         }
-        None if is_watched && !is_well => {
-            let says = "Something is wrong here, which is said above".to_owned();
-            cell(Has::Untold, "Not sure", says)
+    }
+}
+
+impl Cell {
+    fn of(has: Has, word: &str, says: impl Into<String>) -> Self {
+        Self {
+            has,
+            word: word.to_owned(),
+            says: says.into(),
         }
-        None if is_watched => {
-            // A hold of another marketplace, or a rehearsal's, on any GPU of the machine.
-            let is_other = |gpu: &Value| {
-                let holder = &gpu["holder"];
-                let holds = list(&gpu["holds"]);
-                let mut whose = holds.iter().map(|it| &it["marketplace"]).chain([holder]);
-                whose.any(|it| !it.is_null() && it != name)
-            };
-            match (
-                all.iter().find(|it| is_other(it)),
-                &marketplace["blocks_whole_machine"],
-            ) {
-                (None, _) | (_, Value::Bool(false)) => {
-                    cell(Has::Free, "Free", "Nobody has it".to_owned())
-                }
-                (Some(other), Value::Bool(true)) => {
-                    let says = format!(
-                        "Nobody has it. The whole machine is blocked here because of {}",
-                        named(other)
-                    );
-                    cell(Has::Blocked, "Blocked by hostmux", says)
-                }
-                // An older coordinator does not say it.
-                (Some(_), _) => {
-                    let says = "Nobody has it. Whether it is blocked here because of another GPU \
-                                is not known";
-                    cell(Has::Untold, "Not sure", says.to_owned())
-                }
-            }
+    }
+}
+
+fn is_granted(hold: &Value) -> bool {
+    hold["phase"] == "granted"
+}
+
+/// Whether the marketplace showed this GPU as blocked at the last look, if that is known.
+fn is_shown_as_blocked(marketplace: &Value, gpu: &Value) -> Option<bool> {
+    let blocked = &marketplace["blocked"];
+    let is_there = || list(blocked).contains(&gpu["id"]);
+    blocked.is_array().then(is_there)
+}
+
+/// Why the whole machine has to be blocked on this marketplace, if so: another one has, or is
+/// getting, one of its GPUs, or a rehearsal does.
+fn the_whole(marketplace: &Value, all: &[Value]) -> Option<String> {
+    let name = &marketplace["marketplace"];
+    let is_other = |gpu: &&Value| {
+        let holds = list(&gpu["holds"]);
+        let mut whose = holds.iter().map(|it| &it["marketplace"]);
+        whose.any(|it| it != name) || (!gpu["holder"].is_null() && gpu["holder"] != *name)
+    };
+    let other = named(all.iter().find(is_other)?);
+    match marketplace["blocks_whole_machine"].as_bool() {
+        Some(false) => None,
+        Some(true) => Some(format!(
+            "The whole machine has to be blocked here because of {other}"
+        )),
+        // An older coordinator does not say it.
+        None => Some(format!("Whether {other} blocks it here too is not known")),
+    }
+}
+
+/// A GPU that has to be blocked on a watched marketplace. Only what the marketplace showed is said
+/// to be blocked.
+fn there(marketplace: &Value, gpu: &Value, why: &str) -> Cell {
+    if !marketplace["problem"].is_null() {
+        let says = format!("{why}. Whether it is blocked here is not sure");
+        return Cell::of(Has::Untold, "Not sure", says);
+    }
+    if marketplace["off_market"] == true {
+        let says = format!("{why}. The machine is not listed here");
+        return Cell::of(Has::Off, "Not on offer", says);
+    }
+    match is_shown_as_blocked(marketplace, gpu) {
+        _ if marketplace["blocks_whole_machine"].is_null() => {
+            Cell::of(Has::Untold, "Not sure", why)
         }
-        None if marketplace["can_take_holds"] == true => {
-            cell(Has::Free, "Free", "Its agent can get it".to_owned())
+        Some(true) => Cell::of(Has::Blocked, "Blocked by hostmux", why),
+        Some(false) => {
+            let says = format!("{why}. The block was not there yet at the last look");
+            Cell::of(Has::Blocked, "Being blocked", says)
         }
-        None => cell(
-            Has::Off,
-            "Not given out",
-            "Its agent gets none now".to_owned(),
-        ),
+        None => {
+            let says = format!("{why}. Whether it is blocked here is not known");
+            Cell::of(Has::Untold, "Not sure", says)
+        }
     }
 }
 
@@ -468,90 +540,179 @@ mod tests {
     use super::*;
 
     const NOW: Timestamp = Timestamp::from_unix(1_000_000);
+    /// The phases that a hold has. That its block is ended is seen only in what is shown.
+    const PHASES: [&str; 2] = ["pending", "granted"];
 
-    /// The cell of the first GPU for a marketplace that is watched, and for one whose agent asks.
-    fn cells(gpus: &Value, watched: &Value, twice: &Value) -> [Cell; 2] {
-        let kit = Kit::new(Vec::new(), |_| true, Vec::new());
-        let mut one = json!({ "marketplace": "one", "watched": true, "problem": null,
-            "blocks_whole_machine": false, "can_take_holds": null, "needs_repair": [] });
-        for (name, value) in watched.as_object().expect("an object") {
-            one[name] = value.clone();
+    fn with(mut it: Value, more: &Value) -> Value {
+        for (name, value) in more.as_object().expect("an object") {
+            it[name] = value.clone();
         }
+        it
+    }
+
+    /// A marketplace that is watched and shows no block.
+    fn watched(more: &Value) -> Value {
+        let it = json!({ "marketplace": "one", "watched": true, "problem": null,
+            "blocks_whole_machine": false, "blocked": [], "off_market": false,
+            "can_take_holds": null, "needs_repair": [] });
+        with(it, more)
+    }
+
+    /// The cell of the first GPU for that one, and for one whose agent asks.
+    fn cells(gpus: &[Value], one: &Value, twice: &Value) -> [Cell; 2] {
+        let kit = Kit::new(Vec::new(), |_| true, Vec::new());
         let two = json!({ "marketplace": "two", "watched": false, "problem": null,
+            "blocks_whole_machine": null, "blocked": null, "off_market": null,
             "can_take_holds": true, "needs_repair": [] });
-        let gpus = list(gpus);
-        [one, two].map(|it| cell(&kit, &it, &gpus[0], &gpus, &list(twice), NOW))
+        [one, &two].map(|it| cell(&kit, it, &gpus[0], gpus, &list(twice), NOW))
+    }
+
+    fn words(cells: &[Cell; 2]) -> [&str; 2] {
+        cells.each_ref().map(|it| it.word.as_str())
     }
 
     fn gpu(index: u32, more: &Value) -> Value {
-        let mut gpu = json!({ "id": format!("gpu-{index}"), "index": index, "available": true,
-            "holder": null, "class": null, "since": null, "rented": null, "holds": [] });
-        for (name, value) in more.as_object().expect("an object") {
-            gpu[name] = value.clone();
-        }
-        gpu
+        let gpu = json!({ "id": format!("gpu-{index}"), "index": index, "available": true,
+            "holder": null, "class": null, "since": null, "rented": false, "holds": [] });
+        with(gpu, more)
     }
 
-    /// Each word that a cell can have, in the state that it is for.
+    fn hold(of: &str, kind: &str, phase: &str) -> Value {
+        json!({ "id": format!("{of}-1"), "marketplace": of, "kind": kind, "phase": phase,
+            "gpus": ["gpu-0"], "since": null, "conflict_since": null })
+    }
+
+    /// A GPU with a hold, as the coordinator tells of it: only a granted hold of a renter's is a
+    /// renter.
+    fn held(index: u32, of: &str, kind: &str, phase: &str) -> Value {
+        let is_rented = kind == "renter" && phase == "granted";
+        gpu(
+            index,
+            &json!({ "holder": of, "class": "on_demand", "available": false,
+                "rented": is_rented, "holds": [hold(of, kind, phase)] }),
+        )
+    }
+
+    /// Every kind of hold in every phase, with its block shown and not, on the GPU itself and on
+    /// another one of a machine that is blocked as a whole. Nothing is said to be blocked that the
+    /// marketplace does not show, and what `status` calls not granted is not granted here.
+    #[test]
+    fn a_cell_never_runs_ahead_of_the_hold_or_the_block() {
+        let kit = Kit::new(Vec::new(), |_| true, Vec::new());
+        let no = json!([]);
+        let whole = json!({ "blocks_whole_machine": true });
+        for (kind, of) in [
+            ("renter", "two"),
+            ("standing", "two"),
+            ("rehearsal", "hostmux"),
+        ] {
+            for phase in PHASES {
+                for shown in [json!([]), json!(["gpu-0"])] {
+                    let case = format!("{kind} {phase} {shown}");
+                    let is_shown = shown != json!([]);
+                    let there = ["Being blocked", "Blocked by hostmux"][usize::from(is_shown)];
+                    let one = watched(&json!({ "blocked": shown }));
+                    let own = [held(0, of, kind, phase)];
+                    let cells_of_it = cells(&own, &one, &no);
+                    let two = match (kind, phase) {
+                        ("rehearsal", _) => "Rehearsal",
+                        (_, "pending") => "Being taken",
+                        ("standing", _) => "Kept for it",
+                        _ => "Rented",
+                    };
+                    let one_says = if kind == "rehearsal" {
+                        "Rehearsal"
+                    } else {
+                        there
+                    };
+                    assert_eq!(words(&cells_of_it), [one_says, two], "{case}");
+                    // The same in the words of `status`.
+                    let line = as_line(&kit, &hold(of, kind, phase), NOW);
+                    let is_pending = line.contains("not granted yet");
+                    assert_eq!(is_pending, phase == "pending", "{line}");
+                    if kind != "rehearsal" {
+                        for cell in &cells_of_it {
+                            let says = cell.says.to_lowercase();
+                            assert_eq!(says.contains("not granted yet"), is_pending, "{case}");
+                        }
+                    }
+
+                    // Another GPU has the hold, and the whole machine has to be blocked.
+                    let one = with(one, &whole);
+                    let others = [gpu(0, &json!({})), held(1, of, kind, phase)];
+                    let found = cells(&others, &one, &no);
+                    assert_eq!(words(&found), [there, "Free"], "{case}");
+                    // Also where this one is kept for that marketplace.
+                    let kept = [held(0, "one", "standing", "granted"), others[1].clone()];
+                    let found = cells(&kept, &one, &no);
+                    assert_eq!(words(&found), [there, "Not given out"], "{case}");
+                    assert!(found[0].says.starts_with("Kept for it. "), "{case}");
+                }
+            }
+        }
+        // The hold is gone, and its block is being ended.
+        let free = [gpu(0, &json!({}))];
+        let ends = watched(&json!({ "blocked": ["gpu-0"] }));
+        assert_eq!(
+            words(&cells(&free, &ends, &no)),
+            ["Being unblocked", "Free"]
+        );
+    }
+
+    /// Each other word that a cell can have, in the state that it is for.
     #[test]
     fn a_cell_says_what_is_so_and_no_more() {
         let none = json!({});
-        let free = gpu(0, &none);
-        let hold = |kind: &str, of: &str| json!([{ "marketplace": of, "kind": kind }]);
-        let taken = |rented: bool, kind: &str| {
-            json!({ "holder": "two", "class": "on_demand", "available": false,
-                "rented": rented, "holds": hold(kind, "two") })
-        };
-        let rents = gpu(0, &taken(true, "rental"));
-        let asks = gpu(0, &taken(false, "rental"));
-        let kept = gpu(0, &taken(false, "standing"));
-        let tests = json!({ "rented": false, "available": false,
-            "holds": hold("rehearsal", "hostmux") });
-        let tests = gpu(0, &tests);
-        let elsewhere = gpu(1, &taken(true, "rental"));
-        let whole = json!({ "blocks_whole_machine": true });
-        let old = json!({ "blocks_whole_machine": null });
+        let free = || gpu(0, &none);
+        let rents = || held(0, "two", "renter", "granted");
+        let elsewhere = || held(1, "two", "renter", "granted");
         let bad = json!({ "problem": { "kind": "failed", "message": "no block" } });
-        let gone = gpu(0, &json!({ "index": null }));
-        let busy = gpu(0, &json!({ "available": false }));
+        let old = json!({ "blocks_whole_machine": null, "blocked": null, "off_market": null });
+        let off = json!({ "off_market": true, "blocked": ["gpu-0"] });
+        let whole = json!({ "blocks_whole_machine": true, "blocked": ["gpu-0", "gpu-1"] });
         let both = json!([{ "gpu": "gpu-0", "marketplaces": ["one", "two"] }]);
         let no = json!([]);
-        for (gpus, watched, twice, words) in [
-            (json!([free]), &none, &no, ["Free", "Free"]),
-            (json!([rents]), &none, &no, ["Blocked by hostmux", "Rented"]),
-            (json!([rents]), &bad, &no, ["Not sure", "Rented"]),
-            (json!([rents]), &none, &both, ["Double booking"; 2]),
-            (json!([asks]), &none, &no, ["Being blocked", "Being taken"]),
-            (
-                json!([kept]),
-                &none,
-                &no,
-                ["Blocked by hostmux", "Kept for it"],
-            ),
-            (json!([tests]), &none, &no, ["Rehearsal"; 2]),
-            (json!([gone]), &none, &no, ["Gone"; 2]),
-            (json!([busy]), &none, &no, ["In use"; 2]),
-            (json!([free]), &bad, &no, ["Not sure", "Free"]),
+        let busy = || gpu(0, &json!({ "available": false }));
+        let gone = || with(rents(), &json!({ "index": null }));
+        let met = || {
+            let renter = json!({ "rented": true });
+            with(held(0, "hostmux", "rehearsal", "granted"), &renter)
+        };
+        // Two waits for a renter of one's to make way.
+        let waits = || {
+            let own = json!({ "holder": "one", "class": "interruptible", "rented": true,
+                "available": false, "holds": [hold("two", "renter", "pending")] });
+            gpu(0, &own)
+        };
+        for (gpus, more, twice, expected) in [
+            (vec![free()], &none, &no, ["Free", "Free"]),
+            (vec![free()], &bad, &no, ["Not sure", "Free"]),
+            (vec![free()], &old, &no, ["Not sure", "Free"]),
+            (vec![free()], &off, &no, ["Not on offer", "Free"]),
+            (vec![rents()], &bad, &no, ["Not sure", "Rented"]),
+            (vec![rents()], &old, &no, ["Not sure", "Rented"]),
+            (vec![rents()], &off, &no, ["Not on offer", "Rented"]),
+            (vec![rents()], &none, &both, ["Double booking"; 2]),
+            (vec![met()], &none, &no, ["Not sure"; 2]),
+            (vec![gone()], &none, &no, ["Gone"; 2]),
+            (vec![busy()], &none, &no, ["In use"; 2]),
+            (vec![waits()], &none, &no, ["Rented", "Being taken"]),
             // Another GPU is taken. A marketplace that is blocked as a whole has none left.
-            (json!([free, elsewhere]), &none, &no, ["Free", "Free"]),
+            (vec![free(), elsewhere()], &none, &no, ["Free", "Free"]),
             (
-                json!([free, elsewhere]),
+                vec![free(), elsewhere()],
                 &whole,
                 &no,
                 ["Blocked by hostmux", "Free"],
             ),
-            (json!([free, elsewhere]), &old, &no, ["Not sure", "Free"]),
+            (vec![free(), elsewhere()], &old, &no, ["Not sure", "Free"]),
         ] {
-            let cells = cells(&gpus, watched, twice);
-            let found = cells.each_ref().map(|it| it.word.as_str());
-            assert_eq!(found, words, "{gpus} {watched}");
+            let found = cells(&gpus, &watched(more), twice);
+            assert_eq!(words(&found), expected, "{gpus:?} {more}");
         }
         // A renter of its own does not block it.
-        let own = gpu(
-            1,
-            &json!({ "holder": "one", "rented": true, "class": "on_demand" }),
-        );
-        let [one, _] = cells(&json!([free, own]), &whole, &no);
-        assert_eq!(one.word, "Free");
+        let own = [free(), held(1, "one", "standing", "granted")];
+        let whole = json!({ "blocks_whole_machine": true });
+        assert_eq!(cells(&own, &watched(&whole), &no)[0].word, "Free");
     }
 }

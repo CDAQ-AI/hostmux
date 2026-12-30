@@ -20,8 +20,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use hostmux::adapter::Scope;
-use hostmux::coordinator::Coordinator;
+use hostmux::coordinator::book::Kind;
 use hostmux::coordinator::drift::{Finding, SURE};
+use hostmux::coordinator::{Caller, Coordinator, HoldRequest};
 use hostmux::engine::program::PROGRAM;
 use hostmux::engine::simulated::{Fault, Item, SimulatedHost};
 use hostmux::ui::{Ended, Limits};
@@ -29,7 +30,7 @@ use page::{Page, Reply, limits, words};
 use serde_json::json;
 use served::{SETTINGS, kit, ready, serve};
 use support::{UNINSTALL, assert_same, run_typing};
-use world::{World, cdaq, tick_later};
+use world::{World, cdaq, name, tick_later};
 
 /// The page of a machine whose coordinator is this one, by its clock.
 fn page_of(host: &SimulatedHost, world: &World, coordinator: &Arc<Coordinator>) -> Page {
@@ -170,7 +171,66 @@ fn a_machine_that_is_blocked_as_a_whole_is_not_shown_as_free() {
     let rows = grid(&taken);
     let blocked = ["Blocked by hostmux"; 2];
     assert!(rows.iter().any(|row| *row == blocked), "{rows:?}");
-    taken.says("The whole machine is blocked here because of GPU 0");
+    taken.says("The whole machine has to be blocked here because of GPU 0");
+}
+
+/// While a block is being made, for a renter or to keep a GPU, no page says that it is there. The
+/// real coordinator is asked in the middle of it. Once the hold has ended, the block is gone.
+#[test]
+fn a_block_is_said_to_be_there_once_it_is() {
+    for is_kept in [false, true] {
+        let (host, world) = (ready(), World::new(2, &[Scope::Machine]));
+        let coordinator = world.start();
+        tick_later(&world, &coordinator);
+        let page = page_of(&host, &world, &coordinator);
+        let (tell, told) = std::sync::mpsc::channel::<()>();
+        let (goes_on, waits) = std::sync::mpsc::channel::<()>();
+        world.markets[0].before_next_block(move |_| {
+            let _ = tell.send(());
+            let _ = waits.recv();
+        });
+        let request = world.request("one", &[0]);
+        let (caller, request) = match is_kept {
+            false => (cdaq(), request),
+            true => {
+                let request = HoldRequest {
+                    kind: Kind::Standing,
+                    marketplace: Some(name("cdaq")),
+                    ..request
+                };
+                (Caller::Host, request)
+            }
+        };
+        let hold = thread::scope(|scope| {
+            let asks = scope.spawn(|| coordinator.create_hold(&caller, &request));
+            told.recv().expect("a block is asked for");
+            let meanwhile = page.get("/status");
+            meanwhile.says("not granted yet");
+            let text = grid(&meanwhile).concat().join(", ");
+            assert!(!text.contains("Blocked by hostmux"), "{text}");
+            assert!(!text.contains("Kept for it"), "{text}");
+            assert!(text.contains("Being taken"), "{text}");
+            let blocks = text.matches("Being blocked").count();
+            assert_eq!(blocks, 2, "{text}");
+            drop(goes_on);
+            asks.join().expect("it ends").expect("a hold")
+        });
+        let there = until(&page, |it| !it.whole_text().contains("not granted yet, "));
+        assert_eq!(
+            grid(&there)
+                .concat()
+                .join(", ")
+                .matches("Blocked by hostmux")
+                .count(),
+            2
+        );
+        coordinator
+            .release_hold(&caller, &hold.id, None)
+            .expect("a release");
+        tick_later(&world, &coordinator);
+        let after = until(&page, |it| it.whole_text().contains("There are none."));
+        assert!(grid(&after).iter().flatten().all(|word| word == "Free"));
+    }
 }
 
 /// However many pages are open, the coordinator is asked once for all of them.

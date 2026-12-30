@@ -731,13 +731,17 @@ fn grid(it: &Glance) -> Html {
         ]),
     );
     let legend = [
-        "Free: nobody has the GPU. A block of hostmux's there goes, which can take a moment. Whether the machine is listed, only the marketplace \
-         knows. \"Ask the marketplaces\" asks it.",
+        "Free: nobody has the GPU, and hostmux blocks nothing there. Whether renters see it, only \
+         the marketplace knows. \"Ask the marketplaces\" asks it.",
         "Rented: a renter of that marketplace has the GPU.",
         "Kept for it: nobody else gets the GPU, and no renter is on it.",
-        "Being blocked: somebody else is getting the GPU, and hostmux blocks it there first.",
-        "Blocked by hostmux: somebody else has the GPU, so hostmux keeps it from being rented \
-         there. Some marketplaces can only block the whole machine.",
+        "Being blocked: it has to be blocked there, and the marketplace does not show the block \
+         yet. A hold is granted only once it does.",
+        "Blocked by hostmux: the marketplace shows the block, because of who has this GPU or \
+         another one. Some marketplaces can only block the whole machine.",
+        "Being unblocked: nobody has the GPU any more, and the block was still there at the last \
+         look.",
+        "Not on offer: the machine is not listed there, so it needs no block.",
         "Not given out: that marketplace's agent asks hostmux for each GPU, and gets none now.",
         "Not sure: something is wrong there, and what is above says what.",
     ];
@@ -796,11 +800,11 @@ fn without_a_grid(it: &Glance) -> Html {
     let marketplaces = (!it.marketplaces.is_empty())
         .then(|| section("connected", "Marketplaces", list("notes", marketplaces)));
     let gpus = match &it.gpus {
+        None if !it.is_set_up || !it.is_root => return marketplaces.into(),
         None => el("p", &[], "Who has each GPU is not known now."),
         Some(gpus) if gpus.is_empty() => el("p", &[], "There is no GPU."),
         Some(gpus) => {
             let line = gpus.iter();
-        None if !it.is_set_up || !it.is_root => return marketplaces.into(),
             let line = line.map(|gpu| said(&format!("{}, {}: {}", gpu.name, gpu.model, gpu.says)));
             list("notes", line)
         }

@@ -712,7 +712,7 @@ pub(super) fn who_has(kit: &Kit, gpu: &Value, now: Timestamp) -> String {
 }
 
 /// Whether it is kept for a marketplace, and nobody uses it.
-pub(super) fn is_only_kept(gpu: &Value) -> bool {
+fn is_only_kept(gpu: &Value) -> bool {
     let holds = list(&gpu["holds"]);
     gpu["rented"] == false && !holds.is_empty() && holds.iter().all(|it| it["kind"] == "standing")
 }
