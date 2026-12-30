@@ -28,6 +28,14 @@ pub struct Shown {
     pub minimum_bid: Option<f64>,
     /// When the offer ends, in seconds of Unix time.
     pub ends: Option<f64>,
+    /// The host's price for a GB of disk in a month.
+    pub disk_price: Option<f64>,
+    /// The host's price for a GB that a renter sends.
+    pub upload_price: Option<f64>,
+    /// The host's price for a GB that a renter receives.
+    pub download_price: Option<f64>,
+    /// The largest discount for a renter who pays in advance, as a part of 1.
+    pub discount: Option<f64>,
     /// What Vast says is wrong with it.
     pub error: Option<String>,
     /// What Vast says of its verification.
@@ -104,6 +112,10 @@ impl Vast {
             price: machine.listed_gpu_cost,
             minimum_bid: machine.min_bid_price,
             ends: machine.end_date,
+            disk_price: machine.listed_storage_cost,
+            upload_price: machine.listed_inet_up_cost,
+            download_price: machine.listed_inet_down_cost,
+            discount: machine.credit_discount_max,
             error: text(machine.error_description),
             verification: text(machine.verification),
         })

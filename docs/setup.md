@@ -2,7 +2,7 @@
 
 How to prepare a machine with hostmux, what each step does, and what to do when one stops. [How to undo it](uninstall.md) and [what sharing risks](risks.md) have pages of their own.
 
-**What a build can do.** Every build prepares the machine and starts the coordinator. One made with `--features vast` also connects [Vast](marketplaces/vast.md), and with `--features vast,vast-listing` it can make your [listing](listing.md) there. No build can connect CDAQ yet: you can choose it, and setup says that nothing was done for it. So no GPU is shared between two marketplaces yet. Connecting Vast is tested against a double of Vast. On one real host an earlier build also connected Vast itself, with no block, listing or renter there yet.
+**What a build can do.** Every build prepares the machine and starts the coordinator. One made with `--features vast` also connects [Vast](marketplaces/vast.md), and with `--features vast,vast-listing` it can make your [listing](listing.md) there. No build can connect CDAQ yet: you can choose it, and setup says that nothing was done for it. So no GPU is shared between two marketplaces yet. Connecting Vast is tested against a double of Vast. An earlier build also connected Vast itself on one real host with one GPU, and [blocked the GPU and saw renters there](marketplaces/vast.md#what-was-seen-on-a-real-host).
 
 ## Before you start
 
@@ -48,7 +48,7 @@ Each takes `--dry-run`, which shows what it would do and stops. Run that with `s
 | `machine-coordinator` | Starts the service `hostmux`, now and whenever the machine starts |
 | `vast-machine` | Looks whether Vast's software is here, and which number Vast gave this machine. It changes nothing. It also stops a run that would leave the coordinator without Vast, or with another number, while its blocks may still be there: `hostmux uninstall` comes first then |
 | `vast-key` | Asks Vast what the coordinator's key can do, and refuses one that can list or price, or that cannot block. Then writes it to `/etc/hostmux/vast.key`, which only `hostmux` can read. A run that finds the key there checks it again. To give the coordinator another key, remove that file and run setup. Setup asks you to if Vast refuses the key, if it can do too much or too little, or if the file belongs to another user or others may read it |
-| `vast-listing` | Makes, changes or keeps your listing. [Listing](listing.md) has every value. It comes last, when the coordinator runs, and cannot be undone |
+| `vast-listing` | Makes, changes or keeps your listing. A build that cannot list shows what to enter instead. [Listing](listing.md) has every value. It comes last, when the coordinator runs, and cannot be undone |
 
 At its end, setup says for each marketplace whether the machine can be rented there now, as `hostmux verify` does. Then comes the rehearsal, if you asked for one. A rehearsal that fails or cannot tell gives setup's exit status, `4` or `1`. What was set up stays.
 
@@ -125,7 +125,7 @@ accept_risks:            # each by its id
 | --- | --- |
 | `format` | Always `1` |
 | `marketplaces` | Each one that you choose, with its [listing](listing.md), what you commit to, the values under [`advanced`](listing.md#simple-or-advanced) if you want others than the usual ones, and where its keys are. With `listing: keep` neither `commitments` nor `advanced` may be there, because the listing stays as it is. `machine` is the marketplace's number for this machine, only for when setup says that it cannot find it |
-| `prices` | Your price for one on-demand GPU-hour, for each model. Needed only if hostmux makes or changes a listing. It suggests none |
+| `prices` | Your price for one on-demand GPU-hour, for each model. Needed only for `listing: create` and `listing: change`. It suggests none |
 | `priority` | Whether an on-demand renter may take a GPU from another marketplace's interruptible renter. The default is `never_displace`. A build can lack the other one. [`hostmux set priority`](priority-and-reserve.md) changes it later |
 | `rehearse` | Whether setup shows at its end that sharing works, by a [rehearsal](how-it-works.md#whether-sharing-works-here). Not again on a machine on which one has passed. After a hold that ended well it is still offered |
 | `installer_may_report` | Whether CDAQ's installer may report its steps to CDAQ |

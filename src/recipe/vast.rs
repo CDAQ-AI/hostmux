@@ -113,15 +113,25 @@ const ADVANCED: &[Advanced] = &[
 ];
 
 /// What becomes of a listing whose values are there already.
-const NOTHING_SENT: &str = "If Vast shows your price, minimum bid and end date already, and hostmux \
-                            neither sent others than these before nor sent these without seeing \
-                            what became of them, nothing is sent, and its other values stay as \
-                            they are, which hostmux cannot see";
+const NOTHING_SENT: &str = "If Vast shows your price, minimum bid and end date already and none of the \
+                            others differently, and hostmux neither sent others than these before \
+                            nor sent these without seeing what became of them, nothing is sent. \
+                            What Vast does not show, such as `vol_size`, stays as it is then, and \
+                            hostmux cannot see it";
 /// The same if the host gave some of the others.
-const NOTHING_SENT_AGAIN: &str = "Vast does not show the values that you set under `advanced`. If it \
-                                  shows your price, minimum bid and end date already, and by \
-                                  hostmux's record the last listing that it sent had the others \
-                                  too and arrived, nothing is sent";
+const NOTHING_SENT_AGAIN: &str = "If Vast shows your price, minimum bid and end date already and none \
+                                  of the others differently, and by hostmux's record the last \
+                                  listing that it sent had those too that Vast does not show, such \
+                                  as `vol_size`, and arrived, nothing is sent";
+
+/// What the answer `change` does about a listing that is there.
+const CHANGE: &str = match cfg!(feature = "vast-listing") {
+    true => "gives it your values",
+    false => {
+        "sends nothing and lists your values, for you to enter in Vast's console, under \
+              Machines (https://cloud.vast.ai/host/machines/)"
+    }
+};
 
 /// How long a listing that was sent is looked for.
 #[cfg(feature = "vast-listing")]
@@ -407,16 +417,26 @@ fn objection(report: KeyReport) -> Option<Trouble> {
     }
 }
 
-/// The price, the minimum bid and the end date of a listing, or as many of them as
-/// Vast shows.
+/// The values of a listing, as many of them as Vast shows. How much disk it offers as volumes
+/// and the fewest GPUs that a renter can take are not among them.
 fn shown_terms(shown: &Shown) -> Vec<Term> {
-    [
+    let main = [
         (PRICE, shown.price),
         (MINIMUM_BID, shown.minimum_bid),
         (END_DATE, shown.ends),
-    ]
-    .into_iter()
-    .filter_map(|((field, says), value)| {
+    ];
+    let others = ADVANCED.iter().map(|it| {
+        let value = match it.name {
+            "price_disk" => shown.disk_price,
+            "price_inetu" => shown.upload_price,
+            "price_inetd" => shown.download_price,
+            "credit_discount_max" => shown.discount,
+            _ => None,
+        };
+        ((it.name, it.says), value)
+    });
+    let all = main.into_iter().chain(others);
+    all.filter_map(|((field, says), value)| {
         let value = value?;
         let says = match field == END_DATE.0 {
             true => format!("{says}: {}", moment(value)),
@@ -461,43 +481,80 @@ fn moment(unix: f64) -> Timestamp {
     Timestamp::from_unix(unix as u64)
 }
 
-/// Whether Vast shows these values, all three of them.
+fn term<'a>(terms: &'a [Term], field: &str) -> Option<&'a Term> {
+    terms.iter().find(|term| term.field == field)
+}
+
+/// Whether Vast shows a value as it is wanted. `None` if it does not show it.
+fn is_shown_as_wanted(shown: &[Term], wanted: &[Term], field: &str) -> Option<bool> {
+    let shown = term(shown, field)?.value.as_f64();
+    let wanted = term(wanted, field).and_then(|wanted| wanted.value.as_f64());
+    // A price has four digits after the point at the most, and a date is in whole seconds.
+    let near = if field == END_DATE.0 { 0.5 } else { 0.000_05 };
+    Some(match (shown, wanted) {
+        (Some(one), Some(two)) => (one - two).abs() < near,
+        _ => false,
+    })
+}
+
+/// Whether Vast shows the price, the minimum bid and the end date, and each as it is wanted.
+fn has_the_main_ones(shown: &[Term], wanted: &[Term]) -> bool {
+    let mut main = [PRICE.0, MINIMUM_BID.0, END_DATE.0].into_iter();
+    main.all(|field| is_shown_as_wanted(shown, wanted, field) == Some(true))
+}
+
+/// The other values that Vast shows and that are not as they are wanted, for the host.
+fn others_that_differ(shown: &[Term], wanted: &[Term]) -> Vec<String> {
+    let others = ADVANCED.iter().map(|it| it.name);
+    let differ = others.filter(|name| is_shown_as_wanted(shown, wanted, name) == Some(false));
+    let value = |terms: &[Term], name: &str| {
+        term(terms, name).map_or_else(String::new, |term| term.value.to_string())
+    };
+    let differ = differ.map(|name| {
+        let (is, should) = (value(shown, name), value(wanted, name));
+        format!("{name} = {is} and not {should}")
+    });
+    differ.collect()
+}
+
+/// Whether Vast shows these values. One of the others that it does not show is no hindrance, and
+/// nobody can tell what it is.
+#[cfg(feature = "vast-listing")]
 fn is_as_wanted(shown: &[Term], wanted: &[Term]) -> bool {
-    shown.len() == 3
-        && shown.iter().all(|shown| {
-            let wanted = wanted.iter().find(|wanted| wanted.field == shown.field);
-            let wanted = wanted.and_then(|wanted| wanted.value.as_f64());
-            // A price has four digits after the point at the most, and a date is in
-            // whole seconds.
-            let near = if shown.field == END_DATE.0 {
-                0.5
-            } else {
-                0.000_05
-            };
-            match (shown.value.as_f64(), wanted) {
-                (Some(one), Some(two)) => (one - two).abs() < near,
-                _ => false,
-            }
-        })
+    has_the_main_ones(shown, wanted) && others_that_differ(shown, wanted).is_empty()
+}
+
+/// The names of the other values that Vast does not show.
+fn not_shown(there: &[Term]) -> String {
+    let names = ADVANCED.iter().map(|it| it.name);
+    let names = names.filter(|name| term(there, name).is_none());
+    let names: Vec<String> = names.map(|name| format!("`{name}`")).collect();
+    names.join(", ")
 }
 
 /// How the listing that is there stands to the values that are wanted.
 enum Fit {
     /// Nothing is to be sent.
     Same,
-    /// The three values that Vast shows are there. The others are not, or it cannot be told.
+    /// The values that Vast shows are there. The others are not, or it cannot be told.
     ShownAlone,
     /// The same, because a run sent all of them or was about to, and saw no end of it.
     Unseen,
-    /// Vast shows others.
+    /// Vast shows another price, minimum bid or end date, or lacks one of them.
     Other,
+    /// It shows these three, and others of the rest, which are named.
+    Differs(Vec<String>),
 }
 
-/// Compares them. Vast shows three values. What the others are, only setup's record can say:
-/// they are what was sent last, unless the host changed them since.
+/// Compares them. What the values are that Vast does not show, only setup's record can say: they
+/// are what was sent last, unless the host changed them since.
 fn fit(machine: u64, there: &[Term], wanted: &[Term], choice: &Choice, record: &Record) -> Fit {
-    if !is_as_wanted(there, wanted) {
+    if !has_the_main_ones(there, wanted) {
         return Fit::Other;
+    }
+    let differ = others_that_differ(there, wanted);
+    if !differ.is_empty() {
+        return Fit::Differs(differ);
     }
     if !cfg!(feature = "vast-listing") {
         // The host enters all of them, and there is no record of what they entered.
@@ -516,18 +573,14 @@ fn fit(machine: u64, there: &[Term], wanted: &[Term], choice: &Choice, record: &
             false => Fit::ShownAlone,
         };
     };
-    let value = |terms: &[Term], name: &str| {
-        let mut terms = terms.iter();
-        terms
-            .find(|term| term.field == name)
-            .map(|term| term.value.clone())
-    };
-    let has_all = ADVANCED.iter().all(|it| {
+    let value = |terms: &[Term], name: &str| term(terms, name).map(|term| term.value.clone());
+    let mut untold = ADVANCED.iter().filter(|it| term(there, it.name).is_none());
+    let has_all = untold.all(|it| {
         let last = value(&sent.terms, it.name);
         last.is_some() && last == value(wanted, it.name)
     });
-    // The values that Vast shows say nothing of the others: the host can have entered these
-    // three in Vast's console after a request that never arrived.
+    // The values that Vast shows say nothing of the others: the host can have entered these in
+    // Vast's console after a request that never arrived.
     match (state, has_all) {
         (State::Started, _) => Fit::Unseen,
         (State::Done, true) => Fit::Same,
@@ -817,41 +870,54 @@ impl VastRecipe {
                 match (fit(machine, &there, &wanted, &choice, record), make) {
                     (Fit::Same, _) => return Ok(Probe::Satisfied),
                     (Fit::ShownAlone, ListingChoice::Create) => {
-                        return blocked(
+                        return blocked(format!(
                             "Vast lists this machine already, with your price, minimum bid and end \
-                             date. By hostmux's record it does not have the other values that you \
-                             want, or that cannot be told. `keep` leaves it as it is, and `change` \
-                             sends all of your values",
-                        );
+                             date, and does not show {} to hostmux. By hostmux's record it does not \
+                             have the other values that you want, or that cannot be told. `keep` \
+                             leaves it as it is, and `change` sends all of your values",
+                            not_shown(&there)
+                        ));
+                    }
+                    (Fit::Differs(differ), ListingChoice::Create) => {
+                        return blocked(format!(
+                            "Vast lists this machine already, with your price, minimum bid and end \
+                             date, and with other values besides: {}. `keep` leaves it as it is, \
+                             and `change` {CHANGE}",
+                            differ.join(", ")
+                        ));
                     }
                     (Fit::Unseen, ListingChoice::Create) => {
                         return blocked(format!(
                             "Vast lists this machine, with your price, minimum bid and end date. An \
                              earlier run sent this listing or was about to, and did not see what \
-                             became of it. So whether it has your other values is not known, and \
-                             Vast does not show them to hostmux: a price for disk, for example, or \
-                             the discount for who pays in advance. Look at the listing in \
-                             {MACHINES}. If it is as you want it, `keep` leaves it. If not, or to \
-                             be sure, `change` sends all of your values again"
+                             became of it. So whether it has your other values is not known: Vast \
+                             does not show {} to hostmux. Look at the listing in {MACHINES}. If it \
+                             is as you want it, `keep` leaves it. If not, or to be sure, `change` \
+                             sends all of your values again",
+                            not_shown(&there)
                         ));
                     }
-                    (Fit::ShownAlone | Fit::Unseen | Fit::Other, ListingChoice::Change) => {
-                        (wanted, Some(there))
-                    }
+                    (
+                        Fit::ShownAlone | Fit::Unseen | Fit::Other | Fit::Differs(_),
+                        ListingChoice::Change,
+                    ) => (wanted, Some(there)),
                     _ => {
                         return blocked(format!(
                             "Vast lists this machine already, {}. `keep` leaves it as it is, and `change` \
-                     gives it your values",
+                             {CHANGE}",
                             in_words(&there)
                         ));
                     }
                 }
             }
             (Some(ListingChoice::Change), _, None) => {
-                return blocked(
-                    "Vast does not list this machine, so there is no listing to change. `create` \
-                     makes one",
-                );
+                return blocked(format!(
+                    "Vast does not list this machine, so there is no listing to change. `create` {}",
+                    match self.can_list() {
+                        true => "makes one",
+                        false => "lists the values of a new one, for you to enter",
+                    }
+                ));
             }
             (_, Some(wanted), there) => (wanted, there),
             (_, None, _) => return Ok(Probe::Satisfied),
@@ -1345,15 +1411,19 @@ impl Recipe for VastRecipe {
         }
         let until = self.clock.elapsed() + LISTING_IS_LATE;
         loop {
-            let shown = session.vast.shown();
-            let is_there = shown.as_ref().is_ok_and(|shown| {
-                shown.is_listed && is_as_wanted(&shown_terms(shown), &offer.terms)
-            });
-            if is_there {
+            let shown = session.vast.shown().ok();
+            let shown = shown.filter(|shown| shown.is_listed);
+            let shown = shown.map(|shown| shown_terms(&shown)).unwrap_or_default();
+            if is_as_wanted(&shown, &offer.terms) {
                 break;
             }
             if self.clock.elapsed() + self.pace.poll >= until {
+                let differ = others_that_differ(&shown, &offer.terms);
                 let said = match sent {
+                    Ok(_) if has_the_main_ones(&shown, &offer.terms) => format!(
+                        "Vast said that it took the values, and shows {}",
+                        differ.join(", ")
+                    ),
                     Ok(_) => "Vast said that it made the listing, and does not show it".to_owned(),
                     Err(NotMade::Unclear(why) | NotMade::Refused(why)) => why,
                 };

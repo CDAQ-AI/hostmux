@@ -632,7 +632,8 @@ impl Verb {
     }
 }
 
-/// `hostmux list <marketplace>`: makes or changes one listing, as setup does.
+/// `hostmux list <marketplace>`: makes or changes one listing, or shows what to enter for it, as
+/// setup does.
 ///
 /// # Errors
 ///
@@ -974,8 +975,12 @@ fn ask_one(
     };
     if let (Some(Verb::Add), Some(Some(there))) = (verb, &existing) {
         let text = format!(
-            "{there}. That stays as it is. `hostmux list {}` gives it new values.",
-            entry.name
+            "{there}. That stays as it is. `hostmux list {}` {}.",
+            entry.name,
+            match recipe.can_list() {
+                true => "gives it new values",
+                false => "shows what to enter to give it new values",
+            }
         );
         writeln!(session.out)?;
         show::wrapped(session.out, "", &text)?;
@@ -985,7 +990,13 @@ fn ask_one(
     }
     let (question, rule, usual) = match existing {
         Some(Some(there)) => (
-            format!("{there}. `keep` it as it is (press Enter), or `change` it to new values?"),
+            format!(
+                "{there}. `keep` it as it is (press Enter), or {}?",
+                match recipe.can_list() {
+                    true => "`change` it to new values",
+                    false => "have hostmux show what to enter to `change` it",
+                }
+            ),
             "keep or change",
             Some(ListingChoice::Keep),
         ),
@@ -999,7 +1010,7 @@ fn ask_one(
         ),
         None => (
             format!(
-                "Your listing on {title}: `create` one, `keep` the one that is there, or make one \
+                "Your listing on {title}: {make}, `keep` the one that is there, or make one \
                  yourself `later`?"
             ),
             "create, keep or later",

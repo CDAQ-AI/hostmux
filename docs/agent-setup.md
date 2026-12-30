@@ -2,7 +2,7 @@
 
 You are an AI agent with a shell on a GPU machine, and the machine's owner has asked you to set up hostmux. This guide is the whole procedure. Follow it in order.
 
-hostmux shares one GPU machine across several rental marketplaces and makes sure a GPU never serves two marketplaces' renters at once. Setup changes the machine and can create public listings with prices, so the owner decides and you carry out.
+hostmux shares one GPU machine across several rental marketplaces and makes sure a GPU never serves two marketplaces' renters at once. Setup changes the machine, and in a build that can list it can create public listings with prices, so the owner decides and you carry out.
 
 ## Rules
 
@@ -91,10 +91,10 @@ Show the owner the result. If `check` reports a condition that blocks setup, sto
 Ask the owner, one question at a time, and write down exactly what they say:
 
 1. **Which marketplaces.** Offer the list as `check` printed it. Do not reorder it and do not recommend one. A marketplace shown as coming soon or as unable to share a machine cannot be chosen. CDAQ is first and marked at first because it is hostmux's sponsor. Tell the owner that, and choose nothing because it is marked.
-2. **For each chosen marketplace, the listing:** `keep` the one that exists, `create` one, `change` the one that exists to new values, or list it themselves `later`. Never write `change` unless the owner said that their existing listing is to change. [Listing](listing.md) says what each one does.
-3. **The price,** if hostmux is to create or change a listing: one on-demand price per GPU-hour. hostmux suggests none, and neither do you.
+2. **For each chosen marketplace, the listing:** `keep` the one that exists, `create` one, `change` the one that exists to new values, or list it themselves `later`. Never write `change` unless the owner said that their existing listing is to change. If `lists` is `false`, `create` and `change` send nothing and show what to enter. [Listing](listing.md) says what each one does.
+3. **The price,** if the answer is `create` or `change`: one on-demand price per GPU-hour. hostmux suggests none, and neither do you.
 4. **Any commitment a marketplace asks for,** such as an end date or a minimum bid. hostmux explains each one. Read the owner that explanation.
-5. **Simple or advanced,** if hostmux is to create or change a listing. Simple is the default: the usual values for disk, traffic, the discount for paying in advance and volumes, which the plan shows. Leave `advanced` out of the answers file then. Only if the owner wants others, write those, with the names in `marketplaces[].advanced` of `hostmux check --json`, and read the owner what each one does. [Listing](listing.md#simple-or-advanced) has the same.
+5. **Simple or advanced,** if the answer is `create` or `change`. Simple is the default: the usual values for disk, traffic, the discount for paying in advance and volumes, which the plan shows. Leave `advanced` out of the answers file then. Only if the owner wants others, write those, with the names in `marketplaces[].advanced` of `hostmux check --json`, and read the owner what each one does. [Listing](listing.md#simple-or-advanced) has the same.
 6. **The priority setting.** The default is that a running renter always keeps the GPU. The other choice lets an on-demand renter take a GPU from an interruptible renter on another marketplace. Read the owner what `check` says it risks before they choose.
 7. **Whether to rehearse** at the end of setup: hostmux takes one free GPU, confirms that each marketplace it watches offers nothing of the machine meanwhile, releases the GPU and confirms that all is offered again. Nobody can rent that GPU meanwhile. A marketplace that can only be blocked on every free GPU at once, as Vast, rents out none of the machine's free GPUs meanwhile, and if the rehearsal is cut off, that stays so until it is run again. Read the owner that before they choose. Later, `sudo hostmux verify --rehearse` does the same, and needs the owner's yes each time.
 
@@ -120,7 +120,7 @@ If the plan is another one than the owner saw, hostmux changes nothing, prints t
 
 **A listing is sent once.** If setup says that it is not clear whether a listing was made, do not run it again by yourself. Have the owner look in the marketplace's console first.
 
-**Once a `change` is done, set `listing` to `keep` in the answers file and take `commitments` and `advanced` out of that marketplace,** and tell the owner. hostmux refuses a file that has either of them beside `keep`. With `change` still there, the next run puts the file's values over whatever the owner changed in the console since.
+**Once a `change` is done, set `listing` to `keep` in the answers file and take `commitments` and `advanced` out of that marketplace,** and tell the owner. hostmux refuses a file that has either of them beside `keep`. With `change` still there, the next run of a build that can list puts the file's values over whatever the owner changed in the console since.
 
 **For up to a minute after the coordinator has started, `status` and a repeated `setup` can exit with `1`** and say that it did not answer. It answers once its first look at the marketplaces has ended. Wait that minute and run `sudo hostmux status` before you report a failure.
 
@@ -155,7 +155,7 @@ Each of these builds a plan first. Rules 2 and 3 apply to every one.
 | See what needs attention | `sudo hostmux status` |
 | Fix a setup step that no longer holds | `sudo hostmux repair` |
 | Clear a hold that nobody ends | `sudo hostmux release <hold>`, which the owner runs |
-| Change a listing or a price | `sudo hostmux list <marketplace>` |
+| Change a listing or a price | `sudo hostmux list <marketplace>`. If `lists` is `false`, it shows what the owner enters there |
 | Add a marketplace | `sudo hostmux add <marketplace>` |
 | Stop with one marketplace | `sudo hostmux remove <marketplace>` |
 | Keep some GPUs for one marketplace | `sudo hostmux reserve <marketplace> <number>` |

@@ -863,6 +863,49 @@ fn a_release_that_is_tried_again_says_so() {
     scene.is_clear("the second try");
 }
 
+/// The coordinator goes away while its hold stands. The way out needs one that runs, and only one
+/// that somebody stopped is the host's to start.
+#[test]
+fn a_hold_that_cannot_be_released_says_how_the_coordinator_is() {
+    for is_changing in [true, false] {
+        let scene = Scene::ready();
+        let host = scene.host.clone();
+        scene.before("POST /v1/holds", 1, move |_| {
+            host.set_coordinator(None);
+            host.change(|content| {
+                let service = content.services.get_mut("hostmux").expect("the service");
+                (service.is_active, service.is_changing) = (false, is_changing);
+            });
+        });
+        let run = scene.run(REHEARSE);
+        assert_eq!(run.exit, Exit::Failed, "{}", run.text());
+        run.says("THE GPU IS STILL HELD");
+        run.says("it ends that hold first. Before that: the coordinator does not run");
+        let (says, not) = match is_changing {
+            true => ("systemd is starting it again by itself", "systemctl start"),
+            false => ("`systemctl start hostmux` starts it", "starting it again"),
+        };
+        run.says(says);
+        let text = run.text();
+        let (_, held) = text.split_once("STILL HELD").expect("it says so");
+        assert!(!held.contains(not), "{held}");
+    }
+
+    // If systemd cannot be asked, that is said, and what to do.
+    let scene = Scene::ready();
+    let host = scene.host.clone();
+    scene.before("POST /v1/holds", 1, move |_| {
+        host.set_coordinator(None);
+        host.break_down("systemctl");
+    });
+    let run = scene.run(REHEARSE);
+    assert_eq!(run.exit, Exit::Failed, "{}", run.text());
+    run.says("THE GPU IS STILL HELD");
+    run.says("it ends that hold first. Whether the coordinator runs cannot be told");
+    run.says("It may be down, and then no GPU is protected from a double booking");
+    run.says("`systemctl start hostmux` starts it if it is stopped");
+}
+
 /// With renters on every GPU there is nothing to wait for.
 #[test]
 fn without_a_free_gpu_it_says_so_at_once() {

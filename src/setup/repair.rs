@@ -409,7 +409,7 @@ pub(super) fn has_not_said(
             );
             Some((Standing::Failed, why))
         }
-        GoesBy::Starting => Some((Standing::NeedsAttention, does_not_run(kit, look))),
+        GoesBy::Starting => Some((Standing::NeedsAttention, does_not_run(kit, look, true))),
         GoesBy::These | GoesBy::Others | GoesBy::Untold => None,
     }
 }
@@ -575,7 +575,15 @@ pub(super) fn coordinator(
                 false => Standing::NeedsAttention,
             });
         }
-        Ok(_) => (Standing::NeedsAttention, does_not_run(kit, look)),
+        Ok(service) => {
+            // One that runs again by now was started by systemd. One that somebody stopped
+            // since is not.
+            let is_changing = service.is_active || service.is_changing;
+            (
+                Standing::NeedsAttention,
+                does_not_run(kit, look, is_changing),
+            )
+        }
         Err(error) => (
             Standing::Failed,
             format!("whether the coordinator runs cannot be told: {error}"),
@@ -638,8 +646,10 @@ fn unread(look: &dyn Look, record: &Record, seen: &Seen) -> Vec<String> {
 }
 
 /// That the coordinator does not run, and what to do about it. Starting it is no advice if
-/// it would not come up.
-pub(super) fn does_not_run(kit: &Kit, look: &dyn Look) -> String {
+/// it would not come up, and none if systemd does it, for which `is_changing` stands: see
+/// [`Service`](crate::engine::host::Service). What keeps it from coming up is said first, because
+/// systemd starts such a one again and again.
+pub(super) fn does_not_run(kit: &Kit, look: &dyn Look, is_changing: bool) -> String {
     let what = "the coordinator does not run, so no GPU is protected from a double booking";
     if let Ok(false) = look.is_this_program(PROGRAM) {
         let holds = Change::Holds.place();
@@ -653,6 +663,11 @@ pub(super) fn does_not_run(kit: &Kit, look: &dyn Look) -> String {
         );
     }
     match kit.comes_up(look, &[]) {
+        Ok(()) if is_changing => format!(
+            "{what}. That is so now: systemd is starting it again by itself, unless somebody is \
+             just stopping it. Look again in a moment, with `hostmux status`. If it stays so, \
+             `journalctl -u {NAME}` says why it ends"
+        ),
         Ok(()) => format!(
             "{what}. `systemctl start {NAME}` starts it, and `journalctl -u {NAME}` says why \
              it ended"

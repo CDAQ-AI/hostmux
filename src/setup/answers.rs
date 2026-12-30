@@ -142,7 +142,7 @@ fn choice(entry: &Entry, recipe: Option<&dyn Recipe>, node: &Node) -> Result<Cho
             if let Some(node) = fields.get(name) {
                 return Err(node.wrong(format!(
                     "`{name}` does nothing with `listing: keep`, which leaves the listing as it is. \
-                     Remove it, or write `listing: change`, which sends your values"
+                     Remove it, or write `listing: change`, which is for new values"
                 )));
             }
         }
