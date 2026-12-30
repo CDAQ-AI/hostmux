@@ -22,9 +22,11 @@ mod world;
 
 use std::collections::BTreeMap;
 use std::io;
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use hostmux::Exit;
 use hostmux::adapter::vast::{Key, Pace, Parts, Vast};
@@ -76,6 +78,26 @@ struct Scene {
     before: Arc<Mutex<Vec<Due>>>,
     /// The coordinator, once it was asked for the first time.
     there: Arc<Mutex<Option<Arc<Coordinator>>>>,
+    is_over: Arc<AtomicBool>,
+}
+
+/// The coordinator holds its connections to the double, and the server at its socket and this scene
+/// hold the coordinator. Unless both let go, a scene keeps its files open until the process ends,
+/// and Linux gives a process 1024 by default.
+impl Drop for Scene {
+    fn drop(&mut self) {
+        self.before
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.there
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        self.is_over.store(true, Ordering::SeqCst);
+        // The server waits for a connection. If it never began, there is none.
+        let _ = UnixStream::connect(self.directory.path().join("s"));
+    }
 }
 
 impl Scene {
@@ -125,6 +147,7 @@ impl Scene {
             directory: TempDir::new(),
             before: Arc::default(),
             there: Arc::default(),
+            is_over: Arc::default(),
         };
         scene.starts();
         scene
@@ -151,6 +174,7 @@ impl Scene {
         let host = self.host.clone();
         let clock = self.clock.clone();
         let before = self.before.clone();
+        let is_over = self.is_over.clone();
         self.host
             .set_coordinator(Some(Arc::new(move |method, path, body| {
                 let mut there = slot.lock().unwrap();
@@ -163,7 +187,10 @@ impl Scene {
                     let user = nix::unistd::geteuid().as_raw();
                     let callers = BTreeMap::from([(user, Caller::Host)]);
                     let door = Door::new(coordinator.clone(), callers, Limits::default());
-                    std::thread::spawn(move || door.serve(&listener));
+                    let is_over = is_over.clone();
+                    std::thread::spawn(move || {
+                        door.serve_until(&listener, &|| is_over.load(Ordering::SeqCst));
+                    });
                     *there = Some(coordinator);
                 }
                 // It looks by itself now and then.
@@ -266,6 +293,23 @@ impl Scene {
         log.iter()
             .filter(|(_, path)| path.contains("/asks/"))
             .count()
+    }
+}
+
+/// Otherwise the scenes of this file open more files than a process may have on Linux.
+#[test]
+fn a_scene_that_is_over_keeps_no_coordinator() {
+    let scene = Scene::ready();
+    assert_eq!(scene.run(REHEARSE).exit, Exit::Ok);
+    let there = scene.there.lock().unwrap().as_ref().map(Arc::downgrade);
+    let there = there.expect("it was asked");
+    assert!(there.upgrade().is_some());
+    drop(scene);
+    // The server's thread lets go of it last.
+    let limit = Instant::now() + Duration::from_secs(20);
+    while there.upgrade().is_some() {
+        assert!(Instant::now() < limit, "something holds it still");
+        std::thread::sleep(Duration::from_millis(2));
     }
 }
 
@@ -1304,12 +1348,7 @@ fn an_offer_that_could_go_for_want_of_disk_proves_nothing() {
     for (gpus, needed) in [(1, 20), (2, 40), (4, 110), (8, 370)] {
         for is_cut in [false, true] {
             for disk in [15, 25, 45, needed - 1, needed, 500] {
-                // Where nothing is blocked, it makes no difference what a block does. Each scene
-                // keeps its connections to the end of the process, which has only so many files.
-                let dead = [false, true]
-                    .into_iter()
-                    .take(1 + usize::from(disk >= needed));
-                for ignores in dead {
+                for ignores in [true, false] {
                     let when = format!("{gpus} GPUs, {disk} GB, cut {is_cut}, dead {ignores}");
                     let scene = Scene::ready_with(gpus);
                     scene.vast.set_disk(f64::from(disk));
