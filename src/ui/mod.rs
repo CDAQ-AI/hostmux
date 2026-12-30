@@ -210,6 +210,15 @@ struct Open {
     streams: BTreeMap<u64, TcpStream>,
 }
 
+/// The place of a connection among those that are open, which is free again once this is dropped.
+struct Place<'a>(&'a Mutex<Open>, u64);
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        drop(locked(self.0).streams.remove(&self.1));
+    }
+}
+
 /// Serves the page on this listener until it ends. `tell` is given the link, and why nothing can
 /// be changed from here if so. What is told there is for the host's terminal alone.
 ///
@@ -281,8 +290,8 @@ fn locked<T>(what: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 fn join(threads: Vec<ScopedJoinHandle<'_, ()>>) {
     for thread in threads {
-        // One that panicked ends the server with it, as one that nobody joins would.
-        thread.join().unwrap_or_else(|why| resume_unwind(why));
+        // One that panicked has said so, and ends its own connection alone.
+        let _ = thread.join();
     }
 }
 
@@ -377,7 +386,7 @@ impl Server<'_> {
         stream: TcpStream,
     ) -> Option<ScopedJoinHandle<'scope, ()>> {
         let known = stream.try_clone().ok()?;
-        let number = {
+        let place = {
             let mut open = locked(&self.open);
             if open.streams.len() >= self.limits.connections {
                 return None;
@@ -385,10 +394,12 @@ impl Server<'_> {
             open.last += 1;
             let number = open.last;
             open.streams.insert(number, known);
-            number
+            Place(&self.open, number)
         };
         let connection = thread::Builder::new().stack_size(self.limits.stack);
         let started = connection.spawn_scoped(scope, move || {
+            // Both this and the stream have to go for the connection to end, also after a panic.
+            let _place = place;
             let reply = match http::read(&stream, self.limits.request) {
                 Ok(request) => Some(self.proven(&request, self.answer(&request))),
                 // Browsers open connections ahead and never use them.
@@ -409,14 +420,9 @@ impl Server<'_> {
                     self.tell(|turn| turn.over = Some(Ended::Stopped));
                 }
             }
-            // Both have to go for the connection to end.
-            drop(locked(&self.open).streams.remove(&number));
         });
         // The system may have no thread to give. Then this connection closes, and a run, which is
         // in the same process, goes on.
-        if started.is_err() {
-            drop(locked(&self.open).streams.remove(&number));
-        }
         started.ok()
     }
 

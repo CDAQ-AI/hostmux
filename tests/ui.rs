@@ -552,6 +552,26 @@ fn a_connection_that_gets_no_thread_is_closed() {
     assert_eq!(ended.expect("it goes on until its end"), Ended::NotOpened);
 }
 
+/// A build that unwinds: a page that panics ends its own connection, and gives its place back.
+#[test]
+fn a_connection_that_panics_ends_no_other() {
+    let machine = host();
+    let few = Limits {
+        connections: 4,
+        ..limits()
+    };
+    let mut page = Page::start(&machine, kit(false), true, few);
+    page.open();
+    // More than there are places.
+    for _ in 0..8 {
+        machine.before_read(machine.reads(), |_| panic!("the test wants it"));
+        assert_eq!(page.get("/").status, 0);
+        assert_eq!(page.get("/licences").status, 200);
+    }
+    assert_eq!(page.get("/").status, 200);
+    assert_eq!(page.stop(), Ended::Stopped);
+}
+
 /// Without root, or in a build that changes nothing, everything is shown and nothing is done,
 /// also if the page is told to.
 #[test]
