@@ -2,7 +2,7 @@
 openapi: 3.1.0
 info:
   title: hostmux local interface
-  version: 1.1.0
+  version: 1.2.0
   summary: How a marketplace's own agent asks the machine's coordinator for GPUs.
   description: |
     HTTP/1.1 with JSON on a Unix socket, `/run/hostmux/hostmux.sock` unless the host
@@ -614,12 +614,17 @@ components:
             - type: "null"
     MarketplaceState:
       type: object
-      required: [marketplace, watched, can_take_holds, problem, needs_repair]
+      required: [marketplace, watched, blocks_whole_machine, can_take_holds, problem, needs_repair]
       properties:
         marketplace: { $ref: "#/components/schemas/Marketplace" }
         watched:
           type: boolean
           description: hostmux looks at it and blocks GPUs on it. Otherwise its agent asks.
+        blocks_whole_machine:
+          type: [boolean, "null"]
+          description: >-
+            Whether the whole machine is blocked there while another marketplace has any of its
+            GPUs. Null for one that is not watched. New in 1.2.0.
         can_take_holds:
           type: [boolean, "null"]
           description: As its agent's own `getStatus` says. Null for one that is watched.

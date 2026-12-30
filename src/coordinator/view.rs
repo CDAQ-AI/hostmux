@@ -123,7 +123,7 @@ pub enum Repair {
 }
 
 /// The version of the interface's document that this build serves.
-pub const INTERFACE: &str = "1.1.0";
+pub const INTERFACE: &str = "1.2.0";
 
 /// The status read's answer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -187,6 +187,9 @@ pub struct MarketplaceView {
     pub marketplace: Marketplace,
     /// hostmux looks at it and blocks GPUs on it. Otherwise its agent asks.
     pub watched: bool,
+    /// Whether the whole machine is blocked there while another marketplace has any of its
+    /// GPUs. Nothing for one that is not watched.
+    pub blocks_whole_machine: Option<bool>,
     /// Whether it can be granted holds now. Nothing for one that is watched: it never asks.
     pub can_take_holds: Option<bool>,
     /// What is wrong with it.
@@ -269,6 +272,8 @@ pub(super) fn report(
         MarketplaceView {
             marketplace: name.clone(),
             watched: at.is_some(),
+            blocks_whole_machine: at
+                .map(|at| of.parts.adapters[at].scope() == crate::adapter::Scope::Machine),
             can_take_holds: at.is_none().then(|| {
                 self::status(state, &caller, &of.everyone, is_needed, None).can_take_holds
             }),
