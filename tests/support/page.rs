@@ -153,6 +153,7 @@ pub fn limits() -> Limits {
     Limits {
         // A test that failed does not leave it for long.
         idle: Duration::from_secs(60),
+        look: Duration::from_millis(50),
         ..Limits::default()
     }
 }
@@ -216,7 +217,8 @@ impl Page {
     pub fn open(&self) {
         let reply = self.post_to("/open", &[("code", &self.code())]);
         assert_eq!(reply.status, 303, "{reply:?}");
-        assert_eq!(reply.header("location"), Some("/"));
+        let to = reply.header("location");
+        assert!(matches!(to, Some("/" | "/status")), "{to:?}");
         let cookie = reply.header("set-cookie").expect("a session");
         let cookie = cookie.split(';').next().expect("its value").to_owned();
         *self.cookie.lock().expect("the cookie") = Some(cookie);

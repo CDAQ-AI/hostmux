@@ -10,6 +10,7 @@ mod gate;
 mod html;
 mod pages;
 mod proof;
+mod status;
 #[cfg(test)]
 mod tests;
 
@@ -17,21 +18,25 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Condvar, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, PoisonError};
 use std::thread::{self, Scope};
 use std::time::{Duration, Instant};
 
 use self::gate::{Gate, Refusal};
-use self::pages::{Page, Site};
+use self::pages::{Page, Site, sentence_case};
 use self::proof::{CHALLENGE, Proof};
+use self::status::OUTDATED;
 use crate::cli::{Exit, Session};
 use crate::clock::Clock;
 use crate::digest::for_browser;
 use crate::engine::host::Look;
+use crate::engine::program::PROGRAM;
 use crate::http::{self, Request, Unread};
 use crate::recipe::Kit;
 use crate::secret::keep_out_of_dumps;
 use crate::setup::Hosts;
+use crate::setup::desk::{self, Action, Desk, Talk};
+use crate::setup::glance::{self, Glance};
 use crate::setup::page::{Form, Run, Screen, Wizard, Wrong};
 use crate::{FIRST_SCREEN_CREDIT, VERSION};
 
@@ -42,6 +47,9 @@ pub struct Limits {
     pub link: Duration,
     /// How long the server stays with nobody using it.
     pub idle: Duration,
+    /// How long a look at the machine is good for. Pages ask more seldom than that, so each of
+    /// them has a new one, and however many are open, the coordinator is asked once.
+    pub look: Duration,
     /// How long a request may take to arrive, and an answer to be taken.
     pub request: Duration,
     /// How many connections there may be at a time.
@@ -55,6 +63,7 @@ impl Default for Limits {
         Self {
             link: Duration::from_secs(10 * 60),
             idle: Duration::from_secs(30 * 60),
+            look: Duration::from_secs(3),
             request: Duration::from_secs(10),
             connections: 32,
             stack: 2 * 1024 * 1024,
@@ -183,6 +192,16 @@ fn tunnel(look: &dyn Look, port: u16) -> String {
 /// What the server knows beside the answers.
 struct Server<'a> {
     site: Site<'a>,
+    kit: &'a Kit,
+    look: Box<dyn Look>,
+    clock: Option<&'a dyn Clock>,
+    /// The day-two command that is open.
+    desk: Desk,
+    /// How the machine stood when it was looked at last, for every page that asks.
+    seen: Mutex<Option<(Instant, Arc<Glance>)>>,
+    newer: Mutex<Newer>,
+    /// This program was the installed one, and is it no more.
+    program: Mutex<Installed>,
     gate: Gate,
     proof: Proof,
     limits: Limits,
@@ -195,11 +214,35 @@ struct Server<'a> {
     is_awake: AtomicBool,
 }
 
+/// How long an answer waits for a command to ask or end, so that no page is shown in between.
+const SETTLES: Duration = Duration::from_millis(700);
+
+/// Whether there is a newer version, which is asked for at most once between two changes.
+#[derive(Default)]
+struct Newer {
+    was_asked: bool,
+    says: Option<String>,
+}
+
+/// Whether this program is the one that is installed.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Installed {
+    /// It never was, or that could not be told.
+    #[default]
+    Never,
+    /// It is.
+    This,
+    /// Another one took its place.
+    Another,
+}
+
 /// What the thread that began the server has to do.
 #[derive(Default)]
 struct Turn {
     /// A plan that the host said yes to.
     run: Option<Run>,
+    /// A day-two command.
+    talk: Option<Arc<Talk>>,
     over: Option<Ended>,
 }
 
@@ -226,6 +269,13 @@ pub fn serve(
     let address = listener.local_addr()?;
     let server = Server {
         site: Site::new(Wizard::new(kit, hosts, clock), &gate::secret()?),
+        kit,
+        look: hosts.look(),
+        clock,
+        desk: Desk::default(),
+        seen: Mutex::default(),
+        newer: Mutex::default(),
+        program: Mutex::default(),
         gate: Gate::new(address.port(), limits.link)?,
         proof: Proof::new()?,
         limits,
@@ -235,6 +285,7 @@ pub fn serve(
         open: Mutex::default(),
         is_awake: AtomicBool::new(true),
     };
+    server.see_program();
     let code = server.gate.code().unwrap_or_default();
     let link = format!("http://{address}/open?code={code}");
     tell(&link, server.site.wizard.cannot_change())?;
@@ -327,13 +378,23 @@ impl Server<'_> {
             if let Some(run) = turn.run.take() {
                 drop(turn);
                 self.site.wizard.go(run, hosts);
-                // How long nobody uses the page is counted from the end of a run.
-                *locked(&self.used) = Instant::now();
+                self.has_changed();
+                turn = locked(&self.turn);
+                continue;
+            }
+            if let Some(talk) = turn.talk.take() {
+                drop(turn);
+                talk.go(self.kit, hosts, self.clock, &|| self.is_alone());
+                // What was answered to setup was for the machine as it was.
+                if !matches!(talk.shown().action, Action::Verify | Action::Rehearse) {
+                    self.site.wizard.forget();
+                }
+                self.has_changed();
                 turn = locked(&self.turn);
                 continue;
             }
             // One that was said yes to is on its way here.
-            if !self.site.wizard.is_running() {
+            if !self.site.wizard.is_running() && !self.desk.is_at_work() {
                 if let Some(over) = turn.over {
                     return over;
                 }
@@ -344,8 +405,81 @@ impl Server<'_> {
                     return Ended::Unused;
                 }
             }
+            // Only once somebody was let in, and never while a page waits for it.
+            if self.gate.code().is_none() && !locked(&self.newer).was_asked {
+                drop(turn);
+                let says = glance::look_for_newer(&*self.look, self.kit);
+                *locked(&self.newer) = Newer {
+                    was_asked: true,
+                    says,
+                };
+                turn = locked(&self.turn);
+                continue;
+            }
             let waited = self.changed.wait_timeout(turn, beat);
             turn = waited.unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
+
+    /// Whether nobody is there to answer a question any more.
+    fn is_alone(&self) -> bool {
+        locked(&self.turn).over.is_some() || locked(&self.used).elapsed() >= self.limits.idle
+    }
+
+    /// After something that can have changed the machine, nothing that was seen before is good.
+    fn has_changed(&self) {
+        self.see_program();
+        *locked(&self.seen) = None;
+        *locked(&self.newer) = Newer::default();
+        // How long nobody uses the page is counted from the end of a run.
+        *locked(&self.used) = Instant::now();
+    }
+
+    /// Looks which hostmux is installed. An older one, as this may be after an upgrade, would plan
+    /// with what it knows, and setup would put it back in its place.
+    fn see_program(&self) -> Installed {
+        let mut program = locked(&self.program);
+        *program = match (*program, self.look.is_this_program(PROGRAM)) {
+            (_, Ok(true)) => Installed::This,
+            (Installed::This | Installed::Another, Ok(false)) => Installed::Another,
+            (known, _) => known,
+        };
+        *program
+    }
+
+    /// Why nothing can be changed from here, if so.
+    fn cannot_change(&self) -> Option<&'static str> {
+        let own = self.site.wizard.cannot_change();
+        own.or_else(|| (*locked(&self.program) == Installed::Another).then_some(OUTDATED))
+    }
+
+    /// How the machine stands. Whoever asks while another looks waits for that look.
+    fn glance(&self) -> Arc<Glance> {
+        let mut seen = locked(&self.seen);
+        if let Some((at, glance)) = &*seen {
+            if at.elapsed() < self.limits.look {
+                return glance.clone();
+            }
+        }
+        let glance = Arc::new(glance::glance(&*self.look, self.kit, self.clock));
+        *seen = Some((Instant::now(), glance.clone()));
+        glance
+    }
+
+    /// What the pages of a machine that is set up are made with.
+    fn at_desk(&self) -> status::Desk<'_> {
+        let at_work = match self.desk.talk() {
+            _ if self.site.wizard.is_running() => Some(("/run", "Setup".to_owned())),
+            Some(talk) if talk.shown().end.is_none() => {
+                Some(("/doing", talk.shown().action.command()))
+            }
+            _ => None,
+        };
+        status::Desk {
+            kit: self.kit,
+            token: self.gate.token(),
+            cannot_change: self.cannot_change(),
+            at_work,
         }
     }
 
@@ -466,7 +600,10 @@ impl Server<'_> {
                 _ => return self.refused(400),
             },
         };
-        *locked(&self.used) = Instant::now();
+        // A page that keeps itself current is not somebody who uses it.
+        if path != pages::NOW.path {
+            *locked(&self.used) = Instant::now();
+        }
         match form {
             None => self.look(request, path),
             Some(form) => match self.gate.has_token(form.get("token")) {
@@ -480,8 +617,12 @@ impl Server<'_> {
     /// nothing that only fetches the link does. It also lets the browser hold the session at
     /// once, wherever the link was clicked.
     fn entrance(&self, request: &Request, query: &str, form: Option<&Form>) -> Reply {
+        let to = match glance::is_set_up(&*self.look) {
+            true => "/status",
+            false => "/",
+        };
         if self.gate.has_session(request).is_ok() {
-            return away("/", "");
+            return away(to, "");
         }
         match form {
             None => {
@@ -494,7 +635,8 @@ impl Server<'_> {
                 match self.gate.exchange(code) {
                     Ok(()) => {
                         *locked(&self.used) = Instant::now();
-                        away("/", &self.gate.set_cookie())
+                        self.tell(|_| {});
+                        away(to, &self.gate.set_cookie())
                     }
                     Err(refusal) => self.refusal(request, refusal),
                 }
@@ -518,6 +660,31 @@ impl Server<'_> {
                 Some(run) => self.page(request, 200, &pages::run(&run)),
                 None => away("/", ""),
             };
+        }
+        let desk = || self.at_desk();
+        let shown = match path {
+            "/status" | "/now" => {
+                if path == "/status" {
+                    self.see_program();
+                }
+                let newer = locked(&self.newer).says.clone();
+                Some(desk().status(&self.glance(), newer.as_deref()))
+            }
+            "/change" => Some(desk().change(&self.glance(), None)),
+            "/add" => Some(desk().add(&wizard.marketplaces(), &self.glance())),
+            "/rehearse" => Some(desk().rehearse()),
+            "/changes" => {
+                let said = desk::changes(&*self.look);
+                Some(status::changes(&said))
+            }
+            "/doing" => match self.desk.talk() {
+                Some(talk) => Some(desk().doing(&talk.shown(), None)),
+                None => return away("/status", ""),
+            },
+            _ => None,
+        };
+        if let Some(page) = shown {
+            return self.page(request, 200, &page);
         }
         if path == "/licences" {
             return self.page(request, 200, &pages::licences());
@@ -561,9 +728,17 @@ impl Server<'_> {
             if wizard.is_running() {
                 return away("/run", "");
             }
+            if !self.desk.clear() {
+                return away("/doing", "");
+            }
             let mut reply = self.page(request, 200, &pages::stopped());
             reply.is_last = true;
             return reply;
+        }
+        match path {
+            "/do" => return self.begin(request, form),
+            "/answer" | "/leave" => return self.take_answer(request, path, form),
+            _ => {}
         }
         let Some((_, screen)) = PATHS.iter().find(|(known, _)| *known == path) else {
             return self.page(request, 404, &pages::nowhere());
@@ -579,8 +754,15 @@ impl Server<'_> {
             Screen::Price => wizard.set_prices(form),
             Screen::Priority => wizard.set_priority(form),
             Screen::Last => wizard.set_last(form),
+            Screen::Review if wizard.is_running() => return away("/run", ""),
+            Screen::Review if self.see_program() == Installed::Another => {
+                return self.page(request, 403, &self.at_desk().refuses());
+            }
+            Screen::Review if self.desk.is_at_work() => return away("/doing", ""),
             Screen::Review => match wizard.agree(form) {
                 Ok(run) => {
+                    // One that only waits for an answer would keep setup waiting too.
+                    self.desk.clear();
                     self.tell(|turn| turn.run = Some(run));
                     return away("/run", "");
                 }
@@ -593,6 +775,50 @@ impl Server<'_> {
             Err(_) if wizard.is_running() => away("/run", ""),
             Err(wrongs) => self.screen(request, *screen, 422, Some(form), &wrongs),
         }
+    }
+
+    /// Begins a day-two command.
+    fn begin(&self, request: &Request, form: &Form) -> Reply {
+        if self.site.wizard.is_running() {
+            return away("/run", "");
+        }
+        self.see_program();
+        if self.cannot_change().is_some() {
+            return self.page(request, 403, &self.at_desk().refuses());
+        }
+        let action = match Action::read(form, self.kit) {
+            Ok(action) => action,
+            Err(wrong) => {
+                let page = self.at_desk().change(&self.glance(), Some(wrong));
+                return self.page(request, 422, &page);
+            }
+        };
+        let Ok(once) = gate::secret() else {
+            return self.refused(500);
+        };
+        if let Some(talk) = self.desk.begin(action, &once) {
+            self.tell(|turn| turn.talk = Some(talk.clone()));
+            talk.settles(SETTLES);
+        }
+        away("/doing", "")
+    }
+
+    /// Hands an answer to the command that waits for it, or ends that one.
+    fn take_answer(&self, request: &Request, path: &str, form: &Form) -> Reply {
+        let Some(talk) = self.desk.talk() else {
+            return away("/status", "");
+        };
+        if path == "/leave" {
+            talk.leave();
+        } else {
+            let given = |name: &str| form.get(name).map_or("", String::as_str);
+            if let Err(why) = talk.answer(given("question"), given("answer")) {
+                let page = self.at_desk().doing(&talk.shown(), Some(why));
+                return self.page(request, 422, &page);
+            }
+        }
+        talk.settles(SETTLES);
+        away("/doing", "")
     }
 
     /// A page, or its part for htmx.
@@ -608,7 +834,8 @@ impl Server<'_> {
             .split('?')
             .next()
             .is_some_and(|it| it.ends_with(path));
-        if is_part && status == 200 && request.method == "GET" && (path == "/" || !is_there) {
+        let is_new = path != pages::NOW.path && (path == "/" || !is_there);
+        if is_part && status == 200 && request.method == "GET" && is_new {
             headers.push_str(&format!("HX-Push-Url: {path}\r\n"));
         }
         let html = match is_part {

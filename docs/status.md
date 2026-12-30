@@ -26,6 +26,8 @@ What needs you is said once more at the end, on the error stream, each with what
 | `4` | Something needs you, such as a coordinator that does not run, or a file of holds that is gone or damaged. The output says what. |
 | `1` | The coordinator does not answer although it runs, or the settings or the holds could not be looked at. So nobody can tell. |
 
+To see the same in a browser, kept current by itself, use [`hostmux ui`](web.md#how-the-machine-stands).
+
 A single step that could not be looked at, or GPUs that could not be read, need you: that is `4`.
 
 `hostmux status --json` prints the same for a program: `status` is `ready`, `needs_attention` or `failed`, as the exit status says, and `problems` has what needs you in sentences. `notes` has what is good to know and needs nothing. `marketplaces`, `gpus`, `repairs`, `unclear`, `double_bookings` and `alerts` have the fields that `getReport` has in [the local interface's document](../api/local/openapi.yaml). `holds` lists every hold once, with `age_s`, its age in seconds.

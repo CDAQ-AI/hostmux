@@ -184,7 +184,7 @@ mod relay_tests {
 mod tests {
     use nix::errno::Errno;
 
-    use super::{run_from_memory, to_be_run};
+    use super::{run_apart, run_from_memory, to_be_run};
 
     #[test]
     fn a_file_in_memory_is_asked_for_as_one_that_may_be_run() {
@@ -219,5 +219,18 @@ mod tests {
         let status = run_from_memory(&shell, &args).expect("it runs");
         assert_eq!(status.code(), Some(7));
         assert!(run_from_memory(b"no program", &[]).is_err());
+    }
+
+    /// The same for a person who is somewhere else. The program can still read itself.
+    #[test]
+    fn a_program_that_runs_apart_runs_from_memory_too() {
+        let shell = std::fs::read("/bin/sh").expect("a shell");
+        let script = "cmp -s /proc/$$/exe /bin/sh && printf 'Yes? \\005'; read a; echo \"$a\"";
+        let args = ["-c", script].map(str::to_owned);
+        let mut said = String::new();
+        let mut says = |text: &str| said.push_str(text);
+        let status = run_apart(&shell, &args, &mut says, &mut || Some("yes".to_owned()));
+        assert!(status.expect("it runs").success());
+        assert_eq!(said, "Yes? yes\n");
     }
 }

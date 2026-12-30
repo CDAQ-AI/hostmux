@@ -1,16 +1,46 @@
-# Setup in your browser
+# hostmux in your browser
 
-`hostmux ui` serves [setup](setup.md) as a page: the same questions, the same plan and the same yes as at a terminal, in your own browser.
+`hostmux ui` serves hostmux as a page in your own browser: [setup](setup.md), how the machine stands, and what the other commands do, with the same questions, the same plan and the same yes as at a terminal.
 
 ```sh
 sudo hostmux ui
 ```
 
-It prints a link. Open it, press "Open setup", and answer one question at a time. Beside the questions the page shows the plan as it grows. Nothing on the machine changes until you have read the whole plan, ticked each risk and typed `yes`.
+It prints a link. Open it and press "Open the page". On a machine that is set up you see [how it stands](#how-the-machine-stands). On another one, setup begins: answer one question at a time. Beside the questions the page shows the plan as it grows. Nothing on the machine changes until you have read the whole plan, ticked each risk and typed `yes`.
 
 A release makes and changes no [listing](listing.md). The page then shows the values to enter, and you enter them at the marketplace yourself.
 
-To see how each marketplace and each GPU is doing afterwards, use [`hostmux status`](status.md). The page does not show that yet.
+## How the machine stands
+
+The status is a sentence and a grid: the GPUs across, the marketplaces down, and in each cell who has that GPU. Above it is what needs you, with a button for the command that puts it right. Below it are the holds, whether sharing was shown to work, and the last alerts.
+
+It says what [`hostmux status`](status.md) says, from the same place: hostmux's own coordinator on your machine. The page asks it again every few seconds by itself. No marketplace is asked for that, however many pages are open. "Free" means that hostmux blocks nothing there. Whether the machine is listed, only the marketplace knows, and "Ask the marketplaces" asks it.
+
+Each status has the time that it is from. If the coordinator does not run, or cannot be asked, the page says that and not that all is well. If hostmux itself no longer answers, the page says that what it shows is not current any more.
+
+## Everything else
+
+| On the page | The command |
+| --- | --- |
+| Review the repair, or "Look for repairs" | [`repair`](status.md#repairing) |
+| Price and listing, or in a release "What to enter for a listing" | [`list`](listing.md) |
+| Add a marketplace, remove a marketplace | [`add`, `remove`](add-and-remove.md) |
+| Priority, and keep GPUs for one marketplace | [`set priority`, `reserve`](priority-and-reserve.md) |
+| Clear a hold, beside the hold | [`release`](status.md#clearing-a-hold) |
+| Ask the marketplaces, rehearse sharing | [`verify`, `verify --rehearse`](how-it-works.md#whether-sharing-works-here) |
+| Review a new file of holds, if it is gone | [`repair --lost-holds`](status.md#if-the-holds-are-lost) |
+| Upgrade hostmux | [`upgrade`](upgrade.md) |
+| Uninstall | [`uninstall`](uninstall.md) |
+| See changes | [`status --changes`](status.md) |
+| Set up again | [`setup`](setup.md) |
+
+Each button begins the command that stands in the table, and the page shows its name and what it prints. Where the command asks you something at a terminal, the page asks it. It changes nothing before you typed `yes` to the plan that is on the page. A rehearsal has no plan to say yes to: the page says what it does, and a button begins it. "Leave it" ends a command that waits for your answer, and so does beginning another one, stopping the page, or 30 minutes without use. Nothing is changed then, and the command says so. An answer counts only for the question that you saw: if another tab went on meanwhile, the page shows how it is now and asks again.
+
+## What an upgrade and an uninstall do to the page
+
+**An upgrade** puts another hostmux in place, and the page goes on in the old one, which is still in memory. So after it the page shows the status but changes nothing more, and says so. Stop it and run `sudo hostmux ui` again. The same goes if hostmux was upgraded at a terminal while the page was open.
+
+**An uninstall** leaves the program itself, so the page goes on until you stop it.
 
 ## If your browser is on another computer
 
@@ -28,12 +58,12 @@ Run it on the computer with the browser, leave it running, and open the link the
 
 | Started with | What the page does |
 | --- | --- |
-| `sudo hostmux ui` | Everything that `sudo hostmux setup` does |
-| `hostmux ui` | Shows the questions and the plan, as far as they can be read, and changes nothing. A form that is sent all the same is refused |
+| `sudo hostmux ui` | Everything that the commands do with `sudo` |
+| `hostmux ui` | Shows the status, and setup's questions and plan, as far as they can be read, and changes nothing. It says the command that can. A form that is sent all the same is refused |
 
-## While setup runs
+## While setup or a command runs
 
-You can close the page. Setup goes on as long as `hostmux ui` runs in the terminal, and the page shows it again when you open it. If you end the command itself with Ctrl-C, or the connection that it runs in breaks off, setup stops where it is, as `hostmux setup` does.
+You can close the page. What runs goes on as long as `hostmux ui` runs in the terminal, and the page shows it again when you open it. If you end the command itself with Ctrl-C, or the connection that it runs in breaks off, setup stops where it is, as `hostmux setup` does.
 
 A run that was stopped is not lost. `hostmux ui` goes on with what `hostmux setup` began, and the other way round, because both write the same record. Only one of them can run at a time.
 
@@ -52,7 +82,7 @@ Your browser may offer to save a key as a password. Say no.
 - **Other websites cannot use it.** hostmux looks at every request: the name that it was sent to, the site that it came from, and whether it is one of the page's own forms.
 - **The browser loads nothing from the internet.** The scripts, the styles, the typefaces and the drawings are in hostmux, and the browser is told to take nothing from anywhere else.
 - **The page knows its server.** Once hostmux has ended, anybody on the machine can listen on its port. So the browser compares each script and each style that a page loads with a digest in that page, and the typefaces and the drawings are in these or in the page itself. While the page is open, it has every answer proven, shows none that is not from the hostmux that made it, and sends no form before hostmux has shown that it is there. The form itself can be read by that hostmux alone. If something else answers, the page says so and clears the keys that were typed. If a script of the page did not arrive, it sends nothing. All of this needs scripts, and a page that is open already: [see below](#what-it-cannot-protect-you-from).
-- **It ends by itself** 30 minutes after the last use, and never during a setup. "Stop this page" ends it at once.
+- **It ends by itself** 30 minutes after the last use, and never while something runs. A status that is only open does not count as use. "Stop this page" ends it at once.
 
 **When the command has ended, close the page and end the `ssh` line.** Use the page while you need it, and stop it then. It is no service, and setup does not install it as one.
 
@@ -63,7 +93,7 @@ Your browser may offer to save a key as a password. Say no.
 - **Somebody who reads the link** in your terminal and is faster than you. If the link says that it does not work any more and you did not open it, press Ctrl-C and start again.
 - **A page of somebody else on the same address.** A browser sends the cookie of `127.0.0.1` to every port there. If you open a page that another user of the machine serves on another port while `hostmux ui` runs, that user gets the cookie and can use your page as you do. Open no other page of `127.0.0.1` meanwhile.
 - **A page that you load again after the end.** The check is in the page that is open. Your browser shows whatever is there now if you load the page again by hand, open one of its links in a new tab, type the address, or go Back as far as the link that hostmux printed. It does so too if it restores the tab by itself, for example after it was closed or the computer was started again. Close such a tab. The same goes for every page if scripts are switched off: type a key then only while you see that `hostmux ui` runs.
-- **The first page, behind the link.** It has the button "Open setup" and no check yet. If hostmux ended before you press it, what comes next can be from somebody else. Press it while you see that `hostmux ui` runs, and type a key only then.
+- **The first page, behind the link.** It has the button "Open the page" and no check yet. If hostmux ended before you press it, what comes next can be from somebody else. Press it while you see that `hostmux ui` runs, and type a key only then.
 - **The same port again and again.** Whoever had the port before you can leave something in your browser for it. Without `--port`, hostmux takes another one each time.
 - **Somebody who wants to be in the way.** Any user of the machine can take up the 32 connections that the page has, so that it does not answer. They see and change nothing, and `sudo hostmux setup` works all the same.
 

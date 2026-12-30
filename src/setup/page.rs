@@ -1481,6 +1481,11 @@ impl<'a> Wizard<'a> {
         }
     }
 
+    /// Forgets what was answered, because the machine is another one than it was answered for.
+    pub fn forget(&self) {
+        *locked(&self.answers) = Answers::default();
+    }
+
     /// Whether a run goes on now.
     #[must_use]
     pub fn is_running(&self) -> bool {

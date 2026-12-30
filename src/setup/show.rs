@@ -17,7 +17,7 @@ use crate::recipe::list::{Commitment, Named, Risk, State};
 use crate::recipe::{Advanced, ByHand, Choices, KeySource, Kit};
 
 /// How wide a line of text is.
-const WIDTH: usize = 80;
+pub(super) const WIDTH: usize = 80;
 
 /// Writes a text in lines. The ones after the first start under its text.
 pub(super) fn wrapped(out: &mut dyn Write, start: &str, text: &str) -> io::Result<()> {

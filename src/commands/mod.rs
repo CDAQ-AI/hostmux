@@ -83,12 +83,14 @@ need if your browser is on another computer. The page answers on this machine's 
 address alone, and only to the browser that opened the link.
 
 With root, the page sets the machine up as `hostmux setup` does: the same questions, the
-same plan, a tick for each risk and a typed yes. Without root it shows the plan and
-changes nothing. A setup that was stopped in one goes on in the other.
+same plan, a tick for each risk and a typed yes. A setup that was stopped in one goes on in
+the other. On a machine that is set up it shows how the machine stands, as `hostmux status`
+does, keeps that current, and begins the other commands, each with its own plan and yes.
+Without root it only shows, and changes nothing.
 
-Leave the command running while you use the page. You can close the page while a setup
-runs, and not the command. It ends by itself 30 minutes after the last use, and never
-during a setup.
+Leave the command running while you use the page. You can close the page while something
+runs, and not the command. It ends by itself 30 minutes after the last use, and never while
+something runs. A status that is only open does not count as use. After an upgrade, start it again.
 
 Exit status:
   0  You stopped the page, or nobody used it any more
@@ -509,7 +511,12 @@ pub const COMMANDS: &[Command] = &[
         "Show which marketplace rented the GPUs and when",
         false,
     ),
-    available("ui", "Serve setup as a page in your own browser", true, UI),
+    available(
+        "ui",
+        "Serve setup and status as a page in your own browser",
+        true,
+        UI,
+    ),
     available(
         "upgrade",
         "Fetch a signed release and apply its new steps",

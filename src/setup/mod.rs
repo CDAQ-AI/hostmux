@@ -2,6 +2,8 @@
 //! `release` and `uninstall`: what each asks, shows and does.
 
 pub mod answers;
+pub mod desk;
+pub mod glance;
 mod lost;
 mod one;
 pub mod page;

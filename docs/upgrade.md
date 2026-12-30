@@ -3,7 +3,7 @@
 > [!NOTE]
 > hostmux has no release yet, so there is nothing to upgrade to. A build from the source has no key to check a release with. There `hostmux upgrade` says so and does nothing.
 
-`hostmux upgrade` puts another version of hostmux in the place of the one that is installed. hostmux never does this by itself.
+`hostmux upgrade` puts another version of hostmux in the place of the one that is installed. hostmux never does this by itself. The [web page](web.md#what-an-upgrade-and-an-uninstall-do-to-the-page) can begin it too, and has to be started again after it.
 
 ```sh
 sudo hostmux upgrade --dry-run        # fetch and check the newest release, and show the plan

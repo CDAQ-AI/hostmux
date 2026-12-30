@@ -61,7 +61,7 @@ More in [How it works](docs/how-it-works.md).
 | Changing it | [`list`, `add` and `remove`](docs/add-and-remove.md): one marketplace at a time, on a machine that is set up | Done, tested on a simulated machine. An earlier build has also run on one real host with one GPU: `list` with a renter there and without one, `add` and `remove` only while the machine was not listed |
 | Who comes first | [`set priority` and `reserve`](docs/priority-and-reserve.md): whether a renter may take a GPU from another one, and GPUs that you keep for one marketplace | Done, tested on a simulated machine. An earlier build has run on one real host with one GPU, `reserve` also with a renter there. No renter was displaced |
 | **First release** | Signed releases, an installer, and [`upgrade`](docs/upgrade.md) | Built, tested against a double of the releases page. An earlier build has run on one real host with a test key, `upgrade` also while a hold stood. No release has been made |
-| Web page | [Setup in a browser](docs/web.md), served from your machine (`ui`) | Setup is built, tested in a browser on a simulated machine. The status page is next |
+| Web page | [Setup, status and every later change in a browser](docs/web.md), served from your machine (`ui`) | Built, tested in a browser on a simulated machine |
 | Usage | Which marketplace rented your GPUs and when, with earnings where a marketplace reports them (`usage`) | Planned |
 | Fresh machines | Setup also installs each marketplace's own software | Planned |
 | More marketplaces | Each one after its own test on a real machine | Planned |
@@ -100,7 +100,7 @@ sudo hostmux check
 sudo hostmux setup
 ```
 
-To answer setup's questions in a browser instead, run [`sudo hostmux ui`](docs/web.md).
+To answer setup's questions in a browser instead, run [`sudo hostmux ui`](docs/web.md). Afterwards the same page shows who has each GPU, and does what the other commands do.
 
 This build prepares the machine and connects no marketplace. One with Vast in it needs a C compiler, and is made with `cargo build --release --locked --features vast,vast-listing`. Without `vast-listing` it never lists, and shows you the values instead. [Setup](docs/setup.md) says what it changes, and [Uninstalling](docs/uninstall.md) how to undo it.
 
@@ -143,7 +143,7 @@ The guide is [docs/agent-setup.md](docs/agent-setup.md). It tells the agent what
 | `set` | Change the priority between kinds of renter | After you confirm | Yes |
 | `reserve` | Keep some GPUs for one marketplace | After you confirm | Yes |
 | `usage` | Show which marketplace rented the GPUs and when | No | Not yet |
-| `ui` | Serve setup as a page in your own browser | After you confirm | Yes |
+| `ui` | Serve setup and status as a page in your own browser | After you confirm | Yes |
 | `upgrade` | Fetch a signed release and apply its new steps | After you confirm | Yes |
 | `uninstall` | Reverse every recorded change and say what is left | After you confirm | Yes |
 | `commands` | List every command and whether this build has it | No | Yes |
@@ -181,7 +181,7 @@ If you host GPUs, [cdaq.ai/host](https://www.cdaq.ai/host) says what selling on 
 - [Status, repair and alerts](docs/status.md): what needs you, how it is put right, and a command of your own that is told
 - [Adding and removing a marketplace](docs/add-and-remove.md): what `list`, `add` and `remove` do, and when they refuse
 - [Who comes first](docs/priority-and-reserve.md): the priority between renters, and GPUs that you keep for one marketplace
-- [Setup in your browser](docs/web.md): `hostmux ui`, and who can open its page
+- [hostmux in your browser](docs/web.md): `hostmux ui`, setup and status there, and who can open its page
 - [Upgrading](docs/upgrade.md): how another version takes the place of the one you have
 - [Many machines](docs/fleet.md): one file of answers, over SSH or with Ansible
 - [Uninstalling](docs/uninstall.md): what is undone and what is left

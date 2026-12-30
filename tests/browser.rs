@@ -7,12 +7,18 @@ mod browser;
 #[path = "support/page.rs"]
 #[allow(dead_code)]
 mod page;
+#[path = "support/served.rs"]
+#[allow(dead_code)]
+mod served;
 #[path = "support/setup.rs"]
 #[allow(dead_code)]
 mod support;
 #[path = "support/temp.rs"]
 #[allow(dead_code)]
 mod temp;
+#[path = "support/world.rs"]
+#[allow(dead_code)]
+mod world;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -22,11 +28,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use browser::{Browser, to_base64};
+use hostmux::adapter::Scope;
+use hostmux::coordinator::Coordinator;
+use hostmux::coordinator::drift::{Finding, SURE};
 use hostmux::engine::simulated::{Fault, SimulatedHost};
 use hostmux::ui::Ended;
 use page::{Page, limits};
 use serde_json::json;
 use support::{KEY, host, kit};
+use world::{World, cdaq};
 
 /// Opens the link in the browser as a host does.
 fn opened(browser: &mut Browser, machine: &SimulatedHost) -> Page {
@@ -1033,4 +1043,180 @@ fn the_page_is_stopped_from_the_page() {
     browser.wait("document.querySelector('h1').innerText === 'This page was stopped'");
     let ended = page.thread.take().expect("the server").join();
     assert_eq!(ended.expect("it ends"), Ended::Stopped);
+}
+
+/// A machine that is set up, with this coordinator, and the browser on its status.
+fn status_of(
+    browser: &mut Browser,
+    machine: &SimulatedHost,
+    world: &World,
+    coordinator: &Arc<Coordinator>,
+) -> Page {
+    served::serve(machine, coordinator);
+    let clock = world.clock.clone();
+    let page = Page::start_at(clock, machine, served::kit(), true, limits());
+    browser.go(&page.link);
+    browser.click("button");
+    at(browser, "/status", "status");
+    page
+}
+
+const HEADLINE: &str = "document.querySelector('h1').innerText";
+
+/// The page follows the coordinator by itself. It loads nothing again, and what the person has
+/// open and where they are stays.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn the_status_keeps_itself_current() {
+    let mut browser = Browser::start();
+    let (machine, world) = (served::ready(), World::new(2, &[Scope::Gpu]));
+    let coordinator = world.start();
+    world::tick_later(&world, &coordinator);
+    let page = status_of(&mut browser, &machine, &world, &coordinator);
+    is_for_everyone(&mut browser, "20-status");
+    browser.eval(
+        "window.isSame = true; document.querySelector('main summary').click(); \
+         document.querySelector('main summary').focus()",
+    );
+    let before = browser.eval(HEADLINE);
+    let hold = coordinator
+        .create_hold(&cdaq(), &world.request("one", &[0]))
+        .expect("a hold");
+    browser.wait(&format!("{HEADLINE} === 'GPU 0 is rented on cdaq'"));
+    for what in [
+        "window.isSame",
+        "document.querySelector('main details').open",
+        "document.activeElement.matches('main summary')",
+        "document.querySelector('[role=status].unseen').textContent.includes('is rented')",
+    ] {
+        assert_eq!(browser.eval(what), true, "{what}");
+    }
+    is_for_everyone(&mut browser, "21-rented");
+    coordinator
+        .release_hold(&cdaq(), &hold.id, None)
+        .expect("a release");
+    browser.wait(&format!("{HEADLINE} === {before}"));
+    assert_eq!(browser.eval("window.isSame"), true);
+
+    for (number, path) in [
+        (22, "change"),
+        (23, "add"),
+        (24, "rehearse"),
+        (25, "changes"),
+    ] {
+        browser.go(&format!("http://{}/{path}", page.address));
+        is_for_everyone(&mut browser, &format!("{number}-{path}"));
+    }
+    assert_eq!(browser.complaints(), [""; 0]);
+}
+
+/// What was undone is shown with its step, and put back after a typed yes.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_drifted_fix_is_repaired_in_the_browser() {
+    let mut browser = Browser::start();
+    let machine = served::ready();
+    let unit = "/etc/systemd/system/hostmux.service";
+    machine.change(|content| drop(content.items.remove(unit)));
+    let mut world = World::new(2, &[]);
+    world.steps = vec![("machine-service", "cdaq")];
+    let why = Finding::Drifted("the file is gone".to_owned());
+    world.find("machine-service", why);
+    let coordinator = world.start();
+    coordinator.check();
+    world.clock.advance(SURE);
+    coordinator.check();
+    // Its report alone. The settings stay those of setup, which a repair goes by.
+    let report = serde_json::to_value(coordinator.report()).expect("JSON");
+    machine.set_coordinator(Some(Arc::new(move |_, _, _| Ok((200, report.clone())))));
+    let page = Page::start(&machine, served::kit(), true, limits());
+    browser.go(&page.link);
+    browser.click("button");
+    at(&mut browser, "/status", "status");
+    is_for_everyone(&mut browser, "26-needs-repair");
+    browser.click(".problem button");
+    browser.wait("document.querySelector('[name=answer]') && location.pathname === '/doing'");
+    browser.wait("document.activeElement.id === 'headline'");
+    is_for_everyone(&mut browser, "27-repair");
+    browser.type_into("[name=answer]", "no");
+    browser.click("main .next");
+    browser.wait("document.activeElement.id === 'problem'");
+    is_for_everyone(&mut browser, "28-repair-wrong");
+    assert!(machine.text(unit).is_none());
+    browser.type_into("[name=answer]", "yes");
+    browser.click("main .next");
+    at(&mut browser, "/doing", "doing-end");
+    let text = browser
+        .eval("document.querySelector('main').innerText")
+        .to_string();
+    assert!(machine.text(unit).is_some(), "{text}");
+    is_for_everyone(&mut browser, "29-repaired");
+    browser.click("main a.next");
+    at(&mut browser, "/status", "status");
+}
+
+/// Once nobody answers, or somebody else does, what is shown is not called current any more.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_status_that_is_not_kept_current_says_so() {
+    let mut browser = Browser::start();
+    let (machine, world) = (served::ready(), World::new(1, &[]));
+    let mut page = status_of(&mut browser, &machine, &world, &world.start());
+    let before = browser.eval(HEADLINE);
+    ends(&mut browser, &mut page);
+    browser.wait("document.querySelector('#as-of').innerText.includes('not kept current now')");
+    browser
+        .wait("document.querySelector('#trouble').innerText.includes('hostmux does not answer')");
+    is_for_everyone(&mut browser, "30-old");
+    let got = stranger(&page.address);
+    is_not_fooled(&mut browser, &got);
+    assert_eq!(browser.eval(HEADLINE), before);
+    let count = got.lock().expect("what he got").len();
+    thread::sleep(Duration::from_secs(5));
+    assert_eq!(got.lock().expect("what he got").len(), count, "asked again");
+}
+
+/// An answer that comes after the page went on is not shown over the next screen.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_late_answer_does_not_take_the_page_back() {
+    let mut browser = Browser::start();
+    let (machine, world) = (served::ready(), World::new(1, &[]));
+    let _page = status_of(&mut browser, &machine, &world, &world.start());
+    browser.eval(
+        "(() => { const real = window.fetch; window.fetch = async (to, how) => { \
+         const answer = await real(to, how); if (String(to).endsWith('/now')) { window.isLate = \
+         true; await new Promise((go) => { window.goOn = go; }); } return answer; }; })()",
+    );
+    browser.wait("window.isLate");
+    browser.click("a[href='/change']");
+    at(&mut browser, "/change", "change");
+    browser.eval("window.goOn()");
+    thread::sleep(Duration::from_millis(500));
+    at(&mut browser, "/change", "change");
+    assert_eq!(
+        browser.eval("document.querySelector('#trouble').innerText"),
+        ""
+    );
+}
+
+/// Without scripts the browser sends the same forms, and loads the status anew by itself.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_command_works_without_scripts() {
+    let mut browser = Browser::start();
+    let off = json!({ "value": true });
+    browser.call("Emulation.setScriptExecutionDisabled", off);
+    let (machine, world) = (served::ready(), World::new(1, &[]));
+    let page = status_of(&mut browser, &machine, &world, &world.start());
+    browser.wait("location.pathname === '/now'");
+    browser.go(&format!("http://{}/change", page.address));
+    browser.click("[aria-labelledby=uninstall] button");
+    browser.wait("document.querySelector('[name=answer]') && document.readyState === 'complete'");
+    browser.click("[action='/leave'] button");
+    at(&mut browser, "/doing", "doing-end");
+    assert_eq!(
+        browser.eval(HEADLINE),
+        "Uninstall: left without your answer"
+    );
 }
