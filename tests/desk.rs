@@ -590,6 +590,28 @@ fn a_page_without_root_changes_nothing() {
     }
 }
 
+/// Another program is put in place, as by an upgrade at a terminal.
+fn is_replaced(host: &SimulatedHost) {
+    host.change(|content| {
+        let Some(Item::Program { build, .. }) = content.items.get_mut(PROGRAM) else {
+            panic!("a program");
+        };
+        *build = "another".to_owned();
+    });
+}
+
+/// A status that was open all the time says so by itself.
+#[test]
+fn an_open_status_notices_another_program() {
+    let host = ready();
+    let page = Page::opened(&host, kit());
+    page.get("/status").says("Change something");
+    is_replaced(&host);
+    until(&page, |it| {
+        it.whole_text().contains("Another hostmux is installed now")
+    });
+}
+
 /// Another hostmux took the place of the one that serves the page.
 #[test]
 fn an_old_page_changes_nothing_more() {
@@ -597,12 +619,7 @@ fn an_old_page_changes_nothing_more() {
     let page = Page::opened(&host, kit());
     page.get("/status").says("Change something");
     let asks = begins(&page, &[("what", "uninstall")]);
-    host.change(|content| {
-        let Some(Item::Program { build, .. }) = content.items.get_mut(PROGRAM) else {
-            panic!("a program");
-        };
-        *build = "another".to_owned();
-    });
+    is_replaced(&host);
     let before = host.content();
     // The question was there before the other program was.
     let late = answers(&page, &asks, "yes");
