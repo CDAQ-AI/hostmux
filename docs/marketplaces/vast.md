@@ -2,7 +2,7 @@
 
 How hostmux works with [Vast](https://vast.ai), what it does on your account, and what it can cost you there.
 
-**What is built:** the adapter, the part of the coordinator that watches Vast and blocks GPUs there. It is tested against a double of Vast's API, and what it assumes about Vast was measured on a real listed machine with one GPU. `hostmux setup` connects it, `hostmux verify` says whether the machine can be rented, and setup can make your [listing](../listing.md). On one real host, `setup`, `status` and `verify` of an earlier build also ran against Vast itself, with no block, listing or renter there yet. All of it is left out of a build unless it is asked for, with `--features vast`, and the call that lists with `--features vast,vast-listing`.
+**What is built:** the adapter, the part of the coordinator that watches Vast and blocks GPUs there. It is tested against a double of Vast's API, and what it assumes about Vast was measured on a real listed machine with one GPU. `hostmux setup` connects it, `hostmux verify` says whether the machine can be rented, and setup can make your [listing](../listing.md). An earlier build also [ran against Vast itself](#what-was-seen-on-a-real-host), on one real host. All of it is left out of a build unless it is asked for, with `--features vast`, and the call that lists with `--features vast,vast-listing`.
 
 hostmux is not affiliated with or endorsed by Vast.
 
@@ -106,6 +106,25 @@ Read these before you share a machine that is listed on Vast. Setup shows them, 
 - **A lost or old `vast-blocks.json`.** If it is lost, damaged or about another machine, every block is looked at anew. The service's log says so once if there was a file and it could not be used. If hostmux is also started again before Vast lists a block that it just made, a renter whom that block paused may look as if they had stopped before. They would then wait, without anybody being told, until the block goes. Do not put an old copy back. hostmux never opens a GPU that someone has because of one, but an old copy can say of a renter that they had stopped before a block that in fact paused them. They would then wait until the block goes. The same can happen if the file can be neither written nor removed while a GPU that someone has is being covered, and hostmux is started again.
 - **Blocks that someone else takes away.** If you or a tool of yours destroys a block, its GPU is on offer until the next look has blocked it again, which takes some seconds, and longer if Vast is slow or puts the new block on a renter's GPU first.
 - **The seconds between two marketplaces.** A renter can take a GPU on Vast at the moment hostmux asks for the block. Then the renter keeps it, and the hold is refused.
+
+## What was seen on a real host
+
+The tests of this repository run against a double of Vast. An earlier build also ran against Vast itself, on one real host with one GPU. The renters came from a second account of the host's own. While the machine was listed it was a build with the call that lists, which a release leaves out.
+
+What was seen there:
+
+- `hostmux list` made a listing, sent nothing for the same values again, and changed the price for disk while a renter had the GPU.
+- A rehearsal blocked the GPU, saw it leave Vast's offers, ended the block and saw the GPU come back.
+- A hold and its block stayed the same through the kill of the rehearsal that had asked for them, through an upgrade of hostmux and through a crash of the coordinator. The next rehearsal ended both.
+- An interruptible renter and an on-demand renter were each seen as what they were, and were seen to leave. A rehearsal was put off while a renter had the GPU.
+- A renter whose contract ended later than the listing stayed past the listing's end. hostmux went on seeing them, and `verify` said that the offer had ended.
+
+What was not seen there:
+
+- A machine with several GPUs.
+- A second marketplace. Every hold was one of hostmux's own rehearsals.
+- A renter who is displaced, or whom a block pauses.
+- A restart of the machine.
 
 ## The settings
 

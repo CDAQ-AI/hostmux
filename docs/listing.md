@@ -2,7 +2,7 @@
 
 How setup handles your listing on a marketplace, what it sends, and what `hostmux verify` tells you afterwards. Today that is [Vast](marketplaces/vast.md) alone.
 
-**Making and changing a listing was tested against a double of Vast, not against Vast itself.** On one real host, `verify` of an earlier build ran against Vast itself, for a machine that was not listed. Look at the listing in Vast's console after hostmux made one.
+**Making and changing a listing is tested against a double of Vast, and was done on Vast itself for one machine with one GPU.** An earlier build made a listing there and changed its price for disk while a renter had the GPU. It was a build with the call that lists, which a release [leaves out](#a-build-that-lists-nowhere). No price, minimum bid or end date was changed by hostmux there, and no discount or price for traffic was set. [What was seen](marketplaces/vast.md#what-was-seen-on-a-real-host) has the rest. Look at the listing in Vast's console after hostmux made one.
 
 ## Your choices
 
@@ -156,16 +156,17 @@ What Vast documents and what was only seen, on one machine with one GPU, is not 
 
 | What hostmux takes for true | Vast says it | Seen |
 | --- | --- | --- |
-| One call makes a listing and gives it new values | [Yes](https://docs.vast.ai/api-reference/machines/list-machine) | Making one |
-| That call needs `machine_write` | [Yes](https://docs.vast.ai/api-reference/permissions) | It is enough to make one |
+| One call makes a listing and gives it new values | [Yes](https://docs.vast.ai/api-reference/machines/list-machine) | Yes, new values also with a renter there. Only the price for disk was a new one |
+| That call needs `machine_write` | [Yes](https://docs.vast.ai/api-reference/permissions) | It is enough for both |
 | It answers with `success`, and with `extended` for the contracts that it extended | [Yes](https://docs.vast.ai/api-reference/machines/list-machine) | `success` |
 | The price, the minimum bid and the end date show in the machine's own data | No | Yes |
 | The price for disk shows there too, without the part that Vast puts on top for a renter, and 0.1 can read a tiny bit less | No | Yes |
 | The prices for traffic and the discount for paying in advance show there too | No | For 0 alone |
 | How much disk is offered as volumes does not show there | No | The price of volumes was empty in a listing that offers none |
 | A listing that was taken down shows no price and no end date | No | Yes |
-| A listing whose end date has passed takes no new renter | [Yes](https://docs.vast.ai/host/hosting-overview) | No |
-| Whether it still counts as listed then: hostmux takes both | Its pages disagree. One says that the machine [is unlisted on that day](https://docs.vast.ai/host/cli/list-machine), and [another](https://docs.vast.ai/host/hosting-overview) reads as if it stayed listed | No |
+| A listing whose end date has passed takes no new renter | [Yes](https://docs.vast.ai/host/hosting-overview) | Not after the end. Some minutes before it, Vast offered the machine to nobody any more |
+| A renter who is there can stay past the listing's end | No | Yes, one whose contract was made before the end was moved to an earlier time |
+| Whether it still counts as listed then: hostmux takes both | Its pages disagree. One says that the machine [is unlisted on that day](https://docs.vast.ai/host/cli/list-machine), and [another](https://docs.vast.ai/host/hosting-overview) reads as if it stayed listed | It stayed listed, for the minutes that it was watched |
 | A listing can be without an end date, and stays open then | [Yes](https://docs.vast.ai/host/hosting-overview) | No. hostmux says that Vast shows none |
 | An error that Vast found shows in the machine's own data | [In the console](https://docs.vast.ai/host/hosting-overview) | No |
 | Vast's software keeps the machine's number in `machine_num_id` | No | Yes |
