@@ -19,8 +19,10 @@ use hostmux::engine::change::Change;
 use hostmux::engine::host::Look;
 use hostmux::engine::record::{Row, State};
 use hostmux::engine::simulated::{Fault, Item};
+use hostmux::recipe::Kit;
+use hostmux::setup::page::{Form, Wizard};
 use hostmux::ui::{Ended, Limits};
-use page::{Page, Reply, consent, encoded, limits};
+use page::{Machine, Page, Reply, consent, encoded, limits};
 use support::{KEY, KEY_FILE, host, kit, record};
 
 /// The answers of the page that are those of the answers file of the tests.
@@ -682,6 +684,127 @@ fn no_key_comes_back() {
     }
     assert!(content.items.contains_key(KEY_FILE));
     assert!(machine.calls().iter().all(|call| !call.contains(KEY)));
+}
+
+/// While a run goes on, no form changes an answer, starts another run or stops the page.
+#[test]
+fn nothing_is_taken_while_a_run_goes_on() {
+    let machine = host();
+    let mut page = Page::opened(&machine, kit(false));
+    let review = answered(&page);
+    let yes = consent(&review);
+    // The run stands still in the middle until the test lets it go on.
+    let (go_on, waits) = std::sync::mpsc::channel::<()>();
+    let (tell, is_there) = std::sync::mpsc::channel::<()>();
+    machine.before_call(4, move |_| {
+        let _ = tell.send(());
+        let _ = waits.recv();
+    });
+    assert_eq!(page.form("/review", &yes.pairs()).status, 303);
+    is_there.recv().expect("the run is there");
+    // The machine answers nothing meanwhile, so whatever looks at it hangs here.
+    for (path, fields) in [
+        ("/marketplaces", ALPHA),
+        ("/keys", ALPHA_KEY),
+        ("/price", PRICES),
+        ("/priority", NEVER),
+        ("/last", &[]),
+        ("/review", &yes.pairs()),
+        ("/stop", &[]),
+    ] {
+        let reply = page.form(path, fields);
+        assert_eq!(
+            (reply.status, reply.header("location")),
+            (303, Some("/run")),
+            "{path}"
+        );
+    }
+    assert!(page.get("/run").body.contains("data-screen=\"run\""));
+    drop(go_on);
+    assert_eq!(page.run_ends().headline(), "This machine is set up");
+    assert_eq!(page.stop(), Ended::Stopped);
+}
+
+/// A wizard with an answer to every question.
+fn answered_wizard<'a>(kit: &'a Kit, hosts: &Machine) -> Wizard<'a> {
+    let wizard = Wizard::new(kit, hosts, None);
+    let form = |fields: &[(&str, &str)]| -> Form {
+        let fields = fields.iter();
+        fields
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect()
+    };
+    wizard.choose(&["alpha".to_owned()].into()).expect("Alpha");
+    wizard.set_prices(&form(PRICES)).expect("the price");
+    wizard.set_priority(&form(NEVER)).expect("the priority");
+    wizard.set_last(&form(&[])).expect("the last answers");
+    let _ = wizard.review();
+    wizard.give(&form(ALPHA_KEY)).expect("the key");
+    wizard
+}
+
+/// Every yes to the plan as it is now.
+fn every_yes(wizard: &Wizard<'_>) -> Form {
+    let review = wizard.review();
+    assert!(review.is_ready, "{:?}", review.troubles);
+    let risks = review.risks.iter().map(|risk| format!("risk:{}", risk.id));
+    let mut form: Form = risks.map(|field| (field, "yes".to_owned())).collect();
+    form.insert("yes".to_owned(), "yes".to_owned());
+    form.insert("plan".to_owned(), review.digest);
+    form
+}
+
+/// Why a yes was not taken.
+#[track_caller]
+fn is_refused(wizard: &Wizard<'_>, form: &Form) -> String {
+    match wizard.agree(form) {
+        Ok(_) => panic!("it was taken"),
+        Err(wrongs) => wrongs[0].says.clone(),
+    }
+}
+
+/// The yes itself asks whether a run goes on and whether this process may change anything. The
+/// server asks before too, and another tab can be faster.
+#[test]
+fn a_whole_yes_is_refused_during_a_run_and_without_root() {
+    let kit = kit(false);
+    let machine = host();
+    let hosts = Machine(machine.clone(), true);
+    let wizard = answered_wizard(&kit, &hosts);
+    let run = wizard.agree(&every_yes(&wizard)).expect("a run");
+    // A tab that read the plan after that has a yes to it as well.
+    let other = every_yes(&wizard);
+    assert!(is_refused(&wizard, &other).contains("Setup is running now"));
+    let both: Form = [("of:alpha".to_owned(), "yes".to_owned())].into();
+    for wrongs in [
+        wizard.choose(&["alpha".to_owned()].into()),
+        wizard.give(&both),
+        wizard.set_prices(&both),
+        wizard.set_priority(&both),
+        wizard.set_last(&both),
+    ] {
+        let wrongs = wrongs.expect_err("a run goes on");
+        assert!(wrongs[0].says.contains("Setup is running now"));
+    }
+    wizard.go(run, &hosts);
+    assert!(wizard.run().expect("the run").end.is_some());
+
+    // Without root or in a build that changes nothing, a yes to the very plan is none.
+    for (is_root, can_change) in [(false, true), (true, false)] {
+        let machine = host();
+        let wizard = answered_wizard(&kit, &Machine(machine.clone(), can_change));
+        let whole = every_yes(&wizard);
+        if !is_root {
+            machine.become_user();
+        }
+        let wizard = answered_wizard(&kit, &Machine(machine.clone(), can_change));
+        let why = wizard.cannot_change().expect("it only shows");
+        if is_root {
+            assert_eq!(every_yes(&wizard), whole);
+        }
+        assert_eq!(is_refused(&wizard, &whole), why);
+        assert!(machine.calls().is_empty());
+    }
 }
 
 /// Setup holds its lock for the whole run, whoever started it.

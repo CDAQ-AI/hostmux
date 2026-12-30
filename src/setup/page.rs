@@ -1391,8 +1391,12 @@ impl<'a> Wizard<'a> {
         if let Some(why) = self.cannot_change() {
             return Err(vec![wrong("plan", why)]);
         }
-        self.is_free()?;
         let mut answers = locked(&self.answers);
+        // Held up to the new run, so that no two pages start one.
+        let mut run = locked(&self.run);
+        if run.as_ref().is_some_and(|run| run.shown().end.is_none()) {
+            return Err(vec![wrong("plan", RUNS)]);
+        }
         let Some(agreed) = answers.agreed.clone() else {
             let why = "Read the plan as it is now, below, and say yes to it";
             return Err(vec![wrong("plan", why)]);
@@ -1423,11 +1427,6 @@ impl<'a> Wizard<'a> {
             return Err(wrongs);
         }
         let progress = Arc::new(Progress::default());
-        // From here on no other page can start one.
-        let mut run = locked(&self.run);
-        if run.as_ref().is_some_and(|run| run.shown().end.is_none()) {
-            return Err(vec![wrong("plan", RUNS)]);
-        }
         *run = Some(progress.clone());
         answers.agreed = None;
         Ok(Run {

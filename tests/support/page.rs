@@ -17,7 +17,7 @@ use hostmux::setup::Hosts;
 use hostmux::ui::{Ended, Limits, serve};
 
 /// The simulated machine. The build may be one that cannot change it.
-struct Machine(SimulatedHost, bool);
+pub struct Machine(pub SimulatedHost, pub bool);
 
 impl Hosts for Machine {
     fn look(&self) -> Box<dyn Look> {

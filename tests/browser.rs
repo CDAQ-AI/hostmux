@@ -346,11 +346,10 @@ fn a_page_that_was_closed_shows_the_run_again() {
     say_yes(&mut browser);
     at(&mut browser, "/run", "run");
     browser.wait("document.querySelector('.progress .done') && document.querySelector('.now')");
-    // The step's first sentence. The rest of it was in the plan.
-    assert_eq!(
-        browser.eval("document.querySelector('h1').innerText"),
-        "Install the coordinator's service"
-    );
+    // The step's first sentence. The rest of it was in the plan. The page can have been made at a
+    // step before that.
+    browser
+        .wait("document.querySelector('h1').innerText === \"Install the coordinator's service\"");
     browser.eval("window.isSame = true");
     is_for_everyone(&mut browser, "8-running");
     // It is asked for again without a new page.
