@@ -14,6 +14,7 @@ pub mod coordinator;
 pub mod digest;
 pub mod engine;
 mod file;
+mod http;
 pub mod local;
 pub mod machine;
 pub mod names;
@@ -23,6 +24,7 @@ pub mod secret;
 pub mod service;
 pub mod setup;
 mod text;
+pub mod ui;
 #[cfg(any(feature = "vast", feature = "upgrade"))]
 mod web;
 pub mod yaml;

@@ -108,6 +108,22 @@ jobs:
           echo "The parts together: $RESULT"
           test "$RESULT" = success
 
+  # The page of `hostmux ui` in the browser that the runner has.
+  browser:
+    name: browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: |
+          channel="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$channel" --profile minimal
+      - name: Test the page in Chrome
+        run: make browser
+
   deny:
     name: deny
     runs-on: ubuntu-latest

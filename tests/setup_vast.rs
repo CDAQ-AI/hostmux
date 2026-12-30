@@ -3,6 +3,9 @@
 
 #![cfg(feature = "vast")]
 
+#[path = "support/page.rs"]
+#[allow(dead_code)]
+mod page;
 #[path = "support/setup.rs"]
 #[allow(dead_code)]
 mod support;
@@ -295,6 +298,237 @@ fn a_key_that_is_not_right_is_refused_before_anything_changes() {
         assert!(before == scene.host.content(), "{name}");
         scene.keeps_keys(&run);
     }
+}
+
+impl Scene {
+    fn page(&self) -> page::Page {
+        let limits = page::limits();
+        let clock = self.clock.clone();
+        let page = page::Page::start_at(clock, &self.host, self.kit(), true, limits);
+        page.open();
+        page
+    }
+}
+
+const VAST: &[(&str, &str)] = &[("of:vast", "yes")];
+
+/// The list that a release has: what is ready and has no part in the build yet comes later, and
+/// what a recipe wants said is said beside its name.
+#[test]
+fn the_page_offers_what_this_build_connects() {
+    let scene = Scene::new();
+    let page = scene.page();
+    let list = page.get("/marketplaces");
+    assert!(list.field("of:cdaq").is_none() && list.field("of:vast").is_some());
+    let text = list.text();
+    let later = text.split_once("Coming soon").expect("the others").1;
+    assert!(later.contains("CDAQ") && !later.contains("Vast"), "{later}");
+    list.says("nobody can rent the others on Vast");
+    // The page has as few words with the real list, with room for a sentence of another recipe
+    // before anybody has to look at the limit of 70.
+    let main = list.body.split_once("<main").expect("the content").1;
+    let main = format!("<main{}", main.split_once("</main>").expect("its end").0);
+    let words = page::words(&main, false);
+    let count = words.split_whitespace().count();
+    assert!(count <= 64, "{count} words: {words}");
+    // Its risks are there for whoever opens them.
+    for id in ["fail verification", "reliability score"] {
+        list.says(id);
+    }
+    assert_eq!(
+        page.form("/marketplaces", &[("of:cdaq", "yes")]).status,
+        422
+    );
+}
+
+/// The coordinator does not answer or ends while nothing is missing. The page says so as the
+/// command line does, before the yes and after it, and tells nobody to start one that systemd
+/// starts.
+#[test]
+fn the_page_says_that_the_coordinator_is_between_two_starts() {
+    let scene = Scene::new();
+    scene.vast.list_with(listed());
+    scene.is_set_up("keep");
+    scene.host.set_coordinator(None);
+    let page = scene.page();
+    page.goes_on("/marketplaces", VAST, "/price");
+    page.goes_on("/price", &[("listing:vast", "keep")], "/last");
+    page.goes_on("/last", &[], "/review");
+    let is_now = |content: &mut Content, is_active: bool| {
+        let service = content.services.get_mut("hostmux").expect("the service");
+        (service.is_active, service.is_changing) = (is_active, !is_active);
+    };
+
+    // It ends at any moment at which the plan is made.
+    scene.host.before_read(usize::MAX, |_| {});
+    page.get("/review");
+    let mut was_told = false;
+    for read in 0..scene.host.reads() {
+        scene.host.restart();
+        scene.host.change(|content| is_now(content, true));
+        scene
+            .host
+            .before_read(read, move |content| is_now(content, false));
+        let review = page.get("/review");
+        let text = review.whole_text();
+        assert!(!text.contains("systemctl start"), "{read}: {text}");
+        if text.contains("systemd is starting it again by itself") {
+            assert_eq!(review.headline(), "There is nothing to change");
+            review.says("the coordinator does not run, so no GPU is protected");
+            was_told = true;
+        }
+    }
+    assert!(was_told);
+
+    // It runs again and gives no answer yet, and that is still said once the run has ended.
+    scene.host.restart();
+    scene.host.change(|content| is_now(content, true));
+    let says = "which settings the coordinator goes by cannot be told";
+    page.get("/review").says(says);
+    let run = scene.answer("keep").setup();
+    assert_ne!(run.exit, Exit::Ok, "{}", run.text());
+    run.says(says);
+    let end = page.does_it();
+    assert_eq!(
+        end.headline(),
+        "This machine is set up, and something is left to look at"
+    );
+    end.says(&says[1..]);
+}
+
+/// A build that cannot list says on no screen that it does. It shows what to enter, and what
+/// Vast shows otherwise.
+#[cfg(not(feature = "vast-listing"))]
+#[test]
+fn the_page_promises_no_listing_from_a_build_that_makes_none() {
+    let values = |listing: &'static str| {
+        [
+            ("listing:vast", listing),
+            ("commitment:vast:end_date", "2027-03-01"),
+            ("commitment:vast:minimum_bid", "0.10"),
+            ("price:0", "0.42"),
+        ]
+    };
+    let scene = Scene::new();
+    let page = scene.page();
+    page.goes_on("/marketplaces", VAST, "/keys");
+    page.goes_on("/keys", &[("key:vast:coordinator", KEY)], "/price");
+    page.get("/price")
+        .says("Show me what to enter for a listing");
+    page.goes_on("/price", &values("create"), "/last");
+    let review = page.goes_on("/last", &[], "/review");
+    let enter = "This build makes no listing on Vast. Enter these values yourself";
+    review.says(enter).says("price_gpu = 0.42");
+    let end = page.does_it();
+    end.says(enter).says("price_gpu = 0.42");
+    let mut said = page.said();
+
+    // The three main values are there, and one of the others is another.
+    for (name, value, says) in OTHERS {
+        let scene = Scene::new();
+        let mut there =
+            json!({ "price_gpu": 0.42, "price_min_bid": 0.1, "end_date": ENDS, "price_disk": 0.1 });
+        there[name] = json!(value);
+        let page = scene.page();
+        page.goes_on("/marketplaces", VAST, "/keys");
+        page.goes_on("/keys", &[("key:vast:coordinator", KEY)], "/price");
+        page.goes_on("/price", &values("create"), "/last");
+        page.goes_on("/last", &[], "/review");
+        // It is there since the question was answered.
+        scene.vast.list_with(there);
+        let review = page.get("/review");
+        assert_eq!(review.headline(), "This plan cannot be done yet");
+        review.says(says);
+        review.says("change sends nothing and lists your values, for you to enter");
+        assert!(review.body.contains("href=\"/price\""));
+        page.get("/price")
+            .says("Show me what to change my listing to");
+        let review = page.goes_on("/price", &values("change"), "/review");
+        assert_eq!(review.headline(), "Read the plan, then say yes");
+        review.says(enter);
+        page.does_it().says(enter);
+        assert!(scene.vast.listings().is_empty());
+        said.push_str(&page.said());
+    }
+    for promise in [
+        "Make a listing for me",
+        "Give my listing new values",
+        "gives it your values",
+        "List this machine on",
+        "Replace the values",
+        "makes one",
+    ] {
+        assert!(!said.contains(promise), "{promise}");
+    }
+}
+
+/// A value of each kind that is neither the price, the minimum bid nor the end date, as somebody
+/// changed it in Vast's console, and how it is said.
+const OTHERS: [(&str, f64, &str); 4] = [
+    ("price_disk", 0.15, "price_disk = 0.15 and not 0.1"),
+    ("price_inetu", 0.01, "price_inetu = 0.01 and not 0"),
+    ("price_inetd", 0.0001, "price_inetd = 0.0001 and not 0"),
+    (
+        "credit_discount_max",
+        0.4,
+        "credit_discount_max = 0.4 and not 0",
+    ),
+];
+
+/// Vast's word against a key is said where the key is typed, and the next one is taken.
+#[test]
+fn a_key_that_vast_refuses_is_said_at_its_field() {
+    let scene = Scene::new();
+    let page = scene.page();
+    page.goes_on("/marketplaces", VAST, "/keys");
+    let mut all = hostmux::adapter::vast::PERMISSIONS.to_vec();
+    all.push("machine_write");
+    scene.vast.set_key("a-key-that-does-too-much", &all);
+    let wrong = [("key:vast:coordinator", "a-key-that-does-too-much")];
+    let before = scene.host.content();
+    let reply = page.form("/keys", &wrong);
+    let review = match reply.status {
+        422 => reply,
+        // What only the plan sees is said there.
+        _ => {
+            page.goes_on("/price", &[("listing:vast", "later")], "/last");
+            page.goes_on("/last", &[], "/review")
+        }
+    };
+    review.says("can list, unlist and price machines");
+    assert_eq!(page.post_to("/review", &[]).status, 403);
+    page.form("/keys", &[("key:vast:coordinator", KEY)]);
+    if page.get("/review").status != 200 {
+        page.goes_on("/price", &[("listing:vast", "later")], "/last");
+        page.goes_on("/last", &[], "/review");
+    }
+    assert_eq!(
+        page.get("/review").headline(),
+        "Read the plan, then say yes"
+    );
+    assert!(before == scene.host.content());
+
+    // Nobody answers: that is no word against the key.
+    scene.vast.fault(|it| it.status = Some(503));
+    let reply = page.form("/keys", &[("key:vast:coordinator", KEY)]);
+    let text = match reply.status {
+        422 => reply.whole_text(),
+        _ => page.get("/review").whole_text(),
+    };
+    assert!(!text.contains("say yes"), "{text}");
+    scene.vast.fault(|it| it.status = None);
+    page.form("/keys", &[]);
+    let end = page.does_it();
+    assert_eq!(
+        end.headline(),
+        "This machine is set up",
+        "{}",
+        end.whole_text()
+    );
+    end.says("Vast does not list this machine")
+        .says("Your move");
+    let said = page.said();
+    assert!(!said.contains(KEY) && !said.contains("a-key-that-does-too-much"));
 }
 
 #[test]
@@ -1415,6 +1649,135 @@ mod listing {
         assert!(scene.vast.listing().is_some());
     }
 
+    const VALUES: &[(&str, &str)] = &[
+        ("commitment:vast:end_date", "2027-03-01"),
+        ("commitment:vast:minimum_bid", "0.10"),
+        ("price:0", "0.42"),
+    ];
+
+    fn valued(listing: &'static str) -> Vec<(&'static str, &'static str)> {
+        let mut fields = VALUES.to_vec();
+        fields.push(("listing:vast", listing));
+        fields
+    }
+
+    /// The page makes the same listing, asks for the key that lists only then, and says at the
+    /// end where to revoke it. A refusal of Vast's is said, and the page goes on after it.
+    #[test]
+    fn the_page_makes_a_listing_and_says_if_vast_refuses_it() {
+        let scene = Scene::new();
+        let page = scene.page();
+        page.goes_on("/marketplaces", VAST, "/keys");
+        page.goes_on("/keys", &[("key:vast:coordinator", KEY)], "/price");
+        page.get("/price").says("You have no listing there");
+        let keys = page.goes_on("/price", &valued("create"), "/keys");
+        assert!(keys.field("key:vast:setup").is_some());
+        let last = page.goes_on("/keys", &[("key:vast:setup", SETUP_KEY)], "/last");
+        // The short plan is not whole before the last question has an answer.
+        last.says("Needs your last answers");
+        let review = page.goes_on("/last", &[], "/review");
+        let before = page.get("/price").whole_text();
+        assert!(!before.contains("Needs your"), "{before}");
+        for (field, value) in sent().as_object().expect("fields") {
+            if field != "machine" {
+                review.says(&format!("{field} = {value}: "));
+            }
+        }
+        review.says("This cannot be undone");
+        scene.vast.fault(|it| it.listing = Listing::Refused(400));
+        let end = page.does_it();
+        assert_eq!(end.headline(), "Setup stopped on its way");
+        end.says("Vast").says("See the plan as it is now");
+        end.says("The step vast-listing failed: ");
+        // It is kept for the next try, and the page says so.
+        end.says("hostmux has it in memory until setup is done or hostmux ui ends");
+        assert!(!end.whole_text().contains("kept no copy"));
+        page.get("/keys").says("hostmux has your setup key");
+        // Its values can be changed, and are there still.
+        assert!(end.body.contains("href=\"/price\""));
+        assert_eq!(page.get("/price").value("price:0").as_deref(), Some("0.42"));
+        assert!(scene.vast.listing().is_none());
+        scene.vast.fault(|it| it.listing = Listing::Made);
+        let end = page.does_it();
+        assert_eq!(
+            end.headline(),
+            "This machine is set up",
+            "{}",
+            end.whole_text()
+        );
+        assert_eq!(scene.vast.listings(), [sent(), sent()]);
+        end.says("A renter on Vast can rent 2 of its 2 GPUs now");
+        end.says("hostmux kept no copy");
+        end.says("Revoke it now")
+            .says("https://cloud.vast.ai/manage-keys/");
+        let said = page.said();
+        assert!(!said.contains(KEY) && !said.contains(SETUP_KEY));
+        // Both are forgotten once setup needs them no more. The one that is on the machine is
+        // read there, and the other one is asked for again.
+        page.goes_on("/marketplaces", VAST, "/price");
+        let mut dearer = valued("change");
+        dearer.push(("price:0", "0.43"));
+        let again = page.goes_on("/price", &dearer, "/keys");
+        assert!(!again.whole_text().contains("hostmux has your"));
+    }
+
+    /// The three main values are the host's, and one of the others is not. The page shows what it
+    /// is now beside what is sent, and sends it only with a yes of its own.
+    #[test]
+    fn the_page_shows_another_value_that_vast_shows() {
+        for (name, value, says) in OTHERS {
+            let scene = Scene::new();
+            let mut there = sent();
+            there[name] = json!(value);
+            let page = scene.page();
+            page.goes_on("/marketplaces", VAST, "/keys");
+            page.goes_on("/keys", &[("key:vast:coordinator", KEY)], "/price");
+            page.goes_on("/price", &valued("create"), "/keys");
+            page.goes_on("/keys", &[("key:vast:setup", SETUP_KEY)], "/last");
+            page.goes_on("/last", &[], "/review");
+            // It is there since the question was answered.
+            scene.vast.list_with(there);
+            let review = page.get("/review");
+            review.says(says).says("change gives it your values");
+            assert!(review.body.contains("href=\"/price\""));
+            page.get("/price").says("Give my listing new values");
+            let review = page.goes_on("/price", &valued("change"), "/review");
+            review.says(&format!(", now {value}"));
+            review.says("Replace the values of my listing on Vast");
+            let end = page.does_it();
+            assert_eq!(end.headline(), "This machine is set up", "{name}");
+            assert_eq!(scene.vast.listings(), [sent()], "{name}");
+        }
+    }
+
+    /// A listing that is there gets other values only with a yes of its own.
+    #[test]
+    fn the_page_replaces_a_listing_only_with_a_tick() {
+        let scene = Scene::new();
+        scene.vast.list_with(listed());
+        let page = scene.page();
+        page.goes_on("/marketplaces", VAST, "/keys");
+        page.goes_on("/keys", &[("key:vast:coordinator", KEY)], "/price");
+        let price = page.get("/price");
+        price.says("$0.50");
+        // It is kept unless the host says otherwise.
+        let kept = price
+            .body
+            .split("value=\"keep\"")
+            .nth(1)
+            .expect("to keep it");
+        assert!(kept.split('>').next().expect("its end").contains("checked"));
+        assert_eq!(page.form("/price", &valued("create")).status, 422);
+        page.goes_on("/price", &valued("change"), "/keys");
+        page.goes_on("/keys", &[("key:vast:setup", SETUP_KEY)], "/last");
+        let review = page.goes_on("/last", &[], "/review");
+        let fields = page::consent(&review).without("replace:vast");
+        assert_eq!(page.form("/review", &fields.pairs()).status, 422);
+        assert!(scene.vast.listings().is_empty());
+        page.does_it();
+        assert_eq!(scene.vast.listings(), [sent()]);
+    }
+
     #[test]
     fn a_listing_that_is_there_changes_only_with_a_yes_that_names_it() {
         let scene = Scene::new();
@@ -1641,16 +2004,7 @@ mod listing {
     /// its console since is seen, whatever the record says was sent.
     #[test]
     fn another_value_that_vast_shows_is_never_taken_for_the_hosts() {
-        for (name, value, says) in [
-            ("price_disk", 0.15, "price_disk = 0.15 and not 0.1"),
-            ("price_inetu", 0.01, "price_inetu = 0.01 and not 0"),
-            ("price_inetd", 0.0001, "price_inetd = 0.0001 and not 0"),
-            (
-                "credit_discount_max",
-                0.4,
-                "credit_discount_max = 0.4 and not 0",
-            ),
-        ] {
+        for (name, value, says) in OTHERS {
             // One that hostmux made, and one that it knows nothing of.
             for is_own in [true, false] {
                 let scene = Scene::new();

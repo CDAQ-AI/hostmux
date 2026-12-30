@@ -1,0 +1,19 @@
+/* What the page needs beside CDAQ's design tokens, which are in cdaq/tokens.css: a few measures.
+   The typefaces are in a style that ../files.rs makes. A fork that wants its own look replaces
+   CDAQ's file and the marks. */
+
+:root {
+  color-scheme: light dark;
+
+  --sans: var(--md-ref-typeface-plain);
+  --mono: var(--cdaq-typeface-mono);
+  --radius: var(--md-sys-shape-corner-medium);
+  --radius-small: var(--md-sys-shape-corner-small);
+  --line: 1px;
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --line: 2px;
+  }
+}

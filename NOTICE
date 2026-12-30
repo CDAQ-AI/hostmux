@@ -9,6 +9,23 @@ Free Software Foundation. It is distributed in the hope that it will be useful,
 but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
 or FITNESS FOR A PARTICULAR PURPOSE. See the LICENSE file for the full text.
 
+Parts by others
+
+hostmux holds these files. The weights of the typefaces were limited, the comments
+of the design tokens were taken out, and nothing else was changed. Their licences
+are beside them, and src/ui/files/README.md says where each is from.
+
+  htmx            src/ui/files/htmx/     Zero-Clause BSD
+  CDAQ's design tokens 2.0.0
+                  src/ui/files/cdaq/     Apache License 2.0
+                  Copyright 2026 CDAQ
+  Inter           src/ui/files/fonts/    SIL Open Font License 1.1
+                  Copyright 2016 The Inter Project Authors
+  JetBrains Mono  src/ui/files/fonts/    SIL Open Font License 1.1
+                  Copyright 2020 The JetBrains Mono Project Authors
+
+The crates that hostmux is built with are under vendor/, each with its licence.
+
 Trademarks
 
 The CDAQ name, the CDAQ logo and the files under assets/cdaq/ are marks of CDAQ.

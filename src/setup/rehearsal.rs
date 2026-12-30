@@ -250,6 +250,11 @@ fn words(answer: &Value) -> String {
     printable(said.unwrap_or("it did not say why"))
 }
 
+/// Said when the coordinator does not say what a rehearsal has to know.
+const ASK_AGAIN: &str = "See with `systemctl status hostmux` whether the coordinator runs, and \
+                         start it with `sudo systemctl start hostmux` if it does not. Then run \
+                         `sudo hostmux verify --rehearse`";
+
 /// Said when the hold could not be released. The way out needs a coordinator that runs.
 fn still_held(kit: &Kit, look: &dyn Look, why: &str) -> String {
     let down = match look.service(NAME) {
@@ -401,7 +406,9 @@ impl Stage<'_> {
             .ask_coordinator(&self.socket, "POST", "/v1/holds", Some(&wanted));
         let (status, answer) = match answer {
             Ok(answer) => answer,
-            Err(Silence::NotAsked(why)) => return stop(End::Unclear, why),
+            Err(Silence::NotAsked(why)) => {
+                return stop(End::Unclear, format!("{why}. {ASK_AGAIN}"));
+            }
             Err(Silence::Unclear(why)) => {
                 // It may have been granted.
                 (self.tell)(&format!(
@@ -599,7 +606,10 @@ fn run(
         tell,
         noted: None,
     };
-    let unclear = |why: String| (End::Unclear, format!("the coordinator: {why}"));
+    let unclear = |why: String| {
+        let why = format!("the coordinator: {why}. {ASK_AGAIN}");
+        (End::Unclear, why)
+    };
     let left_over = stage.end_left_over();
     if left_over.map_err(|why| {
         let why = format!("whether an earlier rehearsal left a hold, and its end: {why}");

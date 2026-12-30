@@ -2,8 +2,8 @@ use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
-use super::http::{LONGEST_BODY, LONGEST_HEAD, Request, Unread, read};
 use super::peer;
+use crate::http::{LONGEST_BODY, LONGEST_HEAD, Request, Unread, read};
 
 /// Sends these pieces one after another and closes.
 fn sent(pieces: &[&[u8]]) -> Result<Request, Unread> {
@@ -27,6 +27,10 @@ fn a_request_is_read_however_it_is_cut() {
     let expected = Request {
         method: "POST".to_owned(),
         path: "/v1/holds".to_owned(),
+        headers: vec![
+            ("Host".to_owned(), "x".to_owned()),
+            ("content-LENGTH".to_owned(), "4".to_owned()),
+        ],
         body: b"body".to_vec(),
     };
     for cut in 0..whole.len() {
@@ -114,4 +118,33 @@ fn a_caller_that_closes_its_sending_side_or_sends_more_has_left() {
     let (near, far) = UnixStream::pair().expect("a pair of sockets");
     drop(near);
     assert!(!peer::is_there(&far));
+}
+
+/// A caller that reads a little now and then keeps no thread for longer than the limit.
+#[test]
+fn an_answer_has_a_limit_however_slowly_it_is_read() {
+    let (ours, theirs) = UnixStream::pair().expect("two ends");
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    let reader = std::thread::spawn(move || {
+        let mut stream = theirs;
+        let mut few = [0; 1024];
+        while stopped.recv_timeout(Duration::from_millis(20)).is_err() {
+            if !matches!(std::io::Read::read(&mut stream, &mut few), Ok(1..)) {
+                break;
+            }
+        }
+    });
+    let start = std::time::Instant::now();
+    // At this pace it would take minutes.
+    let long = vec![b'x'; 16 * 1024 * 1024];
+    let sent = crate::http::respond(&ours, 200, &long, Duration::from_millis(300));
+    assert!(sent.is_err());
+    assert!(
+        start.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        start.elapsed()
+    );
+    let _ = stop.send(());
+    drop(ours);
+    reader.join().expect("the reader");
 }

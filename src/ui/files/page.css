@@ -1,0 +1,584 @@
+/* The page's layout. Colours and type come from cdaq/tokens.css, by way of tokens.css. */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0 auto;
+  max-width: 75rem;
+  min-height: 100vh;
+  padding: 0 1rem 2rem;
+  background: var(--md-sys-color-surface);
+  color: var(--md-sys-color-on-surface);
+  font: 400 1rem/1.5 var(--sans);
+  overflow-wrap: break-word;
+}
+
+h1,
+h2,
+h3,
+p,
+ul,
+ol,
+dl,
+dd,
+fieldset {
+  margin: 0;
+  padding: 0;
+}
+
+h1 {
+  max-width: 24ch;
+  font-size: clamp(1.625rem, 1.2rem + 2vw, 2.25rem);
+  font-weight: 650;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+
+h2 {
+  font-size: 1.125rem;
+  font-weight: 650;
+}
+
+h3 {
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+ul,
+ol {
+  padding-left: 1.25rem;
+}
+
+fieldset {
+  min-width: 0;
+  border: 0;
+}
+
+code,
+pre {
+  font-family: var(--mono);
+  font-size: 0.9em;
+}
+
+pre {
+  overflow: auto;
+  white-space: pre-wrap;
+}
+
+a {
+  color: inherit;
+  text-underline-offset: 0.2em;
+}
+
+:focus-visible {
+  outline: var(--cdaq-focus-ring-width) solid var(--cdaq-focus-ring-color);
+  outline-offset: var(--cdaq-focus-ring-offset);
+}
+
+h1:focus {
+  outline: none;
+}
+
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.skip {
+  position: absolute;
+  left: 1rem;
+  top: -4rem;
+  z-index: 1;
+  padding: 0.75rem 1rem;
+  background: var(--md-sys-color-surface);
+}
+
+.skip:focus {
+  top: 0.5rem;
+}
+
+/* The header */
+
+header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  padding: 1rem 0;
+  border-bottom: var(--line) solid var(--md-sys-color-outline-variant);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+}
+
+.credit {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 0.875rem;
+}
+
+.credit svg {
+  display: block;
+}
+
+@media (prefers-color-scheme: dark) {
+  .credit .on-light {
+    display: none;
+  }
+
+  .credit .on-dark {
+    display: inline;
+  }
+}
+
+.where {
+  order: 1;
+  flex-basis: 100%;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 0.875rem;
+}
+
+.machine {
+  margin-left: auto;
+  font: 500 0.875rem var(--mono);
+}
+
+.banner {
+  margin-top: 1rem;
+}
+
+.banner,
+.note {
+  padding: 0.75rem 1rem;
+  border-left: 4px solid var(--md-sys-color-primary);
+  background: var(--md-sys-color-surface-container);
+}
+
+#trouble:not(:empty) {
+  margin-top: 1rem;
+  padding: 0.75rem 1rem;
+  border: var(--line) solid var(--md-sys-color-error);
+  border-radius: var(--radius-small);
+  background: var(--md-sys-color-error-container);
+  color: var(--md-sys-color-on-error-container);
+}
+
+#working {
+  min-height: 1.5rem;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 0.875rem;
+}
+
+/* The content */
+
+#page {
+  display: grid;
+  gap: 2rem;
+  padding: 1rem 0 2.5rem;
+}
+
+main {
+  display: grid;
+  align-content: start;
+  gap: 1.25rem;
+  min-width: 0;
+  max-width: 44rem;
+}
+
+main form {
+  display: grid;
+  gap: 1rem;
+}
+
+.sentence {
+  max-width: 60ch;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 1.0625rem;
+}
+
+.card {
+  display: grid;
+  gap: 0.75rem;
+  padding: 1rem;
+  border: var(--line) solid var(--md-sys-color-outline-variant);
+  border-radius: var(--radius);
+}
+
+fieldset > .card + .card {
+  margin-top: 0.75rem;
+}
+
+.card > legend {
+  float: left;
+  width: 100%;
+  padding: 0;
+  font-weight: 650;
+}
+
+.card.ready {
+  border-color: var(--md-sys-color-success);
+}
+
+.card.look {
+  border-color: var(--md-sys-color-warning);
+}
+
+.card:has(> .choice > input:checked) {
+  border-color: var(--md-sys-color-on-surface);
+  background: var(--md-sys-color-surface-container);
+}
+
+.hint,
+small {
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 0.875rem;
+}
+
+span.hint {
+  display: block;
+}
+
+.wrong {
+  color: var(--md-sys-color-error);
+  font-weight: 500;
+}
+
+.wrong::before {
+  content: "\26a0\fe0e  " / "";
+}
+
+.problem {
+  display: grid;
+  gap: 0.5rem;
+  padding: 1rem;
+  border: 2px solid var(--md-sys-color-error);
+  border-radius: var(--radius);
+  background: var(--md-sys-color-error-container);
+  color: var(--md-sys-color-on-error-container);
+}
+
+.troubles,
+.notes,
+.changes {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: 0.75rem;
+}
+
+.facts > div {
+  padding: 0.75rem 1rem;
+  border-radius: var(--radius);
+  background: var(--md-sys-color-surface-container);
+}
+
+.facts dt {
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 0.875rem;
+}
+
+.facts dd {
+  font-weight: 600;
+}
+
+.later {
+  display: grid;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+  padding: 0;
+  list-style: none;
+}
+
+.given {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.steps {
+  display: grid;
+  gap: 1rem;
+}
+
+.steps .changes {
+  margin-top: 0.25rem;
+}
+
+.final {
+  margin-top: 0.25rem;
+  color: var(--md-sys-color-primary);
+  font-weight: 600;
+}
+
+/* Controls */
+
+.choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  min-height: 2.75rem;
+  padding: 0.375rem 0;
+  cursor: pointer;
+}
+
+.choice input {
+  flex: none;
+  width: 1.375rem;
+  height: 1.375rem;
+  margin: 0.0625rem 0 0;
+  accent-color: var(--md-sys-color-primary);
+}
+
+.field {
+  display: grid;
+  gap: 0.375rem;
+}
+
+.field label {
+  font-weight: 600;
+}
+
+.field label::first-letter {
+  text-transform: uppercase;
+}
+
+.input {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.input input {
+  width: 100%;
+  max-width: 26rem;
+  min-height: 2.75rem;
+  padding: 0.5rem 0.75rem;
+  border: var(--line) solid var(--md-sys-color-outline);
+  border-radius: var(--radius-small);
+  background: var(--md-sys-color-surface);
+  color: inherit;
+  font: 400 1rem var(--mono);
+}
+
+.input input[aria-invalid] {
+  border-color: var(--md-sys-color-error);
+  border-width: 2px;
+}
+
+/* The values of a listing are asked only for an answer that has some. */
+.values {
+  display: none;
+  gap: 0.75rem;
+}
+
+.card:has(.has-values:checked) .values {
+  display: grid;
+}
+
+form:not(:has(.has-values:checked)) .price {
+  display: none;
+}
+
+.ways {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-top: 0.5rem;
+}
+
+button,
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.75rem;
+  padding: 0.5rem 1.25rem;
+  border: var(--line) solid var(--md-sys-color-outline);
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--md-sys-color-on-surface);
+  font: 600 1rem var(--sans);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.next {
+  border-color: var(--md-sys-color-primary);
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+}
+
+button:hover,
+.button:hover {
+  text-decoration: underline;
+}
+
+button:disabled {
+  cursor: progress;
+  opacity: 0.6;
+}
+
+header button {
+  padding: 0.25rem 0.75rem;
+  font-size: 0.875rem;
+}
+
+summary {
+  padding: 0.5rem 0;
+  cursor: pointer;
+  font-weight: 500;
+}
+
+details[open] > summary {
+  margin-bottom: 0.25rem;
+}
+
+details > .field + .field {
+  margin-top: 1rem;
+}
+
+/* A drawing beside words */
+
+.mark {
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin-top: 0.125rem;
+}
+
+.card > h2 {
+  display: flex;
+  gap: 0.5rem;
+}
+
+/* The short plan */
+
+aside {
+  display: grid;
+  align-self: start;
+  gap: 0.5rem;
+  padding: 1rem;
+  border-radius: var(--radius);
+  background: var(--md-sys-color-surface-container);
+  font-size: 0.875rem;
+}
+
+aside h3 {
+  margin-top: 0.5rem;
+  font-size: 0.875rem;
+}
+
+aside ul,
+.progress {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0;
+  list-style: none;
+}
+
+aside li {
+  display: flex;
+  gap: 0.5rem;
+}
+
+aside .mark {
+  width: 1rem;
+  height: 1rem;
+}
+
+aside .waits {
+  padding: 0.25rem 0.375rem;
+  border: 1px dashed var(--md-sys-color-outline);
+  border-radius: var(--radius-small);
+}
+
+/* A run */
+
+progress {
+  width: 100%;
+  height: 0.5rem;
+  accent-color: var(--md-sys-color-primary);
+}
+
+.progress li {
+  display: flex;
+  gap: 0.75rem;
+  padding: 0.625rem 0;
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.progress .state {
+  margin-left: auto;
+  font-weight: 600;
+}
+
+.progress .done .mark {
+  color: var(--md-sys-color-success);
+}
+
+.progress .now {
+  font-weight: 600;
+}
+
+.progress .stopped .mark,
+.progress .stopped .state {
+  color: var(--md-sys-color-error);
+}
+
+footer {
+  padding-top: 1rem;
+  border-top: var(--line) solid var(--md-sys-color-outline-variant);
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 0.875rem;
+}
+
+footer a {
+  display: inline-block;
+  padding: 0.25rem 0;
+}
+
+@media (min-width: 52.5rem) {
+  body {
+    padding: 0 2rem 2rem;
+  }
+
+  .where {
+    order: 0;
+    flex: 1 1 12rem;
+  }
+
+  .with-rail {
+    grid-template-columns: minmax(0, 1fr) 18rem;
+  }
+
+  #page {
+    padding-top: 2rem;
+  }
+}
+
+@media (forced-colors: active) {
+  .card:has(> .choice > input:checked) {
+    outline: 2px solid Highlight;
+  }
+
+  .next {
+    border-width: 3px;
+  }
+}

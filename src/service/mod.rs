@@ -549,7 +549,10 @@ pub fn run(
     // what is there.
     let coordinator = Arc::new(Coordinator::start(parts, book));
     let server = Server::new(Arc::clone(&coordinator), callers, Limits::default());
-    thread::spawn(move || server.serve(&listener));
+    thread::Builder::new()
+        .name("callers".to_owned())
+        .spawn(move || server.serve(&listener))
+        .map_err(StartError::Thread)?;
     // On a thread of their own: a look can take as long as Docker does, and no hold waits for
     // one.
     let checked = Arc::clone(&coordinator);

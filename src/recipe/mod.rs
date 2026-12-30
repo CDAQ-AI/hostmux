@@ -412,6 +412,13 @@ pub trait Recipe: Send + Sync {
         false
     }
 
+    /// What a host has to know of it before they choose it, in one sentence: that a block there
+    /// takes the whole machine, or that the marketplace sets the price itself. The web page
+    /// shows it beside the name.
+    fn beside_its_name(&self) -> Option<&str> {
+        None
+    }
+
     /// What it offers of this machine now, for a rehearsal. `None` if this is no
     /// marketplace that hostmux blocks GPUs on. It changes nothing.
     fn offers(&self, _setting: &Value, _: &dyn Look) -> Option<Result<Offers, String>> {

@@ -1,4 +1,5 @@
-//! SHA-256 (FIPS 180-4), for the digest of a plan that a host has read.
+//! SHA-256 (FIPS 180-4), for the digest of a plan that a host has read, and HMAC (RFC 2104)
+//! with it, for what the web page and its server show each other.
 //!
 //! The standard library has no digest that stays the same between two runs and
 //! that nobody can make another plan for.
@@ -75,6 +76,47 @@ const ROUNDS: [u32; 64] = [
 /// The digest of some bytes, as 64 hexadecimal digits.
 #[must_use]
 pub fn sha256(bytes: &[u8]) -> String {
+    let digest = digest(bytes);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The digest as a browser is told it: `sha256-` and the bytes in base64.
+#[must_use]
+pub fn for_browser(bytes: &[u8]) -> String {
+    format!("sha256-{}", base64(&digest(bytes)))
+}
+
+/// Bytes as text that can be in an address or a style.
+#[must_use]
+pub fn base64(bytes: &[u8]) -> String {
+    const SIGNS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for three in bytes.chunks(3) {
+        let at = |at: usize| u32::from(three.get(at).copied().unwrap_or_default());
+        let bits = at(0) << 16 | at(1) << 8 | at(2);
+        for sign in 0..4 {
+            text.push(match sign <= three.len() {
+                true => char::from(SIGNS[(bits >> (18 - 6 * sign)) as usize & 63]),
+                false => '=',
+            });
+        }
+    }
+    text
+}
+
+/// What only somebody who has the key can make of some bytes.
+#[must_use]
+pub fn hmac(key: &[u8], bytes: &[u8]) -> [u8; 32] {
+    let mut block = [0; 64];
+    match key.len() {
+        0..=64 => block[..key.len()].copy_from_slice(key),
+        _ => block[..32].copy_from_slice(&digest(key)),
+    }
+    let inner = digest(&[&block.map(|byte| byte ^ 0x36), bytes].concat());
+    digest(&[&block.map(|byte| byte ^ 0x5c), &inner[..]].concat())
+}
+
+fn digest(bytes: &[u8]) -> [u8; 32] {
     let mut state: [u32; 8] = [
         0x6a09_e667,
         0xbb67_ae85,
@@ -122,12 +164,16 @@ pub fn sha256(bytes: &[u8]) -> String {
             *sum = sum.wrapping_add(part);
         }
     }
-    state.iter().map(|word| format!("{word:08x}")).collect()
+    let mut digest = [0; 32];
+    for (four, word) in digest.chunks_exact_mut(4).zip(state) {
+        four.copy_from_slice(&word.to_be_bytes());
+    }
+    digest
 }
 
 #[cfg(test)]
 mod tests {
-    use super::sha256;
+    use super::{base64, for_browser, hmac, sha256};
 
     /// The examples of the standard, and lengths around the end of a block.
     #[test]
@@ -161,6 +207,57 @@ mod tests {
             ),
         ] {
             assert_eq!(sha256(text.as_bytes()), digest);
+        }
+    }
+
+    /// Examples of RFC 4231: a short key, one of 20 bytes, and one that is longer than a block.
+    #[test]
+    fn the_keyed_digests_examples_come_out() {
+        for (key, text, expected) in [
+            (
+                &b"Jefe"[..],
+                &b"what do ya want for nothing?"[..],
+                "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+            ),
+            (
+                &[0x0b; 20],
+                b"Hi There",
+                "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7",
+            ),
+            (
+                &[0xaa; 131],
+                b"Test Using Larger Than Block-Size Key - Hash Key First",
+                "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54",
+            ),
+        ] {
+            let made: String = hmac(key, text).iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!(made, expected);
+        }
+    }
+
+    #[test]
+    fn a_browser_reads_the_same_digest() {
+        for (text, digest) in [
+            ("", "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="),
+            ("abc", "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0="),
+        ] {
+            assert_eq!(for_browser(text.as_bytes()), format!("sha256-{digest}"));
+        }
+    }
+
+    /// The examples of RFC 4648, section 10.
+    #[test]
+    fn base64_is_as_the_standard_says() {
+        for (text, expected) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64(text.as_bytes()), expected);
         }
     }
 }

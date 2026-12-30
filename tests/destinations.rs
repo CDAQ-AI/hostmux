@@ -49,6 +49,23 @@ const CONNECTIONS: &[&str] = &[
     "wget",
 ];
 
+/// The page's server, which listens on the loopback address and nowhere else, and the end of
+/// its wait, for which it calls itself.
+const LISTENS: &[(&str, &str)] = &[
+    ("src/http.rs", "TcpStream"),
+    ("src/ui/mod.rs", "TcpStream"),
+    ("src/ui/mod.rs", "TcpListener"),
+    ("src/ui/mod.rs", "Ipv4Addr"),
+    // Its own link, and the site that its own requests come from.
+    ("src/ui/mod.rs", "://{address}"),
+    ("src/ui/gate.rs", "://{host}"),
+    // How a link in a text for the host is found.
+    ("src/ui/pages.rs", "://"),
+    ("src/ui/gate.rs", "127.0.0.1"),
+    // Its own end of the `ssh` line. The other end is loopback too, on the host's computer.
+    ("src/ui/mod.rs", "127.0.0.1"),
+];
+
 /// The client that one adapter is allowed, in that file alone, and the only
 /// places that name its marketplace's address: the client and the list of all.
 const CLIENTS: &[(&str, &str)] = &[
@@ -187,13 +204,14 @@ fn the_code_reaches_only_the_marketplaces_its_adapters_name() {
         .iter()
         .chain(PRINTED)
         .chain(NAMES)
+        .chain(LISTENS)
         .copied()
         .collect();
     for file in &files {
         let text = fs::read_to_string(file).expect("readable code");
         let mut found = found(&text);
         found.retain(|reaches| {
-            let mut allowed = CLIENTS.iter().chain(PRINTED).chain(NAMES);
+            let mut allowed = CLIENTS.iter().chain(PRINTED).chain(NAMES).chain(LISTENS);
             let allowed = allowed.find(|(path, what)| file.ends_with(path) && reaches == what);
             if let Some(allowed) = allowed {
                 known.remove(allowed);
@@ -211,6 +229,22 @@ fn the_code_reaches_only_the_marketplaces_its_adapters_name() {
         let mut clients = CLIENTS.iter().map(|(_, what)| *what);
         assert!(clients.any(|what| what == format!("://{host}")), "{host}");
     }
+}
+
+/// The page's server is on the loopback address alone, whatever it is asked for, and it calls
+/// nobody but itself.
+#[test]
+fn the_page_is_served_on_loopback_alone() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let text = fs::read_to_string(root.join("src/ui/mod.rs")).expect("readable code");
+    let binds: Vec<&str> = text.split("::bind(").skip(1).collect();
+    assert_eq!(binds.len(), 1);
+    assert!(binds[0].starts_with("(Ipv4Addr::LOCALHOST, port))"));
+    assert_eq!(text.matches("Ipv4Addr::").count(), 1);
+    let calls: Vec<&str> = text.split("::connect").skip(1).collect();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].starts_with("(address)"));
+    assert!(text.contains("let address = listener.local_addr()?;"));
 }
 
 /// A marketplace's recipe reaches that marketplace alone: it names no other one, no

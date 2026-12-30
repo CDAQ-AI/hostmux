@@ -74,6 +74,28 @@ Exit status:
   1  Failed: something could not be read, so nobody can tell. That is so too if the
      coordinator runs and does not answer. One that has just started may need a minute";
 
+const UI: &str = "\
+Options:
+  --port <port>  Serve the page on this port. Without it, on one that is free
+
+It prints a link that opens the page once, within 10 minutes, and the ssh line that you
+need if your browser is on another computer. The page answers on this machine's own
+address alone, and only to the browser that opened the link.
+
+With root, the page sets the machine up as `hostmux setup` does: the same questions, the
+same plan, a tick for each risk and a typed yes. Without root it shows the plan and
+changes nothing. A setup that was stopped in one goes on in the other.
+
+Leave the command running while you use the page. You can close the page while a setup
+runs, and not the command. It ends by itself 30 minutes after the last use, and never
+during a setup.
+
+Exit status:
+  0  You stopped the page, or nobody used it any more
+  4  Nobody opened the link while it was good
+  1  Failed: the port could not be used
+  2  It was given an option that it does not know";
+
 const SETUP: &str = "\
 Options:
   --answers <file>  Take every answer from this file and ask none of the questions
@@ -487,7 +509,7 @@ pub const COMMANDS: &[Command] = &[
         "Show which marketplace rented the GPUs and when",
         false,
     ),
-    planned("ui", "Serve setup and status as a local web page", true),
+    available("ui", "Serve setup as a page in your own browser", true, UI),
     available(
         "upgrade",
         "Fetch a signed release and apply its new steps",

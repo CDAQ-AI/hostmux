@@ -5,6 +5,9 @@
 
 #![cfg(feature = "vast")]
 
+#[path = "support/page.rs"]
+#[allow(dead_code)]
+mod page;
 #[path = "support/setup.rs"]
 #[allow(dead_code)]
 mod support;
@@ -438,7 +441,8 @@ fn without_the_coordinator_nothing_is_taken() {
     scene.host.set_coordinator(None);
     let run = scene.run(REHEARSE);
     assert_eq!(run.exit, Exit::Failed, "{}", run.text());
-    run.says("nobody is at its socket");
+    run.says("nobody is at its socket. See with `systemctl status hostmux`");
+    run.says("Then run `sudo hostmux verify --rehearse`.");
     assert_eq!(scene.creates(), 0);
 }
 
@@ -473,6 +477,78 @@ fn setup_rehearses_once_and_only_if_it_is_asked_to() {
     let run = scene.run(support::SETUP);
     assert_eq!(run.exit, Exit::Attention, "{}", run.text());
     run.says("THE REHEARSAL FAILED");
+}
+
+/// The page says how a rehearsal ended, and never that sharing works if it was not seen.
+#[test]
+fn the_page_says_how_the_rehearsal_ended() {
+    type Case = (fn(&Scene), &'static str, &'static str);
+    let cases: [Case; 5] = [
+        (|_| {}, "This machine is shared", "The rehearsal passed"),
+        (
+            |scene| {
+                for slot in [0, 1] {
+                    scene.vast.rent(slot, Class::OnDemand).expect("a renter");
+                }
+            },
+            "This machine is set up",
+            "The rehearsal is deferred",
+        ),
+        (
+            |scene| scene.vast.fault(|faults| faults.ignores_blocks = true),
+            "This machine is set up, and sharing does not work yet",
+            "THE REHEARSAL FAILED",
+        ),
+        (
+            |scene| {
+                let host = scene.host.clone();
+                scene.before("/v1/holds", 1, move |_| host.set_coordinator(None));
+            },
+            "This machine is set up, and whether sharing works is not told",
+            "",
+        ),
+        (
+            |scene| {
+                let host = scene.host.clone();
+                scene.before("POST /v1/holds", 1, move |_| {
+                    host.set_coordinator(None);
+                    host.change(|content| {
+                        let service = content.services.get_mut("hostmux").expect("the service");
+                        (service.is_active, service.is_changing) = (false, true);
+                    });
+                });
+            },
+            "This machine is set up, and whether sharing works is not told",
+            "it ends that hold first. Before that: the coordinator does not run, so no GPU is \
+             protected from a double booking. That is so now: systemd is starting it again by itself",
+        ),
+    ];
+    for (prepare, headline, says) in cases {
+        let scene = Scene::new("");
+        prepare(&scene);
+        let limits = page::limits();
+        let page =
+            page::Page::start_at(scene.clock.clone(), &scene.host, scene.kit(), true, limits);
+        page.open();
+        let form = page.form("/marketplaces", &[("of:vast", "yes")]);
+        let has_to_ask = form.header("location") == Some("/keys");
+        // Only a build that lists asks Vast with the key before the plan.
+        if has_to_ask {
+            page.goes_on("/keys", &[("key:vast:coordinator", KEY)], "/price");
+        }
+        page.goes_on("/price", &[("listing:vast", "keep")], "/last");
+        page.goes_on("/last", &[("rehearse", "yes")], "/review");
+        if !has_to_ask {
+            assert_eq!(page.get("/review").header("location"), Some("/keys"));
+            page.goes_on("/keys", &[("key:vast:coordinator", KEY)], "/review");
+        }
+        page.get("/review").says("At the end, a rehearsal");
+        let end = page.does_it();
+        assert_eq!(end.headline(), headline, "{}", end.whole_text());
+        end.says(says);
+        assert_eq!(scene.proof() == Proof::Proven, headline.ends_with("shared"));
+        assert!(!page.said().contains(KEY));
+    }
 }
 
 /// `add` rehearses too, after its own steps, and `remove` waits for a rehearsal that was cut off.
@@ -1182,7 +1258,12 @@ fn an_offer_that_could_go_for_want_of_disk_proves_nothing() {
     for (gpus, needed) in [(1, 20), (2, 40), (4, 110), (8, 370)] {
         for is_cut in [false, true] {
             for disk in [15, 25, 45, needed - 1, needed, 500] {
-                for ignores in [true, false] {
+                // Where nothing is blocked, it makes no difference what a block does. Each scene
+                // keeps its connections to the end of the process, which has only so many files.
+                let dead = [false, true]
+                    .into_iter()
+                    .take(1 + usize::from(disk >= needed));
+                for ignores in dead {
                     let when = format!("{gpus} GPUs, {disk} GB, cut {is_cut}, dead {ignores}");
                     let scene = Scene::ready_with(gpus);
                     scene.vast.set_disk(f64::from(disk));
