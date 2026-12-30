@@ -135,11 +135,14 @@ pub(crate) fn before_an_uninstall(kit: &Kit, look: &dyn Look, record: &Record) -
     let is_in_the_file = in_the_file.is_some();
     let title = in_the_file.or_else(|| {
         let last = record.last_text(SETTINGS).map_or("", |(text, _)| text);
-        let watched = [settings.as_slice(), last.as_bytes()];
-        let watched = watched.map(|text| service::entries(text).unwrap_or_default());
-        let mut watched = watched.iter().flatten().filter(|it| it.is_watched);
-        let is_known = |name: &str| kit.has_recipe(name) || watched.any(|it| it.name == name);
-        in_use(look, &settings, is_known)
+        let texts = [settings.as_slice(), last.as_bytes()];
+        let entries = texts.map(|text| service::entries(text).unwrap_or_default());
+        let is_watched = |name: &str| {
+            let mut entries = entries.iter().flatten();
+            entries.any(|it| it.is_watched && it.name == name)
+        };
+        let is_known = |name: &str| kit.has_recipe(name) || is_watched(name);
+        in_use(look, &settings, &is_known)
             .ok()?
             .map(|name| called(kit, &name))
     })?;
@@ -169,7 +172,7 @@ pub(crate) fn before_an_uninstall(kit: &Kit, look: &dyn Look, record: &Record) -
 fn in_use(
     look: &dyn Look,
     settings: &[u8],
-    mut is_known: impl FnMut(&str) -> bool,
+    is_known: &dyn Fn(&str) -> bool,
 ) -> Result<Option<String>, ()> {
     let Ok((200, status)) = look.read_coordinator(&service::socket(settings), STATUS) else {
         return Err(());

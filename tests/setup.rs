@@ -3867,3 +3867,24 @@ fn an_uninstall_refuses_while_the_agent_of_a_marketplace_that_it_cannot_connect_
         assert!(!host.calls().is_empty(), "it goes on");
     }
 }
+
+/// Marketplaces that hostmux watches do not ask. In which order the coordinator names them does
+/// not matter.
+#[test]
+fn an_uninstall_does_not_take_one_that_is_watched_for_one_that_asks() {
+    let host = host();
+    set_up(&host, &kit(false));
+    let text = host.text(SETTINGS).expect("the settings");
+    let mut settings: Value = serde_json::from_str(&text).expect("JSON");
+    settings["watched"] = json!([{ "marketplace": "beta" }, { "marketplace": "gamma" }]);
+    write_settings(&host, &settings.to_string());
+    host.set_coordinator(Some(std::sync::Arc::new(|_, _, _| {
+        Ok((200, json!({ "other_marketplaces": ["gamma", "beta"] })))
+    })));
+    host.restart();
+    // A build that can connect neither.
+    let list = hostmux::recipe::list::read(LIST).expect("the list");
+    let without = Kit::new(list, |_| true, Vec::new());
+    let ran = run(&host, &without, &["uninstall", "--dry-run"]);
+    assert!(!ran.text().contains("ask for GPUs"), "{}", ran.text());
+}
