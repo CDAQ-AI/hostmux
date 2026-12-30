@@ -2246,7 +2246,18 @@ mod listing {
     #[test]
     fn a_change_by_somebody_else_right_before_it_is_sent_is_left() {
         let theirs = json!({ "price_gpu": 9.0, "price_min_bid": 0.2, "end_date": ENDS });
-        for (listing, there) in [("create", None), ("change", Some(listed()))] {
+        // One value alone, which is none of the first three.
+        let mut whole = listed();
+        (whole["price_disk"], whole["credit_discount_max"]) = (json!(0.1), json!(0));
+        let (mut disk, mut discount) = (whole.clone(), whole.clone());
+        disk["price_disk"] = json!(0.15);
+        discount["credit_discount_max"] = json!(0.4);
+        for (listing, there, theirs) in [
+            ("create", None, theirs.clone()),
+            ("change", Some(listed()), theirs),
+            ("change", Some(whole.clone()), disk),
+            ("change", Some(whole), discount),
+        ] {
             let calls = {
                 let scene = Scene::new();
                 if let Some(there) = &there {
