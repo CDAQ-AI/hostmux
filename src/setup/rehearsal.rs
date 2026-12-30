@@ -259,7 +259,12 @@ fn still_held(kit: &Kit, look: &dyn Look, why: &str) -> String {
                 does_not_run(kit, look, service.is_changing)
             )
         }
-        _ => String::new(),
+        Ok(_) => String::new(),
+        Err(error) => format!(
+            ". Whether the coordinator runs cannot be told: {error}. It may be down, and then no GPU \
+             is protected from a double booking, and the rehearsal cannot end the hold. `systemctl \
+             status {NAME}` says how it is, and `systemctl start {NAME}` starts it if it is stopped"
+        ),
     };
     format!(
         "THE GPU IS STILL HELD, because the hold could not be released: {why}. {MEANWHILE}. \

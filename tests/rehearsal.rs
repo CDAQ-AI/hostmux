@@ -829,6 +829,20 @@ fn a_hold_that_cannot_be_released_says_how_the_coordinator_is() {
         let (_, held) = text.split_once("STILL HELD").expect("it says so");
         assert!(!held.contains(not), "{held}");
     }
+
+    // If systemd cannot be asked, that is said, and what to do.
+    let scene = Scene::ready();
+    let host = scene.host.clone();
+    scene.before("POST /v1/holds", 1, move |_| {
+        host.set_coordinator(None);
+        host.break_down("systemctl");
+    });
+    let run = scene.run(REHEARSE);
+    assert_eq!(run.exit, Exit::Failed, "{}", run.text());
+    run.says("THE GPU IS STILL HELD");
+    run.says("it ends that hold first. Whether the coordinator runs cannot be told");
+    run.says("It may be down, and then no GPU is protected from a double booking");
+    run.says("`systemctl start hostmux` starts it if it is stopped");
 }
 
 /// With renters on every GPU there is nothing to wait for.
