@@ -18,6 +18,8 @@ hostmux also builds and passes its tests on Rust 1.85, the oldest version it sup
 
 No GPU, Docker or marketplace account is needed for any test. Those of `hostmux upgrade` and `install.sh` need `openssl`, and make a throwaway key with it.
 
+`make check` does not run the tests of the web page in a real browser, and lists them as ignored. After a change to `src/ui/` or `src/setup/page.rs`, run `make browser`. It needs Chrome or Chromium, downloads nothing, and fails if it finds none. CI runs it on every pull request.
+
 ## What makes a good change
 
 - **Small and about one thing.** A pull request that does one thing gets reviewed quickly.

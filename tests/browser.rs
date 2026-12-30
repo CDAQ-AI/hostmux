@@ -1,0 +1,504 @@
+//! The page in a real browser, on a simulated machine. `make browser` runs these, and so does a
+//! job of its own in CI. `make check` lists them as ignored, because it needs no browser.
+
+#[path = "support/browser.rs"]
+#[allow(dead_code)]
+mod browser;
+#[path = "support/page.rs"]
+#[allow(dead_code)]
+mod page;
+#[path = "support/setup.rs"]
+#[allow(dead_code)]
+mod support;
+#[path = "support/temp.rs"]
+#[allow(dead_code)]
+mod temp;
+
+use browser::Browser;
+use hostmux::engine::simulated::{Fault, SimulatedHost};
+use page::{Page, limits};
+use support::{KEY, host, kit};
+
+/// Opens the link in the browser as a host does.
+fn opened(browser: &mut Browser, machine: &SimulatedHost) -> Page {
+    let page = Page::start(machine, kit(false), true, limits());
+    browser.go(&page.link);
+    browser.click("button");
+    at(browser, "/", "found");
+    page
+}
+
+/// Waits for a screen at its own path.
+#[track_caller]
+fn at(browser: &mut Browser, path: &str, screen: &str) {
+    browser.wait(&format!(
+        "location.pathname === '{path}' && document.querySelector('#page').dataset.screen === \
+         '{screen}' && document.readyState === 'complete' && !document.querySelector('.next:disabled')"
+    ));
+}
+
+/// Answers every question with a mouse and keys, up to the plan. `sees` is called at each one.
+fn answer(browser: &mut Browser, mut sees: impl FnMut(&mut Browser, &str)) {
+    sees(browser, "1-found");
+    browser.click("a.next");
+    at(browser, "/marketplaces", "marketplaces");
+    if browser.eval("document.querySelector('[name=\"of:alpha\"]').checked") != true {
+        browser.click("[name='of:alpha']");
+    }
+    sees(browser, "2-marketplaces");
+    browser.click(".next");
+    at(browser, "/price", "price");
+    sees(browser, "3-price");
+    browser.click("[name='listing:alpha'][value='create']");
+    // A date field has parts of its own to type into.
+    browser.eval(
+        "document.querySelector('[name=\"commitment:alpha:end_date\"]').value = '2027-03-01'",
+    );
+    browser.type_into("[name='commitment:alpha:minimum_bid']", "0.10");
+    browser.type_into("[name='price:0']", "0.42");
+    browser.click(".next");
+    at(browser, "/priority", "priority");
+    sees(browser, "4-priority");
+    browser.click(".next");
+    at(browser, "/last", "last");
+    sees(browser, "5-last");
+    browser.click(".next");
+    at(browser, "/keys", "keys");
+    sees(browser, "6-keys");
+    browser.type_into("[name='key:alpha:main']", KEY);
+    browser.click(".next");
+    at(browser, "/review", "review");
+    sees(browser, "7-review");
+}
+
+fn say_yes(browser: &mut Browser) {
+    browser.click("[name='risk:alpha-reliability']");
+    browser.type_into("[name='yes']", "yes");
+    browser.click(".next");
+}
+
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_host_sets_the_machine_up() {
+    let mut browser = Browser::start();
+    let machine = host();
+    let page = opened(&mut browser, &machine);
+    browser.eval("window.isSame = true");
+    answer(&mut browser, |browser, name| browser.picture(name));
+    say_yes(&mut browser);
+    at(&mut browser, "/run", "ended");
+    browser.picture("8-ended");
+    assert_eq!(
+        browser.eval("document.querySelector('h1').innerText"),
+        "This machine is set up"
+    );
+    let by_hand = host();
+    support::run(&by_hand, &kit(false), support::SETUP);
+    support::assert_same(&machine.content(), &by_hand.content(), "by the browser");
+    let own = format!("http://{}/", page.address);
+    let requests = browser.requests();
+    assert!(requests.len() > 10);
+    let strange: Vec<_> = requests.iter().filter(|it| !it.starts_with(&own)).collect();
+    // The browser's own drawing in a field for a date is no request to anybody.
+    let is_nobodys = |it: &&String| *it == "about:blank" || it.starts_with("data:");
+    assert!(strange.iter().all(is_nobodys), "{strange:?}");
+    assert_eq!(browser.complaints(), [""; 0]);
+}
+
+/// What a person who cannot see the page, or not well, needs of it. It gives what is wrong.
+const FAULTS: &str = r#"(() => {
+  const faults = [];
+  const seen = (e) => e.checkVisibility({ visibilityProperty: true }) && e.getClientRects().length;
+  const name = (e) => `${e.tagName.toLowerCase()}#${e.id}.${e.className} "${(e.innerText ?? "").slice(0, 30)}"`;
+  const all = (what) => [...document.querySelectorAll(what)].filter(seen);
+
+  if (document.documentElement.lang !== "en") faults.push("no language");
+  if (!document.title) faults.push("no title");
+  if (all("h1").length !== 1) faults.push("not one h1");
+  if (all("main").length !== 1) faults.push("not one main");
+  let level = 0;
+  for (const h of all("main h1, main h2, main h3")) {
+    if (+h.tagName[1] > level + 1) faults.push(`${name(h)} skips a level`);
+    level = +h.tagName[1];
+  }
+  const ids = [...document.querySelectorAll("[id]")].map((e) => e.id);
+  for (const id of new Set(ids)) if (ids.filter((it) => it === id).length > 1) faults.push(`two #${id}`);
+  for (const e of document.querySelectorAll("[aria-describedby], [aria-labelledby], label[for]")) {
+    for (const at of ["aria-describedby", "aria-labelledby", "for"]) {
+      for (const id of (e.getAttribute(at) ?? "").split(" ").filter(Boolean)) {
+        if (!document.getElementById(id)) faults.push(`${at}=${id} leads nowhere`);
+      }
+    }
+  }
+  for (const e of document.querySelectorAll("a[href^='#']")) {
+    if (!document.querySelector(e.getAttribute("href"))) faults.push(`${name(e)} leads nowhere`);
+  }
+  for (const e of all("input:not([type=hidden])")) {
+    if (![...e.labels].some((l) => l.innerText.trim())) faults.push(`${e.name} has no label`);
+  }
+  for (const e of all("a, button, summary")) {
+    if (!e.innerText.trim()) faults.push(`${name(e)} has no name`);
+  }
+  for (const e of all("img")) if (!e.hasAttribute("alt")) faults.push("a picture without a text");
+  for (const e of all("main svg, aside svg")) {
+    if (e.getAttribute("aria-hidden") !== "true") faults.push("a drawing that is read out");
+  }
+
+  // WCAG 2.5.8: 24 by 24 pixels, but for a link within a text.
+  for (const e of all("a, button, summary, input:not([type=hidden])")) {
+    const box = (e.closest("label") ?? e).getBoundingClientRect();
+    const isInText = e.tagName === "A" && getComputedStyle(e).display === "inline";
+    if (!isInText && (box.width < 24 || box.height < 24)) faults.push(`${name(e)} is small`);
+  }
+
+  // WCAG 1.4.3 and 1.4.11.
+  const numbers = (color) => {
+    const [r, g, b, a = 1] = color.match(/[\d.]+/g).map(Number);
+    return [r, g, b, a];
+  };
+  const light = ([r, g, b]) => {
+    const [x, y, z] = [r, g, b].map((v) => {
+      v /= 255;
+      return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * x + 0.7152 * y + 0.0722 * z;
+  };
+  const contrast = (one, other) => {
+    const [a, b] = [light(one), light(other)].sort((x, y) => y - x);
+    return (a + 0.05) / (b + 0.05);
+  };
+  const behind = (e) => {
+    for (; e; e = e.parentElement) {
+      const color = numbers(getComputedStyle(e).backgroundColor);
+      if (color[3] > 0) return color;
+    }
+    return [255, 255, 255, 1];
+  };
+  const isStrict = matchMedia("(prefers-contrast: more)").matches;
+  for (const e of all("body *")) {
+    const hasText = [...e.childNodes].some((n) => n.nodeType === 3 && n.data.trim());
+    if (!hasText || e.closest(".unseen")) continue;
+    const found = contrast(numbers(getComputedStyle(e).color), behind(e));
+    if (found < (isStrict ? 7 : 4.5)) faults.push(`${name(e)}: contrast ${found.toFixed(2)}`);
+  }
+  for (const e of all(".input input, button, .button")) {
+    const found = contrast(numbers(getComputedStyle(e).borderTopColor), behind(e.parentElement));
+    if (found < 3) faults.push(`${name(e)}: edge ${found.toFixed(2)}`);
+  }
+
+  // WCAG 1.4.10: nothing to scroll sideways.
+  if (document.documentElement.scrollWidth > innerWidth) faults.push(`${document.documentElement.scrollWidth} wide`);
+  return faults;
+})()"#;
+
+const LOOKS: [(&str, &[(&str, &str)]); 4] = [
+    (
+        "light",
+        &[
+            ("prefers-color-scheme", "light"),
+            ("prefers-contrast", "no-preference"),
+        ],
+    ),
+    (
+        "dark",
+        &[
+            ("prefers-color-scheme", "dark"),
+            ("prefers-contrast", "no-preference"),
+        ],
+    ),
+    (
+        "light-contrast",
+        &[
+            ("prefers-color-scheme", "light"),
+            ("prefers-contrast", "more"),
+        ],
+    ),
+    (
+        "dark-contrast",
+        &[
+            ("prefers-color-scheme", "dark"),
+            ("prefers-contrast", "more"),
+        ],
+    ),
+];
+
+/// Looks at the page as it is now in each scheme and at each width.
+#[track_caller]
+fn is_for_everyone(browser: &mut Browser, name: &str) {
+    for (look, media) in LOOKS {
+        // The narrowest that WCAG asks for, a phone, a tablet, and a desk.
+        for width in [320, 390, 768, 1280] {
+            browser.look_as(width, media);
+            let faults = browser.eval(FAULTS);
+            assert_eq!(faults, serde_json::json!([]), "{name}, {look}, {width}");
+            if [390, 1280].contains(&width) {
+                browser.picture(&format!("{name}-{look}-{width}"));
+            }
+        }
+    }
+    browser.look_as(1280, LOOKS[0].1);
+}
+
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn every_screen_is_for_everyone() {
+    let mut browser = Browser::start();
+    let machine = host();
+    let page = Page::start(&machine, kit(false), true, limits());
+    browser.go(&page.link);
+    is_for_everyone(&mut browser, "0-open");
+    // What looks for faults finds one of each kind.
+    let planted = browser.eval(
+        "(() => { const m = document.querySelector('main'); m.innerHTML = '<h3 id=main>a</h3>\
+         <button>b</button><input name=c><a href=\"#none\">d</a><p>e</p><button></button>'; \
+         m.querySelector('p').style.color = '#aaa'; const b = m.querySelector('button').style; \
+         b.minHeight = b.height = b.width = '9px'; b.padding = 0; m.style.minWidth = '4000px'; })()",
+    );
+    assert!(planted.is_null());
+    let found = browser.eval(FAULTS).to_string();
+    for fault in [
+        "not one h1",
+        "skips a level",
+        "two #main",
+        "leads nowhere",
+        "c has no label",
+        "has no name",
+        "is small",
+        "contrast 2.",
+        "wide",
+    ] {
+        assert!(found.contains(fault), "{fault}: {found}");
+    }
+    browser.go(&page.link);
+    browser.click("button");
+    at(&mut browser, "/", "found");
+    answer(&mut browser, |browser, name| {
+        browser.eval("document.querySelectorAll('details').forEach((it) => { it.open = true })");
+        is_for_everyone(browser, name);
+        browser.eval("document.querySelectorAll('details').forEach((it) => { it.open = false })");
+        // The same with what is wrong. What is asked for next leaves none out.
+        if ["3-price", "7-review"].contains(&name) {
+            if name == "3-price" {
+                browser.click("[name='listing:alpha'][value='create']");
+            }
+            browser.click(".next");
+            browser.wait("document.activeElement.id === 'problem'");
+            is_for_everyone(browser, &format!("{name}-wrong"));
+        }
+    });
+    machine.set_fault(8, Fault::FailsBefore);
+    say_yes(&mut browser);
+    at(&mut browser, "/run", "ended");
+    is_for_everyone(&mut browser, "8-stopped");
+    machine.restart();
+    browser.go(&format!("http://{}/review", page.address));
+    say_yes(&mut browser);
+    at(&mut browser, "/run", "ended");
+    is_for_everyone(&mut browser, "9-ended");
+    for path in ["licences", "nothing", ""] {
+        browser.go(&format!("http://{}/{path}", page.address));
+        is_for_everyone(&mut browser, &format!("10-{path}"));
+    }
+}
+
+/// With scripts switched off, the browser itself sends each form and loads each page.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_host_without_scripts_sets_the_machine_up() {
+    let mut browser = Browser::start();
+    let off = serde_json::json!({ "value": true });
+    browser.call("Emulation.setScriptExecutionDisabled", off);
+    let machine = host();
+    let _page = opened(&mut browser, &machine);
+    answer(&mut browser, |_, _| ());
+    say_yes(&mut browser);
+    at(&mut browser, "/run", "ended");
+    assert_eq!(browser.eval("typeof htmx"), "undefined");
+    assert_eq!(
+        browser.eval("document.querySelector('h1').innerText"),
+        "This machine is set up"
+    );
+}
+
+/// Setup goes on without the page, and the page shows it again, in another tab as well.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_page_that_was_closed_shows_the_run_again() {
+    let mut browser = Browser::start();
+    let machine = host();
+    let page = opened(&mut browser, &machine);
+    answer(&mut browser, |_, _| ());
+    // The run stands still in the middle until the test lets it go on.
+    let (go_on, waits) = std::sync::mpsc::channel::<()>();
+    let count = machine.calls().len();
+    machine.before_call(count + 12, move |_| {
+        let _ = waits.recv();
+    });
+    say_yes(&mut browser);
+    at(&mut browser, "/run", "run");
+    browser.wait("document.querySelector('.progress .done') && document.querySelector('.now')");
+    browser.eval("window.isSame = true");
+    is_for_everyone(&mut browser, "8-running");
+    // It is asked for again without a new page.
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    assert_eq!(browser.eval("window.isSame"), true);
+    let polls = browser
+        .requests()
+        .iter()
+        .filter(|it| it.ends_with("/run"))
+        .count();
+    assert!((2..=12).contains(&polls), "{polls} times");
+    browser.close_tab();
+    browser.new_tab();
+    // Any page leads to the run while it goes on.
+    browser.go(&format!("http://{}/run", page.address));
+    at(&mut browser, "/run", "run");
+    assert!(
+        browser
+            .eval("document.querySelectorAll('.progress .done').length")
+            .as_u64()
+            > Some(0)
+    );
+    drop(go_on);
+    browser.wait("document.querySelector('#page').dataset.screen === 'ended'");
+    assert_eq!(
+        browser.eval("document.querySelector('h1').innerText"),
+        "This machine is set up"
+    );
+    // Whoever hears the page hears that it is over.
+    assert_eq!(browser.eval("document.activeElement.id"), "headline");
+    let polls = browser.requests().len();
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    browser.eval("1");
+    assert_eq!(
+        browser.requests().len(),
+        polls,
+        "it is asked for after its end"
+    );
+}
+
+/// Everything can be done with keys alone, and the focus is always where the page goes on.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn the_page_works_with_keys_alone() {
+    let mut browser = Browser::start();
+    let machine = host();
+    let _page = opened(&mut browser, &machine);
+    let go_to = |browser: &mut Browser, what: &str| {
+        for _ in 0..60 {
+            let script = format!(
+                "document.activeElement.matches({})",
+                serde_json::json!(what)
+            );
+            if browser.eval(&script) == true {
+                // It is seen where one is.
+                let line = browser.eval("getComputedStyle(document.activeElement).outlineStyle");
+                assert_eq!(line, "solid", "{what}");
+                return;
+            }
+            browser.press("Tab");
+        }
+        panic!("{what} cannot be reached");
+    };
+    browser.press("Tab");
+    assert_eq!(
+        browser.eval("document.activeElement.innerText"),
+        "Skip to the content"
+    );
+    go_to(&mut browser, "a.next");
+    browser.press("Enter");
+    at(&mut browser, "/marketplaces", "marketplaces");
+    go_to(&mut browser, "[name='of:alpha']");
+    go_to(&mut browser, ".next");
+    browser.press("Enter");
+    at(&mut browser, "/price", "price");
+    // The new screen begins at its headline.
+    browser.wait("document.activeElement.id === 'headline'");
+    go_to(&mut browser, "[name='listing:alpha']");
+    browser.press("Space");
+    go_to(&mut browser, "[name='price:0']");
+    browser.type_text("free");
+    browser.press("Enter");
+    // What is wrong comes first, and leads to its field.
+    browser.wait("document.activeElement.id === 'problem'");
+    go_to(&mut browser, ".problem li:last-child a");
+    browser.press("Enter");
+    browser.wait("location.hash === '#f-price-0'");
+    browser.press("Tab");
+    assert_eq!(
+        browser.eval("document.querySelector('[name=\"price:0\"]').value"),
+        "free"
+    );
+}
+
+/// The browser's own way back works, and what was answered is still there.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn the_way_back_works() {
+    let mut browser = Browser::start();
+    let machine = host();
+    let _page = opened(&mut browser, &machine);
+    answer(&mut browser, |_, _| ());
+    browser.eval("history.back()");
+    at(&mut browser, "/keys", "keys");
+    for (path, screen) in [
+        ("/last", "last"),
+        ("/priority", "priority"),
+        ("/price", "price"),
+    ] {
+        // The key was asked for last, so the link there leads past this one.
+        if path == "/last" {
+            browser.eval("location.href = '/last'");
+        } else {
+            browser.click(".ways a");
+        }
+        at(&mut browser, path, screen);
+    }
+    assert_eq!(
+        browser.eval("document.querySelector('[name=\"price:0\"]').value"),
+        "0.42"
+    );
+    browser.click(".next");
+    at(&mut browser, "/review", "review");
+    let held = browser.eval("JSON.stringify([{ ...localStorage }, { ...sessionStorage }])");
+    assert_eq!(held, "[{},{}]");
+    assert_eq!(browser.eval("document.cookie"), "");
+}
+
+/// If the server is gone, the page says so and what to do.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_page_whose_server_is_gone_says_so() {
+    let mut browser = Browser::start();
+    let machine = host();
+    let mut page = opened(&mut browser, &machine);
+    browser.click("a.next");
+    at(&mut browser, "/marketplaces", "marketplaces");
+    // Another tab stops it.
+    browser.eval(
+        "fetch('/stop', { method: 'POST', body: new URLSearchParams(new \
+         FormData(document.querySelector('header form'))) }).then((it) => it.status)",
+    );
+    let ended = page.thread.take().expect("the server").join();
+    assert_eq!(ended.expect("it ends"), hostmux::ui::Ended::Stopped);
+    browser.click("main .next");
+    browser
+        .wait("document.querySelector('#trouble').innerText.includes('hostmux does not answer')");
+    assert_eq!(
+        browser.eval("document.querySelector('main .next').disabled"),
+        false
+    );
+    is_for_everyone(&mut browser, "11-gone");
+}
+
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn the_page_is_stopped_from_the_page() {
+    let mut browser = Browser::start();
+    let machine = host();
+    let mut page = opened(&mut browser, &machine);
+    browser.click("header button");
+    browser.wait("document.querySelector('h1').innerText === 'This page was stopped'");
+    let ended = page.thread.take().expect("the server").join();
+    assert_eq!(ended.expect("it ends"), hostmux::ui::Ended::Stopped);
+}

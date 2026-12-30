@@ -28,6 +28,10 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 | `src/setup/` | What each of the host's commands, from `check` to `uninstall`, asks, shows and does, and the answers file | A key in any message |
 | `src/yaml/`, `src/secret.rs`, `src/digest.rs`, `src/text.rs` | Reading YAML with its lines, a key that cannot be printed, SHA-256 for the digest of a plan, and text from outside made fit to be shown | |
 | `marketplaces.yaml` | The list that setup shows, with each risk. `docs/risks.md` has the same text. | A marketplace that may not be named yet |
+| `src/setup/page.rs` | Setup as the web page asks it: the answers in memory, the plan, and the run through setup's own code | HTML. A second way to change a machine |
+| `src/ui/` | `hostmux ui`: the web server on loopback, who is let in (`gate.rs`), and the pages | A marketplace's name. A question, a risk or a check that `setup` does not have |
+| `src/ui/files/` | What the browser loads. Its `README.md` has the source, the licence and the checksum of each file by others | A change to a file by others. An address on the internet |
+| `src/http.rs` | The little of HTTP that both servers need | |
 | `src/local/` | The local interface's server | Decisions about holds |
 | `src/file.rs` | Writing a file that has to survive a loss of power | |
 | `src/service/` | The service's settings and start, and the host's own command for alerts | |
@@ -42,7 +46,7 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 | `tools/releasedouble/` | A double of the page with the releases, and a throwaway key made with `openssl` | A key that is kept |
 | `tools/hangup.rs` | How the doubles end a connection, so that the tests do not use up a computer's ports | |
 | `docs/` | What a host, an agent or a contributor reads | Design drafts, run notes, screenshots |
-| `assets/` | The graphics the README shows | Anything a build needs |
+| `assets/` | The graphics of the README and of the web page. CDAQ's marks are in `assets/cdaq/`, which a fork replaces | |
 | `scripts/ci/` | Checks that CI runs on a pull request | |
 | `scripts/release/` | The build of a release, and the check of its tag. [docs/releasing.md](docs/releasing.md) says who does what | Signing or publishing |
 | `CHANGELOG.md` | What changed for a host, by version | |
@@ -56,6 +60,7 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 | Play many random histories against the coordinator, or one again, and every case of a rehearsal and of an upgrade that is cut twice, and random histories of upgrades | `make model`, with `HISTORIES=<number>`, `UPGRADES=<number>` or `SEED=<number>` |
 | The same for the adapter for Vast against its double | `make vast-model`, for a change to that adapter, with `VAST_HISTORIES=<number>` or `SEED=<number>` |
 | Build what a release has, unsigned | `make release`, on Linux with Rust's `x86_64-unknown-linux-musl` target |
+| Test the web page in a real browser, for a change to it | `make browser`, with Chrome or Chromium. `make check` lists these tests as ignored |
 | Test on the oldest supported Rust | `make msrv` |
 | Check dependencies | `make deny` |
 | Update `Cargo.lock` and `vendor/` after changing `Cargo.toml` | `make vendor` |

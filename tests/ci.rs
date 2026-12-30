@@ -121,6 +121,23 @@ fn a_required_job_passes_only_if_every_part_has() {
     }
 }
 
+/// The tests in a browser are ignored where there may be none, so a job of its own runs all of
+/// them, and `make check` shows by name that it did not.
+#[test]
+fn the_tests_in_a_browser_run_in_ci() {
+    let workflow = workflow();
+    let job = &workflow["jobs"]["browser"];
+    assert!(job["if"].is_badvalue());
+    let steps = job["steps"].as_vec().expect("the steps");
+    let last = steps.last().expect("a step");
+    assert_eq!(last["run"].as_str(), Some("make browser"));
+    assert!(MAKEFILE.contains("\n\tcargo test --locked --test browser -- --ignored\n"));
+    let tests = include_str!("browser.rs");
+    let count = tests.matches("\n#[test]\n").count();
+    let ignored = "\n#[test]\n#[ignore = \"needs a browser: make browser\"]\n";
+    assert_eq!(tests.matches(ignored).count(), count);
+}
+
 #[test]
 fn the_workflow_only_reads_and_names_each_action_by_its_commit() {
     assert_eq!(WORKFLOW.matches("permissions:").count(), 1);

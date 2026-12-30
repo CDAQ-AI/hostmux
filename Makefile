@@ -42,7 +42,7 @@ HISTORIES ?= 200000
 VAST_HISTORIES ?= 4000
 UPGRADES ?= 40000
 
-.PHONY: help check fmt format lint test $(SETS:%=lint-%) $(SETS:%=test-%) $(SETS:%=msrv-%) model vast-model msrv deny vendor vendor-check update build release release-check
+.PHONY: help check fmt format lint test $(SETS:%=lint-%) $(SETS:%=test-%) $(SETS:%=msrv-%) browser model vast-model msrv deny vendor vendor-check update build release release-check
 
 help: ## List the targets
 	@awk -F':.*## ' '/^[a-z-]+:.*## /{printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -64,6 +64,11 @@ test: $(SETS:%=test-%) ## Run every test, or those of one set of features with t
 
 $(SETS:%=test-%): test-%:
 	cargo test --locked $(FEATURES_$*) $(TESTS_$*)
+
+# The page in a real browser. `make check` needs none, and lists these tests as ignored. Here a
+# browser that is not found is a failure.
+browser: ## Test the page of `ui` in Chrome or Chromium (CHROME=<path>; SCREENSHOTS=<directory> keeps pictures)
+	cargo test --locked --test browser -- --ignored
 
 model: ## Play many random histories (HISTORIES=<number>), or one again with all that happens (SEED=<number>)
 	HISTORIES=$(HISTORIES) SEED=$(SEED) cargo test --release --locked --test model -- --nocapture
