@@ -1514,8 +1514,12 @@ mod listing {
         page.get("/price").says("You have no listing there");
         let keys = page.goes_on("/price", &valued("create"), "/keys");
         assert!(keys.field("key:vast:setup").is_some());
-        page.goes_on("/keys", &[("key:vast:setup", SETUP_KEY)], "/last");
+        let last = page.goes_on("/keys", &[("key:vast:setup", SETUP_KEY)], "/last");
+        // The short plan is not whole before the last question has an answer.
+        last.says("Needs your last answers");
         let review = page.goes_on("/last", &[], "/review");
+        let before = page.get("/price").whole_text();
+        assert!(!before.contains("Needs your"), "{before}");
         for (field, value) in sent().as_object().expect("fields") {
             if field != "machine" {
                 review.says(&format!("{field} = {value}: "));
@@ -1526,6 +1530,7 @@ mod listing {
         let end = page.does_it();
         assert_eq!(end.headline(), "Setup stopped on its way");
         end.says("Vast").says("See the plan as it is now");
+        end.says("The step vast-listing failed: ");
         // It is kept for the next try, and the page says so.
         end.says("hostmux has it in memory until setup is done or hostmux ui ends");
         assert!(!end.whole_text().contains("kept no copy"));

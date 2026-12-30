@@ -111,8 +111,6 @@ pub struct OnMachine {
     pub free_gb: Result<u64, String>,
     /// What is in the way.
     pub troubles: Vec<Trouble>,
-    /// How many checks there were.
-    pub checks: usize,
     /// An earlier run was stopped before its end.
     pub goes_on: bool,
     /// Setup has changed this machine before.
@@ -678,7 +676,6 @@ impl<'a> Wizard<'a> {
                 .map(|bytes| bytes / 1_000_000_000)
                 .map_err(|error| error.0),
             troubles: troubles(&survey),
-            checks: survey.plan.steps.len(),
             goes_on: record.is_some_and(|record| survey.goes_on(record)),
             is_set_up: record.is_some_and(|record| !record.is_empty()),
             other_run: is_running.then(|| record.map_or(0, |record| record.changes.len())),
@@ -1262,6 +1259,9 @@ impl<'a> Wizard<'a> {
         if self.kit.can_displace && !answers.said.contains(&Screen::Priority) {
             last.push(line("Needs your priority", true));
         }
+        if self.is_shown(&answers, Screen::Last) && !self.is_answered(&answers, Screen::Last) {
+            last.push(line("Needs your last answers", true));
+        }
         if answers.choices.rehearse == Some(true) {
             last.push(line("Rehearse sharing", false));
         }
@@ -1608,5 +1608,18 @@ fn paragraphs(text: &str) -> Vec<String> {
             _ => found.push(line.to_owned()),
         }
     }
-    found
+    let found = found.iter().map(|text| of_a_step(text));
+    found.collect()
+}
+
+/// A failure begins with the short name of its step at a terminal. In a sentence it is set as a
+/// name.
+fn of_a_step(text: &str) -> String {
+    let is_name = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    match text.split_once(" failed: ") {
+        Some((step, why)) if !step.is_empty() && step.chars().all(is_name) => {
+            format!("The step `{step}` failed: {why}")
+        }
+        _ => text.to_owned(),
+    }
 }

@@ -224,7 +224,7 @@ fieldset > .card + .card {
 }
 
 .card.look {
-  border-color: var(--md-sys-color-primary);
+  border-color: var(--md-sys-color-warning);
 }
 
 .card:has(> .choice > input:checked) {

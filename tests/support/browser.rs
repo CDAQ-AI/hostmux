@@ -270,6 +270,7 @@ impl Browser {
         let params = json!({ "captureBeyondViewport": true });
         let picture = self.call("Page.captureScreenshot", params);
         let picture = picture["data"].as_str().expect("a picture").to_owned();
+        std::fs::create_dir_all(&directory).expect("the directory for the pictures");
         let path = Path::new(&directory).join(format!("{name}.png"));
         std::fs::write(path, from_base64(&picture)).expect("the picture is kept");
     }
