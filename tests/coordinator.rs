@@ -1359,6 +1359,33 @@ fn a_rehearsal_does_not_fail_by_a_block_that_is_not_its_own() {
 
 // What a caller learns.
 
+/// The host is told whether a marketplace has the machine on offer. While it has not, the GPUs
+/// that would need a block count as blocked, although nobody made one.
+#[test]
+fn the_report_says_whether_the_machine_is_on_offer() {
+    let world = World::new(2, &[Scope::Gpu]);
+    let market = &world.markets[0];
+    let coordinator = world.start();
+    tick_later(&world, &coordinator);
+    let shown = || {
+        let report = coordinator.report();
+        let mut all = report.marketplaces.into_iter();
+        let it = all.find(|it| it.watched).expect("the one that is watched");
+        (it.off_market, it.blocked)
+    };
+    assert_eq!(shown(), (Some(false), Some(vec![])));
+    market.set_off_market(true);
+    tick_later(&world, &coordinator);
+    assert_eq!(shown(), (Some(true), Some(vec![])));
+    let request = world.request("one", &[0]);
+    coordinator.create_hold(&cdaq(), &request).expect("a hold");
+    tick_later(&world, &coordinator);
+    assert_eq!(shown(), (Some(true), Some(vec![world.gpu(0)])));
+    market.set_off_market(false);
+    tick_later(&world, &coordinator);
+    assert_eq!(shown().0, Some(false));
+}
+
 #[test]
 fn a_caller_learns_nothing_more_about_another_marketplace() {
     let mut world = World::new(2, &[Scope::Gpu]);
