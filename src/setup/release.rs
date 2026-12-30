@@ -47,7 +47,10 @@ pub fn release(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Resul
                 Ok(service) if !service.is_active => {
                     attention(session, &does_not_run(kit, look, service.is_changing))
                 }
-                _ => failed(session, &why),
+                _ => failed(
+                    session,
+                    &format!("{why}. {}", if_it_stays_silent(kit, look)),
+                ),
             };
         }
     };
@@ -117,6 +120,22 @@ pub fn release(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Resul
             )?;
             Ok(Exit::Failed)
         }
+    }
+}
+
+/// How a coordinator that runs and does not answer gets to answer. A restart is no advice if it
+/// would not come up again.
+fn if_it_stays_silent(kit: &Kit, look: &dyn Look) -> String {
+    match kit.comes_up(look, &[]) {
+        Ok(()) => format!(
+            "One that has just started may need a minute. If it stays so, `systemctl restart {NAME}` \
+             starts it again, and keeps every hold"
+        ),
+        Err(why) => format!(
+            "One that has just started may need a minute. If it stays so, stop it with `systemctl \
+             stop {NAME}`, which ends no hold. It would not come up again before this is put right: \
+             {why}"
+        ),
     }
 }
 

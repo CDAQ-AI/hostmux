@@ -28,7 +28,7 @@ use hostmux::recipe::vast::{KEY_FILE, NUMBER_FILE, VastRecipe};
 use hostmux::recipe::{Kit, list};
 use serde_json::{Value, json};
 use support::{Run, Typist, UNINSTALL, record, run_at};
-use vastdouble::{KEY, MACHINE, SETUP_KEY, Server};
+use vastdouble::{KEY, MACHINE, OTHER_MACHINE, SETUP_KEY, Server};
 
 /// The end date of the answers, in Unix time.
 const ENDS: u64 = 1_803_859_200;
@@ -2417,6 +2417,8 @@ mod listing {
         let scene = Scene::new();
         scene.is_set_up("later");
         support::hold(&scene.host);
+        let book = scene.host.text(HOLDS).expect("the holds");
+        scene.host.put(HOLDS, &book.replace("alpha", "vast"));
         let run = scene.answer("create").setup();
         assert_eq!(run.exit, Exit::Failed, "{}", run.text());
         run.says("this could offer a GPU that someone has, so it was not sent");
@@ -2913,6 +2915,93 @@ fn begins_anew(scene: &Scene) {
     scene.host.run("hostmux", true).expect("it starts");
 }
 
+/// Vast's key is gone, the coordinator is stopped, and one that this build cannot connect has a
+/// GPU. Setup says how to begin anew only if that would lead on and forget no number.
+#[test]
+fn nobody_is_told_to_begin_anew_where_vast_is_in_the_way() {
+    type Edit = (&'static str, fn(&Scene));
+    let changes: [Edit; 3] = [
+        ("nothing", |_| {}),
+        ("another number in the settings", |scene| {
+            scene.host.change(|content| {
+                let from = format!("\"machine\": {MACHINE}");
+                replace(
+                    content,
+                    SETTINGS,
+                    &from,
+                    &format!("\"machine\": {OTHER_MACHINE}"),
+                );
+            });
+        }),
+        ("another number of the machine", |scene| {
+            scene.host.put(NUMBER_FILE, &format!("{OTHER_MACHINE}\n"));
+        }),
+    ];
+    for (what, changes) in changes {
+        let scene = Scene::new();
+        scene.is_set_up("later");
+        support::hold(&scene.host);
+        let book = scene.host.text(HOLDS).expect("the holds");
+        scene.host.put(HOLDS, &book.replace("alpha", "omega"));
+        scene.host.run("hostmux", false).expect("it stops");
+        let key = scene.host.content().items[KEY_FILE].clone();
+        scene
+            .host
+            .change(|content| drop(content.items.remove(KEY_FILE)));
+        changes(&scene);
+        scene.host.restart();
+
+        let run = scene.setup();
+        let text = run.text();
+        assert_eq!(run.exit, Exit::Attention, "{what}: {text}");
+        run.says(&format!(
+            "`install -o hostmux -g hostmux -m 600 /dev/stdin {KEY_FILE}`"
+        ));
+        if what == "nothing" {
+            run.says(&format!(
+                "move {SETTINGS} away, and run `hostmux setup`. No GPU is protected from a double \
+                 booking while the coordinator is stopped"
+            ));
+            moves_the_settings_away(&scene);
+            continue;
+        }
+        assert!(!text.contains("json away"), "{what}: {text}");
+        assert!(!text.contains("ove it away"), "{what}: {text}");
+        run.says("Run `hostmux uninstall` first");
+
+        // The key goes back by hand, the hold ends, and hostmux goes and comes back.
+        scene
+            .host
+            .change(|content| drop(content.items.insert(KEY_FILE.to_owned(), key)));
+        scene
+            .setup()
+            .says("`systemctl restart hostmux` starts it, also if it does not answer");
+        scene.host.run("hostmux", true).expect("it starts");
+        scene.host.put(HOLDS, &book_without_holds(&book));
+        scene.host.restart();
+        let run = scene.run(support::UNINSTALL);
+        if what == "another number in the settings" {
+            run.says(&format!(
+                "{SETTINGS}: it was changed since. By hand: remove the file"
+            ));
+            scene
+                .host
+                .change(|content| drop(content.items.remove(SETTINGS)));
+        }
+        scene.host.restart();
+        scene.run(support::UNINSTALL);
+        assert!(scene.host.text(SETTINGS).is_none());
+        scene.host.restart();
+        sets_up_again(&scene);
+    }
+}
+
+fn book_without_holds(book: &str) -> String {
+    let mut book: Value = serde_json::from_str(book).expect("JSON");
+    book["holds"] = json!([]);
+    book.to_string()
+}
+
 /// What keeps a coordinator that runs from coming up again, what the host is told, the way
 /// out that it is told, and how the host takes it.
 struct Break {
@@ -3261,6 +3350,10 @@ fn a_start_that_was_put_off_is_made_up_for() {
     let copy = SimulatedHost::ready();
     copy.change(|content| *content = scene.host.content());
     copy.restart();
+    // The coordinator of the copy names nobody but Vast.
+    copy.set_coordinator(Some(Arc::new(|_, _, _| {
+        Ok((200, json!({ "other_marketplaces": ["vast"] })))
+    })));
     let nobody = Typist::default();
     run_at(
         &scene.clock,

@@ -1000,6 +1000,12 @@ impl Look for SimulatedHost {
                 serde_json::json!({
                     "settings_digest": sha256(read.as_bytes()),
                     "version": version,
+                    // Everybody whom the settings name, as the host is told.
+                    "other_marketplaces": crate::service::entries(read.as_bytes())
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|it| it.name)
+                        .collect::<Vec<_>>(),
                 }),
             )),
             _ => nobody(),

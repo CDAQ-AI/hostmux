@@ -103,7 +103,7 @@ pub fn may_start_again(
 }
 
 /// How a probe reads the machine. It has nothing to change it with.
-type Read = Box<dyn Fn(&dyn Look, &Record) -> Probe>;
+pub(crate) type Read = Box<dyn Fn(&dyn Look, &Record) -> Probe>;
 
 /// One step of a recipe.
 pub struct Step {

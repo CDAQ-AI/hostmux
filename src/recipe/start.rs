@@ -24,12 +24,30 @@ const LONGEST_SOCKET: usize = 107;
 
 // The ways out. Each works while the coordinator runs and while it does not.
 pub(crate) const SETTINGS_ANEW: &str = "`hostmux setup` writes the settings anew. If somebody changed them by \
-                             hand, move the file away first";
+                             hand, move the file away first. If they name a marketplace in \
+                             `cooperating` that is to stay, put the file right instead";
 const KEY_ANEW: &str = "Remove it, and run `hostmux setup` again with the key";
+/// What is said of the settings while setup refuses.
+const SETTINGS_BY_HAND: &str = "Put it right by hand. It belongs to root and to the group hostmux, \
+                                and has the rights 640";
 const HOLDS_ANEW: &str = "While a coordinator runs, leave it running: it has every hold in memory, \
                           and writes the file again when a hold begins or ends. Once it is \
                           stopped, `hostmux repair --lost-holds` shows what is still known and \
                           begins with a new file";
+
+/// How the host puts a key's file there without setup. A name that is no path is none to repeat.
+fn key_by_hand(name: &str) -> String {
+    match name.starts_with(SETTINGS_DIRECTORY) {
+        true => format!(
+            "Put the key there yourself: `install -o {NAME} -g {NAME} -m 600 /dev/stdin {name}` \
+             takes the one that you paste, then Enter and Ctrl-D, and only {NAME} can read the file"
+        ),
+        false => format!(
+            "Put the key there yourself, in a file that belongs to {NAME} and that only {NAME} can \
+             read"
+        ),
+    }
+}
 
 /// Said of a file of holds that is gone.
 pub(super) fn gone(at: &str) -> String {
@@ -72,9 +90,27 @@ struct After<'a> {
     /// Setup's record, for a program that is to take the installed one's place. What setup
     /// wrote for that one is no hindrance then: it is replaced right after the start.
     record: Option<&'a Record>,
+    /// Setup refuses, so no way out leads through it.
+    is_by_hand: bool,
 }
 
 impl After<'_> {
+    /// What puts a key's file right.
+    fn key_anew(&self, name: &str) -> String {
+        match self.is_by_hand {
+            true => key_by_hand(name),
+            false => KEY_ANEW.to_owned(),
+        }
+    }
+
+    /// What puts the settings right.
+    const fn settings_anew(&self) -> &'static str {
+        match self.is_by_hand {
+            true => SETTINGS_BY_HAND,
+            false => SETTINGS_ANEW,
+        }
+    }
+
     /// What a change puts into a file, if one does.
     fn put(&self, at: &str) -> Option<&str> {
         self.changes.iter().find_map(|change| match change {
@@ -114,6 +150,7 @@ impl After<'_> {
         if let Some(text) = self.put(SETTINGS) {
             return Ok(text.to_owned());
         }
+        let anew = self.settings_anew();
         let found = self.look.find(SETTINGS);
         let bytes = match found.map_err(|error| format!("{SETTINGS}: {error}"))? {
             Found::File(file) => file.bytes,
@@ -122,10 +159,10 @@ impl After<'_> {
                     "{SETTINGS} is not there. `{SETUP_AGAIN}` writes it"
                 ));
             }
-            _ => return Err(format!("{SETTINGS} is no plain file. {SETTINGS_ANEW}")),
+            _ => return Err(format!("{SETTINGS} is no plain file. {anew}")),
         };
-        self.may(READ, SETTINGS, SETTINGS, SETTINGS_ANEW)?;
-        String::from_utf8(bytes).map_err(|_| format!("{SETTINGS} is not text. {SETTINGS_ANEW}"))
+        self.may(READ, SETTINGS, SETTINGS, anew)?;
+        String::from_utf8(bytes).map_err(|_| format!("{SETTINGS} is not text. {anew}"))
     }
 
     /// A key's file. `None` if a change puts it there.
@@ -144,12 +181,20 @@ impl After<'_> {
         let found = self.look.find(&path);
         let there = match found.map_err(|error| format!("{name}: {error}"))? {
             Found::Nothing => {
-                return Err(format!(
-                    "{name} is not there. `{SETUP_AGAIN}` writes it, and needs the key"
-                ));
+                return Err(match self.is_by_hand {
+                    true => format!("{name} is not there. {}", key_by_hand(name)),
+                    false => {
+                        format!("{name} is not there. `{SETUP_AGAIN}` writes it, and needs the key")
+                    }
+                });
             }
             Found::File(there) => there,
-            _ => return Err(format!("{name} is no plain file. {KEY_ANEW}")),
+            _ => {
+                // `install` would put the key into a directory.
+                let first = if self.is_by_hand { "Remove it. " } else { "" };
+                let anew = self.key_anew(name);
+                return Err(format!("{name} is no plain file. {first}{anew}"));
+            }
         };
         let file = KeyFile {
             is_file: true,
@@ -161,8 +206,8 @@ impl After<'_> {
         // The adapter takes the same steps. Here the file has a name and a way out.
         let text = file.text();
         let key = text.and_then(|text| Secret::new(&text).map_err(str::to_owned));
-        key.map_err(|why| format!("{name}: {why}. {KEY_ANEW}"))?;
-        self.may(READ, &path, name, KEY_ANEW)?;
+        key.map_err(|why| format!("{name}: {why}. {}", self.key_anew(name)))?;
+        self.may(READ, &path, name, &self.key_anew(name))?;
         Ok(Some(file))
     }
 
@@ -247,7 +292,17 @@ impl Kit {
     ///
     /// Says what is in the way, or what cannot be told.
     pub fn comes_up(&self, look: &dyn Look, changes: &[&Change]) -> Result<(), String> {
-        self.would_come_up(look, changes, None)
+        self.would_come_up(look, changes, None, false)
+    }
+
+    /// The same with what is on the disk now, for a host whom setup refuses: what is missing is
+    /// put there without it.
+    ///
+    /// # Errors
+    ///
+    /// Says what is in the way, or what cannot be told.
+    pub(crate) fn comes_up_by_hand(&self, look: &dyn Look) -> Result<(), String> {
+        self.would_come_up(look, &[], None, true)
     }
 
     /// The same if this program was in the place of the one that is installed, with the files
@@ -257,7 +312,7 @@ impl Kit {
     ///
     /// Says what is in the way, or what cannot be told.
     pub fn takes_over(&self, look: &dyn Look, record: &Record) -> Result<(), String> {
-        self.would_come_up(look, &[], Some(record))
+        self.would_come_up(look, &[], Some(record), false)
     }
 
     fn would_come_up(
@@ -265,6 +320,7 @@ impl Kit {
         look: &dyn Look,
         changes: &[&Change],
         record: Option<&Record>,
+        is_by_hand: bool,
     ) -> Result<(), String> {
         // Only of this very program is it known what it makes of the files.
         let program = match record {
@@ -277,6 +333,8 @@ impl Kit {
         }
         let mut after = After::new(look, changes)?;
         after.record = record;
+        after.is_by_hand = is_by_hand;
+        let anew = after.settings_anew();
         let program = machine::PROGRAM;
         let way_out = format!("`chmod 755 {program}` lets everybody run it");
         after.may(ENTER, program, program, &way_out)?;
@@ -294,14 +352,14 @@ impl Kit {
         let read = service::would_read(&text, &adapter);
         let read = read.map_err(|why| {
             let key = of_the_key.take();
-            key.unwrap_or_else(|| format!("{SETTINGS}: {why}. {SETTINGS_ANEW}"))
+            key.unwrap_or_else(|| format!("{SETTINGS}: {why}. {anew}"))
         })?;
         // Neither is repeated: each may be a key that was put in the wrong place. What the
         // service's file closes to it is all but these two.
         if read.state_directory != Path::new(service::STATE_DIRECTORY) {
             return Err(format!(
                 "{SETTINGS}: `state_directory` is not {}, and the service can write nowhere else. \
-                 {SETTINGS_ANEW}",
+                 {anew}",
                 service::STATE_DIRECTORY
             ));
         }
@@ -309,7 +367,7 @@ impl Kit {
         if read.socket.parent() != run || read.socket.as_os_str().len() > LONGEST_SOCKET {
             return Err(format!(
                 "{SETTINGS}: `socket` is not right in the directory of {}, where alone the service \
-                 can make it and an agent can reach it. {SETTINGS_ANEW}",
+                 can make it and an agent can reach it. {anew}",
                 service::SOCKET
             ));
         }
@@ -318,7 +376,7 @@ impl Kit {
         if !read.steps.iter().all(is_known) {
             return Err(format!(
                 "{SETTINGS}: `checks` names a step that this build of hostmux does not know. \
-                 {SETTINGS_ANEW}"
+                 {anew}"
             ));
         }
         after.state()?;
@@ -334,6 +392,7 @@ impl<'a> After<'a> {
             changes,
             runner: None,
             record: None,
+            is_by_hand: false,
         };
         let failed = |error: HostError| error.0;
         if group(look, "docker").map_err(failed)?.is_none() {

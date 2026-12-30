@@ -282,6 +282,7 @@ fn a_recipe_reaches_only_its_own_marketplace() {
     let known = fs::read_dir(&recipes).expect("the recipes");
     let known = known.map(|it| it.expect("a file").file_name().into_string().expect("text"));
     let shared = [
+        "asking.rs",
         "goes_by.rs",
         "list.rs",
         "machine.rs",
