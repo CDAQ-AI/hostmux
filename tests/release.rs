@@ -261,6 +261,17 @@ fn a_coordinator_that_cannot_clear_it_is_told() {
     scene.host.set_coordinator(None);
     let run = scene.run(RELEASE, &["yes"]);
     scene.is_untouched(&run, Exit::Failed, "Nothing was changed");
+    run.says("`systemctl restart hostmux` starts it again, and keeps every hold");
+    // Without settings a restart brings none up.
+    let whole = scene.host.content();
+    let settings = "/etc/hostmux/coordinator.json";
+    scene
+        .host
+        .change(|content| drop(content.items.remove(settings)));
+    let run = scene.run(RELEASE, &["yes"]);
+    scene.is_untouched(&run, Exit::Failed, "`systemctl stop hostmux`");
+    run.says("`hostmux setup` writes it");
+    scene.host.change(|content| *content = whole);
     scene.host.change(|content| {
         let service = content.services.get_mut("hostmux").expect("the service");
         service.is_active = false;
