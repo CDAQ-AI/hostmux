@@ -54,6 +54,44 @@ Run it on the computer with the browser, leave it running, and open the link the
 
 `--port <port>` chooses the port. Without it, hostmux takes one that is free.
 
+### If the machine's `sshd` refuses the `ssh` line
+
+Many GPU machines have `AllowTcpForwarding no` in the settings of `sshd`, often from a file that hardens the machine. The `ssh` line then starts, stays up and says nothing. Only when your browser connects does it fail:
+
+- The browser says that the connection was reset.
+- Where the `ssh` line runs, you read `open failed: administratively prohibited`. If you read `connect failed: Connection refused` instead, `sshd` allows it, and nothing listens on that port: the page has ended, or the port is another one.
+
+`-o ExitOnForwardFailure=yes` does not notice this, because `ssh` learns of the refusal only with the first connection. You can do one of these, the simplest first:
+
+1. **Do the same at the terminal.** `sudo hostmux setup`, `sudo hostmux status` and [all the others](#everything-else) need no page. They ask the same questions and show the same plan.
+2. **Use a browser on the machine itself,** if it has a screen or a remote desktop. Open the link there. That needs no `ssh` line.
+3. **Allow it for one user and one port,** if whoever runs the machine wants that. The setting may be there on purpose, so ask them first if it is not you.
+
+For the third way, put the user of your `ssh` line in the place of `you`. This is for Ubuntu, whose `sshd` reads the files in `/etc/ssh/sshd_config.d`. Keep the connection that you type this in open until a new one works:
+
+```sh
+sudo tee /etc/ssh/sshd_config.d/hostmux-ui.conf <<'END'
+Match User you
+    AllowTcpForwarding local
+    PermitOpen 127.0.0.1:40123
+END
+sudo sshd -t && sudo systemctl reload ssh
+sudo sshd -T -C user=you,host=any,addr=127.0.0.1 | grep -iE 'forwarding|permitopen'
+```
+
+The last command has to show `allowtcpforwarding local`, `permitopen 127.0.0.1:40123` and `disableforwarding no`. If it does not, another setting comes first, and this file changes nothing: take it back. Otherwise start the page with `sudo hostmux ui --port 40123`, and run the `ssh` line anew.
+
+**What this opens:** whoever can sign in as that user can reach port 40123 of the machine's own `127.0.0.1` from another computer, whatever listens there. Every other user, every other port and forwarding in the other direction stay as they were. Without the line `PermitOpen`, that user could reach through the machine whatever the machine itself can reach, so do not leave it out.
+
+**To take it back,** once you have stopped the page and ended the `ssh` line. One that still runs keeps what it was allowed:
+
+```sh
+sudo rm /etc/ssh/sshd_config.d/hostmux-ui.conf
+sudo sshd -t && sudo systemctl reload ssh
+```
+
+hostmux never changes the settings of `sshd`, and `hostmux uninstall` does not remove this file.
+
 ## With root and without
 
 | Started with | What the page does |

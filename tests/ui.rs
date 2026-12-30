@@ -1195,6 +1195,9 @@ fn the_program_prints_the_link_and_the_tunnel() {
     );
     // What is no plain name is not put into a line that somebody pastes into a shell.
     assert_eq!(tunnel, expected);
+    // `ssh` itself says nothing before the browser connects.
+    let refused = next("administratively prohibited");
+    assert!(refused.contains("`hostmux help ui`"), "{refused}");
     let mut stream = TcpStream::connect(("127.0.0.1", port.parse().expect("a port"))).expect("it");
     let ask = format!("GET /open?code={code} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     stream.write_all(ask.as_bytes()).expect("it is taken");
