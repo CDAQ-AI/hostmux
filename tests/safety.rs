@@ -158,3 +158,104 @@ fn a_thread_that_cannot_start_ends_nothing() {
         }
     }
 }
+
+/// The end of the call whose bracket opens here, as far as brackets in texts let it be seen.
+fn end_of_call(text: &str, open: usize) -> usize {
+    let mut depth = 0;
+    for (at, sign) in text[open..].char_indices() {
+        match sign {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return open + at + 1;
+        }
+    }
+    text.len()
+}
+
+/// The lines on which a thread is started and its handle is dropped, which detaches it.
+fn detaches(text: &str) -> Vec<usize> {
+    // A comment is taken out, and its line stays.
+    let lines = text.lines().map(|line| match line.trim_start() {
+        it if it.starts_with("//") => "",
+        _ => line,
+    });
+    let text = &lines.collect::<Vec<_>>().join("\n");
+    let calls = ["spawn(", "spawn_scoped("];
+    let calls = calls.iter().flat_map(|call| {
+        let found = text.match_indices(call);
+        found.map(|(at, _)| (at, at + call.len() - 1))
+    });
+    let is_dropped = |&(at, open): &(usize, usize)| {
+        let before = text[..at].chars().next_back();
+        let mut rest = &text[end_of_call(text, open)..];
+        // A process is started without anything in the brackets, and `respawn` is another word.
+        if text[open..].starts_with("()") || !matches!(before, Some('.' | ':')) {
+            return false;
+        }
+        // What gives the handle, or the reason why there is none.
+        loop {
+            rest = rest.trim_start();
+            let calls = [".expect(", ".unwrap(", ".map_err("];
+            let call = calls.iter().find(|call| rest.starts_with(**call));
+            rest = match (call, rest.strip_prefix('?')) {
+                (Some(call), _) => &rest[end_of_call(rest, call.len() - 1)..],
+                (None, Some(rest)) => rest,
+                (None, None) => break,
+            };
+        }
+        let start = text[..at].rfind([';', '{', '}']).map_or(0, |at| at + 1);
+        let statement = text[start..at].trim_start();
+        let is_kept = statement.contains('=') && !statement.starts_with("let _");
+        let asks_only = [".is_ok()", ".is_err()"];
+        statement.contains("drop(")
+            || ((rest.starts_with(';') || rest.starts_with(".ok();")) && !is_kept)
+            || (statement.starts_with("let _") && !rest.starts_with(".join()"))
+            || asks_only.iter().any(|asks| rest.starts_with(asks))
+    };
+    calls
+        .filter(is_dropped)
+        .map(|(at, _)| text[..at].matches('\n').count() + 1)
+        .collect()
+}
+
+/// A thread whose handle is dropped is detached, and `src/threads.rs` says what is wrong with
+/// that. A handle that has a name and is dropped later is not seen here. `make check` sees it on
+/// Linux, where scripts/ci/no-detach.sh ends a program that detaches a thread.
+#[test]
+fn no_thread_is_detached() {
+    let word = "sp\u{61}wn";
+    for (text, is_wrong) in [
+        ("thread::SPAWN(move || f(1));", true),
+        (
+            "let a = 1;\n thread::Builder::new().name(n()).SPAWN(|| ())?;",
+            true,
+        ),
+        ("b.SPAWN(|| { f(); })\n .map_err(E::T)?;", true),
+        ("let _ = b.SPAWN_scoped(scope, work);", true),
+        ("let _kept = thread::SPAWN(work);", true),
+        ("drop(thread::SPAWN(work));", true),
+        ("if b.SPAWN(work).is_err() { f() }", true),
+        ("b.SPAWN(work).ok();", true),
+        ("for _ in 0..4 { scope.SPAWN(|| f()); }", true),
+        ("let a = thread::SPAWN(work);", false),
+        ("let a = Builder::new().SPAWN(work)?;", false),
+        ("thread::SPAWN(work).join();", false),
+        ("all.map(|it| scope.SPAWN(move || f(it))).collect()", false),
+        ("let start = |a| { scope.SPAWN(work) };", false),
+        ("self.command().SPAWN();", false),
+        ("// thread::SPAWN(work);", false),
+    ] {
+        let found = detaches(&text.replace("SPAWN", word));
+        assert_eq!(!found.is_empty(), is_wrong, "{text}");
+    }
+    let code = all_code();
+    let found = code.iter().flat_map(|(name, text)| {
+        let lines = detaches(text).into_iter();
+        lines.map(move |line| format!("{name}:{line}"))
+    });
+    let found: Vec<_> = found.collect();
+    assert!(found.is_empty(), "detached: {found:?}");
+}

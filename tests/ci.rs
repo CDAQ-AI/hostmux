@@ -67,6 +67,13 @@ fn the_parts_together_are_what_make_runs() {
     assert_eq!(full.split(',').collect::<BTreeSet<&str>>(), features);
 }
 
+/// `make check`, and so the required job, runs each test program where a detached thread ends it.
+#[test]
+fn a_test_program_that_detaches_a_thread_fails() {
+    let rule = "\n$(SETS:%=test-%): test-%:\n\tscripts/ci/no-detach.sh cargo test ";
+    assert!(MAKEFILE.contains(rule));
+}
+
 /// `main` requires `check`, `msrv` and `deny` by their names. A job that is skipped counts as
 /// passed on GitHub, so the first two look at what became of their parts.
 #[test]

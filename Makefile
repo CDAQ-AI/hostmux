@@ -60,10 +60,11 @@ lint: $(SETS:%=lint-%) ## Clippy with warnings as errors, for each set of featur
 $(SETS:%=lint-%): lint-%:
 	cargo clippy --workspace --all-targets --locked $(FEATURES_$*) -- -D warnings
 
+# On Linux a program that detaches a thread ends there: src/threads.rs and the script say why.
 test: $(SETS:%=test-%) ## Run every test, or those of one set of features with test-<set>
 
 $(SETS:%=test-%): test-%:
-	cargo test --locked $(FEATURES_$*) $(TESTS_$*)
+	scripts/ci/no-detach.sh cargo test --locked $(FEATURES_$*) $(TESTS_$*)
 
 # The page in a real browser. `make check` needs none, and lists these tests as ignored. Here a
 # browser that is not found is a failure.
