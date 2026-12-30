@@ -6,6 +6,7 @@ use std::time::Duration;
 use super::files::{FILES, LICENCES};
 use super::gate::{Gate, Refusal};
 use super::html::{Html, el, void, when};
+use super::pages::sentence_case;
 use super::{GUARDS, form};
 use crate::digest::sha256;
 use crate::http::Request;
@@ -246,4 +247,14 @@ fn the_policy_allows_no_inline_code() {
             assert!(!is_ours || !text.contains(never), "{} {never}", file.path);
         }
     }
+}
+
+#[test]
+fn a_sentence_begins_with_a_capital_but_for_the_tools_name() {
+    assert_eq!(
+        sentence_case("its software is here"),
+        "Its software is here"
+    );
+    assert_eq!(sentence_case("hostmux's sponsor"), "hostmux's sponsor");
+    assert_eq!(sentence_case(""), "");
 }

@@ -1533,7 +1533,9 @@ mod listing {
         // Both are forgotten once setup needs them no more. The one that is on the machine is
         // read there, and the other one is asked for again.
         page.goes_on("/marketplaces", VAST, "/price");
-        let again = page.goes_on("/price", &valued("change"), "/keys");
+        let mut dearer = valued("change");
+        dearer.push(("price:0", "0.43"));
+        let again = page.goes_on("/price", &dearer, "/keys");
         assert!(!again.whole_text().contains("hostmux has your"));
     }
 

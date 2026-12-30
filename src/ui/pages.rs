@@ -429,8 +429,11 @@ fn ways(back: &str, next: &str) -> Html {
     )
 }
 
-/// The same text with a capital at its start.
-fn sentence_case(text: &str) -> String {
+/// The same text with a capital at its start, unless the tool's own name is there, which has none.
+pub(super) fn sentence_case(text: &str) -> String {
+    if text.starts_with("hostmux") {
+        return text.to_owned();
+    }
     let mut letters = text.chars();
     let first = letters.next().map(|c| c.to_ascii_uppercase());
     first.into_iter().chain(letters).collect()
