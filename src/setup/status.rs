@@ -75,6 +75,8 @@ struct Document<'a> {
 /// What `status` found.
 struct Picture {
     runs: Option<bool>,
+    /// It does not run, and systemd is at work on it.
+    is_changing: bool,
     /// The coordinator's own answer.
     report: Option<Value>,
     marketplaces: Vec<Value>,
@@ -199,8 +201,10 @@ pub fn status(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result
 
 /// Reads everything.
 fn look_at(look: &dyn Look, kit: &Kit, now: Timestamp) -> Picture {
+    let service = look.service(NAME).ok();
     let mut picture = Picture {
-        runs: look.service(NAME).ok().map(|service| service.is_active),
+        runs: service.map(|service| service.is_active),
+        is_changing: service.is_some_and(|service| service.is_changing),
         report: None,
         marketplaces: Vec::new(),
         holds: None,
@@ -299,7 +303,7 @@ impl Picture {
             }
             Err(Silence::NotAsked(why) | Silence::Unclear(why)) => {
                 match self.runs {
-                    Some(false) => self.note(attention, does_not_run(kit, look)),
+                    Some(false) => self.note(attention, does_not_run(kit, look, self.is_changing)),
                     _ if !look.is_root() => {
                         self.note(Standing::Failed, format!("{why}. Run this with `sudo`"));
                     }

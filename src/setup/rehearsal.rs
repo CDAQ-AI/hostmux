@@ -18,11 +18,13 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::Standing;
+use super::repair::does_not_run;
 use crate::clock::{Clock, Timestamp};
 use crate::coordinator::book::{Proof, Sharing};
 use crate::engine::host::{Act, Found, Look};
 use crate::engine::record;
 use crate::local::client::{CHANGE_LIMIT, Silence};
+use crate::recipe::machine::NAME;
 use crate::recipe::{Kit, Offers, Recipe};
 use crate::service::{self, Named};
 use crate::text::printable;
@@ -248,12 +250,25 @@ fn words(answer: &Value) -> String {
     printable(said.unwrap_or("it did not say why"))
 }
 
-/// Said when the hold could not be released.
-fn still_held(why: &str) -> String {
+/// Said when the hold could not be released. The way out needs a coordinator that runs.
+fn still_held(kit: &Kit, look: &dyn Look, why: &str) -> String {
+    let down = match look.service(NAME) {
+        Ok(service) if !service.is_active => {
+            format!(
+                ". Before that: {}",
+                does_not_run(kit, look, service.is_changing)
+            )
+        }
+        Ok(_) => String::new(),
+        Err(error) => format!(
+            ". Whether the coordinator runs cannot be told: {error}. It may be down, and then no GPU \
+             is protected from a double booking, and the rehearsal cannot end the hold. `systemctl \
+             status {NAME}` says how it is, and `systemctl start {NAME}` starts it if it is stopped"
+        ),
+    };
     format!(
         "THE GPU IS STILL HELD, because the hold could not be released: {why}. {MEANWHILE}. \
-         {WAY_OUT}. If the coordinator does not run, start it first, with `systemctl start \
-         hostmux`"
+         {WAY_OUT}{down}"
     )
 }
 
@@ -766,7 +781,10 @@ fn run(
     let begun = clock.elapsed();
     if let Err(why) = stage.release(&hold, outcome) {
         let first = trouble.map(|it| format!("{it}. ")).unwrap_or_default();
-        return stop(End::Unclear, format!("{first}{}", still_held(&why)));
+        return stop(
+            End::Unclear,
+            format!("{first}{}", still_held(kit, act.as_look(), &why)),
+        );
     }
     let took = seconds(clock.elapsed().saturating_sub(begun));
     if let Some(why) = failed {

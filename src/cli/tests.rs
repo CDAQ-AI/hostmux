@@ -183,6 +183,20 @@ fn help_for_one_command_says_whether_it_changes_anything() {
     assert!(!built.out.contains("not built yet"));
 }
 
+/// The text is the same in every build, and a release cannot list.
+#[test]
+fn help_for_list_promises_no_listing_from_a_build_that_cannot_list() {
+    let help = hostmux(&["help", "list"]).out;
+    for says in [
+        "or show what to enter for it",
+        "One that cannot, as a release, sends nothing",
+        "nothing was sent, and the values that it showed are yours to enter",
+    ] {
+        assert!(help.contains(says), "{says}: {help}");
+    }
+    assert!(!help.contains("It makes your listing"), "{help}");
+}
+
 #[test]
 fn commands_prints_a_table_or_json() {
     let table = hostmux(&["commands"]);

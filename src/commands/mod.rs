@@ -195,10 +195,14 @@ Options:
   --dry-run         Show the plan and stop
   --json            Print the plan for a program. Only with --answers and --dry-run
 
-It makes your listing on a marketplace that is connected, or gives the one that is there
-new values. It shows what is there beside what would be sent, and asks as setup does. A
-listing that is there changes only after a yes that names it, or with `change` in the
-file. It never ends one, and touches no other marketplace.
+It is for your listing on a marketplace that is connected: a new one, or new values for
+the one that is there. A build that can list shows what is there beside what would be
+sent, asks as setup does, and sends it. One that cannot, as a release, sends nothing: it
+shows the values, and you enter them there. `lists` in `hostmux check --json` says which
+of the two this is.
+
+A listing that is there changes only after a yes that names it, or with `change` in the
+file. This command never ends one, and touches no other marketplace.
 
 The file is the one that setup takes. Only that marketplace's part, `prices` and
 `accept_risks` are used, and its `listing` has to be `create` or `change`.
@@ -208,7 +212,8 @@ does not start or repair anything. On a marketplace that hostmux blocks GPUs on,
 is sent while someone has a GPU.
 
 Exit status:
-  0  The listing is there with these values, or you left it as it is
+  0  The listing is there with these values, or you left it as it is. From a build that
+     cannot list: nothing was sent, and the values that it showed are yours to enter
   4  Needs attention: something has to be put right or accepted first
   1  Failed: something could not be read, or what became of the listing cannot be told
   3  This build cannot connect that marketplace";
@@ -454,7 +459,7 @@ pub const COMMANDS: &[Command] = &[
     ),
     available(
         "list",
-        "Create or change a listing on a marketplace",
+        "Create or change a listing, or show what to enter for it",
         true,
         LIST,
     ),

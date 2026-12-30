@@ -8,7 +8,7 @@ sudo hostmux set priority never_displace
 sudo hostmux reserve <marketplace> <number>
 ```
 
-Each shows its plan and asks for a typed `yes`. With `--dry-run` it shows the plan and stops. They are tested on a simulated machine, and an earlier build ran them on one real host with one GPU, not listed and without a renter.
+Each shows its plan and asks for a typed `yes`. With `--dry-run` it shows the plan and stops. They are tested on a simulated machine, and an earlier build ran them on one real host with one GPU: `reserve` also while a renter of Vast's had it, who stayed, and `set priority` only without a renter. No renter was displaced there.
 
 ## The priority
 

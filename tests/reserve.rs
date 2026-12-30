@@ -477,7 +477,15 @@ fn a_coordinator_that_is_down_or_silent_is_not_started() {
             let service = content.services.get_mut("hostmux").expect("the service");
             service.is_active = false;
         });
-        scene.refuses(end, Exit::Attention, "the coordinator does not run");
+        scene.refuses(end, Exit::Attention, "`systemctl start hostmux` starts it");
+        // systemd is starting it again after a crash.
+        scene.host.change(|content| {
+            let service = content.services.get_mut("hostmux").expect("the service");
+            service.is_changing = true;
+        });
+        let says = "systemd is starting it again by itself";
+        let run = scene.refuses(end, Exit::Attention, says);
+        assert!(!run.text().contains("systemctl start"), "{}", run.text());
     }
 
     // One that is not in the settings, or that the coordinator has not read there.

@@ -32,6 +32,8 @@ A single step that could not be looked at, or GPUs that could not be read, need 
 
 **If the coordinator does not answer,** `status` says so, looks at the steps of setup by itself, and shows the holds that the coordinator wrote down last. `gpus` is then `null`, `since` is `null` in each of `repairs` and `unclear`, and what is wrong at a marketplace is not known. If a start would not succeed, because the holds cannot be read for example, it says that and does not send you to start it.
 
+**After a crash systemd starts the coordinator again by itself,** two seconds later. In between no GPU is protected from a double booking, so `status` exits with `4`. It says that systemd is starting it again, and to look again in a moment. If it stays so, `journalctl -u hostmux` says why it ends.
+
 **Run as root, it also looks ahead.** A coordinator that runs has read its settings, its keys and its holds long ago. If it would not come up again with what is on the disk now, `status` says why and what to do, and so does `repair`. Only the hostmux in `/usr/local/bin` can tell: another copy says that it cannot. It says too if a setup was cut off before the coordinator had read what it wrote: `hostmux setup` goes on with it.
 
 **It compares the coordinator's settings with two others,** and so does `repair`, as root only: with those that setup wrote last, and with those that the coordinator read when it started. The coordinator reads them only then, and tells the host the SHA-256 of what it read. So if you changed the file, or put an earlier one back, both commands know whether it goes by it:
@@ -104,7 +106,7 @@ sudo hostmux repair
 - **Each step is repaired by itself.** If one fails, it is taken back, and the others are still repaired. If systemd does not answer whether the coordinator stays up afterwards, the step stays as it is and `repair` ends with `1`.
 - **It names what it cannot do,** such as a key that is gone, with the command that does.
 - **It never stops a coordinator that could not come back.** To put back the service starts the coordinator again, which keeps every hold. The plan says so. Before that, `repair` looks whether a start would succeed: the program, the service, the settings, the key and the holds. If not, or if it cannot tell, it leaves that step, the coordinator goes on, and you are told why. `hostmux setup` does the same.
-- **It does not start the coordinator.** You may have stopped it on purpose. It says so if it does not run, and `systemctl start hostmux` starts it.
+- **It does not start the coordinator.** You may have stopped it on purpose. It says so if it does not run, and `systemctl start hostmux` starts it. After a crash systemd does that by itself, and `repair` says so.
 - **It does not write the coordinator's settings, and does not have them read.** If they are not those that setup wrote last, or the coordinator goes by others, it says so and [what goes on from there](#what-needs-you).
 - **What it changes is on the record,** so `hostmux uninstall` undoes it.
 

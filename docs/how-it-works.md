@@ -160,7 +160,7 @@ Each marketplace, and the machine itself, has a **recipe**: a list of steps. A s
 | Key | What it can do | Where it lives |
 | --- | --- | --- |
 | A watched marketplace's coordinator key | Read the machine and its rentals, and block and release. It cannot list, unlist or price. | A file that only the coordinator's user or root can read. |
-| A watched marketplace's setup key, only if you want hostmux to create or change a [listing](listing.md) | Create or change the listing. | In memory until that run of `setup`, `add` or `list` ends. Never written to disk. Setup tells you to revoke it afterwards. |
+| A watched marketplace's setup key, only if you want hostmux to create or change a [listing](listing.md), in a build that can | Create or change the listing. | In memory until that run of `setup`, `add` or `list` ends. Never written to disk. Setup tells you to revoke it afterwards. |
 
 A key is typed at a prompt that does not echo, or read from a file or environment variable you name. It is never accepted as a command-line argument, because arguments are visible to other users and kept in the shell's history.
 

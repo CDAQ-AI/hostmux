@@ -211,6 +211,13 @@ const KNOWN: &[(&str, Check)] = &[
         DOWN,
     ),
     (
+        "hostmux: the coordinator does not run, so no GPU is protected from a double booking. That \
+         is so now: systemd is starting it again by itself, unless somebody is just stopping it. \
+         Look again in a moment, with `hostmux status`. If it stays so, `journalctl -u hostmux` \
+         says why it ends.",
+        |it, _| it.after.coordinator == Coordinator::Crashes,
+    ),
+    (
         "hostmux: the coordinator does not run, so no GPU is protected from a double booking. It \
          cannot be started before this is put right: {e}. `hostmux repair` writes it anew, or says \
          what is in the way.",

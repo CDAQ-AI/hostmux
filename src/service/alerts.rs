@@ -199,6 +199,21 @@ pub(crate) fn command(look: &dyn Look, file: &str) -> Result<Option<PathBuf>, St
 /// Runs a command and gives it an alert. When this returns the command has ended. One that took
 /// too long was ended with everything it started that stayed in its group.
 fn run(program: &Path, note: &Note, limit: Duration) -> Result<(), String> {
+    let until = Instant::now() + limit;
+    let left = || until.saturating_duration_since(Instant::now());
+    match run_while(program, note, &left)? {
+        Some(status) if status.success() => Ok(()),
+        Some(status) => Err(format!("it failed ({status})")),
+        None => Err(format!("it did not end in {limit:?} and was stopped")),
+    }
+}
+
+/// The same for as long as there is time `left`. `None` if it was ended then.
+fn run_while(
+    program: &Path,
+    note: &Note,
+    left: &dyn Fn() -> Duration,
+) -> Result<Option<ExitStatus>, String> {
     let mut child = Command::new(program)
         .env_clear()
         .env("PATH", PATH)
@@ -219,18 +234,13 @@ fn run(program: &Path, note: &Note, limit: Duration) -> Result<(), String> {
         // its input is no failure.
         let _ = input.write_all(&line);
     }
-    let ended = wait(&mut child, limit);
+    let ended = wait(&mut child, left);
     if !matches!(ended, Ok(Some(_))) {
         end(&child);
         // One that a kill does not end keeps the later alerts waiting, and nothing else.
         let _ = child.wait();
     }
-    match ended {
-        Ok(Some(status)) if status.success() => Ok(()),
-        Ok(Some(status)) => Err(format!("it failed ({status})")),
-        Ok(None) => Err(format!("it did not end in {limit:?} and was stopped")),
-        Err(error) => Err(format!("it was lost: {error}")),
-    }
+    ended.map_err(|error| format!("it was lost: {error}"))
 }
 
 fn end(child: &Child) {
@@ -240,14 +250,13 @@ fn end(child: &Child) {
     }
 }
 
-fn wait(child: &mut Child, limit: Duration) -> io::Result<Option<ExitStatus>> {
-    let until = Instant::now() + limit;
+fn wait(child: &mut Child, left: &dyn Fn() -> Duration) -> io::Result<Option<ExitStatus>> {
     let mut pause = Duration::from_millis(1);
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(Some(status));
         }
-        let left = until.saturating_duration_since(Instant::now());
+        let left = left();
         if left.is_zero() {
             return Ok(None);
         }
@@ -344,19 +353,30 @@ mod tests {
 
     #[test]
     fn a_command_that_hangs_or_floods_is_ended_with_what_it_started() {
-        for (name, text) in [
-            ("hangs", "sleep 600 & echo $! > ${0%/*}/child; wait"),
+        // The one that floods writes more than any pipe holds, and says how often it did.
+        for (name, rounds, text) in [
+            ("hangs", 0, "sleep 600 & echo $! > ${0%/*}/child; wait"),
             (
                 "floods",
-                "sleep 600 & echo $! > ${0%/*}/child; exec cat /dev/zero",
+                100,
+                "sleep 600 & echo $! > ${0%/*}/child
+                while :; do head -c 65536 /dev/zero; echo >> ${0%/*}/rounds; done",
             ),
         ] {
             let script = Script::new(text);
-            let start = Instant::now();
-            let limit = Duration::from_secs(2);
-            let why = run(&script.program(), &note(), limit).expect_err("it was ended");
-            assert!(why.contains("did not end"), "{name}: {why}");
-            assert!(start.elapsed() < Duration::from_secs(60), "{name}");
+            // Its time is over once it was seen to do so, however long a busy computer takes.
+            let is_at_it = || {
+                script.read("child").ends_with('\n')
+                    && script.read("rounds").lines().count() >= rounds
+            };
+            let until = Instant::now() + Duration::from_secs(120);
+            let left = || match is_at_it() {
+                true => Duration::ZERO,
+                false => until.saturating_duration_since(Instant::now()),
+            };
+            let ended = run_while(&script.program(), &note(), &left).expect("it ran");
+            assert!(ended.is_none(), "{name}: {ended:?}");
+            assert!(is_at_it(), "{name}: it was not seen to");
             let child: i32 = script.read("child").trim().parse().expect("its number");
             // It is gone, or waits for whoever takes its status.
             let is_there = || {
@@ -372,6 +392,16 @@ mod tests {
                 thread::sleep(Duration::from_millis(20));
             }
         }
+    }
+
+    /// It never ends by itself, so how busy the computer is makes no difference.
+    #[test]
+    fn a_command_is_ended_after_its_time() {
+        let script = Script::new("exec sleep 600");
+        let (start, limit) = (Instant::now(), Duration::from_millis(50));
+        let why = run(&script.program(), &note(), limit).expect_err("it was ended");
+        assert!(why.contains("did not end in 50ms"), "{why}");
+        assert!((limit..Duration::from_secs(300)).contains(&start.elapsed()));
     }
 
     static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());

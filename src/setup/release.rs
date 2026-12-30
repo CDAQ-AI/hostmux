@@ -44,7 +44,9 @@ pub fn release(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Resul
         }
         Err(why) => {
             return match look.service(NAME) {
-                Ok(service) if !service.is_active => attention(session, &does_not_run(kit, look)),
+                Ok(service) if !service.is_active => {
+                    attention(session, &does_not_run(kit, look, service.is_changing))
+                }
                 _ => failed(session, &why),
             };
         }

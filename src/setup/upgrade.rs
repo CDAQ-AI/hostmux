@@ -819,7 +819,7 @@ fn how_it_is(
             );
             (Standing::NeedsAttention, why)
         }
-        Runs::Not => (Standing::NeedsAttention, does_not_run(kit, look)),
+        Runs::Not => (Standing::NeedsAttention, does_not_run(kit, look, false)),
     };
     show::wrapped(session.err, "hostmux: ", &format!("{text}."))?;
     Ok(standing)

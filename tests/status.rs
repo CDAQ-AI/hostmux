@@ -18,6 +18,7 @@ use hostmux::coordinator::{Caller, Coordinator, Parts, Refusal};
 use hostmux::digest::sha256;
 use hostmux::engine::Step;
 use hostmux::engine::change::DOCKER;
+use hostmux::engine::host::Act;
 use hostmux::engine::record::FILE;
 use hostmux::engine::simulated::{Content, Fault, Item, SimulatedHost};
 use hostmux::names::Class;
@@ -1073,11 +1074,52 @@ fn a_coordinator_between_two_starts_needs_the_host() {
     for args in [&["status"][..], REPAIR, &["repair", "--dry-run"]] {
         let run = run(&host, args);
         assert_eq!(run.exit, Exit::Attention, "{args:?} {}", run.text());
-        run.says("the coordinator does not run");
+        run.says("the coordinator does not run, so no GPU is protected");
+        run.says("systemd is starting it again by itself");
+        run.says("Look again in a moment, with `hostmux status`");
+        run.says("If it stays so, `journalctl -u hostmux` says why it ends");
         let text = run.text();
         assert_eq!(text.matches("does not run").count(), 1, "{args:?} {text}");
         assert!(!text.contains("cannot be told"), "{args:?} {text}");
+        assert!(!text.contains("systemctl start"), "{args:?} {text}");
     }
+    // Every other command that has to say it.
+    for args in [&["verify"][..], &["release", "alpha-1"]] {
+        let run = run(&host, args);
+        assert_ne!(run.exit, Exit::Ok, "{args:?} {}", run.text());
+        run.says("systemd is starting it again by itself");
+        assert!(!run.text().contains("systemctl start"), "{}", run.text());
+    }
+}
+
+/// Without its holds it ends at each start, and systemd starts it again for ever. Nobody is told
+/// to wait for that.
+#[test]
+fn a_coordinator_that_starts_for_ever_is_not_waited_for() {
+    let host = ready();
+    stop(&host);
+    host.change(|content| drop(content.items.remove(HOLDS)));
+    host.run("hostmux", true).expect("systemd tries");
+    let mut was_between = 0;
+    for args in [
+        &["status"][..],
+        REPAIR,
+        &["verify"],
+        &["release", "alpha-1"],
+    ]
+    .repeat(3)
+    {
+        let run = run(&host, args);
+        let text = run.text();
+        assert_ne!(run.exit, Exit::Ok, "{args:?} {text}");
+        assert!(!text.contains("starting it again"), "{args:?} {text}");
+        if text.contains("the coordinator does not run") {
+            was_between += 1;
+            run.says("It cannot be started before this is put right");
+            run.says("`hostmux repair --lost-holds` shows what is still known");
+        }
+    }
+    assert!(was_between >= 4, "{was_between}");
 }
 
 /// It comes up at any moment of a repair. Whoever could not ask it does not say that all is well.
@@ -1093,7 +1135,7 @@ fn a_coordinator_that_comes_up_during_a_repair_is_told_as_it_was() {
         run(&host, REPAIR);
         host.reads()
     };
-    let mut was_asked_too_early = false;
+    let (mut was_asked_too_early, mut told_from) = (false, None);
     for read in 0..reads {
         let host = ready();
         host.change(|content| set(content, false));
@@ -1102,6 +1144,54 @@ fn a_coordinator_that_comes_up_during_a_repair_is_told_as_it_was() {
         let is_well = run.exit == Exit::Ok;
         assert!(!(is_well && was_asked_too_early), "{read}: {}", run.text());
         was_asked_too_early |= !is_well;
+        // It is up by the last look, so nobody has to start it.
+        if run.text().contains("systemd is starting it again") {
+            told_from.get_or_insert(read);
+        }
+        assert!(!run.text().contains("systemctl start"), "{}", run.text());
     }
     assert!(was_asked_too_early);
+    let told_from = told_from.expect("it is told once it was seen between two starts");
+
+    // One that somebody stops right after that is not started by systemd.
+    let host = ready();
+    host.change(|content| set(content, false));
+    host.before_read(told_from, |content| {
+        let service = content.services.get_mut("hostmux").expect("the service");
+        (service.is_active, service.is_changing) = (false, false);
+    });
+    run(&host, REPAIR).says("`systemctl start hostmux` starts it");
+}
+
+/// One that has just started does not answer yet, and ends at any moment of a setup that has
+/// nothing to do.
+#[test]
+fn a_coordinator_that_ends_during_a_setup_is_not_to_be_started() {
+    let ready = || {
+        let host = ready();
+        host.set_coordinator(None);
+        host
+    };
+    let reads = {
+        let host = ready();
+        host.set_silent_read(usize::MAX);
+        run(&host, SETUP);
+        host.reads()
+    };
+    let mut was_told = false;
+    for read in 0..reads {
+        let host = ready();
+        host.before_read(read, |content| {
+            let service = content.services.get_mut("hostmux").expect("the service");
+            (service.is_active, service.is_changing) = (false, true);
+        });
+        let run = run(&host, SETUP);
+        let text = run.text();
+        assert!(!text.contains("systemctl start"), "{read}: {text}");
+        if text.contains("systemd is starting it again by itself") {
+            assert_eq!(run.exit, Exit::Attention, "{read}: {text}");
+            was_told = true;
+        }
+    }
+    assert!(was_told);
 }

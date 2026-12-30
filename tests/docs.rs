@@ -396,12 +396,23 @@ fn the_documents_say_which_marketplaces_can_be_connected() {
     ] {
         assert_eq!(!connects, read(page).contains(says), "{page}");
     }
-    // Until somebody has seen it work there.
-    for page in ["README.md", "docs/setup.md", "docs/marketplaces/vast.md"] {
-        let says = "with no block, listing or renter there yet";
-        assert!(read(page).contains(says), "{page}");
+    // What was seen there is in one place, with what was not, until somebody has seen that too.
+    for page in ["README.md", "docs/setup.md", "docs/listing.md"] {
+        let there = "vast.md#what-was-seen-on-a-real-host";
+        assert!(read(page).contains(there), "{page}");
     }
-    assert!(read("docs/listing.md").contains("not against Vast itself"));
+    let vast = read("docs/marketplaces/vast.md");
+    let (_, unseen) = vast
+        .split_once("What was not seen there:")
+        .expect("what was not seen");
+    for what in [
+        "several GPUs",
+        "second marketplace",
+        "is displaced",
+        "restart of the machine",
+    ] {
+        assert!(unseen.contains(what), "{what}");
+    }
     for page in ["README.md", "docs/setup.md", "docs/marketplaces/vast.md"] {
         assert!(
             read(page).contains("--features vast,vast-listing"),

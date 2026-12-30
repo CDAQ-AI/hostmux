@@ -203,9 +203,10 @@ impl Asked<'_> {
             }
             Err(Silence::NotAsked(why) | Silence::Unclear(why)) => {
                 return Err(match look.service(NAME) {
-                    Ok(service) if !service.is_active => {
-                        (Exit::Attention, does_not_run(self.kit, look))
-                    }
+                    Ok(service) if !service.is_active => (
+                        Exit::Attention,
+                        does_not_run(self.kit, look, service.is_changing),
+                    ),
                     _ => (Exit::Failed, why),
                 });
             }
