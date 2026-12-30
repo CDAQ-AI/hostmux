@@ -11,7 +11,7 @@ sudo hostmux status
 It changes nothing and asks no marketplace. If you said in setup that it may, it asks GitHub [whether there is a newer version](upgrade.md#whether-there-is-a-newer-version). It asks the coordinator, and shows:
 
 - **each marketplace,** and what is wrong with it if something is. Of one whose own agent asks, hostmux knows only that it answers that agent, not whether the agent runs;
-- **each GPU,** who has it and since when;
+- **each GPU,** who has it and since when, and in a build that keeps [a record](usage.md), for how long a free one has been idle;
 - **each hold** with its age;
 - **whether sharing works here,** as [How it works](how-it-works.md#whether-sharing-works-here) explains;
 - **what needs repair:** the step of setup that no longer holds, the marketplaces that need it, and the command that puts it right;
@@ -30,7 +30,7 @@ To see the same in a browser, kept current by itself, use [`hostmux ui`](web.md#
 
 A single step that could not be looked at, or GPUs that could not be read, need you: that is `4`.
 
-`hostmux status --json` prints the same for a program: `status` is `ready`, `needs_attention` or `failed`, as the exit status says, and `problems` has what needs you in sentences. `notes` has what is good to know and needs nothing. `marketplaces`, `gpus`, `repairs`, `unclear`, `double_bookings` and `alerts` have the fields that `getReport` has in [the local interface's document](../api/local/openapi.yaml). `holds` lists every hold once, with `age_s`, its age in seconds.
+`hostmux status --json` prints the same for a program: `status` is `ready`, `needs_attention` or `failed`, as the exit status says, and `problems` has what needs you in sentences. `notes` has what is good to know and needs nothing. `marketplaces`, `gpus`, `repairs`, `unclear`, `double_bookings` and `alerts` have the fields that `getReport` has in [the local interface's document](../api/local/openapi.yaml). A coordinator that keeps [a record](usage.md) adds `idle_since` to a free GPU. `holds` lists every hold once, with `age_s`, its age in seconds.
 
 **If the coordinator does not answer,** `status` says so, looks at the steps of setup by itself, and shows the holds that the coordinator wrote down last. `gpus` is then `null`, `since` is `null` in each of `repairs` and `unclear`, and what is wrong at a marketplace is not known. If a start would not succeed, because the holds cannot be read for example, it says that and does not send you to start it.
 
@@ -194,6 +194,7 @@ The command is started once for each alert, with the alert as one line of JSON o
 | `machine_recovered` | They can be read again |
 | `gpu_gone` | A GPU that somebody has is gone from the machine |
 | `storage_failed` | The coordinator cannot write to its disk |
+| `usage_not_recorded` | The [rental record](usage.md) cannot be written. Holds go on. Only from a build with the feature `usage` |
 | `still_blocked` | A marketplace still shows a block that was taken off |
 | `not_watched` | A marketplace is named in the holds and not in the settings |
 

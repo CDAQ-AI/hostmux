@@ -24,6 +24,8 @@ fn version_goes_to_the_output() {
     assert!(run.stderr.is_empty());
 }
 
+/// Every other command is in every build.
+#[cfg(not(feature = "usage"))]
 #[test]
 fn a_command_that_is_not_built_exits_with_3_and_writes_only_to_the_error_stream() {
     let run = hostmux(&["usage"]);

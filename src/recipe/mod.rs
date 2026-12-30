@@ -161,6 +161,16 @@ pub enum Setting {
     Cooperating(Value),
 }
 
+/// What a host reads before the coordinator asks a marketplace for earnings.
+#[cfg(feature = "usage")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadsEarnings {
+    /// What is asked, how often, and what else the permission for it opens.
+    pub says: &'static str,
+    /// What the key has to be able to do, and how one that can is put in place.
+    pub key: &'static str,
+}
+
 /// What a recipe has at hand when it makes its steps.
 #[derive(Clone, Copy)]
 pub struct At<'a> {
@@ -354,6 +364,12 @@ pub trait Recipe: Send + Sync {
     /// A key that it needs to make the plan, and that is not at hand. One that only
     /// the plan's own changes need is read later.
     fn wants(&self, _: &Choices, _: &Record, _: At<'_>) -> Option<&'static str> {
+        None
+    }
+
+    /// What reading the host's earnings there takes. `None` if this build cannot.
+    #[cfg(feature = "usage")]
+    fn earnings(&self) -> Option<ReadsEarnings> {
         None
     }
 

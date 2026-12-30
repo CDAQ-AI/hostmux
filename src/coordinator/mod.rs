@@ -30,6 +30,8 @@ pub mod drift;
 pub mod note;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "usage")]
+mod usage;
 pub mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -87,7 +89,7 @@ impl Caller {
         }
     }
 
-    const fn is_host(&self) -> bool {
+    pub(crate) const fn is_host(&self) -> bool {
         matches!(self, Self::Host)
     }
 }
@@ -249,6 +251,8 @@ pub enum Alert {
     },
     /// The state could not be written down.
     StorageFailed(String),
+    /// The rental record could not be written. Holds go on.
+    UsageNotRecorded(String),
     /// A hold was released and the marketplace still reports its GPUs blocked.
     StillBlocked(Marketplace),
     /// The last run recorded renters on a marketplace that is not watched any
@@ -329,6 +333,11 @@ impl fmt::Display for Alert {
                 Ok(())
             }
             Self::StorageFailed(error) => write!(f, "the state cannot be written: {error}"),
+            Self::UsageNotRecorded(error) => write!(
+                f,
+                "the rental record cannot be written, so `hostmux usage` may miss a time. Holds go \
+                 on as before: {error}"
+            ),
             Self::StillBlocked(marketplace) => {
                 write!(f, "{marketplace} still reports a released GPU as blocked")
             }
@@ -563,6 +572,9 @@ const DISPLACEMENT_POLL: Duration = Duration::from_secs(2);
 /// Keeps one holder per GPU.
 pub struct Coordinator {
     parts: Parts,
+    /// The record of who had each GPU, if one is kept.
+    #[cfg(feature = "usage")]
+    usage: Option<Arc<crate::usage::Usage>>,
     everyone: Vec<Marketplace>,
     recent: Arc<Recent>,
     desk: Mutex<Desk>,
@@ -596,7 +608,27 @@ impl Coordinator {
     /// A hold that was still pending was never granted, so it is dropped and
     /// its blocks are removed.
     #[must_use]
-    pub fn start(mut parts: Parts, mut book: Book) -> Self {
+    pub fn start(parts: Parts, book: Book) -> Self {
+        Self::begin(
+            parts,
+            book,
+            #[cfg(feature = "usage")]
+            None,
+        )
+    }
+
+    /// The same, with a record of who has each GPU.
+    #[cfg(feature = "usage")]
+    #[must_use]
+    pub fn start_recording(parts: Parts, book: Book, usage: Arc<crate::usage::Usage>) -> Self {
+        Self::begin(parts, book, Some(usage))
+    }
+
+    fn begin(
+        mut parts: Parts,
+        mut book: Book,
+        #[cfg(feature = "usage")] usage: Option<Arc<crate::usage::Usage>>,
+    ) -> Self {
         let recent = Arc::new(Recent::new(parts.clock.clone(), parts.alerts.clone()));
         parts.alerts = recent.clone();
         // A step that setup has taken out since is nobody's to repair.
@@ -630,6 +662,8 @@ impl Coordinator {
         let count = parts.adapters.len();
         let coordinator = Self {
             parts,
+            #[cfg(feature = "usage")]
+            usage,
             everyone,
             recent,
             desk: Mutex::new(Desk::new(count)),
@@ -687,6 +721,7 @@ impl Coordinator {
                 state.book.holds.retain(|hold| !hold.abandoned);
                 let _ = self.save(&mut state);
             }
+            self.write_usage(&state);
             self.announce(&mut state);
         }
         self.settle(&mut desk);
@@ -1052,6 +1087,31 @@ impl Coordinator {
                 Err(Refusal::StorageFailed)
             }
         }
+    }
+
+    /// Has the rental record follow the state, which was saved before. Nothing here is refused
+    /// or undone if the record cannot be written: the host is told once, and the next look
+    /// writes what is missing.
+    #[cfg(feature = "usage")]
+    fn write_usage(&self, state: &State) {
+        let Some(usage) = &self.usage else {
+            return;
+        };
+        let (now, elapsed) = (self.parts.clock.now(), self.parts.clock.elapsed());
+        if let Some(why) = usage.follow(now, elapsed, usage::who(state)) {
+            self.parts.alerts.raise(&Alert::UsageNotRecorded(why));
+        }
+    }
+
+    #[cfg(not(feature = "usage"))]
+    #[allow(clippy::unused_self)]
+    const fn write_usage(&self, _: &State) {}
+
+    /// The rental record, if one is kept, with every marketplace that is connected.
+    #[cfg(feature = "usage")]
+    pub(crate) fn usage(&self) -> Option<(&crate::usage::Usage, &[Marketplace])> {
+        let usage = self.usage.as_deref()?;
+        Some((usage, &self.everyone))
     }
 
     /// Tells everyone who is waiting that something may have changed.
@@ -1525,6 +1585,7 @@ impl Coordinator {
                 trouble.unshown.clear();
             }
         }
+        self.write_usage(state);
         self.announce(state);
         Ok(state.show(&state.book.holds[at]))
     }
@@ -1648,6 +1709,7 @@ impl Coordinator {
             state.book.sharing = sharing;
             return Err(refusal);
         }
+        self.write_usage(state);
         self.announce(state);
         Ok(hold)
     }

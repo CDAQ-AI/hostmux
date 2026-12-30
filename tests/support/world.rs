@@ -132,7 +132,12 @@ impl World {
 
     /// Starts a coordinator from what is on the disk, as after a crash.
     pub fn start(&self) -> Arc<Coordinator> {
-        let parts = Parts {
+        Arc::new(Coordinator::start(self.parts(), self.disk.book()))
+    }
+
+    /// What a coordinator here works with.
+    pub fn parts(&self) -> Parts {
+        Parts {
             machine: self.machine.clone(),
             adapters: self
                 .markets
@@ -146,8 +151,7 @@ impl World {
             priority: self.priority,
             checks: self.steps.iter().map(|step| self.check(*step)).collect(),
             settings_digest: self.settings_digest.clone(),
-        };
-        Arc::new(Coordinator::start(parts, self.disk.book()))
+        }
     }
 
     fn check(&self, (step, serves): (&'static str, &'static str)) -> Check {

@@ -78,6 +78,14 @@ pub const LISTING_CALLS: &[(&str, &str, &str)] = &[(
     "Make this machine's listing, or give it new values",
 )];
 
+/// The call that reads what this machine earned. Only a build with the feature `usage` can make
+/// it, and only once the host has turned that on. Vast documents it without a slash at its end.
+pub const EARNINGS_CALLS: &[(&str, &str, &str)] = &[(
+    "GET",
+    "/api/v0/users/me/machine-earnings",
+    "What this machine earned on each day, and the account's balance",
+)];
+
 /// One call.
 #[derive(Clone, Debug)]
 pub(super) enum Call {
@@ -102,10 +110,16 @@ pub(super) enum Call {
     List {
         body: Value,
     },
+    /// The days are counted from 1970-01-01.
+    #[cfg(feature = "usage")]
+    Earnings {
+        first: u64,
+        last: u64,
+    },
 }
 
 impl Call {
-    /// Its place in [`CALLS`], with [`LISTING_CALLS`] after them.
+    /// Its place in [`CALLS`], with [`LISTING_CALLS`] and [`EARNINGS_CALLS`] after them.
     const fn kind(&self) -> usize {
         match self {
             Self::Machine => 0,
@@ -118,12 +132,14 @@ impl Call {
             Self::TryToDestroy => 7,
             #[cfg(feature = "vast-listing")]
             Self::List { .. } => CALLS.len(),
+            #[cfg(feature = "usage")]
+            Self::Earnings { .. } => CALLS.len() + LISTING_CALLS.len(),
         }
     }
 
     /// The method and the path.
     fn row(&self) -> (&'static str, &'static str) {
-        let mut rows = CALLS.iter().chain(LISTING_CALLS);
+        let mut rows = CALLS.iter().chain(LISTING_CALLS).chain(EARNINGS_CALLS);
         let row = rows.nth(self.kind()).expect("every kind has a row");
         (row.0, row.1)
     }
@@ -141,6 +157,10 @@ impl Call {
             Self::Contracts | Self::Offers { .. } | Self::TryToPrice | Self::TryToDestroy => path,
             #[cfg(feature = "vast-listing")]
             Self::List { .. } => path,
+            #[cfg(feature = "usage")]
+            Self::Earnings { first, last } => {
+                format!("{path}?owner=me&sday={first}&eday={last}&machid={machine}")
+            }
         }
     }
 
@@ -157,6 +177,8 @@ impl Call {
             Self::Create { body, .. } => Some(body.clone()),
             #[cfg(feature = "vast-listing")]
             Self::List { body } => Some(body.clone()),
+            #[cfg(feature = "usage")]
+            Self::Earnings { .. } => None,
             Self::Destroy { .. } | Self::TryToPrice | Self::TryToDestroy => Some(json!({})),
         }
     }
@@ -164,6 +186,10 @@ impl Call {
     /// Whether it only reads, so that it can be made again without a thought. What
     /// writes rests on a look, and whoever asks for it looks again first.
     const fn is_read(&self) -> bool {
+        #[cfg(feature = "usage")]
+        if let Self::Earnings { .. } = self {
+            return true;
+        }
         self.kind() < 4
     }
 }

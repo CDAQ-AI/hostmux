@@ -30,6 +30,8 @@ use crate::local::{self, Limits, Server};
 use crate::machine::{RealMachine, SystemExec};
 use crate::names::{Marketplace, REHEARSAL_HOLDER};
 use crate::threads;
+#[cfg(feature = "usage")]
+use crate::usage::Usage;
 
 /// Where the settings are, unless the command line says otherwise.
 pub const SETTINGS: &str = "/etc/hostmux/coordinator.json";
@@ -37,6 +39,10 @@ pub const SETTINGS: &str = "/etc/hostmux/coordinator.json";
 pub const STATE_DIRECTORY: &str = "/var/lib/hostmux";
 /// Where the local interface is, unless the settings say otherwise.
 pub const SOCKET: &str = "/run/hostmux/hostmux.sock";
+
+/// How often it is looked whether a marketplace is due to be asked for earnings.
+#[cfg(feature = "usage")]
+const EARNINGS_LOOK: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The version of the settings' format.
 const FORMAT: u32 = 1;
@@ -195,11 +201,20 @@ impl<'de> Deserialize<'de> for Watched {
                     let what = "the absolute path of a file, which holds the key";
                     options.key_file = Some(path.ok_or_else(|| wrong("key_file", what))?);
                 }
+                #[cfg(feature = "usage")]
+                "earnings" => {
+                    let is_on = value.as_bool();
+                    options.earnings =
+                        is_on.ok_or_else(|| wrong("earnings", "`true` or `false`"))?;
+                }
                 _ => {
-                    return Err(D::Error::custom(
+                    return Err(D::Error::custom(if cfg!(feature = "usage") {
                         "unknown field in an entry of `watched`, which has `marketplace`, \
-                         `machine` and `key_file`",
-                    ));
+                         `machine`, `key_file` and `earnings`"
+                    } else {
+                        "unknown field in an entry of `watched`, which has `marketplace`, \
+                         `machine` and `key_file`"
+                    }));
                 }
             }
         }
@@ -545,10 +560,31 @@ pub fn run(
         .map_err(|error| StartError::Socket(settings.socket.clone(), error))?;
     let teller = alerts::Teller::new(look, alerts_file).map_err(StartError::Thread)?;
     let callers = mem::take(&mut settings.callers);
+    #[cfg(feature = "usage")]
+    let state_directory = settings.state_directory.clone();
     let parts = parts(settings, checks, Box::new(directory), Arc::new(teller));
     // A caller that connects now waits until the holds have been compared with
     // what is there.
-    let coordinator = Arc::new(Coordinator::start(parts, book));
+    #[cfg(feature = "usage")]
+    let coordinator = {
+        let readers = parts.adapters.iter().filter_map(|it| it.earnings());
+        let usage = Usage::new(&state_directory, parts.clock.clone(), readers.collect());
+        if usage.has_earnings() {
+            let usage = Arc::clone(&usage);
+            // A marketplace may take its time, and no hold waits for what was earned.
+            threads::start("earnings", move || {
+                loop {
+                    usage.look_at_earnings();
+                    thread::sleep(EARNINGS_LOOK);
+                }
+            })
+            .map_err(StartError::Thread)?;
+        }
+        Coordinator::start_recording(parts, book, usage)
+    };
+    #[cfg(not(feature = "usage"))]
+    let coordinator = Coordinator::start(parts, book);
+    let coordinator = Arc::new(coordinator);
     let server = Server::new(Arc::clone(&coordinator), callers, Limits::default());
     threads::start("callers", move || server.serve(&listener)).map_err(StartError::Thread)?;
     // On a thread of their own: a look can take as long as Docker does, and no hold waits for

@@ -2,7 +2,7 @@
 openapi: 3.1.0
 info:
   title: hostmux local interface
-  version: 1.2.0
+  version: 1.3.0
   summary: How a marketplace's own agent asks the machine's coordinator for GPUs.
   description: |
     HTTP/1.1 with JSON on a Unix socket, `/run/hostmux/hostmux.sock` unless the host
@@ -30,8 +30,8 @@ info:
     **When the coordinator cannot be reached,** or answers with a status of 500 or more,
     treat every GPU as taken and start nothing new. Leave running renters alone.
 
-    **How long to wait.** `getStatus`, `listGpus` and `getReport` answer from memory: give them 10
-    seconds. `createHold` and `releaseHold` ask every marketplace, one after another, and
+    **How long to wait.** `getStatus`, `listGpus` and `getReport` answer from memory, and `getUsage` from files: give
+    them 10 seconds. `createHold` and `releaseHold` ask every marketplace, one after another, and
     wait their turn: give `releaseHold` 600 seconds and `createHold` 600 seconds more than
     its `wait_s`. That is no upper bound: with other requests before it, one can take
     longer. A wait that ran out is not a refusal. Ask again with the same `ref`.
@@ -57,6 +57,8 @@ info:
       `repair` you do not know as holds that cannot be taken, a `state` of sharing you do
       not know as not proven, and a hold of a `kind` you do not know as not yours to use.
     - An `enum` without that mark gets no new value within `/v1`.
+    - What is new in 1.3.0 is the host's alone, and is only in a coordinator that was built
+      with the feature `usage`. One without it serves 1.2.0.
 
     **What a caller learns of another marketplace.** `getStatus` gives the names of the
     other marketplaces on the machine and nothing else about them: no listing, no state
@@ -234,6 +236,59 @@ paths:
         "408": { $ref: "#/components/responses/TooSlow" }
         "413": { $ref: "#/components/responses/TooLong" }
         "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/usage:
+    get:
+      operationId: getUsage
+      summary: Who had the GPUs in a period, and what that earned. The host only.
+      description: |
+        What `hostmux usage` shows. An agent is answered with `forbidden`. It reads files, and no
+        marketplace is asked. New in 1.3.0.
+      parameters:
+        - name: from
+          in: query
+          description: The first day. The 30th up to `to` if it is not given.
+          schema: { $ref: "#/components/schemas/Day" }
+        - name: to
+          in: query
+          description: The last day, which is counted too. Today if it is not given.
+          schema: { $ref: "#/components/schemas/Day" }
+      responses:
+        "200":
+          description: The period.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Usage" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NoRecord" }
+        "408": { $ref: "#/components/responses/TooSlow" }
+        "413": { $ref: "#/components/responses/TooLong" }
+        "500": { $ref: "#/components/responses/UsageFailed" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/usage/clear:
+    post:
+      operationId: clearUsage
+      summary: Remove the rental record and the kept earnings. The host only.
+      description: |
+        Holds, rentals and blocks stay as they are, and a new record begins. It cannot be undone.
+        New in 1.3.0.
+      responses:
+        "200":
+          description: It is removed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cleared]
+                properties:
+                  cleared: { const: true }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NoRecord" }
+        "408": { $ref: "#/components/responses/TooSlow" }
+        "413": { $ref: "#/components/responses/TooLong" }
+        "500": { $ref: "#/components/responses/UsageFailed" }
+        "503": { $ref: "#/components/responses/Unavailable" }
 components:
   responses:
     BadRequest:
@@ -251,6 +306,18 @@ components:
     NotFound:
       description: |
         `unknown_hold`. This caller has no such hold.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NoRecord:
+      description: |
+        `not_found`. This coordinator keeps no rental record.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    UsageFailed:
+      description: |
+        `usage_failed`. The rental record cannot be read or removed. It has no effect on holds.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -612,6 +679,270 @@ components:
           oneOf:
             - $ref: "#/components/schemas/Time"
             - type: "null"
+        usage:
+          description: What the rental record adds, or null if none is kept. New in 1.3.0.
+          oneOf:
+            - $ref: "#/components/schemas/UsageNow"
+            - type: "null"
+    UsageNow:
+      type: object
+      required: [idle_since, record_error]
+      properties:
+        idle_since:
+          type: object
+          description: >-
+            By GPU: since when it has been idle, as far as it was recorded. A GPU that is not idle
+            is not here.
+          additionalProperties: { $ref: "#/components/schemas/Time" }
+        record_error:
+          type: [string, "null"]
+          description: Why the record cannot be written. Holds go on. For a person.
+    Day:
+      type: string
+      format: date
+      description: A day in UTC.
+    Month:
+      type: string
+      description: A month in UTC, such as `2026-01`.
+    Amount:
+      type: string
+      description: A decimal number, such as `12.34`. It is text so that nothing rounds it.
+    Usage:
+      type: object
+      required:
+        [from, to, since, until, total, not_recorded, set_aside, record_error, marketplaces, days, rentals, rentals_left_out, earnings, earned]
+      properties:
+        from: { $ref: "#/components/schemas/Day" }
+        to: { $ref: "#/components/schemas/Day" }
+        since:
+          description: >-
+            Since when the record has something of the period: its start, or that of the whole
+            record if it is later. Null if there is nothing.
+          oneOf:
+            - $ref: "#/components/schemas/Time"
+            - type: "null"
+        until:
+          description: Until when.
+          oneOf:
+            - $ref: "#/components/schemas/Time"
+            - type: "null"
+        total: { $ref: "#/components/schemas/UsageSeconds" }
+        not_recorded:
+          type: array
+          description: >-
+            When the coordinator did not run or could not write, between `since` and `until`. It
+            is in none of the seconds here.
+          items:
+            type: object
+            required: [from, until]
+            properties:
+              from: { $ref: "#/components/schemas/Time" }
+              until: { $ref: "#/components/schemas/Time" }
+        set_aside:
+          type: array
+          description: The months whose record could not be read.
+          items:
+            type: object
+            required: [month, goes_on_at]
+            properties:
+              month: { $ref: "#/components/schemas/Month" }
+              goes_on_at:
+                description: When the record goes on after it, if it does in this period.
+                oneOf:
+                  - $ref: "#/components/schemas/Time"
+                  - type: "null"
+        record_error:
+          type: [string, "null"]
+          description: Why the record cannot be written now. For a person.
+        marketplaces:
+          type: array
+          items:
+            type: object
+            required: [marketplace, rented_s, share, rentals, median_s]
+            properties:
+              marketplace: { $ref: "#/components/schemas/Marketplace" }
+              rented_s:
+                type: integer
+                description: Seconds in which its renters had a GPU, added for every GPU.
+              share:
+                type: [number, "null"]
+                description: The part of all recorded seconds of GPUs, from 0 to 1.
+              rentals:
+                type: integer
+                description: >-
+                  How many there were. On a watched marketplace each GPU of a renter counts as one,
+                  because the coordinator does not see which belong together.
+              median_s:
+                type: [integer, "null"]
+                description: How long the one in the middle lasted, of those that ended.
+        days:
+          type: array
+          description: Each day of which something was recorded.
+          items: { $ref: "#/components/schemas/UsageDay" }
+        rentals:
+          type: array
+          description: Who had GPUs, in the order in which they began. The latest 5000.
+          items:
+            type: object
+            required: [id, marketplace, gpus, class, kind, since, ended]
+            properties:
+              id: { type: string }
+              marketplace: { $ref: "#/components/schemas/Marketplace" }
+              gpus:
+                type: array
+                items: { $ref: "#/components/schemas/GpuId" }
+              class:
+                type: string
+                enum: [on_demand, interruptible]
+              kind:
+                type: string
+                x-extensible-enum: [renter, standing, rehearsal]
+              since: { $ref: "#/components/schemas/Time" }
+              ended:
+                description: Null if they had them still when the period or the record ended.
+                oneOf:
+                  - $ref: "#/components/schemas/Time"
+                  - type: "null"
+        rentals_left_out:
+          type: integer
+          description: How many earlier ones are not in that list. They are in every sum.
+        earnings:
+          type: array
+          description: The marketplaces whose earnings the host lets the coordinator read.
+          items: { $ref: "#/components/schemas/Earnings" }
+        earned:
+          type: array
+          description: What was earned everywhere together, for each unit.
+          items:
+            type: object
+            required: [unit, amount, estimated]
+            properties:
+              unit: { type: string }
+              amount: { $ref: "#/components/schemas/Amount" }
+              estimated: { $ref: "#/components/schemas/Amount" }
+    UsageSeconds:
+      type: object
+      description: Seconds of GPUs. Two GPUs for half an hour are 3600.
+      required: [recorded_s, rented_s, kept_s, tested_s, idle_s]
+      properties:
+        recorded_s:
+          type: integer
+          description: How long the machine was watched, counted once however many GPUs it has.
+        rented_s:
+          type: object
+          description: By marketplace.
+          additionalProperties: { type: integer }
+        kept_s:
+          type: integer
+          description: Kept for a marketplace that had no renter on them.
+        tested_s: { type: integer }
+        idle_s: { type: integer }
+    UsageDay:
+      type: object
+      required: [day, recorded_s, rented_s, kept_s, tested_s, idle_s]
+      properties:
+        day: { $ref: "#/components/schemas/Day" }
+        recorded_s: { type: integer }
+        rented_s:
+          type: object
+          additionalProperties: { type: integer }
+        kept_s: { type: integer }
+        tested_s: { type: integer }
+        idle_s: { type: integer }
+    Earnings:
+      type: object
+      required:
+        [marketplace, read_at, trouble, unit, amount, estimated, per_rented_hour, hour_is_of_days, net_of, days, balance, payouts]
+      properties:
+        marketplace: { $ref: "#/components/schemas/Marketplace" }
+        read_at:
+          description: When the marketplace gave these figures. Null if it has given none yet.
+          oneOf:
+            - $ref: "#/components/schemas/Time"
+            - type: "null"
+        trouble:
+          description: Why the last attempt to read them failed, if it did. The figures are older then.
+          oneOf:
+            - type: object
+              required: [at, why]
+              properties:
+                at: { $ref: "#/components/schemas/Time" }
+                why:
+                  type: object
+                  required: [kind]
+                  properties:
+                    kind:
+                      type: string
+                      x-extensible-enum: [not_permitted, failed]
+                    permission:
+                      type: string
+                      description: With `not_permitted`, what the key lacks.
+                    message:
+                      type: string
+                      description: With `failed`, what went wrong. For a person.
+            - type: "null"
+        unit:
+          type: [string, "null"]
+          description: What every amount here is in, such as `USD`.
+        amount:
+          description: The period's sum. Null if there is no figure for any day of it.
+          oneOf:
+            - $ref: "#/components/schemas/Amount"
+            - type: "null"
+        estimated:
+          description: The part of `amount` that is an estimate.
+          $ref: "#/components/schemas/Amount"
+        per_rented_hour:
+          description: What an hour of a rented GPU earned, on the days that `hour_is_of_days` counts.
+          oneOf:
+            - $ref: "#/components/schemas/Amount"
+            - type: "null"
+        hour_is_of_days:
+          type: integer
+          description: How many days have a figure and were recorded almost whole.
+        net_of:
+          type: [string, "null"]
+          description: What was taken off already. Null if the marketplace does not say.
+        days:
+          type: object
+          description: By day. A day without a figure is not here, which is not the same as zero.
+          additionalProperties:
+            type: object
+            required: [amount, source, gpu, storage, bandwidth]
+            properties:
+              amount: { $ref: "#/components/schemas/Amount" }
+              source:
+                type: string
+                enum: [reported, estimated]
+              gpu:
+                oneOf:
+                  - $ref: "#/components/schemas/Amount"
+                  - type: "null"
+              storage:
+                oneOf:
+                  - $ref: "#/components/schemas/Amount"
+                  - type: "null"
+              bandwidth:
+                oneOf:
+                  - $ref: "#/components/schemas/Amount"
+                  - type: "null"
+        balance:
+          description: What the marketplace owes the host now. It can be for more than this machine.
+          oneOf:
+            - $ref: "#/components/schemas/Amount"
+            - type: "null"
+        payouts:
+          description: The payouts of the period, or null if the marketplace does not list them.
+          oneOf:
+            - type: array
+              items:
+                type: object
+                required: [day, amount, state]
+                properties:
+                  day: { $ref: "#/components/schemas/Day" }
+                  amount: { $ref: "#/components/schemas/Amount" }
+                  state: { type: string }
+            - type: "null"
     MarketplaceState:
       type: object
       required: [marketplace, watched, blocks_whole_machine, blocked, off_market, can_take_holds, problem, needs_repair]
@@ -698,6 +1029,7 @@ components:
             - machine_recovered
             - gpu_gone
             - storage_failed
+            - usage_not_recorded
             - still_blocked
             - not_watched
             - repair_needed
@@ -734,6 +1066,7 @@ components:
                 - too_slow
                 - too_long
                 - storage_failed
+                - usage_failed
                 - repair_needed
                 - marketplace_unavailable
                 - machine_unreadable

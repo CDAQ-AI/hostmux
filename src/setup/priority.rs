@@ -17,7 +17,7 @@ use super::{
 use crate::cli::{Exit, Session};
 use crate::clock::SystemClock;
 use crate::engine::change::{Change, Keys};
-use crate::engine::host::Look;
+use crate::engine::host::{Act, Look};
 use crate::engine::record::{Record, State};
 use crate::engine::{self, Plan, Step, Stop};
 use crate::recipe::goes_by::{GoesBy, Heard, as_planned};
@@ -29,15 +29,15 @@ use crate::service::SETTINGS;
 
 /// The machine's own steps that this takes. The coordinator's start is none of them: whoever
 /// stopped it did so for a reason.
-const STEPS: [&str; 3] = ["machine-program", "machine-watched", "machine-settings"];
+pub(super) const STEPS: [&str; 3] = ["machine-program", "machine-watched", "machine-settings"];
 
 /// What would be done.
-struct Planned {
-    record: Record,
-    steps: Vec<Step>,
-    plan: Plan,
-    /// The marketplaces that are connected, with the priority that is wanted.
-    choices: Choices,
+pub(super) struct Planned {
+    pub(super) record: Record,
+    pub(super) steps: Vec<Step>,
+    pub(super) plan: Plan,
+    /// The marketplaces that are connected, as they are wanted.
+    pub(super) choices: Choices,
 }
 
 /// `hostmux set priority <never_displace|on_demand_first>`.
@@ -107,6 +107,33 @@ pub fn set(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result<Ex
         return Ok(exit);
     }
 
+    let done = Done {
+        not_done: "The priority was not changed",
+        again: &format!("hostmux set priority {}", word(wanted)),
+        done: &format!("The coordinator's settings say {} now.", word(wanted)),
+    };
+    carry_out(planned, act, kit, &done, session)
+}
+
+/// What is said of a change to the settings once it is over.
+pub(super) struct Done<'a> {
+    /// That it was not made, before why.
+    pub(super) not_done: &'a str,
+    /// The command that tries it again.
+    pub(super) again: &'a str,
+    /// That it was.
+    pub(super) done: &'a str,
+}
+
+/// Does what a plan says that the host has agreed to.
+pub(super) fn carry_out(
+    planned: Planned,
+    act: &dyn Act,
+    kit: &Kit,
+    says: &Done<'_>,
+    session: &mut Session<'_>,
+) -> io::Result<Exit> {
+    let look = act.as_look();
     // From here on the machine is changed.
     let _lock = match lock(act) {
         Ok(Some(lock)) => lock,
@@ -131,19 +158,18 @@ pub fn set(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result<Ex
         engine::apply(&steps, &planned.plan, &mut record, &[], hands)
     });
     if let Err(stop) = done {
-        show::stopped_at(session.err, &stop, "The priority was not changed")?;
+        show::stopped_at(session.err, &stop, says.not_done)?;
         writeln!(
             session.err,
-            "Run `hostmux set priority {}` again once that is put right.",
-            word(wanted)
+            "Run `{}` again once that is put right.",
+            says.again
         )?;
         return Ok(match stop {
             Stop::Changed(_) => Exit::Attention,
             _ => Exit::Failed,
         });
     }
-    let text = format!("The coordinator's settings say {} now.", word(wanted));
-    show::wrapped(session.out, "", &text)?;
+    show::wrapped(session.out, "", says.done)?;
     let seen = seen(look, &record);
     coordinator(kit, look, &record, &seen, session).map(exit_of)
 }

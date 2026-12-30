@@ -36,6 +36,7 @@ pub struct Command {
     pub details: &'static str,
 }
 
+#[cfg_attr(feature = "usage", allow(dead_code))]
 const fn planned(name: &'static str, summary: &'static str, changes: bool) -> Command {
     Command {
         name,
@@ -450,6 +451,40 @@ Exit status:
      rehearsal went cannot be told
   3  This build cannot ask one of them";
 
+#[cfg(feature = "usage")]
+const USAGE: &str = "\
+Usage: hostmux usage [options]
+       hostmux usage earnings <on|off> <marketplace> [--yes] [--dry-run]
+       hostmux usage clear
+
+Options:
+  --days <number>  The last days up to today, 30 if you do not say, 400 at the most
+  --from <day>     From this day on, as in 2026-01-31, in place of --days
+  --to <day>       Up to this day and with it. Today if you do not say
+  --by-day         A row for each day
+  --rentals        A row for each rental, with its GPUs and its times
+  --json           Print all of it for a program
+  --csv            Print the same table for a spreadsheet, with lengths in seconds
+  --follow         Stay open and show each change. Only --json goes with it
+
+It asks the coordinator, which keeps a record of who had each GPU for 400 days, on this
+machine alone. Days are in UTC. Time in which the coordinator did not run is not
+recorded: it is shown as that, and is neither idle nor in a share.
+
+`earnings on` has the coordinator ask a marketplace, at most once an hour, what you earned
+there. It is off until you turn it on. The plan says which permission the key needs. The
+coordinator starts again to read the setting, which keeps every hold.
+
+`clear` removes the record and the kept earnings, after a typed yes.
+
+Exit status:
+  0  It is shown, set or removed
+  4  Needs attention: the coordinator does not run, there was no yes, or something has to be
+     put right first
+  1  Failed: the coordinator did not answer or cannot read its record, or something could
+     not be written
+  3  This build cannot read that marketplace's earnings";
+
 /// Every command, in the order a host meets them.
 pub const COMMANDS: &[Command] = &[
     available(
@@ -513,6 +548,14 @@ pub const COMMANDS: &[Command] = &[
         true,
         RESERVE,
     ),
+    #[cfg(feature = "usage")]
+    available(
+        "usage",
+        "Show which marketplace rented the GPUs and when",
+        true,
+        USAGE,
+    ),
+    #[cfg(not(feature = "usage"))]
     planned(
         "usage",
         "Show which marketplace rented the GPUs and when",

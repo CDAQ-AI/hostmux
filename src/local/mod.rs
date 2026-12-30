@@ -6,6 +6,8 @@ pub mod client;
 mod peer;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "usage")]
+mod usage;
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,6 +43,10 @@ pub const OPERATIONS: &[(&str, &str, &str)] = &[
     ("POST", "/v1/holds/{id}/release", "releaseHold"),
     ("GET", "/v1/events", "streamEvents"),
     ("GET", "/v1/report", "getReport"),
+    #[cfg(feature = "usage")]
+    ("GET", "/v1/usage", "getUsage"),
+    #[cfg(feature = "usage")]
+    ("POST", "/v1/usage/clear", "clearUsage"),
 ];
 
 /// How much one caller can take of the coordinator.
@@ -191,6 +197,10 @@ impl Server {
     }
 
     fn reply(&self, stream: &UnixStream, caller: &Caller, request: &Request) -> (u16, Vec<u8>) {
+        #[cfg(feature = "usage")]
+        if let Some(reply) = usage::reply(&self.coordinator, caller, request) {
+            return reply.unwrap_or_else(|error| error);
+        }
         let release = request
             .path
             .strip_prefix("/v1/holds/")
@@ -206,10 +216,7 @@ impl Server {
             ("POST", "/v1/holds", _) => self.create(stream, caller, &request.body),
             ("POST", _, Some(id)) => self.release(caller, id, &request.body),
             (_, "/v1/status" | "/v1/gpus" | "/v1/holds" | "/v1/events" | "/v1/report", _)
-            | (_, _, Some(_)) => {
-                let message = "this path does not take that method";
-                Err((405, problem("method_not_allowed", message)))
-            }
+            | (_, _, Some(_)) => Err(no_such_method()),
             _ => Err((404, problem("not_found", "there is nothing at this path"))),
         };
         reply.unwrap_or_else(|error| error)
@@ -356,6 +363,11 @@ fn ok(status: u16, value: &impl Serialize) -> (u16, Vec<u8>) {
 
 fn problem(code: &str, message: &str) -> Vec<u8> {
     json(&serde_json::json!({ "error": { "code": code, "message": message } }))
+}
+
+fn no_such_method() -> (u16, Vec<u8>) {
+    let message = "this path does not take that method";
+    (405, problem("method_not_allowed", message))
 }
 
 fn bad(message: &str) -> (u16, Vec<u8>) {

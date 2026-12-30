@@ -123,7 +123,11 @@ pub enum Repair {
 }
 
 /// The version of the interface's document that this build serves.
-pub const INTERFACE: &str = "1.2.0";
+pub const INTERFACE: &str = if cfg!(feature = "usage") {
+    "1.3.0"
+} else {
+    "1.2.0"
+};
 
 /// The status read's answer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -256,6 +260,9 @@ pub struct Report {
     pub looked_at: Option<Timestamp>,
     /// When the steps of setup were last looked at.
     pub checked_at: Option<Timestamp>,
+    /// What the rental record adds, if one is kept.
+    #[cfg(feature = "usage")]
+    pub usage: Option<crate::usage::Now>,
 }
 
 pub(super) fn report(
@@ -337,6 +344,8 @@ pub(super) fn report(
         alerts,
         looked_at: state.looked_at,
         checked_at: state.looks.at,
+        #[cfg(feature = "usage")]
+        usage: of.usage().map(|(usage, _)| usage.now()),
     }
 }
 

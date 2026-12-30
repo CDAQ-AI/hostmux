@@ -11,6 +11,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+#[cfg(feature = "usage")]
+use super::ReadsEarnings;
 use super::{
     Advanced, Amount, Answer, At, Choice, Choices, Existing, Kept, ListingChoice, Offers, Options,
     ReadsKey, Recipe, SETUP_AGAIN, Setting, Standing, Wait,
@@ -311,6 +313,14 @@ fn setting_now(look: &dyn Look, record: &Record) -> Result<Option<Value>, Troubl
     };
     let mut entries = entries.unwrap_or_default().into_iter();
     Ok(entries.find(|it| it.name == NAME).map(|it| it.entry))
+}
+
+/// Whether the coordinator's settings have it read the host's earnings on Vast.
+#[cfg(feature = "usage")]
+fn reads_earnings(look: &dyn Look) -> bool {
+    let record = Record::read(look).unwrap_or_default();
+    let entry = setting_now(look, &record).ok().flatten();
+    entry.is_some_and(|entry| entry["earnings"] == json!(true))
 }
 
 /// Setup's own key file, if it is there. An error if what is there is no use.
@@ -1237,11 +1247,32 @@ impl Recipe for VastRecipe {
     fn setting(&self, choices: &Choices, at: At<'_>) -> Option<Setting> {
         // Without a number, a step says so and nothing is written.
         let machine = number(at.look, choices.chosen.get(NAME)).ok()?;
-        Some(Setting::Watched(json!({
+        #[allow(unused_mut)]
+        let mut entry = json!({
             "marketplace": NAME,
             "machine": machine,
             "key_file": KEY_FILE,
-        })))
+        });
+        // The answers do not say it, and a setup that runs again must not turn it off.
+        #[cfg(feature = "usage")]
+        if reads_earnings(at.look) {
+            entry["earnings"] = json!(true);
+        }
+        Some(Setting::Watched(entry))
+    }
+
+    #[cfg(feature = "usage")]
+    fn earnings(&self) -> Option<ReadsEarnings> {
+        Some(ReadsEarnings {
+            says: "The coordinator then asks Vast, at most once an hour, what this machine earned on \
+                   each day and what Vast owes the account. The figures stay on this machine, and \
+                   nobody but root is shown them. It never asks for a payout.",
+            key: "Its key needs the permission billing_read for that, which also lets it read the \
+                  account's invoices and balance. A key made without it goes on working for \
+                  everything else. To give it one, make a new key on Vast with machine_read, \
+                  instance_read, instance_write, misc and billing_read, remove \
+                  /etc/hostmux/vast.key, and run `hostmux setup` again.",
+        })
     }
 
     fn steps_without(&self) -> Vec<Step> {

@@ -1642,6 +1642,8 @@ impl Alerts for On {
                     _ => None,
                 }
             }
+            // Nothing here keeps a rental record.
+            Alert::UsageNotRecorded(_) => Some("not so"),
             Alert::DoubleBooking { gpu, marketplaces } => {
                 let mut pair = marketplaces.clone();
                 pair.sort();

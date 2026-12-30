@@ -163,6 +163,9 @@ struct State {
     /// What is odd in the list of instances that is being read, page by page.
     odd_pages: Vec<Odd>,
     /// GPUs of this machine that someone has elsewhere, and what became of them.
+    /// What was earned: the answer as it is, and what each request asked for.
+    earned: Value,
+    earned_asked: Vec<String>,
     guarded: BTreeSet<u32>,
     /// Those of them that may be open until they are covered once.
     exposed: BTreeSet<u32>,
@@ -467,6 +470,8 @@ impl Server {
                 after_instances: None,
                 after_offers: None,
                 odd_pages: Vec::new(),
+                earned: json!({ "per_machine": [], "per_day": [] }),
+                earned_asked: Vec::new(),
                 guarded: BTreeSet::new(),
                 exposed: BTreeSet::new(),
                 started: BTreeSet::new(),
@@ -711,6 +716,17 @@ impl Double {
 
     pub fn revoke(&self, key: &str) {
         self.state().keys.remove(key);
+    }
+
+    /// Answers this to the next requests for what the host earned. It is as Vast documents it:
+    /// nobody has seen a real one here.
+    pub fn earn(&self, answer: Value) {
+        self.state().earned = answer;
+    }
+
+    /// What each request for it asked, without the `?`.
+    pub fn earned_asked(&self) -> Vec<String> {
+        self.state().earned_asked.clone()
     }
 
     pub fn list(&self, is_listed: bool) {
@@ -1038,6 +1054,9 @@ impl Double {
             ("DELETE", ["api", "v0", "instances", _]) => ("destroy", "instance_write"),
             ("PUT", ["api", "v0", "machines", _, "minbid"]) => ("price", "machine_write"),
             ("PUT", ["api", "v0", "machines", "create_asks"]) => ("list", "machine_write"),
+            ("GET", ["api", "v0", "users", "me", "machine-earnings"]) => {
+                ("earnings", "billing_read")
+            }
             _ => ("", ""),
         };
         let now = self.clock.elapsed();
@@ -1140,6 +1159,11 @@ impl Double {
                 self.make_listing(body, now)
             }
             "contracts" => Some(self.show_contracts(number(3), now)),
+            "earnings" => {
+                let mut state = self.state();
+                state.earned_asked.push(query.to_owned());
+                Some(Reply(200, state.earned.clone()))
+            }
             "instances" => {
                 let reply = self.show_instances(key, query, now);
                 let step = self.state().after_instances.take();

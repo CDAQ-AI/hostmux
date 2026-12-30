@@ -32,7 +32,7 @@ A block is an instance in your Vast account with the label `hostmux-` and your m
 - It never displaces an on-demand renter. It displaces an interruptible one only if you turn on [that priority](../how-it-works.md#priority-between-renters), and only by an on-demand rental of your own, which makes Vast pause the interruptible one.
 - It never makes an interruptible bid, and never rents a machine that is not yours.
 
-These are all the calls that the coordinator, setup, `verify`, `list`, `add`, `remove` and `uninstall` make, but for the listing's own below. A test compares this table with the code. Another one looks for addresses in all of the source, and fails if one is written anywhere but in the file that makes these requests and in the list of the marketplaces that hostmux can reach. That catches a slip, and not someone who hides an address on purpose.
+These are all the calls that the coordinator, setup, `verify`, `list`, `add`, `remove` and `uninstall` make, but for the listing's own and the one for earnings below. A test compares this table with the code. Another one looks for addresses in all of the source, and fails if one is written anywhere but in the file that makes these requests and in the list of the marketplaces that hostmux can reach. That catches a slip, and not someone who hides an address on purpose.
 
 <!-- calls:start -->
 | Call | What for |
@@ -57,7 +57,15 @@ Vast answers the first two with a redirect unless they end in a slash. hostmux f
 | `PUT /api/v0/machines/create_asks/` | Make this machine's listing, or give it new values |
 <!-- listing-calls:end -->
 
-**Two of these, the price for machine 0 and the removal of instance 0, are writes that are meant to find nothing to change.** Vast does not show what a key may do, but it says so when it refuses. So the coordinator sends each of these once when it starts, and does not send it again until the next start. A run of `setup`, or of `check` with answers or a key that setup wrote, sends each once as well. There is one exception. If Vast answers that the request came too soon (429), it did not look at it, and hostmux sends it again after the wait that Vast names, four times in all at the most:
+A build with the feature `usage` can make one more, and does only once you have [turned earnings on](#earnings):
+
+<!-- earnings-calls:start -->
+| Call | What for |
+| --- | --- |
+| `GET /api/v0/users/me/machine-earnings` | What this machine earned on each day, and the account's balance |
+<!-- earnings-calls:end -->
+
+**Two of the first table's, the price for machine 0 and the removal of instance 0, are writes that are meant to find nothing to change.** Vast does not show what a key may do, but it says so when it refuses. So the coordinator sends each of these once when it starts, and does not send it again until the next start. A run of `setup`, or of `check` with answers or a key that setup wrote, sends each once as well. There is one exception. If Vast answers that the request came too soon (429), it did not look at it, and hostmux sends it again after the wait that Vast names, four times in all at the most:
 
 1. `PUT /api/v0/machines/0/minbid/` is the call that sets a price, for machine 0, which Vast does not have. Its body is `{}`, so it names no price either. A key without `machine_write` is refused for that reason (401), and that is the answer hostmux wants. Vast tells a key that has it that there is no such machine (422).
 2. `DELETE /api/v0/instances/0/` destroys instance 0, which does not exist either. A key with `instance_write` is told so (404), and one without it is refused (401). The call is left out if the first answer already rules the key out.
@@ -81,6 +89,23 @@ hostmux checks the key when it starts. If `machine_read` or `instance_write` is 
 The key can still rent machines and destroy instances on your account, because Vast has no narrower permission for blocks, and it can read your account's page. Treat it like a password. It lives in a file that belongs to the user that the coordinator runs as, `hostmux`, and that nobody else can read (`chmod 600`). hostmux sends it to `console.vast.ai` and nowhere else. It is never logged.
 
 hostmux connects to Vast directly. It cannot use a proxy, so a host that reaches the internet only through one cannot use this adapter.
+
+## Earnings
+
+[`hostmux usage`](../usage.md) can show what this machine earned on Vast. A release does not have it yet. It is off until you run `sudo hostmux usage earnings on vast`, and the key needs one more permission for it, `billing_read`. Vast describes it as ["Viewing invoices and earnings"](https://docs.vast.ai/api-reference/permissions), so with it the key can read your invoices too. A key without it goes on working for everything else.
+
+```json
+{ "api": { "machine_read": {}, "instance_read": {}, "instance_write": {}, "misc": {}, "billing_read": {} } }
+```
+
+A key cannot be changed in place here: remove `/etc/hostmux/vast.key` and run `sudo hostmux setup` again with the new one.
+
+- hostmux asks [Vast's own report](https://docs.vast.ai/api-reference/billing/show-earnings) for this machine's days, at most once an hour. Nothing is estimated.
+- The same answer has your account's name, address and tax details. hostmux does not read them out of it, so they are neither kept nor shown nor logged.
+- An answer that is about another machine too, or whose days do not add up to what it says of this machine, is not used.
+- Vast's documents do not say whether its fee is taken off these figures, so `usage` says that it is not known. The balance is the whole account's, and not this machine's alone.
+- Payouts are only in Vast's console.
+- This was built from Vast's documents and tested against a double of Vast. It has not yet asked Vast itself.
 
 ## What it can cost you
 
