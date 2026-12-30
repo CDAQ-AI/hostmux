@@ -137,9 +137,7 @@ pub(super) fn plan(out: &mut dyn Write, kit: &Kit, survey: &Survey) -> io::Resul
     }
     let nothing = match survey.unread {
         // The note at the end says why.
-        Some(_) => {
-            "Every step is as setup left it, and the coordinator may not have read all of it."
-        }
+        Some(_) => UNREAD,
         None => NOTHING,
     };
     steps_or(out, kit, plan, nothing)?;
@@ -156,21 +154,25 @@ pub(super) fn plan(out: &mut dyn Write, kit: &Kit, survey: &Survey) -> io::Resul
         wrapped(out, "  ", &format!("{note}."))?;
     }
     if survey.choices.rehearse == Some(true) {
-        let text = format!(
-            "At the end, a rehearsal: hostmux takes one free GPU, looks that each marketplace that it \
-             watches offers nothing of the machine meanwhile, gives it back, and looks that all is \
-             offered again. {}. If it is cut off, all of that stays so until `sudo hostmux verify \
-             --rehearse` ends it. If one has passed already, no GPU is free, or it could \
-             not be told now, none is taken.",
-            super::rehearsal::MEANWHILE
-        );
         writeln!(out)?;
-        wrapped(out, "  ", &text)?;
+        wrapped(out, "  ", &rehearsal())?;
     }
     if survey.is_untold && !survey.has_changed {
         writeln!(out, "\nNothing was changed.")?;
     }
     writeln!(out)
+}
+
+/// What the plan says of the rehearsal at its end.
+pub(super) fn rehearsal() -> String {
+    format!(
+        "At the end, a rehearsal: hostmux takes one free GPU, looks that each marketplace that it \
+         watches offers nothing of the machine meanwhile, gives it back, and looks that all is \
+         offered again. {}. If it is cut off, all of that stays so until `sudo hostmux verify \
+         --rehearse` ends it. If one has passed already, no GPU is free, or it could \
+         not be told now, none is taken.",
+        super::rehearsal::MEANWHILE
+    )
 }
 
 /// What is in the way of these steps. What is in the way of several is said once.
@@ -229,7 +231,11 @@ pub(super) fn by_hand(out: &mut dyn Write, listings: &[ByHand]) -> io::Result<()
     Ok(())
 }
 
-const NOTHING: &str = "Nothing is missing.";
+pub(super) const NOTHING: &str = "Nothing is missing.";
+
+/// Said in place of that if the coordinator has not said what it goes by.
+pub(super) const UNREAD: &str =
+    "Every step is as setup left it, and the coordinator may not have read all of it.";
 
 pub(super) fn steps(out: &mut dyn Write, kit: &Kit, plan: &Plan) -> io::Result<()> {
     steps_or(out, kit, plan, NOTHING)
@@ -290,6 +296,11 @@ fn steps_or(out: &mut dyn Write, kit: &Kit, plan: &Plan, nothing: &str) -> io::R
 }
 
 pub(super) fn listing(out: &mut dyn Write, listing: &Listing, record: &Record) -> io::Result<()> {
+    wrapped(out, "  - ", &left_as_it_is(listing, record))
+}
+
+/// Says that a listing stays as it is, and where the host ends it.
+pub(super) fn left_as_it_is(listing: &Listing, record: &Record) -> String {
     let how = match listing.created {
         true => "hostmux gave it its values",
         false if record.has_sent_listing(&listing.marketplace) => {
@@ -297,11 +308,10 @@ pub(super) fn listing(out: &mut dyn Write, listing: &Listing, record: &Record) -
         }
         false => "it was there already",
     };
-    let text = format!(
+    format!(
         "Your listing on {} is left as it is ({how}). You end it in {}.",
         listing.marketplace, listing.ends_at
-    );
-    wrapped(out, "  - ", &text)
+    )
 }
 
 pub(super) fn risk(out: &mut dyn Write, risk: &Risk) -> io::Result<()> {
@@ -350,6 +360,13 @@ pub(super) fn in_the_way(out: &mut dyn Write, plan: &Plan, what: &str) -> io::Re
 
 /// Says for which chosen marketplaces nothing was done.
 pub(super) fn unconnected(out: &mut dyn Write, kit: &Kit, choices: &Choices) -> io::Result<()> {
+    let mut said = of_unconnected(kit, choices).into_iter();
+    said.try_for_each(|text| wrapped(out, "", &text))
+}
+
+/// The same as sentences.
+pub(super) fn of_unconnected(kit: &Kit, choices: &Choices) -> Vec<String> {
+    let mut said = Vec::new();
     let entries = kit.marketplaces.iter();
     let names: Vec<&str> = entries
         .filter(|it| choices.chosen.contains_key(&it.name) && !kit.has_recipe(&it.name))
@@ -357,34 +374,37 @@ pub(super) fn unconnected(out: &mut dyn Write, kit: &Kit, choices: &Choices) -> 
         .collect();
     let is_shared = choices.chosen.keys().any(|name| kit.has_recipe(name));
     if !names.is_empty() {
-        let text = format!(
+        said.push(format!(
             "This build of hostmux cannot connect {} yet. Nothing was done there, and no key was \
              asked for.",
             names.join(" and ")
-        );
-        wrapped(out, "", &text)?;
+        ));
     }
     if !is_shared {
         let text = "No marketplace is connected, so no GPU is shared and none is protected from a \
                     double booking.";
-        wrapped(out, "", text)?;
+        said.push(text.to_owned());
     }
-    Ok(())
+    said
 }
 
 pub(super) fn done(out: &mut dyn Write, record: &Record) -> io::Result<()> {
     writeln!(out)?;
-    let mine = record.changes.iter().filter(|row| !row.is_listing());
-    let count = mine.count();
-    let text = format!(
-        "Done. {count} changes of this machine are in {}. `hostmux uninstall` undoes them.",
-        record::FILE
-    );
-    wrapped(out, "", &text)?;
+    wrapped(out, "", &of_done(record))?;
     for listing in &record.listings {
         self::listing(out, listing, record)?;
     }
     Ok(())
+}
+
+/// How many changes are written down, and what undoes them.
+pub(super) fn of_done(record: &Record) -> String {
+    let mine = record.changes.iter().filter(|row| !row.is_listing());
+    let count = mine.count();
+    format!(
+        "Done. {count} changes of this machine are in {}. `hostmux uninstall` undoes them.",
+        record::FILE
+    )
 }
 
 /// Says where a run stopped, and what is left of that step. `how` is what became of the run

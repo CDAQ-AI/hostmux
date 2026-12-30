@@ -1427,6 +1427,13 @@ impl Recipe for VastRecipe {
         true
     }
 
+    fn beside_its_name(&self) -> Option<&str> {
+        Some(
+            "hostmux can only block all of it there: while someone else has a GPU, nobody can rent \
+             the others on Vast",
+        )
+    }
+
     fn offers(&self, setting: &Value, look: &dyn Look) -> Option<Result<Offers, String>> {
         let read = || -> Result<Offers, Trouble> {
             let session = self.session_of(setting, look)?;

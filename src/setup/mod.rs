@@ -4,6 +4,7 @@
 pub mod answers;
 mod lost;
 mod one;
+pub mod page;
 pub mod person;
 mod priority;
 mod rehearsal;
@@ -27,6 +28,7 @@ use serde_json::Value;
 
 use self::answers::{cannot_choose, date, missing, price};
 use self::one::Task;
+use self::page::{Given, Progress};
 pub use self::priority::set;
 pub use self::release::release;
 pub use self::remove::remove;
@@ -96,6 +98,22 @@ struct Options {
     knows: Option<String>,
     /// The digest of the installed hostmux that this one takes over from.
     over: Option<String>,
+    /// The answers and the keys that were typed into the web page, in place of a file with them.
+    given: Option<Given>,
+}
+
+impl Options {
+    /// Whether the answers are all there, so that nobody is asked for any.
+    const fn has_answers(&self) -> bool {
+        self.answers.is_some() || self.given.is_some()
+    }
+
+    /// Tells the web page how far the run is, if one started it.
+    fn tell(&self, what: impl FnOnce(&Progress)) {
+        if let Some(given) = &self.given {
+            what(&given.progress);
+        }
+    }
 }
 
 /// Reads the options. `None` if one is not known. It is not repeated: it may be a
@@ -732,6 +750,14 @@ fn plan(
         },
     };
     let choices = match (&task, &options.answers) {
+        (Task::Setup, _) if options.given.is_some() => {
+            let given = options.given.iter();
+            keys.extend(given.clone().flat_map(|it| it.keys.clone()));
+            given
+                .map(|it| it.choices.clone())
+                .next()
+                .unwrap_or_default()
+        }
         (Task::One(one), _) => match one.choices(options, kit, look, keys, session)? {
             Ok(choices) => choices,
             Err(exit) => return Ok(Err(exit)),
@@ -776,12 +802,12 @@ fn plan(
         let standing = Standing::NeedsAttention;
         return Ok(Err(stopped(session, options.json, standing, &why)?));
     }
-    let survey = survey(look, kit, &task, choices, keys, options.answers.is_some());
+    let survey = survey(look, kit, &task, choices, keys, options.has_answers());
     let standing = survey.standing();
     if options.json {
         show::json(session.out, look, kit, &survey, survey.whole_standing())?;
     } else {
-        if options.answers.is_some() {
+        if options.has_answers() {
             show::machine(session.out, &survey)?;
         }
         show::plan(session.out, kit, &survey)?;
@@ -1278,9 +1304,7 @@ fn read_key(
     })
 }
 
-/// Says which keys the host can revoke now, each of which hostmux needed only once:
-/// those of this run, and those of an earlier one that sent a listing. That one may
-/// have been cut off before it said so, and whether it was cannot be told.
+/// Says which keys the host can revoke now. See [`to_revoke`].
 fn say_what_to_revoke(
     kit: &Kit,
     keys: &Keys,
@@ -1288,6 +1312,28 @@ fn say_what_to_revoke(
     is_done: bool,
     session: &mut Session<'_>,
 ) -> io::Result<()> {
+    for text in to_revoke(kit, keys, before, is_done, false) {
+        show::wrapped(session.out, "", &text)?;
+    }
+    Ok(())
+}
+
+/// The keys that the host can revoke now, each of which hostmux needed only once:
+/// those of this run, and those of an earlier one that sent a listing. That one may
+/// have been cut off before it said so, and whether it was cannot be told. `is_typed` is for
+/// keys that came from no file.
+fn to_revoke(
+    kit: &Kit,
+    keys: &Keys,
+    before: &Record,
+    is_done: bool,
+    is_typed: bool,
+) -> Vec<String> {
+    let mut said = Vec::new();
+    let file = match is_typed {
+        true => "",
+        false => ", and delete the file that it is in",
+    };
     for (marketplace, key) in keys.keys() {
         let Some(entry) = kit.entry(marketplace) else {
             continue;
@@ -1300,12 +1346,10 @@ fn say_what_to_revoke(
             true => "hostmux needs it no more. Revoke it now",
             false => "It is needed again only to run setup again. Otherwise revoke it now",
         };
-        let text = format!(
-            "The key `{key}` for {}: {when}, in {place}, and delete the file that it is in. \
-             hostmux kept no copy.",
+        said.push(format!(
+            "The key `{key}` for {}: {when}, in {place}{file}. hostmux kept no copy.",
             entry.title
-        );
-        show::wrapped(session.out, "", &text)?;
+        ));
     }
     let offers = before.changes.iter().filter_map(|row| match &row.change {
         Change::Listing(offer) => Some((&offer.marketplace, offer)),
@@ -1318,15 +1362,14 @@ fn say_what_to_revoke(
             let Some(place) = named.revoke_at.as_ref().filter(|_| !is_said) else {
                 continue;
             };
-            let text = format!(
+            said.push(format!(
                 "An earlier run was given the key `{}` for {}. If you have not revoked it since, \
                  revoke it now, in {place}, and delete the file that it is in. hostmux kept no copy.",
                 named.name, offer.title
-            );
-            show::wrapped(session.out, "", &text)?;
+            ));
         }
     }
-    Ok(())
+    said
 }
 
 fn change_machine(
@@ -1342,6 +1385,9 @@ fn change_machine(
     let rehearses = &mut has_to_rehearse;
     let exit = apply(one, options, kit, act, &mut keys, session, rehearses)?;
     say_what_to_revoke(kit, &keys, &before, exit == Exit::Ok, session)?;
+    options.tell(|progress| {
+        progress.names_keys(to_revoke(kit, &keys, &before, exit == Exit::Ok, true));
+    });
     if !has_to_rehearse {
         return Ok(exit);
     }
@@ -1351,11 +1397,14 @@ fn change_machine(
     let clock = session.clock.unwrap_or(&clock);
     writeln!(session.out, "\nThe rehearsal:")?;
     let out = &mut *session.out;
+    options.tell(|progress| progress.rehearses());
     let mut tell = |text: &str| {
+        options.tell(|progress| progress.says(text));
         let _ = show::wrapped(out, "- ", &format!("{text}."));
         let _ = out.flush();
     };
     let rehearsal = rehearsal::rehearse(kit, act, clock, true, &mut tell);
+    options.tell(|progress| progress.has_rehearsed(&rehearsal));
     verify::told(session.out, &rehearsal)?;
     let rehearsed = match rehearsal.state {
         // The machine is set up either way.
@@ -1388,14 +1437,20 @@ fn apply(
         return Ok(Exit::Failed);
     };
     if options.plan.is_some() && options.plan != survey.digest {
-        let why = "this is not the plan that `--plan` names. The plan changed since, or a run did \
-                   some or all of it. The plan as it is now is above, with its own digest";
+        let why = match options.given {
+            Some(_) => "the plan changed since you read it, or another run did some or all of it",
+            None => {
+                "this is not the plan that `--plan` names. The plan changed since, or a run did \
+                 some or all of it. The plan as it is now is above, with its own digest"
+            }
+        };
         return attention(session, why);
     }
     let standing = survey.whole_standing();
     if !survey.has_work(kit) {
         *has_to_rehearse = survey.choices.rehearse == Some(true);
-        verify::summary(kit, &survey.choices, act.as_look(), session.out)?;
+        let answers = verify::summary(kit, &survey.choices, act.as_look(), session.out)?;
+        options.tell(|progress| progress.is_applied(answers, &survey.by_hand));
         show::unconnected(session.out, kit, &survey.choices)?;
         return Ok(exit_of(standing));
     }
@@ -1406,7 +1461,7 @@ fn apply(
     if let Err(why) = read_keys(kit, &survey, act.as_look(), keys, session)? {
         return attention(session, &why);
     }
-    if options.answers.is_none() {
+    if !options.has_answers() {
         for risk in kit.risks(&survey.choices) {
             writeln!(session.out)?;
             show::risk(session.out, risk)?;
@@ -1460,8 +1515,17 @@ fn apply(
     let clock = SystemClock::default();
     let clock = session.clock.unwrap_or(&clock);
     writeln!(session.out)?;
+    options.tell(|progress| progress.begins(kit, &survey.plan));
     let result = with_hands(act, clock, keys, kit, session.out, |hands| {
-        engine::apply(&steps, &survey.plan, &mut record, &listings, hands)
+        let mut tell = |text: &str| {
+            options.tell(|progress| progress.says(text));
+            (hands.tell)(text);
+        };
+        let mut hands = Hands {
+            tell: &mut tell,
+            ..*hands
+        };
+        engine::apply(&steps, &survey.plan, &mut record, &listings, &mut hands)
     });
     if result.is_ok() {
         // The coordinator watches it again. If this is not written down, it is as well: what
@@ -1480,7 +1544,8 @@ fn apply(
             *has_to_rehearse = survey.choices.rehearse == Some(true);
             show::done(session.out, &record)?;
             show::by_hand(session.out, &survey.by_hand)?;
-            verify::summary(kit, &survey.choices, act.as_look(), session.out)?;
+            let answers = verify::summary(kit, &survey.choices, act.as_look(), session.out)?;
+            options.tell(|progress| progress.is_applied(answers, &survey.by_hand));
             show::unconnected(session.out, kit, &survey.choices)?;
             // One that was started again was looked at. `list` goes on with any that runs.
             let is_started =

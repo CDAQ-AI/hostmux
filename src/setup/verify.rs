@@ -177,20 +177,28 @@ pub fn verify(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result
 
 /// How a rehearsal went, for the host.
 pub(super) fn told(out: &mut dyn Write, rehearsal: &Rehearsal) -> io::Result<()> {
+    for text in of_rehearsal(rehearsal) {
+        show::wrapped(out, "", &text)?;
+    }
+    writeln!(out)
+}
+
+/// The same as sentences.
+pub(super) fn of_rehearsal(rehearsal: &Rehearsal) -> Vec<String> {
     let how = match rehearsal.state {
         End::Passed => "The rehearsal passed",
         End::Deferred => "The rehearsal is deferred",
         End::Failed => "THE REHEARSAL FAILED",
         End::Unclear => "How the rehearsal went cannot be told",
     };
-    show::wrapped(out, "", &format!("{how}: {}.", rehearsal.says))?;
+    let mut said = vec![format!("{how}: {}.", rehearsal.says)];
     if rehearsal.state == End::Failed {
         let text = "From now on the coordinator refuses every marketplace's agent a GPU, until a \
                     rehearsal passes: `sudo hostmux verify --rehearse`. It goes on blocking GPUs \
                     for renters of the marketplaces that it watches.";
-        show::wrapped(out, "", text)?;
+        said.push(text.to_owned());
     }
-    writeln!(out)
+    said
 }
 
 pub(super) fn in_words(sharing: Sharing) -> String {
@@ -234,16 +242,18 @@ pub(super) fn summary(
     choices: &Choices,
     look: &dyn Look,
     out: &mut dyn Write,
-) -> io::Result<()> {
+) -> io::Result<Vec<Answer>> {
     let Ok(Found::File(settings)) = look.find(service::SETTINGS) else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let entries = service::entries(&settings.bytes).unwrap_or_default();
     let chosen = entries
         .iter()
         .filter(|it| choices.chosen.contains_key(&it.name));
     let answers = chosen.filter_map(|it| kit.recipe(&it.name)?.verify(&it.entry, look));
-    write(out, &answers.collect::<Vec<_>>())
+    let answers: Vec<Answer> = answers.collect();
+    write(out, &answers)?;
+    Ok(answers)
 }
 
 fn write(out: &mut dyn Write, answers: &[Answer]) -> io::Result<()> {
