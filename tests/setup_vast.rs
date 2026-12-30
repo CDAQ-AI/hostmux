@@ -324,6 +324,17 @@ fn the_page_offers_what_this_build_connects() {
     let later = text.split_once("Coming soon").expect("the others").1;
     assert!(later.contains("CDAQ") && !later.contains("Vast"), "{later}");
     list.says("nobody can rent the others on Vast");
+    // The page has as few words with the real list, with room for a sentence of another recipe
+    // before anybody has to look at the limit of 70.
+    let main = list.body.split_once("<main").expect("the content").1;
+    let main = format!("<main{}", main.split_once("</main>").expect("its end").0);
+    let words = page::words(&main, false);
+    let count = words.split_whitespace().count();
+    assert!(count <= 64, "{count} words: {words}");
+    // Its risks are there for whoever opens them.
+    for id in ["fail verification", "reliability score"] {
+        list.says(id);
+    }
     assert_eq!(
         page.form("/marketplaces", &[("of:cdaq", "yes")]).status,
         422

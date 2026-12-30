@@ -760,9 +760,7 @@ fn marketplaces(rows: &[Row], asked: &Asked<'_>) -> Page {
         Html::from([
             el("strong", &[], &row.title),
             own.into(),
-            row.is_installed
-                .then(|| line("Its software is on this machine"))
-                .into(),
+            row.is_installed.then(|| line("Installed here")).into(),
             row.says
                 .as_deref()
                 .map(|it| line(&sentence_case(it)))
@@ -816,8 +814,7 @@ fn marketplaces(rows: &[Row], asked: &Asked<'_>) -> Page {
         [
             asked.problem().into(),
             sentence(
-                "Whoever rents a GPU first has it, and hostmux blocks it on the others until \
-                 they leave.",
+                "Whoever rents a GPU first has it, and hostmux blocks it elsewhere until they leave.",
             ),
             form(
                 "/marketplaces",
