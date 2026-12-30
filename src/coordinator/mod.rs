@@ -399,6 +399,15 @@ impl Trouble {
     }
 }
 
+/// What a watched marketplace showed of this machine, for the host to see.
+#[derive(Clone, Debug)]
+struct Shown {
+    /// The GPUs that cannot be rented there, by a block or because nothing can.
+    blocked: BTreeSet<GpuId>,
+    /// The machine is not on offer there.
+    off_market: bool,
+}
+
 struct State {
     book: Book,
     /// The kept book is not this one.
@@ -409,6 +418,8 @@ struct State {
     machine_error: Option<MachineError>,
     /// One for each adapter.
     troubles: Vec<Trouble>,
+    /// What the last look that each adapter answered showed. Nothing before the first one.
+    shown: Vec<Option<Shown>>,
     /// The double bookings that the host has been told of and that are still so.
     conflicts: Vec<Alert>,
     /// The GPUs that have gone and who had each, as the host has been told, and
@@ -628,6 +639,7 @@ impl Coordinator {
                 is_read: false,
                 machine_error: None,
                 troubles: vec![Trouble::default(); count],
+                shown: vec![None; count],
                 conflicts: Vec::new(),
                 gone: BTreeMap::new(),
                 storage_error: None,
@@ -764,6 +776,10 @@ impl Coordinator {
                 Err(error) => Some(error.clone()),
             };
             let Ok(seen) = seen else { continue };
+            state.shown[index] = Some(Shown {
+                blocked: seen.blocked.clone(),
+                off_market: seen.off_market,
+            });
             let unshown = &mut state.troubles[index].unshown;
             unshown.retain(|gpu| !seen.blocked.contains(gpu));
             let need = Need::of(state, marketplace, self.parts.adapters[index].scope());

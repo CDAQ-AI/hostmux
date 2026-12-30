@@ -614,7 +614,7 @@ components:
             - type: "null"
     MarketplaceState:
       type: object
-      required: [marketplace, watched, blocks_whole_machine, can_take_holds, problem, needs_repair]
+      required: [marketplace, watched, blocks_whole_machine, blocked, off_market, can_take_holds, problem, needs_repair]
       properties:
         marketplace: { $ref: "#/components/schemas/Marketplace" }
         watched:
@@ -625,6 +625,19 @@ components:
           description: >-
             Whether the whole machine is blocked there while another marketplace has any of its
             GPUs. Null for one that is not watched. New in 1.2.0.
+        blocked:
+          type: [array, "null"]
+          description: >-
+            The GPUs that could not be rented there at the last look that it answered, as the
+            marketplace itself shows it. A block that is still being made is not here, and one
+            that is being ended is. Null before the first look, and for one that is not watched.
+            New in 1.2.0.
+          items: { type: string }
+        off_market:
+          type: [boolean, "null"]
+          description: >-
+            Whether the machine was not on offer there at that look, so that nothing on it can be
+            rented and no block is needed. Null as `blocked` is. New in 1.2.0.
         can_take_holds:
           type: [boolean, "null"]
           description: As its agent's own `getStatus` says. Null for one that is watched.
