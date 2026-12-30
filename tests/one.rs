@@ -26,7 +26,7 @@ use hostmux::clock::{Clock, ManualClock};
 use hostmux::coordinator::book::{Kind, read_book};
 use hostmux::coordinator::{self, Caller, Coordinator, HoldRequest, Priority, TICK};
 use hostmux::digest::sha256;
-use hostmux::engine::host::{Act, Look};
+use hostmux::engine::host::{Act, FileAt, Look};
 use hostmux::engine::record::{FILE, Left, Record, State};
 use hostmux::engine::simulated::{Content, Fault, Item, SimulatedHost};
 use hostmux::engine::{Phase, Probe, Step};
@@ -1382,6 +1382,83 @@ fn unsaved() -> Scene {
     let (_, state) = record.last_text(SETTINGS).expect("settings");
     assert!(scene.is_watched() && state == State::Started);
     scene
+}
+
+/// Somebody installs an agent that asks after the plan was shown: the service is not even stopped
+/// for it. If they do it while the service stops, that is started again.
+#[test]
+fn an_agent_that_comes_late_keeps_an_uninstall() {
+    let says = "remove it with `beta-agent uninstall`";
+    let scene = Scene::with(true, false);
+    let (theirs, calls) = (scene.host.clone(), scene.host.calls().len());
+    let person = Typist {
+        is_there: true,
+        lines: ["yes".to_owned()].into(),
+        meanwhile: Some(Box::new(move || theirs.put(AGENT, "beta"))),
+        ..Typist::default()
+    };
+    let late = scene.run_as(&["uninstall"], person);
+    assert_eq!(late.exit, Exit::Attention, "{}", late.text());
+    late.says(says);
+    assert_eq!(scene.host.calls().len(), calls, "{}", late.text());
+
+    let clean = Scene::with(true, false);
+    let first = clean.host.calls().len();
+    clean.is(UNINSTALL, Exit::Ok);
+    let stop = |call: &String| call.starts_with("stop hostmux");
+    let at = clean.host.calls().iter().skip(first).position(stop);
+    let at = first + at.expect("it is stopped");
+    let scene = Scene::with(true, false);
+    let settings = scene.host.text(SETTINGS);
+    scene.host.before_call(at, |content| {
+        let file = FileAt {
+            bytes: b"beta".to_vec(),
+            mode: 0o755,
+            uid: 0,
+            gid: 0,
+        };
+        content.items.insert(AGENT.to_owned(), Item::File(file));
+    });
+    let late = scene.is(UNINSTALL, Exit::Attention);
+    late.says(says);
+    late.says("The service was started again");
+    assert!(is_up(&scene.host));
+    assert_eq!(scene.host.text(SETTINGS), settings);
+    scene.change(|content| drop(content.items.remove(AGENT)));
+    scene.is(UNINSTALL, Exit::Ok);
+}
+
+/// The same for the agent of a marketplace that this build cannot connect, which somebody lets in
+/// after the plan was shown.
+#[test]
+fn a_marketplace_that_is_let_in_late_keeps_an_uninstall() {
+    let scene = Scene::with(false, true);
+    let mut settings = scene.settings();
+    settings["cooperating"] = json!([{ "marketplace": "gamma", "uid": 1000 }]);
+    let (theirs, calls) = (scene.host.clone(), scene.host.calls().len());
+    let person = Typist {
+        is_there: true,
+        lines: ["yes".to_owned()].into(),
+        meanwhile: Some(Box::new(move || {
+            theirs.put(SETTINGS, &settings.to_string());
+        })),
+        ..Typist::default()
+    };
+    let late = scene.run_as(&["uninstall"], person);
+    assert_eq!(late.exit, Exit::Attention, "{}", late.text());
+    late.says("Stop the agent of");
+    assert_eq!(scene.host.calls().len(), calls, "{}", late.text());
+}
+
+/// Its agent can have ended without a word. The coordinator keeps the hold then, and only the host
+/// can end it.
+#[test]
+fn an_uninstall_names_the_way_out_of_a_renters_hold() {
+    let scene = Scene::with(true, false);
+    scene.hold("beta", "renter");
+    let run = scene.is(UNINSTALL, Exit::Attention);
+    run.says("beta has GPU-");
+    run.says("which `hostmux release ");
 }
 
 const MAY_BE_THERE: &str = "hostmux may have left blocks on machine";

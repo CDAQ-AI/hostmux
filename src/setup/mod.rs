@@ -1774,8 +1774,8 @@ fn nobody_holds(is_known: &dyn Fn(&str) -> bool, look: &dyn Look) -> Result<(), 
             book::Kind::Rehearsal => {
                 format!("a rehearsal of hostmux's has {gpus} since {since}")
             }
-            // Its agent may be gone, or not be let in.
-            book::Kind::Renter if !is_known(name.as_str()) => format!(
+            // Its agent may be gone, or not be let in, or have ended without a word.
+            book::Kind::Renter => format!(
                 "{name} has {gpus} since {since}, which `hostmux release {}` ends once nobody is \
                  there",
                 hold.id
@@ -1787,7 +1787,6 @@ fn nobody_holds(is_known: &dyn Fn(&str) -> bool, look: &dyn Look) -> Result<(), 
             book::Kind::Standing => format!(
                 "{gpus} is kept for {name} since {since}, which `hostmux reserve {name} 0` ends"
             ),
-            book::Kind::Renter => format!("{name} has {gpus} since {since}"),
         }
     });
     let holds: Vec<String> = holds.collect();
@@ -2012,6 +2011,9 @@ pub fn uninstall(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Res
     if let Err(why) = nobody_holds(&|name| kit.has_recipe(name), act.as_look()) {
         return attention(session, why.trim_end_matches('.'));
     }
+    if let Err(why) = nobody_asks(kit, act.as_look(), &record) {
+        return attention(session, &why);
+    }
     let clock = SystemClock::default();
     let clock = session.clock.unwrap_or(&clock);
     writeln!(session.out)?;
@@ -2032,7 +2034,10 @@ pub fn uninstall(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Res
         let at = clock.now();
         Elsewhere { at, found }
     };
-    let nobody = |look: &dyn Look| nobody_holds(&|name| kit.has_recipe(name), look);
+    let nobody = |look: &dyn Look| {
+        nobody_holds(&|name| kit.has_recipe(name), look)?;
+        nobody_asks(kit, look, &before).map_err(|why| format!("{why}."))
+    };
     let result = with_hands(act, clock, &keys, kit, session.out, |hands| {
         engine::undo(&mut record, &nobody, &look_elsewhere, hands)
     });
