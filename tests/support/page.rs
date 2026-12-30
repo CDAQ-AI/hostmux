@@ -154,22 +154,23 @@ pub fn limits() -> Limits {
     Limits {
         // A test that failed does not leave it for long.
         idle: Duration::from_secs(60),
+        look: Duration::from_millis(50),
         ..Limits::default()
     }
 }
 
 /// The end of a page, which a test need not wait for.
-pub struct Served(Receiver<Ended>);
+pub struct Served(Mutex<Receiver<Ended>>);
 
 impl Served {
     /// Fails if it panicked.
     pub fn join(self) -> Result<Ended, RecvError> {
-        self.0.recv()
+        self.0.into_inner().expect("the end").recv()
     }
 
     /// Waits so long for the end, and says how it ended.
     pub fn ends_within(&self, limit: Duration) -> Option<Ended> {
-        self.0.recv_timeout(limit).ok()
+        self.0.lock().expect("the end").recv_timeout(limit).ok()
     }
 }
 
@@ -215,7 +216,7 @@ impl Page {
             link,
             note,
             cookie: Mutex::default(),
-            thread: Some(Served(ends)),
+            thread: Some(Served(Mutex::new(ends))),
             answers: Mutex::default(),
         }
     }
@@ -235,7 +236,8 @@ impl Page {
     pub fn open(&self) {
         let reply = self.post_to("/open", &[("code", &self.code())]);
         assert_eq!(reply.status, 303, "{reply:?}");
-        assert_eq!(reply.header("location"), Some("/"));
+        let to = reply.header("location");
+        assert!(matches!(to, Some("/" | "/status")), "{to:?}");
         let cookie = reply.header("set-cookie").expect("a session");
         let cookie = cookie.split(';').next().expect("its value").to_owned();
         *self.cookie.lock().expect("the cookie") = Some(cookie);

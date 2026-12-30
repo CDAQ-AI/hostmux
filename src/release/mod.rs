@@ -13,7 +13,8 @@ mod tests;
 
 use std::fmt;
 
-pub use run::run_from_memory;
+pub(crate) use run::ASKS;
+pub use run::{run_apart, run_from_memory};
 
 /// The kind of machine that a release is made for.
 pub const TARGET: &str = "x86_64-unknown-linux-musl";

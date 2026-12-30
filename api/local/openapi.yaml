@@ -2,7 +2,7 @@
 openapi: 3.1.0
 info:
   title: hostmux local interface
-  version: 1.1.0
+  version: 1.2.0
   summary: How a marketplace's own agent asks the machine's coordinator for GPUs.
   description: |
     HTTP/1.1 with JSON on a Unix socket, `/run/hostmux/hostmux.sock` unless the host
@@ -614,12 +614,32 @@ components:
             - type: "null"
     MarketplaceState:
       type: object
-      required: [marketplace, watched, can_take_holds, problem, needs_repair]
+      required: [marketplace, watched, blocks_whole_machine, blocked, off_market, can_take_holds, problem, needs_repair]
       properties:
         marketplace: { $ref: "#/components/schemas/Marketplace" }
         watched:
           type: boolean
           description: hostmux looks at it and blocks GPUs on it. Otherwise its agent asks.
+        blocks_whole_machine:
+          type: [boolean, "null"]
+          description: >-
+            Whether the whole machine is blocked there while another marketplace has any of its
+            GPUs. Null for one that is not watched. New in 1.2.0.
+        blocked:
+          type: [array, "null"]
+          description: >-
+            Read `off_market` first. If that is false, these are the GPUs that the marketplace
+            itself showed as blocked at the last look that it answered: a block that is still
+            being made is not here, and one that is being ended is. If `off_market` is true,
+            nothing there can be rented, and every GPU that would need a block is here too,
+            whether or not the marketplace shows one. Null before the first look, and for one
+            that is not watched. New in 1.2.0.
+          items: { type: string }
+        off_market:
+          type: [boolean, "null"]
+          description: >-
+            Whether the machine was not on offer there at that look, so that nothing on it can be
+            rented and no block is needed. Null as `blocked` is. New in 1.2.0.
         can_take_holds:
           type: [boolean, "null"]
           description: As its agent's own `getStatus` says. Null for one that is watched.

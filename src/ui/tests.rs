@@ -6,13 +6,51 @@ use std::time::Duration;
 use super::files::{FILES, INLINE, LICENCES, integrity};
 use super::gate::{Gate, Refusal};
 use super::html::{Html, el, void, when};
-use super::pages::sentence_case;
+use super::pages::{said, sentence_case};
 use super::{GUARDS, form};
 use crate::digest::{base64, for_browser, sha256};
 use crate::http::{LONGEST_BODY, Request};
 
 const PORT: u16 = 4000;
 const LONG: Duration = Duration::from_secs(600);
+
+/// A marketplace's own words can be in a text, so only this project's addresses lead anywhere.
+#[test]
+fn an_address_of_others_is_no_link() {
+    let own = crate::REPOSITORY;
+    let is_link = |address: &str| {
+        let shown = said(&format!("It says: see {address}, now."));
+        let shown = shown.into_text();
+        assert!(shown.contains(address), "{shown}");
+        shown.contains("<a ")
+    };
+    assert!(is_link(own));
+    assert!(is_link(&format!("{own}/issues")));
+    for other in [
+        "https://example.com/a".to_owned(),
+        format!("{own}.example.com/a"),
+        format!("{own}-other/a"),
+        "https://github.com/another/one".to_owned(),
+    ] {
+        assert!(!is_link(&other), "{other}");
+    }
+}
+
+/// A page that keeps itself current waits longer for hostmux than hostmux does for the
+/// coordinator, so one that hangs is told as that.
+#[test]
+fn a_page_waits_longer_than_a_look_takes() {
+    let script = INLINE.iter().find(|it| it.contains("POLL_LIMIT = "));
+    let limit = script
+        .expect("page.js")
+        .split_once("POLL_LIMIT = ")
+        .expect("it")
+        .1;
+    let limit = limit.split_once(';').expect("its end").0;
+    let limit = Duration::from_millis(limit.parse().expect("a number"));
+    // As long to send as to read.
+    assert!(limit > 2 * crate::local::client::READ_LIMIT, "{limit:?}");
+}
 
 fn gate() -> Gate {
     Gate::new(PORT, LONG).expect("a gate")

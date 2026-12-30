@@ -341,6 +341,27 @@ fn the_page_offers_what_this_build_connects() {
     );
 }
 
+/// To look at the status asks Vast nothing. The way to a listing promises one only in a build that
+/// makes one.
+#[test]
+fn the_page_shows_a_machine_on_vast_and_promises_what_this_build_does() {
+    let scene = Scene::new();
+    scene.vast.list_with(listed());
+    scene.is_set_up("keep");
+    let page = scene.page();
+    let before = scene.vast.log().len();
+    page.get("/status").says("Vast");
+    page.get("/now");
+    page.get("/add").says("It is connected.");
+    let change = page.get("/change");
+    assert_eq!(scene.vast.log().len(), before, "Vast was asked");
+    let enter = "This build of hostmux makes no listing. It shows what to enter for one.";
+    let is_said = change.whole_text().contains(enter);
+    assert_eq!(is_said, !cfg!(feature = "vast-listing"));
+    let does = change.whole_text().contains("Makes a listing");
+    assert_eq!(does, cfg!(feature = "vast-listing"));
+}
+
 /// The coordinator does not answer or ends while nothing is missing. The page says so as the
 /// command line does, before the yes and after it, and tells nobody to start one that systemd
 /// starts.

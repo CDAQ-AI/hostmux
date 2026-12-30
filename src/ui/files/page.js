@@ -32,6 +32,10 @@
   // The most bytes of a form that fit into a request once they are sealed.
   const LONGEST_FORM = 32716;
 
+  // How long the status may take, in milliseconds. hostmux itself waits up to 40 seconds for a
+  // coordinator that hangs, and then says so.
+  const POLL_LIMIT = 45000;
+
   // Only here, and in no request: whoever has it can pass for hostmux.
   const meta = document.querySelector('meta[name="hostmux-key"]');
   const key = meta.content;
@@ -98,10 +102,18 @@
     return hex(joined([once, text, tag]));
   };
 
+  // A page that keeps itself current asks often, so it does not wait for ever. An answer that
+  // comes after the page went on to another screen has no place left to be shown.
+  const look = (address, request) => {
+    const { pathname } = new URL(address, location.href);
+    const isPoll = byId("poll")?.getAttribute("hx-get") === pathname;
+    return ask(address, isPoll ? { ...request, signal: AbortSignal.timeout(POLL_LIMIT) } : request);
+  };
+
   // What htmx sends with. A form goes out only after hostmux has shown that it is there. If it
   // ends in between, whoever gets the form cannot read it.
   const send = async (address, request) => {
-    if (request.method === "GET") return ask(address, request);
+    if (request.method === "GET") return look(address, request);
     const form = request.body.toString();
     // hostmux would refuse it without reading who asks, and so without a proof.
     if (bytes(form).length > LONGEST_FORM) throw new TooLong();
@@ -120,10 +132,16 @@
     const keys = [...document.querySelectorAll("input[type=password]")].filter((it) => it.value);
     for (const field of keys) field.value = "";
     say("trouble", keys.length ? text + CLEARED : text);
+    // What is shown of the machine is not called current any more.
+    const asOf = byId("as-of");
+    if (asOf) {
+      asOf.textContent = `This is how it was at ${asOf.dataset.at}. It is not kept current now.`;
+      byId("page").dataset.old = "";
+    }
     const run = byId("poll");
     clearTimeout(again);
     if (isOver) run?.remove();
-    // A run goes on whether or not a page sees it, so the page looks again.
+    // The machine goes on whether or not a page sees it, so the page looks again.
     else if (run) again = setTimeout(() => window.htmx.trigger(run, "again"), 3000);
   };
 

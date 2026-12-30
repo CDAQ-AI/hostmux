@@ -26,6 +26,8 @@ What needs you is said once more at the end, on the error stream, each with what
 | `4` | Something needs you, such as a coordinator that does not run, or a file of holds that is gone or damaged. The output says what. |
 | `1` | The coordinator does not answer although it runs, or the settings or the holds could not be looked at. So nobody can tell. |
 
+To see the same in a browser, kept current by itself, use [`hostmux ui`](web.md#how-the-machine-stands).
+
 A single step that could not be looked at, or GPUs that could not be read, need you: that is `4`.
 
 `hostmux status --json` prints the same for a program: `status` is `ready`, `needs_attention` or `failed`, as the exit status says, and `problems` has what needs you in sentences. `notes` has what is good to know and needs nothing. `marketplaces`, `gpus`, `repairs`, `unclear`, `double_bookings` and `alerts` have the fields that `getReport` has in [the local interface's document](../api/local/openapi.yaml). `holds` lists every hold once, with `age_s`, its age in seconds.
@@ -63,6 +65,8 @@ A coordinator does not always say what it read:
 **A coordinator that has just started answers only after its first look at the machine and the marketplaces,** which can take a minute. Ask again then. If it still gives no answer, `sudo hostmux status` names the restart. `setup`, `add` and `set priority` say the same, with the same exit status, where nothing else is left to do. What is missing, they do all the same.
 
 If setup's record is gone, only the coordinator can be compared with.
+
+If the settings themselves are gone, `status` still shows the holds that the coordinator wrote down last. New settings end none of them.
 
 **If `holds.json` is gone or damaged while the coordinator runs, leave the coordinator running.** It has every hold in memory, and writes the file again when a hold begins or ends. `status` still shows who has a GPU. A new start would fail: no coordinator starts without that file, because it would know of nobody, and could give a renter's GPU to somebody else. If the whole directory is gone, the coordinator that runs cannot write there and takes no new hold. Wait until no marketplace has a renter on this machine, stop it with `sudo systemctl stop hostmux`, and go on as below.
 

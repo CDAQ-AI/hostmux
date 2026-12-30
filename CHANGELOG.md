@@ -18,4 +18,5 @@ There is no release yet. This is what the first one will have.
 - `reserve` and `release`: GPUs that are kept for one marketplace, and a hold that nobody ends.
 - `upgrade` and `install.sh`: signed releases, checked before anything of them runs, with the way back to the old program.
 - `ui`: setup as a page in your own browser, served by the machine itself to nobody else, with the same plan and the same yes. It notices if something else answers in hostmux's place.
+- The status on that page: who has each GPU on each marketplace, kept current by itself, what needs you, and every other command with its plan and its yes.
 - `uninstall`, which undoes every change on record and says what is left.

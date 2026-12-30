@@ -1,5 +1,7 @@
 //! `status` and `repair` on the simulated machine, before a coordinator that is the real one.
 
+#[path = "support/served.rs"]
+mod served;
 #[path = "support/setup.rs"]
 #[allow(dead_code)]
 mod support;
@@ -12,108 +14,26 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hostmux::Exit;
-use hostmux::adapter::{AdapterError, Options, Scope};
+use hostmux::adapter::{AdapterError, Scope};
 use hostmux::coordinator::drift::{Check, Finding, SURE};
 use hostmux::coordinator::{Caller, Coordinator, Parts, Refusal};
-use hostmux::digest::sha256;
-use hostmux::engine::Step;
 use hostmux::engine::change::DOCKER;
 use hostmux::engine::host::Act;
-use hostmux::engine::record::FILE;
 use hostmux::engine::simulated::{Content, Fault, Item, SimulatedHost};
 use hostmux::names::Class;
-use hostmux::recipe::{At, Choices, Kit, ReadsKey, Recipe, Setting};
 use serde_json::{Value, json};
+use served::{SETTINGS, kit, ready, serve};
 use support::{
     BOOK, Run, SETUP, Typist, UNINSTALL, apart_from_record, apart_from_state, assert_same, host,
     record, run_as, run_at, run_typing,
 };
 use world::{SharedDisk, World, cdaq, name, refusal};
 
-const SETTINGS: &str = "/etc/hostmux/coordinator.json";
 const UNIT: &str = "/etc/systemd/system/hostmux.service";
 const ALERTS: &str = "/etc/hostmux/alerts.json";
 
-/// The marketplace that a [`World`] watches. This build has an adapter for it.
-struct Watched;
-
-impl Recipe for Watched {
-    fn marketplace(&self) -> Option<&str> {
-        Some("watched-1")
-    }
-
-    fn steps(&self, _: &Choices, _: At<'_>) -> Vec<Step> {
-        Vec::new()
-    }
-
-    fn can_be_watched(&self, _: &Options, _: ReadsKey<'_>) -> Option<Result<(), String>> {
-        Some(Ok(()))
-    }
-
-    fn setting(&self, _: &Choices, _: At<'_>) -> Option<Setting> {
-        None
-    }
-}
-
-fn kit() -> Kit {
-    support::kit_with(false, vec![Box::new(Watched)])
-}
-
-/// A machine that is set up.
-fn ready() -> SimulatedHost {
-    let host = host();
-    let run = support::run(&host, &kit(), SETUP);
-    assert_eq!(run.exit, Exit::Ok, "{}", run.text());
-    host.restart();
-    host
-}
-
 fn run(host: &SimulatedHost, args: &[&str]) -> Run {
     support::run(host, &kit(), args)
-}
-
-/// The machine with this coordinator at its socket, and settings that name its marketplaces.
-fn serve(host: &SimulatedHost, coordinator: &Arc<Coordinator>) {
-    let text = host.text(SETTINGS).expect("the settings");
-    let mut settings: Value = serde_json::from_str(&text).expect("JSON");
-    settings["watched"] = json!([{ "marketplace": "watched-1", "key_file": "/etc/the.key" }]);
-    settings["cooperating"] =
-        json!([{ "marketplace": "cdaq", "uid": 5 }, { "marketplace": "second", "uid": 6 }]);
-    for check in settings["checks"].as_array_mut().expect("the checks") {
-        if check["marketplaces"].is_array() {
-            check["marketplaces"] = json!(["cdaq"]);
-        }
-    }
-    let settings = settings.to_string();
-    host.put(SETTINGS, &settings);
-    // It was started with them.
-    let (coordinator, digest) = (Arc::clone(coordinator), sha256(settings.as_bytes()));
-    host.set_coordinator(Some(Arc::new(move |method, path, _| {
-        let mut report = serde_json::to_value(coordinator.report()).expect("JSON");
-        report["status"]["settings_digest"] = json!(digest);
-        match (method, path) {
-            ("GET", "/v1/report") => Ok((200, report)),
-            ("GET", "/v1/status") => Ok((200, report["status"].clone())),
-            _ => panic!("asked to {method} {path}"),
-        }
-    })));
-    // Alpha is connected no more, and a key that is still there, or on record, would say that
-    // something is left.
-    let mut record: Value =
-        serde_json::from_str(&host.text(FILE).expect("a record")).expect("JSON");
-    let rows = record["changes"].as_array_mut().expect("rows");
-    rows.retain(|row| row["change"]["path"] != support::KEY_FILE);
-    // They are as setup wrote them.
-    let mut own = rows.iter_mut();
-    let own = own.find(|row| row["change"]["path"] == SETTINGS);
-    own.expect("settings")["change"]["text"] = json!(settings);
-    host.change(|content| {
-        content.items.remove(support::KEY_FILE);
-        let Some(Item::File(file)) = content.items.get_mut(FILE) else {
-            panic!("a record");
-        };
-        file.bytes = record.to_string().into_bytes();
-    });
 }
 
 /// `status` a while after the coordinator's clock began.

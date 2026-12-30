@@ -125,8 +125,14 @@ impl Server {
     /// process lives. There are at most as many threads as the known callers'
     /// limits add up to.
     pub fn serve(self: &Arc<Self>, listener: &UnixListener) {
+        self.serve_until(listener, &|| false);
+    }
+
+    /// The same up to the first connection after `is_over` says yes. That one gets no answer.
+    pub fn serve_until(self: &Arc<Self>, listener: &UnixListener, is_over: &dyn Fn() -> bool) {
         loop {
             match listener.accept() {
+                Ok(_) if is_over() => return,
                 Ok((stream, _)) => self.take(stream),
                 // Such as too many open files. It passes when some close, and
                 // the pause keeps this from spinning until then.

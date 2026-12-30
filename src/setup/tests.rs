@@ -1,10 +1,12 @@
 use std::fs::File;
+use std::sync::mpsc::channel;
+use std::time::{Duration, Instant};
 
 use nix::pty::openpty;
 use nix::sys::termios::{LocalFlags, SetArg, tcgetattr, tcsetattr};
 
 use super::answers::{date, price};
-use super::person::{ask_unseen, read_line, read_unseen, remember};
+use super::person::{ask_unseen, put_back, read_line, read_unseen, remember};
 use super::{absolute, options};
 
 #[test]
@@ -56,46 +58,82 @@ fn an_unseen_line_minds_the_keys_of_a_terminal() {
     assert!(!error.to_string().contains("key"));
 }
 
-/// F7: whatever ends the question, the terminal shows what is typed again.
-#[test]
-fn the_terminal_is_put_back() {
+/// The three that a question for a key takes off a terminal.
+fn usual() -> LocalFlags {
+    LocalFlags::ECHO | LocalFlags::ICANON | LocalFlags::ISIG
+}
+
+fn flags(file: &File) -> LocalFlags {
+    tcgetattr(file).expect("its settings").local_flags & usual()
+}
+
+/// Types into a terminal of its own once that is silent, and gives what was read there. Fails
+/// after the limit, and never waits for ever: a test that fails beside this one puts the terminal
+/// back through the hook, and what is typed then does not reach whoever asks.
+fn typed_unseen(
+    typed: &[u8],
+    limit: Duration,
+    meanwhile: fn(),
+) -> Result<Option<String>, &'static str> {
     let pair = openpty(None, None).expect("a terminal of the test's own");
     let (mut master, slave) = (File::from(pair.master), File::from(pair.slave));
-    let usual = LocalFlags::ECHO | LocalFlags::ICANON | LocalFlags::ISIG;
-    let flags = |file: &File| tcgetattr(file).expect("its settings").local_flags & usual;
-    let shows = |file: &File| flags(file) == usual;
-    assert!(shows(&slave));
-    for (typed, expected) in [
-        (&b"secret-key\r"[..], Some("secret-key")),
-        (b"sec\x03", None),
-    ] {
-        let seen = std::thread::scope(|scope| {
-            let asked = scope.spawn(|| ask_unseen(&slave));
+    assert_eq!(flags(&slave), usual());
+    let until = Instant::now() + limit;
+    let (tell, told) = channel();
+    std::thread::scope(|scope| {
+        let slave = &slave;
+        let asks = scope.spawn(move || tell.send(ask_unseen(slave)));
+        let mut types = || {
             // What is typed before the terminal is silent would be dropped.
-            while shows(&slave) {
+            while flags(slave) == usual() {
+                if Instant::now() > until {
+                    return Err("the terminal was not silent");
+                }
                 std::thread::yield_now();
             }
             // Not one of the three is left on. The first would show the key.
-            let left = flags(&slave);
+            let left = flags(slave);
+            meanwhile();
             std::io::Write::write_all(&mut master, typed).expect("typed");
-            let line = asked.join().expect("no panic").expect("a line");
-            assert_eq!(left, LocalFlags::empty());
-            line
-        });
-        assert_eq!(seen.as_deref(), expected);
-        assert!(shows(&slave));
-    }
+            let rest = until.saturating_duration_since(Instant::now());
+            let line = told.recv_timeout(rest);
+            let line = line.map_err(|_| "what was typed was not read")?;
+            Ok((line.expect("a line"), left, flags(slave)))
+        };
+        let seen = types();
+        // Without its other end, nobody reads from it any more.
+        drop(master);
+        let _ = asks.join().expect("no panic");
+        let (line, left, after) = seen?;
+        assert_eq!((left, after), (LocalFlags::empty(), usual()));
+        Ok(line)
+    })
+}
 
+/// F7: whatever ends the question, the terminal shows what is typed again.
+#[test]
+fn the_terminal_is_put_back() {
+    let limit = Duration::from_secs(20);
+    let key = typed_unseen(b"secret-key\r", limit, || ());
+    assert_eq!(key, Ok(Some("secret-key".to_owned())));
+    assert_eq!(typed_unseen(b"sec\x03", limit, || ()), Ok(None));
+    // As if another test had failed at this moment. This one ends all the same.
+    let disturbed = typed_unseen(b"sec\x03", Duration::from_secs(1), put_back);
+    assert!(disturbed.is_err(), "{disturbed:?}");
+
+    let pair = openpty(None, None).expect("a terminal of the test's own");
+    let slave = File::from(pair.slave);
     // In a release a panic drops nothing, so it is not by the drop that the
     // terminal is put back here.
     let before = tcgetattr(&slave).expect("its settings");
     std::mem::forget(remember(&slave, before.clone()).expect("noted"));
     let mut silent = before;
-    silent.local_flags -= usual;
+    silent.local_flags -= usual();
     tcsetattr(&slave, SetArg::TCSANOW, &silent).expect("silent");
-    assert!(!shows(&slave));
+    assert_ne!(flags(&slave), usual());
     let panicked = std::panic::catch_unwind(|| panic!("as the test wants"));
-    assert!(panicked.is_err() && shows(&slave));
+    assert!(panicked.is_err());
+    assert_eq!(flags(&slave), usual());
 }
 
 #[test]

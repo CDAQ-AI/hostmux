@@ -228,6 +228,7 @@ impl Watched<'_> {
 }
 
 struct Stage<'a> {
+    kit: &'a Kit,
     act: &'a dyn Act,
     clock: &'a dyn Clock,
     socket: String,
@@ -250,10 +251,25 @@ fn words(answer: &Value) -> String {
     printable(said.unwrap_or("it did not say why"))
 }
 
-/// Said when the coordinator does not say what a rehearsal has to know.
-const ASK_AGAIN: &str = "See with `systemctl status hostmux` whether the coordinator runs, and \
-                         start it with `sudo systemctl start hostmux` if it does not. Then run \
-                         `sudo hostmux verify --rehearse`";
+/// Said when the coordinator does not say what a rehearsal has to know. One that systemd is
+/// starting again is not the host's to start.
+fn ask_again(kit: &Kit, look: &dyn Look) -> String {
+    let again = "run `sudo hostmux verify --rehearse`";
+    match look.service(NAME) {
+        Ok(service) if !service.is_active => {
+            let how = does_not_run(kit, look, service.is_changing);
+            format!("{how}. Then {again}")
+        }
+        Ok(_) => format!(
+            "The coordinator runs. Run `sudo hostmux verify --rehearse` again in a moment. If it \
+             stays so, `journalctl -u {NAME}` says why"
+        ),
+        Err(error) => format!(
+            "Whether the coordinator runs cannot be told: {error}. `systemctl status {NAME}` says \
+             how it is, and `systemctl start {NAME}` starts it if it is stopped. Then {again}"
+        ),
+    }
+}
 
 /// Said when the hold could not be released. The way out needs a coordinator that runs.
 fn still_held(kit: &Kit, look: &dyn Look, why: &str) -> String {
@@ -407,7 +423,8 @@ impl Stage<'_> {
         let (status, answer) = match answer {
             Ok(answer) => answer,
             Err(Silence::NotAsked(why)) => {
-                return stop(End::Unclear, format!("{why}. {ASK_AGAIN}"));
+                let again = ask_again(self.kit, self.act.as_look());
+                return stop(End::Unclear, format!("{why}. {again}"));
             }
             Err(Silence::Unclear(why)) => {
                 // It may have been granted.
@@ -600,6 +617,7 @@ fn run(
         },
     };
     let mut stage = Stage {
+        kit,
         act,
         clock,
         socket,
@@ -607,7 +625,8 @@ fn run(
         noted: None,
     };
     let unclear = |why: String| {
-        let why = format!("the coordinator: {why}. {ASK_AGAIN}");
+        let again = ask_again(kit, act.as_look());
+        let why = format!("the coordinator: {why}. {again}");
         (End::Unclear, why)
     };
     let left_over = stage.end_left_over();

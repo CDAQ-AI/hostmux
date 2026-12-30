@@ -970,6 +970,10 @@ impl Look for SimulatedHost {
         }
         let look = self.look("the coordinator", |_| Ok(()));
         look.map_err(|error| Silence::NotAsked(error.0))?;
+        // The real one tells the host's own things to root alone, and knows no other user here.
+        if self.inner().is_user {
+            return Ok((403, serde_json::json!({ "code": "unknown_caller" })));
+        }
         if let At::Someone(answers) = at {
             return answers("GET", path, None);
         }

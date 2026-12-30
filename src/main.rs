@@ -38,6 +38,17 @@ impl Hosts for ThisMachine {
     fn run(&self, program: &[u8], args: &[String]) -> io::Result<Option<i32>> {
         Ok(hostmux::release::run_from_memory(program, args)?.code())
     }
+
+    #[cfg(not(debug_assertions))]
+    fn run_apart(
+        &self,
+        program: &[u8],
+        args: &[String],
+        says: &mut dyn FnMut(&str),
+        asks: &mut dyn FnMut() -> Option<String>,
+    ) -> io::Result<Option<i32>> {
+        Ok(hostmux::release::run_apart(program, args, says, asks)?.code())
+    }
 }
 
 fn main() -> ExitCode {

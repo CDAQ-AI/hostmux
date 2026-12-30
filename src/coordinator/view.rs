@@ -123,7 +123,7 @@ pub enum Repair {
 }
 
 /// The version of the interface's document that this build serves.
-pub const INTERFACE: &str = "1.1.0";
+pub const INTERFACE: &str = "1.2.0";
 
 /// The status read's answer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -187,6 +187,16 @@ pub struct MarketplaceView {
     pub marketplace: Marketplace,
     /// hostmux looks at it and blocks GPUs on it. Otherwise its agent asks.
     pub watched: bool,
+    /// Whether the whole machine is blocked there while another marketplace has any of its
+    /// GPUs. Nothing for one that is not watched.
+    pub blocks_whole_machine: Option<bool>,
+    /// The GPUs that the marketplace showed as blocked at the last look that it answered. While it
+    /// is `off_market`, every GPU that would need a block is here too, with a block or without.
+    /// Nothing before the first look, and for one that is not watched.
+    pub blocked: Option<Vec<GpuId>>,
+    /// Whether the machine was not on offer there at that look, so that nothing on it can be
+    /// rented and no block is needed.
+    pub off_market: Option<bool>,
     /// Whether it can be granted holds now. Nothing for one that is watched: it never asks.
     pub can_take_holds: Option<bool>,
     /// What is wrong with it.
@@ -264,11 +274,16 @@ pub(super) fn report(
         let error = at.and_then(|at| state.troubles[at].error());
         let needs = of.drifted(state);
         let needs = needs.filter(|(check, _)| check.serves.contains(name));
+        let shown = at.and_then(|at| state.shown[at].as_ref());
         let caller = Caller::Marketplace(name.clone());
         let is_needed = of.needs_repair(state, Some(name));
         MarketplaceView {
             marketplace: name.clone(),
             watched: at.is_some(),
+            blocks_whole_machine: at
+                .map(|at| of.parts.adapters[at].scope() == crate::adapter::Scope::Machine),
+            blocked: shown.map(|shown| shown.blocked.iter().cloned().collect()),
+            off_market: shown.map(|shown| shown.off_market),
             can_take_holds: at.is_none().then(|| {
                 self::status(state, &caller, &of.everyone, is_needed, None).can_take_holds
             }),

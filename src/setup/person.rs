@@ -1,19 +1,30 @@
 //! The person at the terminal.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, IsTerminal, Read};
+use std::io::{self, IsTerminal, Read, Write};
 use std::os::fd::AsFd;
 use std::panic;
 use std::sync::{Mutex, Once, PoisonError};
 
 use nix::sys::termios::{self, LocalFlags, SetArg, SpecialCharacterIndices, Termios};
 
+use crate::release::ASKS;
 use crate::secret::LONGEST;
 
 /// Someone who can be asked.
 pub trait Person {
     /// Whether anybody is there.
     fn is_there(&self) -> bool;
+
+    /// Whether they are somewhere else than at this process's own terminal, as on the web page.
+    /// Then another program cannot ask them by itself.
+    fn is_elsewhere(&self) -> bool {
+        false
+    }
+
+    /// From here on another hostmux stands between this program and the person, and relays what
+    /// each says. See [`crate::release::run_apart`].
+    fn is_relayed(&mut self) {}
 
     /// Reads one line. `None` if there is no more.
     ///
@@ -32,15 +43,19 @@ pub trait Person {
 
 /// The terminal that this process was started from.
 #[derive(Debug, Default)]
-pub struct Terminal(Option<File>);
+pub struct Terminal {
+    open: Option<File>,
+    /// Another hostmux is at the other end, and the person is at that one's page.
+    is_relayed: bool,
+}
 
 impl Terminal {
     fn open(&mut self) -> io::Result<&mut File> {
-        if self.0.is_none() {
+        if self.open.is_none() {
             let terminal = OpenOptions::new().read(true).write(true).open("/dev/tty")?;
-            self.0 = Some(terminal);
+            self.open = Some(terminal);
         }
-        self.0
+        self.open
             .as_mut()
             .ok_or_else(|| io::Error::other("there is no terminal"))
     }
@@ -49,14 +64,28 @@ impl Terminal {
 impl Person for Terminal {
     fn is_there(&self) -> bool {
         // Something piped in is not a person who read the plan.
-        io::stdin().is_terminal() && io::stdout().is_terminal()
+        self.is_relayed || io::stdin().is_terminal() && io::stdout().is_terminal()
+    }
+
+    fn is_relayed(&mut self) {
+        self.is_relayed = true;
     }
 
     fn ask(&mut self) -> io::Result<Option<String>> {
+        if self.is_relayed {
+            let mut out = io::stdout();
+            out.write_all(&[ASKS])?;
+            out.flush()?;
+            return read_line(&mut io::stdin().lock());
+        }
         read_line(self.open()?)
     }
 
     fn ask_unseen(&mut self) -> io::Result<Option<String>> {
+        // An upgrade asks for no key, so none is relayed.
+        if self.is_relayed {
+            return Ok(None);
+        }
         ask_unseen(self.open()?)
     }
 }
@@ -65,7 +94,7 @@ impl Person for Terminal {
 static SILENT: Mutex<Option<(File, Termios)>> = Mutex::new(None);
 
 /// Puts the terminal back as it was, if one is silent.
-fn put_back() {
+pub(super) fn put_back() {
     let silent = SILENT.lock().unwrap_or_else(PoisonError::into_inner).take();
     if let Some((terminal, before)) = silent {
         // What was typed and not read is dropped, so that no rest of a key
@@ -159,4 +188,18 @@ fn next(input: &mut dyn Read) -> io::Result<Option<u8>> {
 fn text(line: Vec<u8>) -> io::Result<String> {
     // The error of the conversion would hold the line.
     String::from_utf8(line).map_err(|_| io::Error::other("the line is not text"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What stands between this program and the person passes on no key.
+    #[test]
+    fn no_key_goes_through_a_relay() {
+        let mut person = Terminal::default();
+        person.is_relayed();
+        assert_eq!(person.ask_unseen().expect("nobody is asked"), None);
+        assert!(person.open.is_none());
+    }
 }

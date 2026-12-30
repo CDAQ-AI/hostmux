@@ -30,7 +30,8 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 | `src/yaml/`, `src/secret.rs`, `src/digest.rs`, `src/text.rs` | Reading YAML with its lines, a key that cannot be printed, SHA-256 for the digest of a plan, and text from outside made fit to be shown | |
 | `marketplaces.yaml` | The list that setup shows, with each risk. `docs/risks.md` has the same text. | A marketplace that may not be named yet |
 | `src/setup/page.rs` | Setup as the web page asks it: the answers in memory, the plan, and the run through setup's own code | HTML. A second way to change a machine |
-| `src/ui/` | `hostmux ui`: the web server on loopback, who is let in (`gate.rs`), how a page knows its server (`proof.rs`), and the pages | A marketplace's name. A question, a risk or a check that `setup` does not have |
+| `src/setup/desk.rs`, `src/setup/glance.rs` | The other commands as the web page begins them, each one the command itself with the page as the person at the terminal, and `status` as a sentence and a grid | HTML. A second way to change a machine. A judgement that `status` does not make |
+| `src/ui/` | `hostmux ui`: the web server on loopback, who is let in (`gate.rs`), how a page knows its server (`proof.rs`), and the pages: setup in `pages.rs`, the rest in `status.rs` | A marketplace's name. A question, a risk or a check that `setup` does not have |
 | `src/ui/files/` | What the browser loads. Its `README.md` has the source, the licence and the checksum of each file by others. CDAQ's colours are in `cdaq/`, which a fork replaces | A change to a file by others. An address on the internet |
 | `src/http.rs` | The little of HTTP that both servers need | |
 | `src/local/` | The local interface's server | Decisions about holds |

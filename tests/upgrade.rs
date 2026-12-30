@@ -18,9 +18,9 @@ mod releasedouble;
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::rc::Rc;
+use std::thread;
 use std::time::Duration;
 
-use hostmux::Exit;
 use hostmux::clock::{Clock, ManualClock, Timestamp};
 use hostmux::engine::host::{Act, Look, Reload};
 use hostmux::engine::program::{BEFORE, NOTE, PROGRAM};
@@ -28,7 +28,10 @@ use hostmux::engine::record::FILE;
 use hostmux::engine::simulated::{Content, Fault, Item, SimulatedHost};
 use hostmux::recipe::Kit;
 use hostmux::release::{LIST, Place, SIGNATURE, Version, program_name};
+use hostmux::setup::Hosts;
+use hostmux::setup::desk::{Action, Kind, Talk};
 use hostmux::setup::person::Person;
+use hostmux::{Exit, Session};
 use releasedouble::{Answer, Keys, Page, list, release};
 use support::{BOOK, FAULTS, Run, SETUP, Typist, UNINSTALL, hold, host, run, run_with_release};
 use temp::TempDir;
@@ -2882,4 +2885,125 @@ fn a_run_that_goes_on_says_only_what_was_not_changed_so_far() {
         }
     }
     assert!(runs > 0, "one of the reads is what the start rests on");
+}
+
+/// The machine for a page: the program of a release is run apart, with the person at the page.
+struct ForAPage<'a> {
+    world: &'a SimulatedHost,
+    new: &'a Kit,
+}
+
+struct Says<'a, 'b>(&'a RefCell<&'b mut (dyn FnMut(&str) + 'b)>);
+
+impl io::Write for Says<'_, '_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        (self.0.borrow_mut())(&String::from_utf8_lossy(bytes));
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The new program's own person, who has to be told that they are relayed.
+struct Relayed<'a>(&'a mut dyn FnMut() -> Option<String>, bool);
+
+impl Person for Relayed<'_> {
+    fn is_there(&self) -> bool {
+        self.1
+    }
+
+    fn is_relayed(&mut self) {
+        self.1 = true;
+    }
+
+    fn ask(&mut self) -> io::Result<Option<String>> {
+        Ok((self.0)())
+    }
+
+    fn ask_unseen(&mut self) -> io::Result<Option<String>> {
+        Ok(None)
+    }
+}
+
+impl Hosts for ForAPage<'_> {
+    fn look(&self) -> Box<dyn Look> {
+        Box::new(self.world.clone())
+    }
+
+    fn act(&self) -> Option<Box<dyn Act>> {
+        Some(Box::new(self.world.clone()))
+    }
+
+    fn run(&self, _: &[u8], _: &[String]) -> io::Result<Option<i32>> {
+        panic!("nobody is at the terminal")
+    }
+
+    fn run_apart(
+        &self,
+        program: &[u8],
+        args: &[String],
+        says: &mut dyn FnMut(&str),
+        asks: &mut dyn FnMut() -> Option<String>,
+    ) -> io::Result<Option<i32>> {
+        assert_eq!(program, BYTES);
+        let host = self.world.as_build(NEW);
+        let says = RefCell::new(says);
+        let hosts = ForAPage {
+            world: &host,
+            new: self.new,
+        };
+        let args: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
+        let mut session = Session {
+            out: &mut Says(&says),
+            err: &mut Says(&says),
+            person: &mut Relayed(asks, false),
+            hosts: &hosts,
+            clock: None,
+        };
+        let exit = hostmux::setup::upgrade(&args, self.new, &mut session)?;
+        Ok(Some(i32::from(exit.code())))
+    }
+}
+
+/// From the page, the new program asks through the old one: it shows its own plan, and it takes
+/// the place only after a typed yes to that.
+#[test]
+fn an_upgrade_from_the_page_asks_with_the_new_programs_plan() {
+    for is_yes in [false, true] {
+        let world = World::new(host());
+        let (old, new) = (world.old_kit(), world.kit("1.1.0"));
+        let hosts = ForAPage {
+            world: &world.host,
+            new: &new,
+        };
+        let before = world.host.content();
+        let talk = Talk::new(Action::Upgrade(None), "once");
+        let clock = ManualClock::default();
+        thread::scope(|scope| {
+            let person = thread::Builder::new().spawn_scoped(scope, || {
+                talk.settles(Duration::from_secs(30));
+                let shown = talk.shown();
+                let question = shown.question.expect("a question");
+                assert_eq!(question.kind, Kind::Yes);
+                let said: Vec<&str> = shown.said.iter().map(|it| it.text.as_str()).collect();
+                assert!(said.join(" ").contains("1.1.0"), "{said:?}");
+                match is_yes {
+                    true => talk.answer(&question.digest, "yes").expect("it is taken"),
+                    false => assert!(talk.leave()),
+                }
+            });
+            talk.go(&old, &hosts, Some(&clock), &|| false);
+            person.expect("a thread").join().expect("a person");
+        });
+        let shown = talk.shown();
+        if is_yes {
+            assert_eq!(shown.end, Some(Exit::Ok), "{:?}", shown.said);
+            assert_eq!(world.host.build_at(PROGRAM).as_deref(), Some(NEW));
+        } else {
+            assert_ne!(shown.end, Some(Exit::Ok));
+            support::assert_same(&before, &world.host.content(), "without a yes");
+        }
+    }
 }

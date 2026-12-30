@@ -15,10 +15,10 @@ use super::repair::{
 };
 use super::upgrade::{newer, stopped_on_its_way};
 use super::verify::in_words;
-use super::{book_of, exit_of, failed, half_done, kept_for_nobody, options, show, usage};
+use super::{book_of, exit_of, half_done, kept_for_nobody, options, show, usage};
 use crate::cli::{Exit, Session};
 use crate::clock::{SystemClock, Timestamp};
-use crate::coordinator::book::Sharing;
+use crate::coordinator::book::{Book, Sharing};
 use crate::coordinator::view::HoldView;
 use crate::engine::host::{Found, Look};
 use crate::engine::record::{Listing, Record, RecordError, State};
@@ -36,7 +36,7 @@ use crate::{CREDIT, VERSION};
 /// and one that is slow can take a minute or more.
 const OLDEST_LOOK: u64 = 600;
 /// How many of the last alerts a person is shown.
-const ALERTS: usize = 5;
+pub(super) const ALERTS: usize = 5;
 
 /// The whole answer, for a program. What the coordinator knows is as its interface has it.
 #[derive(Serialize)]
@@ -73,21 +73,21 @@ struct Document<'a> {
 }
 
 /// What `status` found.
-struct Picture {
-    runs: Option<bool>,
+pub(super) struct Picture {
+    pub(super) runs: Option<bool>,
     /// It does not run, and systemd is at work on it.
-    is_changing: bool,
+    pub(super) is_changing: bool,
     /// The coordinator's own answer.
-    report: Option<Value>,
-    marketplaces: Vec<Value>,
-    holds: Option<Vec<Value>>,
-    sharing: Option<Sharing>,
-    repairs: Vec<Value>,
-    unclear: Vec<Value>,
-    alert_command: Option<String>,
-    problems: Vec<(Standing, String)>,
+    pub(super) report: Option<Value>,
+    pub(super) marketplaces: Vec<Value>,
+    pub(super) holds: Option<Vec<Value>>,
+    pub(super) sharing: Option<Sharing>,
+    pub(super) repairs: Vec<Value>,
+    pub(super) unclear: Vec<Value>,
+    pub(super) alert_command: Option<String>,
+    pub(super) problems: Vec<(Standing, String)>,
     /// What is good to know and needs nobody.
-    notes: Vec<String>,
+    pub(super) notes: Vec<String>,
 }
 
 pub(super) fn list(value: &Value) -> Vec<Value> {
@@ -109,7 +109,7 @@ pub(super) fn text(value: &Value) -> String {
     printable(value.as_str().unwrap_or_default())
 }
 
-fn names(kit: &Kit, value: &Value) -> String {
+pub(super) fn names(kit: &Kit, value: &Value) -> String {
     let names = value.as_array().into_iter().flatten();
     let names: Vec<String> = names.map(|name| title(kit, &text(name))).collect();
     names.join(" and ")
@@ -160,14 +160,13 @@ pub fn status(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result
     };
     let look = session.hosts.look();
     if options.changes {
-        return changes(&*look, options.json, session);
+        return changes(&*look, options.json, session.out, session.err);
     }
     let clock = SystemClock::default();
     let now = session.clock.unwrap_or(&clock).now();
     let mut picture = look_at(&*look, kit, now);
     picture.notes.extend(newer(&*look, kit));
-    let worst = picture.problems.iter().map(|it| it.0).max();
-    let standing = worst.unwrap_or(Standing::Ready);
+    let standing = picture.standing();
     if options.json {
         let report = picture.report.as_ref().unwrap_or(&Value::Null);
         let document = Document {
@@ -200,7 +199,7 @@ pub fn status(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result
 }
 
 /// Reads everything.
-fn look_at(look: &dyn Look, kit: &Kit, now: Timestamp) -> Picture {
+pub(super) fn look_at(look: &dyn Look, kit: &Kit, now: Timestamp) -> Picture {
     let service = look.service(NAME).ok();
     let mut picture = Picture {
         runs: service.map(|service| service.is_active),
@@ -233,6 +232,10 @@ fn look_at(look: &dyn Look, kit: &Kit, now: Timestamp) -> Picture {
         },
         Ok(Found::Nothing) => {
             let is_lost = Record::read(look).is_ok_and(|it| it.last_text(settings).is_some());
+            // Setup writes other settings, and ends no hold.
+            if let (true, true, Ok(book)) = (is_lost, look.is_root(), book_of(look)) {
+                picture.holds = Some(written_down(&book, now));
+            }
             let why = match is_lost {
                 true => format!(
                     "{settings} is not there, and the coordinator does not start without it. \
@@ -258,6 +261,12 @@ fn look_at(look: &dyn Look, kit: &Kit, now: Timestamp) -> Picture {
 }
 
 impl Picture {
+    /// What `status` exits with, in a word.
+    pub(super) fn standing(&self) -> Standing {
+        let worst = self.problems.iter().map(|it| it.0).max();
+        worst.unwrap_or(Standing::Ready)
+    }
+
     fn note(&mut self, standing: Standing, why: impl Into<String>) {
         self.problems.push((standing, why.into()));
     }
@@ -480,11 +489,7 @@ impl Picture {
         match book_of(look) {
             Ok(book) => {
                 self.sharing = Some(book.sharing);
-                let holds = book.holds.iter().map(|hold| {
-                    let hold = serde_json::to_value(HoldView::of_the_book(hold));
-                    with_age(fit(hold.unwrap_or_default()), now)
-                });
-                self.holds = Some(holds.collect());
+                self.holds = Some(written_down(&book, now));
             }
             Err((standing, why)) => self.note(standing, why),
         }
@@ -542,6 +547,15 @@ impl Picture {
     }
 }
 
+/// The holds that the coordinator wrote down last.
+fn written_down(book: &Book, now: Timestamp) -> Vec<Value> {
+    let holds = book.holds.iter().map(|hold| {
+        let hold = serde_json::to_value(HoldView::of_the_book(hold));
+        with_age(fit(hold.unwrap_or_default()), now)
+    });
+    holds.collect()
+}
+
 fn with_age(mut hold: Value, now: Timestamp) -> Value {
     let age = time(&hold["since"]).map(|since| now.unix().saturating_sub(since.unix()));
     hold["age_s"] = json!(age);
@@ -581,27 +595,14 @@ fn write(out: &mut dyn Write, kit: &Kit, picture: &Picture, now: Timestamp) -> i
         writeln!(out, "\nNeeds repair:")?;
     }
     for step in &picture.repairs {
-        let since = time(&step["since"]).map(|since| format!(" {}", ago(Some(since), now)));
-        let text = format!(
-            "{}, which {} needs, does not hold{}: {}. {}",
-            text(&step["step"]),
-            names(kit, &step["marketplaces"]),
-            since.unwrap_or_default(),
-            text(&step["why"]),
-            format_args!("To put it right: `sudo {}`", text(&step["command"])),
-        );
+        let text = needs_repair(kit, step, now);
         show::wrapped(out, "  - ", &text)?;
     }
     if !picture.unclear.is_empty() {
         writeln!(out, "\nCannot be told:")?;
     }
     for step in &picture.unclear {
-        let text = format!(
-            "whether {} still holds, which {} needs: {}",
-            text(&step["step"]),
-            names(kit, &step["marketplaces"]),
-            text(&step["why"]),
-        );
+        let text = cannot_be_told(kit, step);
         show::wrapped(out, "  - ", &text)?;
     }
     if let Some(report) = &picture.report {
@@ -630,8 +631,31 @@ fn write(out: &mut dyn Write, kit: &Kit, picture: &Picture, now: Timestamp) -> i
     Ok(())
 }
 
+/// A step that does not hold any more, with what puts it right.
+pub(super) fn needs_repair(kit: &Kit, step: &Value, now: Timestamp) -> String {
+    let since = time(&step["since"]).map(|since| format!(" {}", ago(Some(since), now)));
+    format!(
+        "{}, which {} needs, does not hold{}: {}. {}",
+        text(&step["step"]),
+        names(kit, &step["marketplaces"]),
+        since.unwrap_or_default(),
+        text(&step["why"]),
+        format_args!("To put it right: `sudo {}`", text(&step["command"])),
+    )
+}
+
+/// A step that could not be looked at.
+pub(super) fn cannot_be_told(kit: &Kit, step: &Value) -> String {
+    format!(
+        "whether {} still holds, which {} needs: {}",
+        text(&step["step"]),
+        names(kit, &step["marketplaces"]),
+        text(&step["why"]),
+    )
+}
+
 /// How a marketplace stands.
-fn in_a_word(marketplace: &Value, is_known: bool) -> String {
+pub(super) fn in_a_word(marketplace: &Value, is_known: bool) -> String {
     let steps: Vec<String> = list(&marketplace["needs_repair"])
         .iter()
         .map(text)
@@ -671,24 +695,29 @@ fn write_gpus(out: &mut dyn Write, kit: &Kit, report: &Value, now: Timestamp) ->
             true => format!("{} ({})", text(&gpu["name"]), text(&gpu["id"])),
             false => text(&gpu["id"]),
         };
-        let who = match gpu["holder"].as_str() {
-            Some(holder) if is_only_kept(&gpu) => format!(
-                "kept for {}, which has no renter on it, {}",
-                title(kit, &printable(holder)),
-                ago(time(&gpu["since"]), now)
-            ),
-            Some(holder) => format!(
-                "{}, {}, {}",
-                title(kit, &printable(holder)),
-                text(&gpu["class"]).replace('_', "-"),
-                ago(time(&gpu["since"]), now)
-            ),
-            None if gpu["available"] == json!(true) => "free".to_owned(),
-            None => "nobody holds it, and something still runs on it".to_owned(),
-        };
+        let who = who_has(kit, &gpu, now);
         show::wrapped(out, &format!("  {index}: "), &format!("{what}: {who}"))?;
     }
     Ok(())
+}
+
+/// Who has a GPU, and since when.
+pub(super) fn who_has(kit: &Kit, gpu: &Value, now: Timestamp) -> String {
+    match gpu["holder"].as_str() {
+        Some(holder) if is_only_kept(gpu) => format!(
+            "kept for {}, which has no renter on it, {}",
+            title(kit, &printable(holder)),
+            ago(time(&gpu["since"]), now)
+        ),
+        Some(holder) => format!(
+            "{}, {}, {}",
+            title(kit, &printable(holder)),
+            text(&gpu["class"]).replace('_', "-"),
+            ago(time(&gpu["since"]), now)
+        ),
+        None if gpu["available"] == json!(true) => "free".to_owned(),
+        None => "nobody holds it, and something still runs on it".to_owned(),
+    }
 }
 
 /// Whether it is kept for a marketplace, and nobody uses it.
@@ -744,7 +773,12 @@ struct Changes<'a> {
 }
 
 /// `hostmux status --changes`: what setup changed, from its record.
-fn changes(look: &dyn Look, is_json: bool, session: &mut Session<'_>) -> io::Result<Exit> {
+pub(super) fn changes(
+    look: &dyn Look,
+    is_json: bool,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> io::Result<Exit> {
     let record = match Record::read(look) {
         Ok(record) => record,
         Err(error @ RecordError::Unknown(_)) => {
@@ -752,10 +786,11 @@ fn changes(look: &dyn Look, is_json: bool, session: &mut Session<'_>) -> io::Res
                 true => "",
                 false => ". Run this with `sudo`",
             };
-            return failed(session, &format!("{error}{hint}"));
+            writeln!(err, "hostmux: {error}{hint}. Nothing was changed.")?;
+            return Ok(Exit::Failed);
         }
         Err(error @ RecordError::Unusable(_)) => {
-            writeln!(session.err, "hostmux: {error}.")?;
+            writeln!(err, "hostmux: {error}.")?;
             return Ok(Exit::Attention);
         }
     };
@@ -773,25 +808,25 @@ fn changes(look: &dyn Look, is_json: bool, session: &mut Session<'_>) -> io::Res
         listings: &record.listings,
     };
     if is_json {
-        writeln!(session.out, "{}", serde_json::to_string(&document)?)?;
+        writeln!(out, "{}", serde_json::to_string(&document)?)?;
         return Ok(Exit::Ok);
     }
     if record.is_empty() {
-        writeln!(session.out, "Setup has changed nothing on this machine.")?;
+        writeln!(out, "Setup has changed nothing on this machine.")?;
         return Ok(Exit::Ok);
     }
-    writeln!(session.out, "What setup changed, from {}:", record::FILE)?;
+    writeln!(out, "What setup changed, from {}:", record::FILE)?;
     for change in &document.changes {
         let how = match change.state {
             State::Done => "",
             State::Started => ". It was stopped on the way, so it may be there in part",
         };
         let text = format!("{} {}: {}{how}", change.at, change.step, change.place);
-        show::wrapped(session.out, "  - ", &text)?;
+        show::wrapped(out, "  - ", &text)?;
     }
     for listing in &record.listings {
-        show::listing(session.out, listing, &record)?;
+        show::listing(out, listing, &record)?;
     }
-    writeln!(session.out, "`hostmux uninstall` undoes it.")?;
+    writeln!(out, "`hostmux uninstall` undoes it.")?;
     Ok(Exit::Ok)
 }

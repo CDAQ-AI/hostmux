@@ -22,9 +22,11 @@ mod world;
 
 use std::collections::BTreeMap;
 use std::io;
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use hostmux::Exit;
 use hostmux::adapter::vast::{Key, Pace, Parts, Vast};
@@ -76,6 +78,26 @@ struct Scene {
     before: Arc<Mutex<Vec<Due>>>,
     /// The coordinator, once it was asked for the first time.
     there: Arc<Mutex<Option<Arc<Coordinator>>>>,
+    is_over: Arc<AtomicBool>,
+}
+
+/// The coordinator holds its connections to the double, and the server at its socket and this scene
+/// hold the coordinator. Unless both let go, a scene keeps its files open until the process ends,
+/// and Linux gives a process 1024 by default.
+impl Drop for Scene {
+    fn drop(&mut self) {
+        self.before
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.there
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        self.is_over.store(true, Ordering::SeqCst);
+        // The server waits for a connection. If it never began, there is none.
+        let _ = UnixStream::connect(self.directory.path().join("s"));
+    }
 }
 
 impl Scene {
@@ -125,6 +147,7 @@ impl Scene {
             directory: TempDir::new(),
             before: Arc::default(),
             there: Arc::default(),
+            is_over: Arc::default(),
         };
         scene.starts();
         scene
@@ -151,6 +174,7 @@ impl Scene {
         let host = self.host.clone();
         let clock = self.clock.clone();
         let before = self.before.clone();
+        let is_over = self.is_over.clone();
         self.host
             .set_coordinator(Some(Arc::new(move |method, path, body| {
                 let mut there = slot.lock().unwrap();
@@ -163,8 +187,11 @@ impl Scene {
                     let user = nix::unistd::geteuid().as_raw();
                     let callers = BTreeMap::from([(user, Caller::Host)]);
                     let door = Door::new(coordinator.clone(), callers, Limits::default());
-                    hostmux::threads::start("test", move || door.serve(&listener))
-                        .expect("a thread");
+                    let is_over = is_over.clone();
+                    let serve = move || {
+                        door.serve_until(&listener, &|| is_over.load(Ordering::SeqCst));
+                    };
+                    hostmux::threads::start("test", serve).expect("a thread");
                     *there = Some(coordinator);
                 }
                 // It looks by itself now and then.
@@ -269,6 +296,23 @@ impl Scene {
         log.iter()
             .filter(|(_, path)| path.contains("/asks/"))
             .count()
+    }
+}
+
+/// Otherwise the scenes of this file open more files than a process may have on Linux.
+#[test]
+fn a_scene_that_is_over_keeps_no_coordinator() {
+    let scene = Scene::ready();
+    assert_eq!(scene.run(REHEARSE).exit, Exit::Ok);
+    let there = scene.there.lock().unwrap().as_ref().map(Arc::downgrade);
+    let there = there.expect("it was asked");
+    assert!(there.upgrade().is_some());
+    drop(scene);
+    // The server's thread lets go of it last.
+    let limit = Instant::now() + Duration::from_secs(20);
+    while there.upgrade().is_some() {
+        assert!(Instant::now() < limit, "something holds it still");
+        std::thread::sleep(Duration::from_millis(2));
     }
 }
 
@@ -440,13 +484,60 @@ fn one_that_is_cut_off_leaves_nothing_that_the_next_does_not_end() {
 /// A coordinator that cannot be asked is not guessed at.
 #[test]
 fn without_the_coordinator_nothing_is_taken() {
-    let scene = Scene::ready();
-    scene.host.set_coordinator(None);
-    let run = scene.run(REHEARSE);
-    assert_eq!(run.exit, Exit::Failed, "{}", run.text());
-    run.says("nobody is at its socket. See with `systemctl status hostmux`");
-    run.says("Then run `sudo hostmux verify --rehearse`.");
-    assert_eq!(scene.creates(), 0);
+    type Way = (fn(&SimulatedHost), &'static str, &'static str);
+    let ways: [Way; 4] = [
+        (|_| {}, "The coordinator runs. Run", "systemctl start"),
+        (
+            |host| stops(host, true),
+            "systemd is starting it again by itself",
+            "systemctl start",
+        ),
+        (
+            |host| stops(host, false),
+            "`systemctl start hostmux` starts it, and",
+            "starting it again",
+        ),
+        (
+            |host| host.break_down("systemctl"),
+            "Whether the coordinator runs cannot be told",
+            "starting it again",
+        ),
+    ];
+    // It is gone from the first question on, or only when it is asked for the hold.
+    for is_late in [false, true] {
+        for (prepare, says, not) in ways {
+            let scene = Scene::ready();
+            let host = scene.host.clone();
+            match is_late {
+                false => {
+                    host.set_coordinator(None);
+                    prepare(&host);
+                }
+                // The last thing that it asks before the hold.
+                true => scene.before("GET /v1/gpus", 2, move |_| {
+                    host.set_coordinator(None);
+                    prepare(&host);
+                }),
+            }
+            let run = scene.run(REHEARSE);
+            assert_eq!(run.exit, Exit::Failed, "{}", run.text());
+            run.says(says);
+            let text = run.text();
+            let is_begun = text.contains("Taking GPU");
+            assert_eq!((is_begun, scene.creates()), (is_late, 0), "{text}");
+            let (_, told) = text.split_once("cannot be told: ").expect("it says so");
+            let (told, _) = told.split_once("verify --rehearse`").expect("the way on");
+            assert!(!told.contains(not), "{text}");
+        }
+    }
+}
+
+/// The coordinator ends, and systemd starts it again or not.
+fn stops(host: &SimulatedHost, is_changing: bool) {
+    host.change(|content| {
+        let service = content.services.get_mut("hostmux").expect("the service");
+        (service.is_active, service.is_changing) = (false, is_changing);
+    });
 }
 
 /// Setup rehearses at its end if the answers say so, and once is enough.
@@ -1261,12 +1352,7 @@ fn an_offer_that_could_go_for_want_of_disk_proves_nothing() {
     for (gpus, needed) in [(1, 20), (2, 40), (4, 110), (8, 370)] {
         for is_cut in [false, true] {
             for disk in [15, 25, 45, needed - 1, needed, 500] {
-                // Where nothing is blocked, it makes no difference what a block does. Each scene
-                // keeps its connections to the end of the process, which has only so many files.
-                let dead = [false, true]
-                    .into_iter()
-                    .take(1 + usize::from(disk >= needed));
-                for ignores in dead {
+                for ignores in [true, false] {
                     let when = format!("{gpus} GPUs, {disk} GB, cut {is_cut}, dead {ignores}");
                     let scene = Scene::ready_with(gpus);
                     scene.vast.set_disk(f64::from(disk));

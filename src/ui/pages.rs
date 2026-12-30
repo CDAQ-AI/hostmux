@@ -2,44 +2,81 @@
 //! headline, at most one sentence and the control. What else there is to say is in a part that
 //! opens. The review alone says all of it.
 
+use std::borrow::Cow;
+
 use super::files::{ICON, INLINE, LICENCES, MARK, SPONSOR_ON_DARK, SPONSOR_ON_LIGHT, integrity};
 use super::html::{Attribute, Html, el, void, when};
 use super::path_of;
-use crate::VERSION;
 use crate::recipe::{Answer, ByHand, ListingChoice, Priority, Standing};
 use crate::setup::page::{
     End, Ended, Form, How, KeysOf, LastQuestions, ListingOf, OnMachine, Prices, RailLine, Review,
     Row, RunShown, Screen, ShownStep, Trouble, ValueField, Wizard, Wrong, brief,
 };
+use crate::{REPOSITORY, VERSION};
 
 /// One page of ours.
 pub(super) struct Page {
     /// Its name for the script that moves the focus.
-    name: &'static str,
+    name: Cow<'static, str>,
     headline: String,
     /// What is under the headline.
     main: Html,
     /// The short plan beside the questions.
     rail: Option<Html>,
-    /// It asks for itself again until the run has ended.
-    is_live: bool,
+    /// It asks for itself again, there and as often.
+    pub(super) live: Option<Live>,
     /// Whoever sees it was not let in, so it says nothing of the machine.
     is_outside: bool,
 }
 
+/// How a page keeps itself current.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Live {
+    pub(super) path: &'static str,
+    /// When, for htmx. The script asks with `again` once an answer did not come.
+    trigger: &'static str,
+    /// The same without scripts, for the browser.
+    refresh: &'static str,
+}
+
+/// A run, which goes on without the page.
+const RUN: Live = Live {
+    path: "/run",
+    trigger: "every 1s, again",
+    refresh: "3",
+};
+
+/// A command that is at work.
+pub(super) const DOING: Live = Live {
+    path: "/doing",
+    trigger: "every 1s, again",
+    refresh: "3",
+};
+
+/// How the machine stands. To ask there does not count as somebody who uses the page.
+pub(super) const NOW: Live = Live {
+    path: "/now",
+    trigger: "every 4s, again",
+    refresh: "10; url=/now",
+};
+
 impl Page {
-    fn new(name: &'static str, headline: impl Into<String>, main: impl Into<Html>) -> Self {
+    pub(super) fn new(
+        name: impl Into<Cow<'static, str>>,
+        headline: impl Into<String>,
+        main: impl Into<Html>,
+    ) -> Self {
         Self {
-            name,
+            name: name.into(),
             headline: headline.into(),
             main: main.into(),
             rail: None,
-            is_live: false,
+            live: None,
             is_outside: false,
         }
     }
 
-    fn outside(self) -> Self {
+    pub(super) fn outside(self) -> Self {
         Self {
             is_outside: true,
             ..self
@@ -47,15 +84,15 @@ impl Page {
     }
 }
 
-/// How htmx is set: no extension, no copy of its style, and an answer that is a failure of the
+/// How htmx is set: a page that keeps itself current leaves open what was opened, no extension, no copy of its style, and an answer that is a failure of the
 /// server is not shown as a page. The rest is as it comes: requests go to this origin alone, and
 /// no page is kept.
-const HTMX: &str = r#"{"extensions":"none","includeIndicatorCSS":false,"defaultTimeout":180000,"noSwap":[204,304,"5xx"]}"#;
+const HTMX: &str = r#"{"extensions":"none","includeIndicatorCSS":false,"defaultTimeout":180000,"noSwap":[204,304,"5xx"],"morphIgnore":["data-htmx-powered","open"]}"#;
 
-const TICK: &str = r##"<svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 13l4 4L19 7" fill="none" stroke="currentColor" stroke-width="2.5"/></svg>"##;
-const DOT: &str = r##"<svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6" fill="currentColor"/></svg>"##;
-const RING: &str = r##"<svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="3 3"/></svg>"##;
-const CROSS: &str = r##"<svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.5"/></svg>"##;
+pub(super) const TICK: &str = r##"<svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 13l4 4L19 7" fill="none" stroke="currentColor" stroke-width="2.5"/></svg>"##;
+pub(super) const DOT: &str = r##"<svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6" fill="currentColor"/></svg>"##;
+pub(super) const RING: &str = r##"<svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="3 3"/></svg>"##;
+pub(super) const CROSS: &str = r##"<svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.5"/></svg>"##;
 
 /// The page's server's side: the answers, and what is the same on every page.
 pub(super) struct Site<'a> {
@@ -120,7 +157,7 @@ impl<'a> Site<'a> {
     fn changing(&self, page: &Page) -> Html {
         let attributes = [
             ("id", "page"),
-            ("data-screen", page.name),
+            ("data-screen", &*page.name),
             match page.rail {
                 Some(_) => ("class", "with-rail"),
                 None => when("", false),
@@ -136,14 +173,14 @@ impl<'a> Site<'a> {
             &[("id", "main")],
             Html::from([headline, page.main.clone()]),
         );
-        let live = page.is_live.then(|| {
+        let live = page.live.map(|live| {
             void(
                 "input",
                 &[
                     ("id", "poll"),
                     ("type", "hidden"),
-                    ("hx-get", "/run"),
-                    ("hx-trigger", "every 1s, again"),
+                    ("hx-get", live.path),
+                    ("hx-trigger", live.trigger),
                     ("hx-target", "#page"),
                     ("hx-swap", "outerMorph"),
                     ("hx-sync", "this:drop"),
@@ -183,8 +220,9 @@ impl<'a> Site<'a> {
             Html::from([config, el("script", &attributes, "")])
         });
         // Without scripts, the browser loads a page that goes on by itself again.
-        let again = page.is_live.then(|| {
-            let refresh = void("meta", &[("http-equiv", "refresh"), ("content", "3")]);
+        let again = page.live.map(|live| {
+            let attributes = [("http-equiv", "refresh"), ("content", live.refresh)];
+            let refresh = void("meta", &attributes);
             el("noscript", &[], refresh)
         });
         let head = el(
@@ -301,6 +339,14 @@ impl<'a> Site<'a> {
         if page.is_outside {
             return el("header", &[], brand);
         }
+        let ways = el(
+            "nav",
+            &[("aria-label", "hostmux")],
+            Html::from([
+                el("a", &[("href", "/status")], "Status"),
+                el("a", &[("href", "/")], "Set up"),
+            ]),
+        );
         let machine = self
             .machine
             .as_ref()
@@ -312,6 +358,8 @@ impl<'a> Site<'a> {
                 ("action", "/stop"),
                 ("hx-post", "/stop"),
                 ("hx-target", "body"),
+                ("hx-disable", "find button"),
+                ("hx-sync", "this:drop"),
             ],
             Html::from([
                 ours(token),
@@ -329,6 +377,7 @@ impl<'a> Site<'a> {
                     "This page comes from your machine. A key that you type goes to its own \
                      marketplace and to nobody else.",
                 ),
+                ways,
                 machine.into(),
                 stop,
             ]),
@@ -354,16 +403,16 @@ fn ours(token: &str) -> Html {
 }
 
 /// What a screen is shown with again if it could not be taken, and the way back.
-struct Asked<'a> {
-    form: Option<&'a Form>,
-    wrongs: &'a [Wrong],
-    back: &'static str,
-    token: &'a str,
+pub(super) struct Asked<'a> {
+    pub(super) form: Option<&'a Form>,
+    pub(super) wrongs: &'a [Wrong],
+    pub(super) back: &'static str,
+    pub(super) token: &'a str,
 }
 
 impl Asked<'_> {
     /// What is wrong with a field, if anything.
-    fn wrong(&self, field: &str) -> Option<&str> {
+    pub(super) fn wrong(&self, field: &str) -> Option<&str> {
         let wrong = self.wrongs.iter().find(|wrong| wrong.field == field)?;
         Some(&wrong.says)
     }
@@ -382,7 +431,7 @@ impl Asked<'_> {
     }
 
     /// What is wrong, at the top, where the focus goes. Each leads to its field.
-    fn problem(&self) -> Option<Html> {
+    pub(super) fn problem(&self) -> Option<Html> {
         if self.wrongs.is_empty() {
             return None;
         }
@@ -412,17 +461,17 @@ impl Asked<'_> {
 }
 
 /// What is wrong with all of a screen, and with no field of it.
-const FIELDLESS: &[&str] = &["plan", "marketplaces"];
+const FIELDLESS: &[&str] = &["plan", "marketplaces", "what", "name"];
 
 /// The name of a field as an id.
-fn id_of(field: &str) -> String {
+pub(super) fn id_of(field: &str) -> String {
     let plain = |c: char| if c.is_ascii_alphanumeric() { c } else { '-' };
     format!("f-{}", field.chars().map(plain).collect::<String>())
 }
 
 /// A form of ours. htmx sends it and shows the next screen in place. Without scripts the browser
 /// does the same with whole pages.
-fn form(path: &str, asked: &Asked<'_>, inside: impl Into<Html>) -> Html {
+pub(super) fn form(path: &str, asked: &Asked<'_>, inside: impl Into<Html>) -> Html {
     el(
         "form",
         &[
@@ -464,12 +513,12 @@ pub(super) fn sentence_case(text: &str) -> String {
 }
 
 /// The one sentence under a headline.
-fn sentence(text: &str) -> Html {
+pub(super) fn sentence(text: &str) -> Html {
     el("p", &[("class", "sentence")], said(text))
 }
 
 /// What is said only to whoever opens it.
-fn more(what: &str, inside: impl Into<Html>) -> Html {
+pub(super) fn more(what: &str, inside: impl Into<Html>) -> Html {
     el(
         "details",
         &[],
@@ -477,17 +526,31 @@ fn more(what: &str, inside: impl Into<Html>) -> Html {
     )
 }
 
-/// A text for the host: a command is set as one, and an address leads there.
-fn said(text: &str) -> Html {
+/// A text for the host: a command is set as one. A marketplace's own words can be in it, so an
+/// address leads nowhere, unless it is one of this project.
+pub(super) fn said(text: &str) -> Html {
+    set(text, &|address| {
+        let rest = address.strip_prefix(REPOSITORY);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '#']))
+    })
+}
+
+/// The same for a text that is wholly hostmux's own, as a recipe's or a risk's: each address in it
+/// leads there.
+fn told(text: &str) -> Html {
+    set(text, &|_| true)
+}
+
+fn set(text: &str, leads: &dyn Fn(&str) -> bool) -> Html {
     let parts = text.split('`').enumerate();
     let parts = parts.map(|(at, part)| match at % 2 {
         1 => el("code", &[], part),
-        _ => linked(part),
+        _ => linked(part, leads),
     });
     parts.collect()
 }
 
-fn linked(text: &str) -> Html {
+fn linked(text: &str, leads: &dyn Fn(&str) -> bool) -> Html {
     let Some(at) = text.find("https://") else {
         return Html::from(text);
     };
@@ -495,37 +558,38 @@ fn linked(text: &str) -> Html {
     let is_end = |c: char| c.is_whitespace() || matches!(c, ')' | '"' | ',' | ';');
     let end = rest.find(is_end).unwrap_or(rest.len());
     let address = rest[..end].trim_end_matches('.');
-    let link = el(
-        "a",
-        &[
-            ("href", address),
-            ("rel", "noreferrer"),
-            ("target", "_blank"),
-        ],
-        address,
-    );
-    Html::from([Html::from(before), link, linked(&rest[address.len()..])])
+    let about = [
+        ("href", address),
+        ("rel", "noreferrer"),
+        ("target", "_blank"),
+    ];
+    let link = match leads(address) {
+        true => el("a", &about, address),
+        false => Html::from(address),
+    };
+    let rest = linked(&rest[address.len()..], leads);
+    Html::from([Html::from(before), link, rest])
 }
 
-fn list(class: &str, lines: impl IntoIterator<Item = Html>) -> Html {
+pub(super) fn list(class: &str, lines: impl IntoIterator<Item = Html>) -> Html {
     let lines = lines.into_iter().map(|line| el("li", &[], line));
     el("ul", &[("class", class)], lines.collect::<Html>())
 }
 
 /// A field for a value or a key, with its name, what it is and what is wrong with it.
-struct Field<'a> {
-    name: &'a str,
-    label: &'a str,
-    says: Html,
-    value: &'a str,
-    kind: &'static str,
+pub(super) struct Field<'a> {
+    pub(super) name: &'a str,
+    pub(super) label: &'a str,
+    pub(super) says: Html,
+    pub(super) value: &'a str,
+    pub(super) kind: &'static str,
     /// The keyboard of a phone.
-    mode: &'static str,
+    pub(super) mode: &'static str,
     /// Set before it.
-    unit: &'static str,
+    pub(super) unit: &'static str,
 }
 
-fn field(it: Field<'_>, wrong: Option<&str>) -> Html {
+pub(super) fn field(it: Field<'_>, wrong: Option<&str>) -> Html {
     let id = id_of(it.name);
     let (hint, error) = (format!("{id}-says"), format!("{id}-wrong"));
     let has_hint = it.says != Html::default();
@@ -584,7 +648,7 @@ fn field(it: Field<'_>, wrong: Option<&str>) -> Html {
 }
 
 /// A box to tick or a circle to choose, with its words.
-fn choice(
+pub(super) fn choice(
     kind: &'static str,
     name: &str,
     value: &str,
@@ -619,7 +683,7 @@ fn choice(
 fn in_the_way(troubles: &[Trouble]) -> Html {
     let lines = troubles.iter().map(|it| {
         let text = match it.is_known {
-            true => it.why.clone(),
+            true => sentence_case(&it.why),
             false => format!("This cannot be told: {}", it.why),
         };
         let step = (!it.step.is_empty()).then(|| el("small", &[], format!(" ({})", it.step)));
@@ -730,49 +794,40 @@ fn found(it: &OnMachine, has_run: bool, only_looks: bool) -> Page {
     )
 }
 
-fn marketplaces(rows: &[Row], asked: &Asked<'_>) -> Page {
-    let risks = |row: &Row| {
-        let lines = row.risks.iter().map(|risk| {
-            let when = match risk.only_on_demand_first {
-                true => "Only if on-demand renters go first: ",
-                false => "",
-            };
-            let source = risk.source.as_deref().unwrap_or_default();
-            said(&format!("{when}{} {source}", risk.says))
-        });
-        (!row.risks.is_empty()).then(|| more("What sharing can cost there", list("", lines)))
-    };
-    let words = |row: &Row| {
-        let line = |text: &str| el("span", &[("class", "hint")], said(text));
-        let own = row
-            .label
-            .as_deref()
-            .map(|label| line(&sentence_case(label)));
-        Html::from([
-            el("strong", &[], &row.title),
-            own.into(),
-            row.is_installed.then(|| line("Installed here")).into(),
-            row.says
-                .as_deref()
-                .map(|it| line(&sentence_case(it)))
-                .into(),
-        ])
-    };
-    let ready = rows.iter().filter(|row| row.can_be_chosen).map(|row| {
-        let name = format!("of:{}", row.name);
-        let is_on = asked.is_ticked(&name, row.is_chosen);
-        el(
-            "div",
-            &[("class", "card")],
-            Html::from([
-                choice("checkbox", &name, "yes", is_on, "", words(row)),
-                risks(row).into(),
-            ]),
-        )
+/// What sharing can cost on a marketplace, for whoever opens it.
+pub(super) fn risks_of(row: &Row) -> Option<Html> {
+    let lines = row.risks.iter().map(|risk| {
+        let when = match risk.only_on_demand_first {
+            true => "Only if on-demand renters go first: ",
+            false => "",
+        };
+        let source = risk.source.as_deref().unwrap_or_default();
+        told(&format!("{when}{} {source}", risk.says))
     });
-    let ready: Vec<Html> = ready.collect();
-    let is_none = ready.is_empty();
-    let others = |id: &str, title: &str, never_shares: bool| {
+    (!row.risks.is_empty()).then(|| more("What sharing can cost there", list("", lines)))
+}
+
+/// A marketplace in words.
+pub(super) fn words(row: &Row) -> Html {
+    let line = |text: &str| el("span", &[("class", "hint")], said(text));
+    let own = row
+        .label
+        .as_deref()
+        .map(|label| line(&sentence_case(label)));
+    Html::from([
+        el("strong", &[], &row.title),
+        own.into(),
+        row.is_installed.then(|| line("Installed here")).into(),
+        row.says
+            .as_deref()
+            .map(|it| line(&sentence_case(it)))
+            .into(),
+    ])
+}
+
+/// The marketplaces that cannot be connected, in two groups.
+pub(super) fn others(rows: &[Row]) -> Html {
+    let group = |id: &str, title: &str, never_shares: bool| {
         let rows = rows.iter().filter(|row| !row.can_be_chosen);
         let rows = rows.filter(|row| row.never_shares == never_shares);
         let rows: Vec<Html> = rows.map(words).collect();
@@ -784,10 +839,27 @@ fn marketplaces(rows: &[Row], asked: &Asked<'_>) -> Page {
             )
         })
     };
-    let later = Html::from([
-        others("later", "Coming soon", false).into(),
-        others("never", "Cannot share a machine", true).into(),
-    ]);
+    Html::from([
+        group("later", "Coming soon", false).into(),
+        group("never", "Cannot share a machine", true).into(),
+    ])
+}
+
+fn marketplaces(rows: &[Row], asked: &Asked<'_>) -> Page {
+    let ready = rows.iter().filter(|row| row.can_be_chosen).map(|row| {
+        let name = format!("of:{}", row.name);
+        let is_on = asked.is_ticked(&name, row.is_chosen);
+        el(
+            "div",
+            &[("class", "card")],
+            Html::from([
+                choice("checkbox", &name, "yes", is_on, "", words(row)),
+                risks_of(row).into(),
+            ]),
+        )
+    });
+    let ready: Vec<Html> = ready.collect();
+    let is_none = ready.is_empty();
     let boxes = match is_none {
         true => el("p", &[], "This build of hostmux can connect none."),
         false => el(
@@ -810,7 +882,7 @@ fn marketplaces(rows: &[Row], asked: &Asked<'_>) -> Page {
             form(
                 "/marketplaces",
                 asked,
-                [boxes, later, ways(asked.back, "Continue")],
+                [boxes, others(rows), ways(asked.back, "Continue")],
             ),
         ],
     )
@@ -845,7 +917,7 @@ fn keys(all: &[KeysOf], asked: &Asked<'_>) -> Page {
                 Field {
                     name: &key.field,
                     label: &label,
-                    says: said(&format!("It is {}.", key.says)),
+                    says: told(&format!("It is {}.", key.says)),
                     value: "",
                     kind: "password",
                     mode: "",
@@ -942,12 +1014,12 @@ fn listing(it: &ListingOf, asked: &Asked<'_>) -> Html {
     };
     let binds = it.commitments.iter();
     let binds =
-        binds.map(|it| Html::from([el("strong", &[], &it.name), said(&format!(": {}", it.says))]));
+        binds.map(|it| Html::from([el("strong", &[], &it.name), told(&format!(": {}", it.says))]));
     let commitments = it.commitments.iter();
     let commitments = commitments.map(|it| value(it, asked, "$", Html::default()));
     let advanced = it.advanced.iter();
     let advanced: Vec<Html> = advanced
-        .map(|it| value(it, asked, "", said(&format!("{}.", it.says))))
+        .map(|it| value(it, asked, "", told(&format!("{}.", it.says))))
         .collect();
     let has_wrong = it
         .advanced
@@ -1206,7 +1278,7 @@ fn by_hand(all: &[ByHand]) -> Html {
         let terms = it.terms.iter().map(|term| {
             Html::from([
                 el("strong", &[], format!("{} = {}", term.field, term.value)),
-                said(&format!(": {}. From: {}", term.says, term.from)),
+                told(&format!(": {}. From: {}", term.says, term.from)),
             ])
         });
         let text = format!(
@@ -1296,13 +1368,13 @@ fn review(it: &Review, asked: &Asked<'_>) -> Page {
         let source = risk
             .source
             .as_deref()
-            .map(|source| el("p", &[], said(source)));
+            .map(|source| el("p", &[], told(source)));
         el(
             "div",
             &[("class", "card risk")],
             Html::from([
                 el("h3", &[], format!("Risk on {}", risk.marketplace)),
-                el("p", &[], said(&risk.says)),
+                el("p", &[], told(&risk.says)),
                 source.into(),
                 choice("checkbox", &name, "yes", is_on, "", words),
             ]),
@@ -1488,7 +1560,7 @@ pub(super) fn run(it: &RunShown) -> Page {
             progress(it),
         ],
     );
-    page.is_live = true;
+    page.live = Some(RUN);
     page
 }
 
@@ -1511,7 +1583,7 @@ fn answer(it: &Answer) -> Html {
     let terms = it.terms.iter().map(|term| {
         Html::from([
             el("strong", &[], format!("{} = {}", term.field, term.value)),
-            said(&format!(": {}. From: {}", term.says, term.from)),
+            told(&format!(": {}. From: {}", term.says, term.from)),
         ])
     });
     let waits = it.waits.iter().map(|wait| {
@@ -1596,7 +1668,7 @@ fn ended(it: &RunShown, end: &End) -> Page {
             &[("class", "card look")],
             Html::from([
                 el("h2", &[], "Keys to revoke"),
-                list("notes", end.to_revoke.iter().map(|text| said(text))),
+                list("notes", end.to_revoke.iter().map(|text| told(text))),
             ]),
         )
     });
@@ -1613,7 +1685,7 @@ fn ended(it: &RunShown, end: &End) -> Page {
             end.is_at_listing.then(change_the_listing).into(),
             link("button next", "/review", "See the plan as it is now"),
         ]),
-        _ => link("button quiet", "/", "Look at the machine"),
+        _ => link("button next", "/status", "See how it stands"),
     };
     Page::new(
         "ended",
@@ -1646,13 +1718,13 @@ pub(super) fn entrance(code: &str) -> Page {
             el(
                 "button",
                 &[("class", "next"), ("type", "submit")],
-                "Open setup",
+                "Open the page",
             ),
         ]),
     );
     Page::new(
         "open",
-        "Set up this machine",
+        "hostmux on this machine",
         [
             sentence("The link works once. This browser can use the page from then on."),
             form,
