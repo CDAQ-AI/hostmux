@@ -3767,8 +3767,10 @@ fn setup_asks_the_coordinator_that_runs_whom_it_lets_ask() {
             let ran = run(&host, &kit, SETUP);
             match is_held {
                 true => {
-                    assert_eq!(ran.exit, Exit::Attention, "{}", ran.text());
-                    ran.says("Beta has a GPU");
+                    let exit = if is_gone { Exit::Ok } else { Exit::Attention };
+                    assert_eq!(ran.exit, exit, "{}", ran.text());
+                    ran.says("Beta has GPU-00000000");
+                    ran.says("`hostmux release 0123456789abcdef` ends it, once nobody is there");
                 }
                 false => assert_eq!(ran.exit, Exit::Ok, "{}", ran.text()),
             }
@@ -3811,11 +3813,7 @@ fn a_marketplace_whose_agent_asks_is_ended_by_the_host() {
     lets_ask(&host, &[]);
     starts_again(&host);
     let ran = run(&host, &kit, SETUP);
-    if ran.exit != Exit::Ok {
-        ran.says("Move it away");
-        host.change(|content| drop(content.items.remove(SETTINGS)));
-        set_up(&host, &kit);
-    }
+    assert_eq!(ran.exit, Exit::Ok, "{}", ran.text());
     assert_eq!(run(&host, &kit, UNINSTALL).exit, Exit::Ok);
 }
 
@@ -3830,21 +3828,27 @@ fn an_uninstall_refuses_while_the_agent_of_a_marketplace_that_it_cannot_connect_
         let own = host.text(SETTINGS).expect("the settings");
         lets_ask(&host, &names);
         starts_again(&host);
-        let refuses = |what: &str| {
+        let refuses = |what: &[&str]| {
             let before = host.content();
             for args in [UNINSTALL, &["uninstall", "--dry-run"]] {
                 let ran = run(&host, &kit, args);
                 assert_eq!(ran.exit, Exit::Attention, "{}", ran.text());
-                ran.says(&format!("lets the agent of {title} ask for GPUs"));
-                ran.says(&format!("Stop the agent of {title} for good first"));
-                ran.says(what);
+                what.iter().for_each(|what| ran.says(what));
                 assert_same(&host.content(), &before, "nothing changes");
             }
         };
-        refuses(&format!("take {title} out of `cooperating` in {SETTINGS}"));
+        refuses(&[
+            &format!("lets the agent of {title} ask for GPUs"),
+            &format!("Stop the agent of {title} for good first"),
+            &format!("take {title} out of `cooperating` in {SETTINGS}"),
+        ]);
         // It is out of the file, and the coordinator has not read that.
         write_settings(&host, &own);
-        refuses("`systemctl restart hostmux`");
+        refuses(&[
+            &format!("the coordinator that runs knows {title}"),
+            &format!("stop the agent of {title} for good"),
+            "`systemctl stop hostmux`",
+        ]);
         // What the refusal names goes on.
         starts_again(&host);
         let ran = run(&host, &kit, UNINSTALL);
@@ -3887,4 +3891,86 @@ fn an_uninstall_does_not_take_one_that_is_watched_for_one_that_asks() {
     let without = Kit::new(list, |_| true, Vec::new());
     let ran = run(&host, &without, &["uninstall", "--dry-run"]);
     assert!(!ran.text().contains("ask for GPUs"), "{}", ran.text());
+}
+
+/// Whoever is sent to setup because of damaged settings is told what it would leave out.
+#[test]
+fn the_way_out_of_damaged_settings_names_who_would_be_lost() {
+    let kit = kit(false);
+    let host = host();
+    set_up(&host, &kit);
+    write_settings(&host, "{ \"cooperating\": [");
+    for args in [&["status"][..], &["repair"], UNINSTALL] {
+        let ran = run(&host, &kit, args);
+        assert_eq!(ran.exit, Exit::Attention, "{args:?}: {}", ran.text());
+        ran.says("move the file away first");
+        ran.says(
+            "If they name a marketplace in `cooperating` that is to stay, put the file right instead",
+        );
+    }
+}
+
+/// The coordinator's status does not say which marketplaces it watches. Its report does, and if
+/// that cannot be had, nothing is guessed.
+#[test]
+fn a_marketplace_that_only_the_coordinator_names_is_told_for_what_it_is() {
+    let kit = kit(false);
+    for (watched, says, says_not) in [
+        (
+            Some(true),
+            &[
+                "watches Beta and blocks GPUs there",
+                "end what hostmux has blocked there yourself",
+            ][..],
+            &["agent of Beta"][..],
+        ),
+        (
+            Some(false),
+            &[
+                "lets the agent of Beta ask",
+                "stop the agent of Beta for good",
+            ],
+            &["blocked there"],
+        ),
+        (
+            None,
+            &[
+                "did not say whether it lets an agent ask or blocks GPUs there",
+                "stop the agent of Beta for good if there is one",
+                "end what hostmux has blocked there yourself",
+            ],
+            &[],
+        ),
+    ] {
+        for is_gone in [true, false] {
+            let host = host();
+            set_up(&host, &kit);
+            if is_gone {
+                host.change(|content| drop(content.items.remove(SETTINGS)));
+            }
+            host.set_coordinator(Some(std::sync::Arc::new(move |_, path, _| match path {
+                "/v1/status" => Ok((200, json!({ "other_marketplaces": ["alpha", "beta"] }))),
+                _ => match watched {
+                    Some(watched) => Ok((
+                        200,
+                        json!({ "marketplaces": [
+                            { "marketplace": "alpha", "watched": true },
+                            { "marketplace": "beta", "watched": watched },
+                        ] }),
+                    )),
+                    None => Ok((500, json!({}))),
+                },
+            })));
+            let before = host.content();
+            for args in [SETUP, UNINSTALL] {
+                let ran = run(&host, &kit, args);
+                assert_eq!(ran.exit, Exit::Attention, "{}", ran.text());
+                says.iter().for_each(|what| ran.says(what));
+                for what in says_not {
+                    assert!(!ran.text().contains(what), "{}", ran.text());
+                }
+                assert_same(&host.content(), &before, "nothing changes");
+            }
+        }
+    }
 }

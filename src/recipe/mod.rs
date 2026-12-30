@@ -593,6 +593,14 @@ impl Kit {
                 }));
         }
         let mut steps = machine.steps(choices, at);
+        let is_known = |name: &str| self.has_recipe(name);
+        let title = |name: &str| asking::called(self, name);
+        if let Some(why) = asking::that_stay(at.look, &is_known, &title) {
+            let settings = steps
+                .iter_mut()
+                .filter(|it| it.id == machine::SETTINGS_STEP);
+            settings.for_each(|step| step.says = format!("{}. {why}", step.says));
+        }
         let is_watched = |it: &(&Entry, &dyn Recipe, &Choice)| {
             matches!(setting(it.1, choices, at), Some(Setting::Watched(_)))
         };

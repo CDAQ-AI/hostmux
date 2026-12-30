@@ -1639,7 +1639,7 @@ impl Market for Shop<'_> {
         // The coordinator sees new offers only at its next look. That goes for new
         // values too: they can open a listing that offered nothing, as one that ended.
         let may_send = || {
-            nobody_holds(look).map_err(|why| {
+            nobody_holds(&|name| self.0.has_recipe(name), look).map_err(|why| {
                 NotMade::Refused(format!(
                     "this could offer a GPU that someone has, so it was not sent. {}",
                     why.trim_end_matches('.')
@@ -1727,7 +1727,7 @@ fn book_of(look: &dyn Look) -> Result<Book, one::Refusal> {
 
 /// Whether nobody has a GPU through the coordinator. The error says who has one,
 /// or why that cannot be told. It ends with a full stop.
-fn nobody_holds(look: &dyn Look) -> Result<(), String> {
+fn nobody_holds(is_known: &dyn Fn(&str) -> bool, look: &dyn Look) -> Result<(), String> {
     let book = book_of(look);
     let book =
         book.map_err(|(_, why)| format!("Whether someone has a GPU cannot be told: {why}."))?;
@@ -1739,6 +1739,16 @@ fn nobody_holds(look: &dyn Look) -> Result<(), String> {
             book::Kind::Rehearsal => {
                 format!("a rehearsal of hostmux's has {gpus} since {since}")
             }
+            // Its agent may be gone, or not be let in.
+            book::Kind::Renter if !is_known(name.as_str()) => format!(
+                "{name} has {gpus} since {since}, which `hostmux release {}` ends once nobody is \
+                 there",
+                hold.id
+            ),
+            book::Kind::Standing if !is_known(name.as_str()) => format!(
+                "{gpus} is kept for {name} since {since}, which `hostmux release {}` ends",
+                hold.id
+            ),
             book::Kind::Standing => format!(
                 "{gpus} is kept for {name} since {since}, which `hostmux reserve {name} 0` ends"
             ),
@@ -1964,7 +1974,7 @@ pub fn uninstall(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Res
         Ok(_) => return attention(session, "another run changed this machine meanwhile"),
         Err(error) => return failed(session, &error.to_string()),
     };
-    if let Err(why) = nobody_holds(act.as_look()) {
+    if let Err(why) = nobody_holds(&|name| kit.has_recipe(name), act.as_look()) {
         return attention(session, why.trim_end_matches('.'));
     }
     let clock = SystemClock::default();
@@ -1987,8 +1997,9 @@ pub fn uninstall(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Res
         let at = clock.now();
         Elsewhere { at, found }
     };
+    let nobody = |look: &dyn Look| nobody_holds(&|name| kit.has_recipe(name), look);
     let result = with_hands(act, clock, &keys, kit, session.out, |hands| {
-        engine::undo(&mut record, &nobody_holds, &look_elsewhere, hands)
+        engine::undo(&mut record, &nobody, &look_elsewhere, hands)
     });
     let elsewhere = elsewhere.into_inner();
     match result {
@@ -2245,7 +2256,7 @@ fn plan_uninstall(
         }
         return Ok(Err(attention(session, "there is no record to undo")?));
     }
-    if let Err(why) = nobody_holds(look) {
+    if let Err(why) = nobody_holds(&|name| kit.has_recipe(name), look) {
         return Ok(Err(attention(session, why.trim_end_matches('.'))?));
     }
     if let Err(why) = nobody_asks(kit, look, &record) {
