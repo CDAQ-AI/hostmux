@@ -15,10 +15,10 @@ To see how each marketplace and each GPU is doing afterwards, use [`hostmux stat
 Most GPU machines have no screen. `hostmux ui` also prints a line like this one:
 
 ```sh
-ssh -N -L 40123:127.0.0.1:40123 you@your-machine
+ssh -N -o ExitOnForwardFailure=yes -L 40123:127.0.0.1:40123 you@your-machine
 ```
 
-Run it on the computer with the browser, leave it running, and open the link there. The port is the same on both sides, because the page answers only to the address that is in its link. If `sudo` hides your user or the machine's address from hostmux, the line says `<your user>` or `<this machine>`, and you fill them in.
+Run it on the computer with the browser, leave it running, and open the link there. The port is the same on both sides, because the page answers only to the address that is in its link, and not to `localhost`. If `ssh` ends at once, something else on that computer has the port: stop hostmux and start it again, or choose another with `--port`. If `sudo` hides your user or the machine's address from hostmux, the line says `<your user>` or `<this machine>`, and you fill them in.
 
 `--port <port>` chooses the port. Without it, hostmux takes one that is free.
 

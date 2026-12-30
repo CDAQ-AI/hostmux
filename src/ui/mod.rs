@@ -171,7 +171,9 @@ fn tunnel(look: &dyn Look, port: u16) -> String {
         Some(port) => format!("-p {port} "),
     };
     let address = address.unwrap_or_else(|| "<this machine>".to_owned());
-    format!("ssh -N -L {port}:127.0.0.1:{port} {through}{user}@{address}")
+    format!(
+        "ssh -N -o ExitOnForwardFailure=yes -L {port}:127.0.0.1:{port} {through}{user}@{address}"
+    )
 }
 
 /// What the server knows beside the answers.

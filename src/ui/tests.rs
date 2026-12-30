@@ -33,18 +33,15 @@ fn request(method: &str, headers: &[(&str, &str)]) -> Request {
 #[test]
 fn a_request_has_to_name_this_server() {
     let gate = gate();
-    for host in ["127.0.0.1:4000", "localhost:4000"] {
-        assert_eq!(
-            gate.is_ours(&request("GET", &[("hOsT", host)]), false),
-            Ok(())
-        );
-    }
+    let own = request("GET", &[("hOsT", "127.0.0.1:4000")]);
+    assert_eq!(gate.is_ours(&own, false), Ok(()));
     for hosts in [
         &[][..],
         &[("Host", "")],
         &[("Host", "127.0.0.1")],
         &[("Host", "127.0.0.1:4001")],
-        &[("Host", "localhost")],
+        &[("Host", "127.0.0.1")],
+        &[("Host", "localhost:4000")],
         &[("Host", "rebound.example:4000")],
         &[("Host", "localhost.rebound.example:4000")],
         &[("Host", "127.0.0.1:4000@rebound.example")],
@@ -63,11 +60,11 @@ fn a_request_has_to_name_this_server() {
 fn a_request_of_another_site_is_refused() {
     let gate = gate();
     let ours = |method: &str, more: &[(&str, &str)], is_entrance| {
-        let mut headers = vec![("Host", "localhost:4000")];
+        let mut headers = vec![("Host", "127.0.0.1:4000")];
         headers.extend(more);
         gate.is_ours(&request(method, &headers), is_entrance)
     };
-    let own = ("Origin", "http://localhost:4000");
+    let own = ("Origin", "http://127.0.0.1:4000");
     for (method, headers) in [
         ("GET", &[][..]),
         ("GET", &[own]),
@@ -83,10 +80,10 @@ fn a_request_of_another_site_is_refused() {
         ("POST", &[][..]),
         ("DELETE", &[]),
         ("POST", &[("Origin", "null")]),
-        ("POST", &[("Origin", "https://localhost:4000")]),
-        ("POST", &[("Origin", "http://localhost:4001")]),
-        // The other name of this server is another site for a browser.
-        ("POST", &[("Origin", "http://127.0.0.1:4000")]),
+        ("POST", &[("Origin", "https://127.0.0.1:4000")]),
+        ("POST", &[("Origin", "http://127.0.0.1:4001")]),
+        // Another name of this machine is another site for a browser.
+        ("POST", &[("Origin", "http://localhost:4000")]),
         ("POST", &[("Origin", "http://other.example")]),
         ("POST", &[own, own]),
         ("GET", &[("Origin", "http://other.example")]),
@@ -257,4 +254,19 @@ fn a_sentence_begins_with_a_capital_but_for_the_tools_name() {
     );
     assert_eq!(sentence_case("hostmux's sponsor"), "hostmux's sponsor");
     assert_eq!(sentence_case(""), "");
+}
+
+/// A browser leaves out the port that is the usual one.
+#[test]
+fn the_usual_port_may_be_left_out() {
+    let gate = Gate::new(80, Duration::from_secs(60)).expect("a gate");
+    for host in ["127.0.0.1", "127.0.0.1:80"] {
+        let origin = format!("http://{host}");
+        let own = request("POST", &[("Host", host), ("Origin", &origin)]);
+        assert_eq!(gate.is_ours(&own, false), Ok(()), "{host}");
+    }
+    for host in ["localhost", "127.0.0.1:81", "rebound.example"] {
+        let other = request("GET", &[("Host", host)]);
+        assert_eq!(gate.is_ours(&other, false), Err(Refusal::OtherHost));
+    }
 }

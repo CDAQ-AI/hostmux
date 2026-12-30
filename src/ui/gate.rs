@@ -119,10 +119,11 @@ impl Gate {
     /// every request. `is_entrance` is for the link's own page, which can be followed from
     /// anywhere.
     pub(super) fn is_ours(&self, request: &Request, is_entrance: bool) -> Result<(), Refusal> {
-        let names = ["127.0.0.1", "localhost"];
         let host = request.header("host").unwrap_or_default();
-        let is_named = |name: &&str| host == format!("{name}:{}", self.port);
-        if !names.iter().any(is_named) {
+        // The address of the link alone. `localhost` can lead to another address of this machine,
+        // where somebody else may listen on the same port. A browser leaves out the port 80.
+        let is_named = host == format!("127.0.0.1:{}", self.port);
+        if !is_named && (self.port, host) != (80, "127.0.0.1") {
             return Err(Refusal::OtherHost);
         }
         let is_reading = request.method == "GET";

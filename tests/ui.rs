@@ -143,6 +143,25 @@ fn the_page_goes_on_after_a_step_that_failed() {
     assert_eq!(page.does_it().headline(), "This machine is set up");
 }
 
+/// A choice that cannot be taken leaves every answer as it was.
+#[test]
+fn a_refused_choice_changes_nothing() {
+    let page = Page::opened(&host(), kit(false));
+    let before = answered(&page);
+    for names in [
+        &[("of:alpha", "yes"), ("of:unknown", "yes")][..],
+        &[("of:unknown", "yes")],
+    ] {
+        assert_eq!(page.form("/marketplaces", names).status, 422);
+        let after = page.get("/review");
+        assert_eq!(
+            (after.status, &after.body),
+            (200, &before.body),
+            "{names:?}"
+        );
+    }
+}
+
 #[test]
 fn nobody_gets_in_without_the_link() {
     let machine = host();
@@ -787,11 +806,13 @@ fn the_program_prints_the_link_and_the_tunnel() {
     let address = link.strip_prefix("http://127.0.0.1:").expect("loopback");
     let (port, code) = address.split_once("/open?code=").expect("a code");
     assert_eq!(code.len(), 64);
-    let expected = format!("ssh -N -L {port}:127.0.0.1:{port} -p 2222 miner@203.0.113.7");
+    let expected = format!(
+        "ssh -N -o ExitOnForwardFailure=yes -L {port}:127.0.0.1:{port} -p 2222 miner@203.0.113.7"
+    );
     // What is no plain name is not put into a line that somebody pastes into a shell.
     assert_eq!(tunnel, expected);
     let mut stream = TcpStream::connect(("127.0.0.1", port.parse().expect("a port"))).expect("it");
-    let ask = format!("GET /open?code={code} HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n");
+    let ask = format!("GET /open?code={code} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     stream.write_all(ask.as_bytes()).expect("it is taken");
     let mut answer = String::new();
     stream.read_to_string(&mut answer).expect("an answer");

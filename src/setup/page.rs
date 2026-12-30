@@ -718,17 +718,23 @@ impl<'a> Wizard<'a> {
             let why = "This machine cannot be set up as it is now. Go back to see why";
             return Err(vec![wrong("marketplaces", why)]);
         }
-        let mut chosen = BTreeMap::new();
-        let mut answers = locked(&self.answers);
-        for name in names {
-            let Some(entry) = self.kit.entry(name).filter(|it| self.can_be_chosen(it)) else {
-                let why = "One of these cannot be chosen. Tick those that can be";
-                return Err(vec![wrong("marketplaces", why)]);
-            };
-            let before = answers.choices.chosen.remove(&entry.name);
-            chosen.insert(entry.name.clone(), before.unwrap_or_default());
+        let can_be = |name: &String| {
+            self.kit
+                .entry(name)
+                .is_some_and(|it| self.can_be_chosen(it))
+        };
+        if !names.iter().all(can_be) {
+            let why = "One of these cannot be chosen. Tick those that can be";
+            return Err(vec![wrong("marketplaces", why)]);
         }
-        answers.choices.chosen = chosen;
+        let mut answers = locked(&self.answers);
+        answers
+            .choices
+            .chosen
+            .retain(|name, _| names.contains(name));
+        for name in names {
+            answers.choices.chosen.entry(name.clone()).or_default();
+        }
         answers.keys.retain(|(name, _), _| names.contains(name));
         answers.existing.retain(|name, _| names.contains(name));
         answers.said.insert(Screen::Marketplaces);
