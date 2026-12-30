@@ -1135,7 +1135,7 @@ fn a_coordinator_that_comes_up_during_a_repair_is_told_as_it_was() {
         run(&host, REPAIR);
         host.reads()
     };
-    let mut was_asked_too_early = false;
+    let (mut was_asked_too_early, mut told_from) = (false, None);
     for read in 0..reads {
         let host = ready();
         host.change(|content| set(content, false));
@@ -1144,6 +1144,54 @@ fn a_coordinator_that_comes_up_during_a_repair_is_told_as_it_was() {
         let is_well = run.exit == Exit::Ok;
         assert!(!(is_well && was_asked_too_early), "{read}: {}", run.text());
         was_asked_too_early |= !is_well;
+        // It is up by the last look, so nobody has to start it.
+        if run.text().contains("systemd is starting it again") {
+            told_from.get_or_insert(read);
+        }
+        assert!(!run.text().contains("systemctl start"), "{}", run.text());
     }
     assert!(was_asked_too_early);
+    let told_from = told_from.expect("it is told once it was seen between two starts");
+
+    // One that somebody stops right after that is not started by systemd.
+    let host = ready();
+    host.change(|content| set(content, false));
+    host.before_read(told_from, |content| {
+        let service = content.services.get_mut("hostmux").expect("the service");
+        (service.is_active, service.is_changing) = (false, false);
+    });
+    run(&host, REPAIR).says("`systemctl start hostmux` starts it");
+}
+
+/// One that has just started does not answer yet, and ends at any moment of a setup that has
+/// nothing to do.
+#[test]
+fn a_coordinator_that_ends_during_a_setup_is_not_to_be_started() {
+    let ready = || {
+        let host = ready();
+        host.set_coordinator(None);
+        host
+    };
+    let reads = {
+        let host = ready();
+        host.set_silent_read(usize::MAX);
+        run(&host, SETUP);
+        host.reads()
+    };
+    let mut was_told = false;
+    for read in 0..reads {
+        let host = ready();
+        host.before_read(read, |content| {
+            let service = content.services.get_mut("hostmux").expect("the service");
+            (service.is_active, service.is_changing) = (false, true);
+        });
+        let run = run(&host, SETUP);
+        let text = run.text();
+        assert!(!text.contains("systemctl start"), "{read}: {text}");
+        if text.contains("systemd is starting it again by itself") {
+            assert_eq!(run.exit, Exit::Attention, "{read}: {text}");
+            was_told = true;
+        }
+    }
+    assert!(was_told);
 }

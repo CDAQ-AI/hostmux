@@ -576,7 +576,9 @@ pub(super) fn coordinator(
             });
         }
         Ok(service) => {
-            let is_changing = was_down || service.is_changing;
+            // One that runs again by now was started by systemd. One that somebody stopped
+            // since is not.
+            let is_changing = service.is_active || service.is_changing;
             (
                 Standing::NeedsAttention,
                 does_not_run(kit, look, is_changing),
