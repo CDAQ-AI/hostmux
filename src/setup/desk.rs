@@ -787,10 +787,11 @@ mod tests {
             talk.says("Go? Type \"yes\" to go on: ");
             std::thread::scope(|scope| {
                 let asks = std::thread::Builder::new().spawn_scoped(scope, || asked(&talk));
-                asks.expect("a thread");
                 talk.settles(Duration::from_secs(20));
                 let seen = talk.shown().question.expect("a question");
                 assert!(talk.leave());
+                let left = asks.expect("a thread").join().expect("it ends");
+                assert_eq!(left.expect("no terminal"), None);
                 seen.digest
             })
         };

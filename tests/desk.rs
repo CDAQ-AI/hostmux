@@ -278,8 +278,10 @@ fn many_pages_ask_the_coordinator_once() {
     page.open();
     let began = Instant::now();
     thread::scope(|scope| {
-        for _ in 0..8 {
-            scope.spawn(|| (0..5).for_each(|_| assert_eq!(polled(&page).status, 200)));
+        let asks = || (0..5).for_each(|_| assert_eq!(polled(&page).status, 200));
+        let all: Vec<_> = (0..8).map(|_| scope.spawn(asks)).collect();
+        for one in all {
+            one.join().expect("it was answered");
         }
     });
     // It is good for three seconds.

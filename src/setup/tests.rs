@@ -82,27 +82,31 @@ fn typed_unseen(
     let (tell, told) = channel();
     std::thread::scope(|scope| {
         let slave = &slave;
-        scope.spawn(move || tell.send(ask_unseen(slave)));
-        // What is typed before the terminal is silent would be dropped.
-        while flags(slave) == usual() {
-            if Instant::now() > until {
-                // Without its other end, nobody reads from it any more.
-                drop(master);
-                return Err("the terminal was not silent");
+        let asks = scope.spawn(move || tell.send(ask_unseen(slave)));
+        let mut types = || {
+            // What is typed before the terminal is silent would be dropped.
+            while flags(slave) == usual() {
+                if Instant::now() > until {
+                    return Err("the terminal was not silent");
+                }
+                std::thread::yield_now();
             }
-            std::thread::yield_now();
-        }
-        // Not one of the three is left on. The first would show the key.
-        let left = flags(slave);
-        meanwhile();
-        std::io::Write::write_all(&mut master, typed).expect("typed");
-        let Ok(line) = told.recv_timeout(until.saturating_duration_since(Instant::now())) else {
-            drop(master);
-            return Err("what was typed was not read");
+            // Not one of the three is left on. The first would show the key.
+            let left = flags(slave);
+            meanwhile();
+            std::io::Write::write_all(&mut master, typed).expect("typed");
+            let rest = until.saturating_duration_since(Instant::now());
+            let line = told.recv_timeout(rest);
+            let line = line.map_err(|_| "what was typed was not read")?;
+            Ok((line.expect("a line"), left, flags(slave)))
         };
-        assert_eq!(left, LocalFlags::empty());
-        assert_eq!(flags(slave), usual());
-        Ok(line.expect("a line"))
+        let seen = types();
+        // Without its other end, nobody reads from it any more.
+        drop(master);
+        let _ = asks.join().expect("no panic");
+        let (line, left, after) = seen?;
+        assert_eq!((left, after), (LocalFlags::empty(), usual()));
+        Ok(line)
     })
 }
 
