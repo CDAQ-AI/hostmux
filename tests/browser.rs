@@ -1353,8 +1353,10 @@ fn a_command_works_without_scripts() {
     let mut browser = Browser::start();
     let off = json!({ "value": true });
     browser.call("Emulation.setScriptExecutionDisabled", off);
-    let (machine, world) = (served::ready(), World::new(1, &[]));
-    let page = status_of(&mut browser, &machine, &world, &world.start());
+    // Nobody says that an agent asks here, which an uninstall would wait for.
+    let page = Page::start(&served::ready(), served::kit(), true, limits());
+    browser.go(&page.link);
+    browser.click("button");
     browser.wait("location.pathname === '/now'");
     browser.go(&format!("http://{}/change", page.address));
     browser.click("[aria-labelledby=uninstall] button");
