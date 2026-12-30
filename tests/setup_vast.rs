@@ -1515,6 +1515,10 @@ mod listing {
         let end = page.does_it();
         assert_eq!(end.headline(), "Setup stopped on its way");
         end.says("Vast").says("See the plan as it is now");
+        // It is kept for the next try, and the page says so.
+        end.says("hostmux has it in memory until setup is done or hostmux ui ends");
+        assert!(!end.whole_text().contains("kept no copy"));
+        page.get("/keys").says("hostmux has your setup key");
         assert!(scene.vast.listing().is_none());
         scene.vast.fault(|it| it.listing = Listing::Made);
         let end = page.does_it();
@@ -1526,6 +1530,7 @@ mod listing {
         );
         assert_eq!(scene.vast.listings(), [sent(), sent()]);
         end.says("A renter on Vast can rent 2 of its 2 GPUs now");
+        end.says("hostmux kept no copy");
         end.says("Revoke it now")
             .says("https://cloud.vast.ai/manage-keys/");
         let said = page.said();

@@ -1312,7 +1312,7 @@ fn say_what_to_revoke(
     is_done: bool,
     session: &mut Session<'_>,
 ) -> io::Result<()> {
-    for text in to_revoke(kit, keys, before, is_done, false) {
+    for text in to_revoke(kit, keys, before, is_done, None) {
         show::wrapped(session.out, "", &text)?;
     }
     Ok(())
@@ -1320,19 +1320,19 @@ fn say_what_to_revoke(
 
 /// The keys that the host can revoke now, each of which hostmux needed only once:
 /// those of this run, and those of an earlier one that sent a listing. That one may
-/// have been cut off before it said so, and whether it was cannot be told. `is_typed` is for
-/// keys that came from no file.
+/// have been cut off before it said so, and whether it was cannot be told. `is_kept` is for
+/// keys that were typed into the page and are in no file: whether the page has them still.
 fn to_revoke(
     kit: &Kit,
     keys: &Keys,
     before: &Record,
     is_done: bool,
-    is_typed: bool,
+    is_kept: Option<bool>,
 ) -> Vec<String> {
     let mut said = Vec::new();
-    let file = match is_typed {
-        true => "",
-        false => ", and delete the file that it is in",
+    let file = match is_kept {
+        Some(_) => "",
+        None => ", and delete the file that it is in",
     };
     for (marketplace, key) in keys.keys() {
         let Some(entry) = kit.entry(marketplace) else {
@@ -1346,8 +1346,15 @@ fn to_revoke(
             true => "hostmux needs it no more. Revoke it now",
             false => "It is needed again only to run setup again. Otherwise revoke it now",
         };
+        let copy = match is_kept == Some(true) {
+            true => {
+                "hostmux has it in memory until setup is done or `hostmux ui` ends, and wrote it \
+                 nowhere"
+            }
+            false => "hostmux kept no copy",
+        };
         said.push(format!(
-            "The key `{key}` for {}: {when}, in {place}{file}. hostmux kept no copy.",
+            "The key `{key}` for {}: {when}, in {place}{file}. {copy}.",
             entry.title
         ));
     }
@@ -1386,7 +1393,9 @@ fn change_machine(
     let exit = apply(one, options, kit, act, &mut keys, session, rehearses)?;
     say_what_to_revoke(kit, &keys, &before, exit == Exit::Ok, session)?;
     options.tell(|progress| {
-        progress.names_keys(to_revoke(kit, &keys, &before, exit == Exit::Ok, true));
+        // It goes on after a run that stopped, with what was typed.
+        let is_kept = Some(!progress.has_applied());
+        progress.names_keys(to_revoke(kit, &keys, &before, exit == Exit::Ok, is_kept));
     });
     if !has_to_rehearse {
         return Ok(exit);

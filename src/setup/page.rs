@@ -457,7 +457,8 @@ impl Progress {
         locked(&self.0).rehearsal = Some((how, verify::of_rehearsal(rehearsal)));
     }
 
-    fn has_applied(&self) -> bool {
+    /// Whether every step is done. What was typed is forgotten then.
+    pub(super) fn has_applied(&self) -> bool {
         locked(&self.0).is_applied
     }
 
