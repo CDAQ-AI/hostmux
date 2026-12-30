@@ -118,6 +118,8 @@ const WAYS: [(&str, Way); 7] = [
 pub struct Glance {
     /// When it was looked at.
     pub at: Timestamp,
+    /// When the coordinator had last looked at the GPUs and the marketplaces, if it says so.
+    pub looked_at: Option<String>,
     /// What `status` would exit with, in a word.
     pub standing: Standing,
     /// The situation in one sentence, without a full stop.
@@ -193,7 +195,18 @@ fn of(picture: &Picture, kit: &Kit, now: Timestamp) -> Glance {
                 || !it["problem"].is_null()
                 || !list(&it["needs_repair"]).is_empty()
                 || it["can_take_holds"] == json!(false),
-            cells: cells.map(|gpu| cell(kit, it, gpu, &twice, now)).collect(),
+            cells: cells
+                .map(|gpu| {
+                    cell(
+                        kit,
+                        it,
+                        gpu,
+                        gpus.as_deref().unwrap_or_default(),
+                        &twice,
+                        now,
+                    )
+                })
+                .collect(),
             name,
         }
     });
@@ -210,6 +223,9 @@ fn of(picture: &Picture, kit: &Kit, now: Timestamp) -> Glance {
     };
     Glance {
         at: now,
+        looked_at: report["looked_at"]
+            .is_string()
+            .then(|| text(&report["looked_at"])),
         standing: picture.standing(),
         headline: headline(picture, kit, gpus.as_deref()),
         problems,
@@ -320,7 +336,14 @@ fn headline(picture: &Picture, kit: &Kit, gpus: Option<&[Value]>) -> String {
 
 /// What one marketplace has of one GPU. The coordinator says who has it. Whether the machine is
 /// listed there only the marketplace knows, which nobody asks for this.
-fn cell(kit: &Kit, marketplace: &Value, gpu: &Value, twice: &[Value], now: Timestamp) -> Cell {
+fn cell(
+    kit: &Kit,
+    marketplace: &Value,
+    gpu: &Value,
+    all: &[Value],
+    twice: &[Value],
+    now: Timestamp,
+) -> Cell {
     let cell = |has, word: &str, says: String| Cell {
         has,
         word: word.to_owned(),
@@ -361,7 +384,10 @@ fn cell(kit: &Kit, marketplace: &Value, gpu: &Value, twice: &[Value], now: Times
                 (_, true) => format!("Kept for {who}"),
                 _ => format!("Being taken for {who}"),
             };
+            // The coordinator asks for the block first, and grants the hold once it is there.
+            let is_there = gpu["rented"] == true || is_only_kept(gpu);
             match (is_watched, is_well) {
+                (true, true) if !is_there => cell(Has::Blocked, "Being blocked", whose),
                 (true, true) => cell(Has::Blocked, "Blocked by hostmux", whose),
                 (true, false) => {
                     let says = format!("{whose}. Whether it is blocked here is not sure");
@@ -383,8 +409,34 @@ fn cell(kit: &Kit, marketplace: &Value, gpu: &Value, twice: &[Value], now: Times
             cell(Has::Untold, "Not sure", says)
         }
         None if is_watched => {
-            let says = "hostmux blocks nothing here".to_owned();
-            cell(Has::Free, "Free", says)
+            // A hold of another marketplace, or a rehearsal's, on any GPU of the machine.
+            let is_other = |gpu: &Value| {
+                let holder = &gpu["holder"];
+                let holds = list(&gpu["holds"]);
+                let mut whose = holds.iter().map(|it| &it["marketplace"]).chain([holder]);
+                whose.any(|it| !it.is_null() && it != name)
+            };
+            match (
+                all.iter().find(|it| is_other(it)),
+                &marketplace["blocks_whole_machine"],
+            ) {
+                (None, _) | (_, Value::Bool(false)) => {
+                    cell(Has::Free, "Free", "Nobody has it".to_owned())
+                }
+                (Some(other), Value::Bool(true)) => {
+                    let says = format!(
+                        "Nobody has it. The whole machine is blocked here because of {}",
+                        named(other)
+                    );
+                    cell(Has::Blocked, "Blocked by hostmux", says)
+                }
+                // An older coordinator does not say it.
+                (Some(_), _) => {
+                    let says = "Nobody has it. Whether it is blocked here because of another GPU \
+                                is not known";
+                    cell(Has::Untold, "Not sure", says.to_owned())
+                }
+            }
         }
         None if marketplace["can_take_holds"] == true => {
             cell(Has::Free, "Free", "Its agent can get it".to_owned())
@@ -394,5 +446,98 @@ fn cell(kit: &Kit, marketplace: &Value, gpu: &Value, twice: &[Value], now: Times
             "Not given out",
             "Its agent gets none now".to_owned(),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: Timestamp = Timestamp::from_unix(1_000_000);
+
+    /// The cell of the first GPU for a marketplace that is watched, and for one whose agent asks.
+    fn cells(gpus: &Value, watched: &Value, twice: &Value) -> [Cell; 2] {
+        let kit = Kit::new(Vec::new(), |_| true, Vec::new());
+        let mut one = json!({ "marketplace": "one", "watched": true, "problem": null,
+            "blocks_whole_machine": false, "can_take_holds": null, "needs_repair": [] });
+        for (name, value) in watched.as_object().expect("an object") {
+            one[name] = value.clone();
+        }
+        let two = json!({ "marketplace": "two", "watched": false, "problem": null,
+            "can_take_holds": true, "needs_repair": [] });
+        let gpus = list(gpus);
+        [one, two].map(|it| cell(&kit, &it, &gpus[0], &gpus, &list(twice), NOW))
+    }
+
+    fn gpu(index: u32, more: &Value) -> Value {
+        let mut gpu = json!({ "id": format!("gpu-{index}"), "index": index, "available": true,
+            "holder": null, "class": null, "since": null, "rented": null, "holds": [] });
+        for (name, value) in more.as_object().expect("an object") {
+            gpu[name] = value.clone();
+        }
+        gpu
+    }
+
+    /// Each word that a cell can have, in the state that it is for.
+    #[test]
+    fn a_cell_says_what_is_so_and_no_more() {
+        let none = json!({});
+        let free = gpu(0, &none);
+        let hold = |kind: &str, of: &str| json!([{ "marketplace": of, "kind": kind }]);
+        let taken = |rented: bool, kind: &str| {
+            json!({ "holder": "two", "class": "on_demand", "available": false,
+                "rented": rented, "holds": hold(kind, "two") })
+        };
+        let rents = gpu(0, &taken(true, "rental"));
+        let asks = gpu(0, &taken(false, "rental"));
+        let kept = gpu(0, &taken(false, "standing"));
+        let tests = json!({ "rented": false, "available": false,
+            "holds": hold("rehearsal", "hostmux") });
+        let tests = gpu(0, &tests);
+        let elsewhere = gpu(1, &taken(true, "rental"));
+        let whole = json!({ "blocks_whole_machine": true });
+        let old = json!({ "blocks_whole_machine": null });
+        let bad = json!({ "problem": { "kind": "failed", "message": "no block" } });
+        let gone = gpu(0, &json!({ "index": null }));
+        let busy = gpu(0, &json!({ "available": false }));
+        let both = json!([{ "gpu": "gpu-0", "marketplaces": ["one", "two"] }]);
+        let no = json!([]);
+        for (gpus, watched, twice, words) in [
+            (json!([free]), &none, &no, ["Free", "Free"]),
+            (json!([rents]), &none, &no, ["Blocked by hostmux", "Rented"]),
+            (json!([rents]), &bad, &no, ["Not sure", "Rented"]),
+            (json!([rents]), &none, &both, ["Double booking"; 2]),
+            (json!([asks]), &none, &no, ["Being blocked", "Being taken"]),
+            (
+                json!([kept]),
+                &none,
+                &no,
+                ["Blocked by hostmux", "Kept for it"],
+            ),
+            (json!([tests]), &none, &no, ["Rehearsal"; 2]),
+            (json!([gone]), &none, &no, ["Gone"; 2]),
+            (json!([busy]), &none, &no, ["In use"; 2]),
+            (json!([free]), &bad, &no, ["Not sure", "Free"]),
+            // Another GPU is taken. A marketplace that is blocked as a whole has none left.
+            (json!([free, elsewhere]), &none, &no, ["Free", "Free"]),
+            (
+                json!([free, elsewhere]),
+                &whole,
+                &no,
+                ["Blocked by hostmux", "Free"],
+            ),
+            (json!([free, elsewhere]), &old, &no, ["Not sure", "Free"]),
+        ] {
+            let cells = cells(&gpus, watched, twice);
+            let found = cells.each_ref().map(|it| it.word.as_str());
+            assert_eq!(found, words, "{gpus} {watched}");
+        }
+        // A renter of its own does not block it.
+        let own = gpu(
+            1,
+            &json!({ "holder": "one", "rented": true, "class": "on_demand" }),
+        );
+        let [one, _] = cells(&json!([free, own]), &whole, &no);
+        assert_eq!(one.word, "Free");
     }
 }

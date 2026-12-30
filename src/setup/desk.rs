@@ -224,6 +224,7 @@ struct State {
     text: String,
     question: Option<Question>,
     answer: Option<String>,
+    was_answered: bool,
     is_left: bool,
     end: Option<Exit>,
     asked: usize,
@@ -321,23 +322,48 @@ impl Talk {
         }
         state.question = None;
         state.answer = Some(text.to_owned());
+        state.was_answered = true;
         self.changed.notify_all();
         Ok(())
+    }
+
+    /// Whether an answer was taken. Without one, a command that asks has changed nothing.
+    #[must_use]
+    pub fn was_answered(&self) -> bool {
+        locked(&self.state).was_answered
+    }
+
+    /// Ends it if it waits for the answer to the question with this digest.
+    ///
+    /// # Errors
+    ///
+    /// The question is another one by now, or there is none.
+    pub fn leave_it(&self, digest: &str) -> Result<(), NotTaken> {
+        let state = locked(&self.state);
+        if state.question.as_ref().is_none_or(|it| it.digest != digest) {
+            return Err(NotTaken::Another);
+        }
+        self.end_the_question(state);
+        Ok(())
+    }
+
+    fn end_the_question(&self, mut state: MutexGuard<'_, State>) {
+        state.question = None;
+        state.is_left = true;
+        self.changed.notify_all();
     }
 
     /// Ends it if it waits for an answer, as if the host had left the terminal. `false` if it is
     /// at work, which nobody cuts off.
     pub fn leave(&self) -> bool {
-        let mut state = locked(&self.state);
+        let state = locked(&self.state);
         if state.end.is_some() {
             return true;
         }
         if state.question.is_none() {
             return false;
         }
-        state.question = None;
-        state.is_left = true;
-        self.changed.notify_all();
+        self.end_the_question(state);
         true
     }
 
@@ -508,6 +534,9 @@ fn question(text: &str, is_key: bool, digest: String) -> Question {
     }
 }
 
+/// How what is wrong begins.
+const TROUBLE: &str = "hostmux: ";
+
 /// How wide a line of a command is. See [`super::show::wrapped`].
 const WIDTH: usize = super::show::WIDTH;
 
@@ -518,7 +547,18 @@ fn paragraphs(text: &str) -> Vec<Said> {
     // Where the last line's text began, and how long the line was.
     let mut last: Option<(usize, usize)> = None;
     for line in text.lines() {
-        if let Some(answer) = line.split(ANSWERED).nth(1) {
+        if let Some((asked, answer)) = line.split_once(ANSWERED) {
+            let answer = answer.trim_end_matches(ANSWERED);
+            // What was asked on the same line, such as whether to go on.
+            let asked = asked.trim();
+            let asked = asked.strip_suffix(YES.trim()).unwrap_or(asked).trim();
+            if !asked.is_empty() && asked != ">" {
+                found.push(Said {
+                    kind: Paragraph::Text,
+                    indent: 0,
+                    text: asked.to_owned(),
+                });
+            }
             found.push(Said {
                 kind: Paragraph::Answer,
                 indent: 0,
@@ -539,7 +579,7 @@ fn paragraphs(text: &str) -> Vec<Said> {
         let indent = line.chars().take_while(|c| *c == ' ').count();
         let word = body.split(' ').next().unwrap_or_default().chars().count();
         if let (Some((under, before)), Some(it)) = (last, found.last_mut()) {
-            let is_line = body.starts_with("- ");
+            let is_line = body.starts_with("- ") || body.starts_with(TROUBLE);
             if under == indent && !is_line && before + 1 + word > WIDTH {
                 it.text.push(' ');
                 it.text.push_str(body);
@@ -571,7 +611,7 @@ fn kind_of(body: &str) -> (Paragraph, &str) {
     if let Some(rest) = body.strip_prefix("- ") {
         return (Paragraph::Line, rest);
     }
-    if let Some(rest) = body.strip_prefix("hostmux: ") {
+    if let Some(rest) = body.strip_prefix(TROUBLE) {
         return (Paragraph::Trouble, rest);
     }
     match body.split_once(". ") {
@@ -627,6 +667,30 @@ impl Desk {
 mod tests {
     use super::super::show::wrapped;
     use super::*;
+
+    /// What is wrong is never a part of what stands before it, however long that line is, and a
+    /// question stays beside its answer.
+    #[test]
+    fn what_is_wrong_and_what_was_asked_stay_apart() {
+        let long = "x".repeat(75);
+        let said = paragraphs(&format!("{long}\nhostmux: it failed\n"));
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert_eq!(said[1].kind, Paragraph::Trouble);
+        assert_eq!(said[1].text, "it failed");
+        let said = paragraphs(&format!(
+            "Go on all the same? Type \"yes\" to go on: {ANSWERED}yes{ANSWERED}\n\
+             > {ANSWERED}nothing{ANSWERED}\n"
+        ));
+        let said: Vec<_> = said.iter().map(|it| (it.kind, it.text.as_str())).collect();
+        assert_eq!(
+            said,
+            [
+                (Paragraph::Text, "Go on all the same?"),
+                (Paragraph::Answer, "yes"),
+                (Paragraph::Answer, "nothing"),
+            ]
+        );
+    }
 
     /// What was printed for a terminal comes back as it was before it was put in lines.
     #[test]

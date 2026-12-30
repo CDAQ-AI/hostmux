@@ -70,15 +70,21 @@ impl Desk<'_> {
         class: &str,
         words: &str,
     ) -> Html {
-        let fields = fields.iter().map(|(name, value)| {
+        let class = format!("next {class}");
+        // With a name of its own, the button of one hold never becomes that of the next one while
+        // the page keeps itself current.
+        let of = fields.iter().find(|(name, _)| *name == "hold");
+        let id = of.map(|(_, hold)| format!("clear-{hold}"));
+        let mut about = vec![("class", class.as_str()), ("type", "submit")];
+        about.extend(id.as_deref().map(|id| ("id", id)));
+        let inputs = fields.iter().map(|(name, value)| {
             void(
                 "input",
                 &[("type", "hidden"), ("name", name), ("value", value)],
             )
         });
-        let class = format!("next {class}");
-        let button = el("button", &[("class", &class), ("type", "submit")], words);
-        let inside = [fields.collect::<Html>(), asked, button];
+        let button = el("button", &about, words);
+        let inside = [inputs.collect::<Html>(), asked, button];
         form("/do", &self.asked(), inside)
     }
 
@@ -93,10 +99,13 @@ impl Desk<'_> {
     /// How the machine stands. It asks for itself again.
     pub(super) fn status(&self, it: &Glance, newer: Option<&str>) -> Page {
         let at = it.at.to_string();
+        let looked = it.looked_at.as_ref();
+        let looked = looked.map(|at| format!(", from the coordinator's look at {at}"));
+        let looked = looked.unwrap_or_default();
         let as_of = el(
             "p",
             &[("id", "as-of"), ("class", "sentence"), ("data-at", &at)],
-            format!("As of {at}. This page keeps itself current."),
+            format!("As of {at}{looked}. This page keeps itself current."),
         );
         // Only what changes is read out.
         let aloud = el(
@@ -425,6 +434,18 @@ impl Desk<'_> {
         Page::new("refused", "Nothing was changed", [says, back()])
     }
 
+    /// Another command was begun while one is at work.
+    pub(super) fn waits(&self) -> Page {
+        let (path, what) = match &self.at_work {
+            Some((path, what)) => (*path, what.as_str()),
+            None => ("/doing", "Another command"),
+        };
+        let says = format!("{what} is at work. Begin the other one once that has ended.");
+        let ways = link("button", path, "Look at it");
+        let ways = el("div", &[("class", "ways")], ways);
+        Page::new("waits", "This was not begun", [el("p", &[], says), ways])
+    }
+
     /// A command: what it said, what it asks and how it ended.
     pub(super) fn doing(&self, it: &Shown, wrong: Option<NotTaken>) -> Page {
         let what = title_of(&it.action);
@@ -509,14 +530,16 @@ impl Desk<'_> {
                 "It goes to its own marketplace and is not shown again.",
             ),
         };
-        let digest = void(
-            "input",
-            &[
-                ("type", "hidden"),
-                ("name", "question"),
-                ("value", &it.digest),
-            ],
-        );
+        let digest = || {
+            void(
+                "input",
+                &[
+                    ("type", "hidden"),
+                    ("name", "question"),
+                    ("value", &it.digest),
+                ],
+            )
+        };
         // What was typed is never sent back: it can be a key in the wrong field.
         let answer = Field {
             name: "answer",
@@ -537,7 +560,7 @@ impl Desk<'_> {
         );
         let says = el("h2", &[("id", "question")], said(&it.says));
         let answer = field(answer, it.again.as_deref());
-        let asks = form("/answer", &self.asked(), [digest, answer, button]);
+        let asks = form("/answer", &self.asked(), [digest(), answer, button]);
         let leaves = el(
             "button",
             &[("class", "next quiet"), ("type", "submit")],
@@ -546,7 +569,11 @@ impl Desk<'_> {
         el(
             "section",
             &[("class", "card"), ("aria-labelledby", "question")],
-            Html::from([says, asks, form("/leave", &self.asked(), leaves)]),
+            Html::from([
+                says,
+                asks,
+                form("/leave", &self.asked(), [digest(), leaves]),
+            ]),
         )
     }
 }
@@ -672,11 +699,13 @@ fn grid(it: &Glance) -> Html {
         ]),
     );
     let legend = [
-        "Free: hostmux blocks nothing there. Whether the machine is listed, only the marketplace \
+        "Free: nobody has the GPU. A block of hostmux's there goes, which can take a moment. Whether the machine is listed, only the marketplace \
          knows. \"Ask the marketplaces\" asks it.",
         "Rented: a renter of that marketplace has the GPU.",
         "Kept for it: nobody else gets the GPU, and no renter is on it.",
-        "Blocked by hostmux: somebody else has the GPU, so it cannot be rented there.",
+        "Being blocked: somebody else is getting the GPU, and hostmux blocks it there first.",
+        "Blocked by hostmux: somebody else has the GPU, so hostmux keeps it from being rented \
+         there. Some marketplaces can only block the whole machine.",
         "Not given out: that marketplace's agent asks hostmux for each GPU, and gets none now.",
         "Not sure: something is wrong there, and what is above says what.",
     ];

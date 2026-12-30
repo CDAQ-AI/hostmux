@@ -14,9 +14,9 @@ A release makes and changes no [listing](listing.md). The page then shows the va
 
 The status is a sentence and a grid: the GPUs across, the marketplaces down, and in each cell who has that GPU. Above it is what needs you, with a button for the command that puts it right. Below it are the holds, whether sharing was shown to work, and the last alerts.
 
-It says what [`hostmux status`](status.md) says, from the same place: hostmux's own coordinator on your machine. The page asks it again every few seconds by itself. No marketplace is asked for that, however many pages are open. "Free" means that hostmux blocks nothing there. Whether the machine is listed, only the marketplace knows, and "Ask the marketplaces" asks it.
+It says what [`hostmux status`](status.md) says, from the same place: hostmux's own coordinator on your machine. The page asks it again every few seconds by itself. No marketplace is asked for that, however many pages are open. "Free" means that nobody has the GPU. A marketplace that can only be blocked as a whole, as Vast, shows the other GPUs as blocked too while one is taken elsewhere. Whether the machine is listed, only the marketplace knows, and "Ask the marketplaces" asks it.
 
-Each status has the time that it is from. If the coordinator does not run, or cannot be asked, the page says that and not that all is well. If hostmux itself no longer answers, the page says that what it shows is not current any more.
+Each status has the time that it is from, and the time at which the coordinator last looked. If the coordinator does not run, or cannot be asked, the page says that and not that all is well. If hostmux itself no longer answers, the page says that what it shows is not current any more.
 
 ## Everything else
 
@@ -34,11 +34,11 @@ Each status has the time that it is from. If the coordinator does not run, or ca
 | See changes | [`status --changes`](status.md) |
 | Set up again | [`setup`](setup.md) |
 
-Each button begins the command that stands in the table, and the page shows its name and what it prints. Where the command asks you something at a terminal, the page asks it. It changes nothing before you typed `yes` to the plan that is on the page. A rehearsal has no plan to say yes to: the page says what it does, and a button begins it. "Leave it" ends a command that waits for your answer, and so does beginning another one, stopping the page, or 30 minutes without use. Nothing is changed then, and the command says so. An answer counts only for the question that you saw: if another tab went on meanwhile, the page shows how it is now and asks again.
+Each button begins the command that stands in the table, and the page shows its name and what it prints. Where the command asks you something at a terminal, the page asks it. It changes nothing before you typed `yes` to the plan that is on the page. A rehearsal has no plan to say yes to: the page says what it does, and a button begins it. "Leave it" ends a command that waits for your answer, and so does beginning another one, which cannot be done while one works, stopping the page, or 30 minutes without use. Nothing is changed then, and the command says so. An answer counts only for the question that you saw: if another tab went on meanwhile, the page shows how it is now and asks again.
 
 ## What an upgrade and an uninstall do to the page
 
-**An upgrade** puts another hostmux in place, and the page goes on in the old one, which is still in memory. So after it the page shows the status but changes nothing more, and says so. Stop it and run `sudo hostmux ui` again. The same goes if hostmux was upgraded at a terminal while the page was open.
+**An upgrade** puts another hostmux in place, and the page goes on in the old one, which is still in memory. So after it the page shows the status but changes nothing more, and says so. Stop it and run `sudo hostmux ui` again. The same goes if hostmux was upgraded at a terminal while the page was open, also for a question that waited for your yes.
 
 **An uninstall** leaves the program itself, so the page goes on until you stop it.
 
@@ -63,7 +63,7 @@ Run it on the computer with the browser, leave it running, and open the link the
 
 ## While setup or a command runs
 
-You can close the page. What runs goes on as long as `hostmux ui` runs in the terminal, and the page shows it again when you open it. If you end the command itself with Ctrl-C, or the connection that it runs in breaks off, setup stops where it is, as `hostmux setup` does.
+You can close the page. What runs goes on as long as `hostmux ui` runs in the terminal, and the page shows it again when you open it. If you end the command itself with Ctrl-C, or the connection that it runs in breaks off, setup or the command stops where it is, as at a terminal. If `hostmux ui` alone is killed while an upgrade works, the new program can go on to its end without it: look with `sudo hostmux status`.
 
 A run that was stopped is not lost. `hostmux ui` goes on with what `hostmux setup` began, and the other way round, because both write the same record. Only one of them can run at a time.
 

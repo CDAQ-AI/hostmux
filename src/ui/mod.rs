@@ -386,7 +386,7 @@ impl Server<'_> {
                 drop(turn);
                 talk.go(self.kit, hosts, self.clock, &|| self.is_alone());
                 // What was answered to setup was for the machine as it was.
-                if !matches!(talk.shown().action, Action::Verify | Action::Rehearse) {
+                if talk.was_answered() {
                     self.site.wizard.forget();
                 }
                 self.has_changed();
@@ -461,6 +461,8 @@ impl Server<'_> {
                 return glance.clone();
             }
         }
+        // An upgrade at a terminal can have put another program there.
+        self.see_program();
         let glance = Arc::new(glance::glance(&*self.look, self.kit, self.clock));
         *seen = Some((Instant::now(), glance.clone()));
         glance
@@ -796,10 +798,11 @@ impl Server<'_> {
         let Ok(once) = gate::secret() else {
             return self.refused(500);
         };
-        if let Some(talk) = self.desk.begin(action, &once) {
-            self.tell(|turn| turn.talk = Some(talk.clone()));
-            talk.settles(SETTLES);
-        }
+        let Some(talk) = self.desk.begin(action, &once) else {
+            return self.page(request, 409, &self.at_desk().waits());
+        };
+        self.tell(|turn| turn.talk = Some(talk.clone()));
+        talk.settles(SETTLES);
         away("/doing", "")
     }
 
@@ -808,14 +811,20 @@ impl Server<'_> {
         let Some(talk) = self.desk.talk() else {
             return away("/status", "");
         };
-        if path == "/leave" {
+        // The question can have been open while another hostmux was installed. What this one would
+        // do then is no longer what is right for the machine.
+        if path == "/answer" && self.see_program() == Installed::Another {
             talk.leave();
-        } else {
-            let given = |name: &str| form.get(name).map_or("", String::as_str);
-            if let Err(why) = talk.answer(given("question"), given("answer")) {
-                let page = self.at_desk().doing(&talk.shown(), Some(why));
-                return self.page(request, 422, &page);
-            }
+            return self.page(request, 403, &self.at_desk().refuses());
+        }
+        let given = |name: &str| form.get(name).map_or("", String::as_str);
+        let taken = match path {
+            "/leave" => talk.leave_it(given("question")),
+            _ => talk.answer(given("question"), given("answer")),
+        };
+        if let Err(why) = taken {
+            let page = self.at_desk().doing(&talk.shown(), Some(why));
+            return self.page(request, 422, &page);
         }
         talk.settles(SETTLES);
         away("/doing", "")

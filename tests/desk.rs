@@ -157,6 +157,22 @@ fn the_status_shows_a_hold_while_it_is_taken_and_released() {
     until(&page, |it| it.headline() == before.headline());
 }
 
+/// A marketplace that can only be blocked as a whole has no free GPU left once one is taken.
+#[test]
+fn a_machine_that_is_blocked_as_a_whole_is_not_shown_as_free() {
+    let (host, world) = (ready(), World::new(2, &[Scope::Machine]));
+    let coordinator = world.start();
+    tick_later(&world, &coordinator);
+    let page = page_of(&host, &world, &coordinator);
+    let request = world.request("one", &[0]);
+    coordinator.create_hold(&cdaq(), &request).expect("a hold");
+    let taken = until(&page, |it| it.headline() == "GPU 0 is rented on cdaq");
+    let rows = grid(&taken);
+    let blocked = ["Blocked by hostmux"; 2];
+    assert!(rows.iter().any(|row| *row == blocked), "{rows:?}");
+    taken.says("The whole machine is blocked here because of GPU 0");
+}
+
 /// However many pages are open, the coordinator is asked once for all of them.
 #[test]
 fn many_pages_ask_the_coordinator_once() {
@@ -245,7 +261,7 @@ fn the_page_never_says_better_than_status() {
             between,
             "The coordinator is between two starts, and no GPU is protected now",
         ),
-        ("odd", odd, ""),
+        ("odd", odd, "How this machine stands cannot be told"),
     ] {
         let host = ready();
         let coordinator = world.start();
@@ -342,7 +358,11 @@ fn a_question_that_is_left_changes_nothing() {
     let before = host.content();
     let asks = begins(&page, &[("what", "uninstall")]);
     asks.says("Type yes to go on");
-    assert_eq!(page.form("/leave", &[]).status, 303);
+    // Leaving is for the question that was read, as an answer is.
+    assert_eq!(page.form("/leave", &[]).status, 422);
+    let question = asks.value("question").expect("a question");
+    let left = page.form("/leave", &[("question", &question)]);
+    assert_eq!(left.status, 303);
     let left = settled(&page);
     assert_eq!(left.headline(), "Uninstall: left without your answer");
     left.says("Nothing was changed");
@@ -407,6 +427,8 @@ fn every_command_begins_from_the_page() {
     host.set_coordinator(Some(Arc::new(move |_, _, _| Ok((200, report.clone())))));
     let page = Page::opened(&host, kit());
     let before = host.content();
+    // Each has come as far as its question, or as the reason why it has none.
+    let mut ends = Vec::new();
     for (fields, command) in [
         (&[("what", "repair")][..], "hostmux repair"),
         (&[("what", "lost-holds")], "hostmux repair --lost-holds"),
@@ -444,7 +466,25 @@ fn every_command_begins_from_the_page() {
             shown.whole_text()
         );
         assert_same(&before, &host.content(), command);
+        ends.push(shown.headline());
     }
+    assert_eq!(
+        ends,
+        [
+            "Repair: something needs you",
+            "A new file of holds: ended well",
+            "Listing: a question",
+            "Add a marketplace: something needs you",
+            "Remove a marketplace: read this, then answer",
+            "Priority: something needs you",
+            "Reserve: something needs you",
+            "Clear a hold: read this, then answer",
+            "Ask the marketplaces: not in this build",
+            "Upgrade: not in this build",
+            "Upgrade: not in this build",
+            "Uninstall: read this, then answer",
+        ]
+    );
     for (fields, why) in [
         (&[("what", "format")][..], "nothing that the page can do"),
         (&[], "nothing that the page can do"),
@@ -556,6 +596,7 @@ fn an_old_page_changes_nothing_more() {
     let host = ready();
     let page = Page::opened(&host, kit());
     page.get("/status").says("Change something");
+    let asks = begins(&page, &[("what", "uninstall")]);
     host.change(|content| {
         let Some(Item::Program { build, .. }) = content.items.get_mut(PROGRAM) else {
             panic!("a program");
@@ -563,6 +604,14 @@ fn an_old_page_changes_nothing_more() {
         *build = "another".to_owned();
     });
     let before = host.content();
+    // The question was there before the other program was.
+    let late = answers(&page, &asks, "yes");
+    assert_eq!(late.status, 403, "{}", late.whole_text());
+    late.says("Another hostmux is installed now");
+    settled(&page).says("left without your answer");
+    assert_same(&before, &host.content(), "an old question");
+    // An open status sees it too.
+    polled(&page).says("Another hostmux is installed now");
     page.get("/status").says("Another hostmux is installed now");
     for what in ["repair", "uninstall"] {
         let reply = page.form("/do", &[("what", what)]);
@@ -622,4 +671,51 @@ fn a_command_that_fails_says_so() {
         "{}",
         end.whole_text()
     );
+}
+
+/// While a command works, no other one begins, and the page says so instead of showing the first
+/// one as if it were the second.
+#[test]
+fn a_second_command_says_that_it_was_not_begun() {
+    let host = ready();
+    let (goes_on, waits) = std::sync::mpsc::channel::<()>();
+    let waits = std::sync::Mutex::new(waits);
+    host.set_coordinator(Some(Arc::new(move |_, _, _| {
+        // Until the test lets go.
+        let _ = waits.lock().expect("alone").recv();
+        Ok((200, json!({})))
+    })));
+    let page = Page::opened(&host, kit());
+    assert_eq!(page.form("/do", &[("what", "repair")]).status, 303);
+    let second = page.form("/do", &[("what", "uninstall")]);
+    assert_eq!(second.status, 409, "{}", second.whole_text());
+    assert_eq!(second.headline(), "This was not begun");
+    second.says("hostmux repair is at work");
+    drop(goes_on);
+    let first = settled(&page);
+    first.says("hostmux repair");
+}
+
+/// What was answered to setup is forgotten once a command had a yes, and not by one that was left.
+#[test]
+fn a_command_that_was_left_keeps_the_answers_to_setup() {
+    let page = Page::opened(&ready(), kit());
+    let begun = [("of:alpha", "yes")];
+    let taken = page.form("/marketplaces", &begun);
+    assert_eq!(taken.status, 303, "{}", taken.whole_text());
+    let leads = taken.header("location").expect("a way").to_owned();
+    let is_kept = |page: &Page| page.get(&leads).status == 200;
+    assert!(is_kept(&page));
+    let asks = begins(&page, &[("what", "remove"), ("name", "alpha")]);
+    let question = asks.value("question").expect("a question");
+    page.form("/leave", &[("question", &question)]);
+    settled(&page);
+    assert!(is_kept(&page), "the answers are gone");
+    let asks = begins(&page, &[("what", "remove"), ("name", "alpha")]);
+    answered(&page, &asks, "yes");
+    let limit = Instant::now() + Duration::from_secs(20);
+    while is_kept(&page) {
+        assert!(Instant::now() < limit, "the answers are still there");
+        thread::sleep(Duration::from_millis(5));
+    }
 }
