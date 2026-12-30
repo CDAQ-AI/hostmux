@@ -952,7 +952,7 @@ fn the_program_prints_the_link_and_the_tunnel() {
     let (port, code) = address.split_once("/open?code=").expect("a code");
     assert_eq!(code.len(), 64);
     let expected = format!(
-        "ssh -N -o ExitOnForwardFailure=yes -L {port}:127.0.0.1:{port} -p 2222 \
+        "ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:{port}:127.0.0.1:{port} -p 2222 \
          miner@203.0.113.7"
     );
     // What is no plain name is not put into a line that somebody pastes into a shell.

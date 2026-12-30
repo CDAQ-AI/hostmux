@@ -62,6 +62,8 @@ const LISTENS: &[(&str, &str)] = &[
     // How a link in a text for the host is found.
     ("src/ui/pages.rs", "://"),
     ("src/ui/gate.rs", "127.0.0.1"),
+    // Its own end of the `ssh` line. The other end is loopback too, on the host's computer.
+    ("src/ui/mod.rs", "127.0.0.1"),
 ];
 
 /// The client that one adapter is allowed, in that file alone, and the only

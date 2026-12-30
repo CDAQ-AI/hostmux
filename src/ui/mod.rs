@@ -175,7 +175,7 @@ fn tunnel(look: &dyn Look, port: u16) -> String {
     };
     let address = address.unwrap_or_else(|| "<this machine>".to_owned());
     format!(
-        "ssh -N -o ExitOnForwardFailure=yes -L {port}:127.0.0.1:{port} \
+        "ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:{port}:127.0.0.1:{port} \
          {through}{user}@{address}"
     )
 }
