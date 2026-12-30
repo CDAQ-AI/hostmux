@@ -353,7 +353,6 @@ impl Server<'_> {
         };
         let connection = thread::Builder::new().stack_size(self.limits.stack);
         let started = connection.spawn_scoped(scope, move || {
-            let _ = stream.set_write_timeout(Some(self.limits.request));
             let reply = match http::read(&stream, self.limits.request) {
                 Ok(request) => Some(self.answer(&request)),
                 // Browsers open connections ahead and never use them.
@@ -363,7 +362,13 @@ impl Server<'_> {
             };
             if let Some(reply) = reply {
                 let headers = format!("{GUARDS}{}", reply.headers);
-                let _ = http::respond_with(&stream, reply.status, &headers, &reply.body);
+                let _ = http::respond_with(
+                    &stream,
+                    reply.status,
+                    &headers,
+                    &reply.body,
+                    self.limits.request,
+                );
                 if reply.is_last {
                     self.tell(|turn| turn.over = Some(Ended::Stopped));
                 }

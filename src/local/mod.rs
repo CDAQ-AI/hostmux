@@ -10,7 +10,7 @@ mod tests;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, Permissions};
-use std::io::{self, Write};
+use std::io;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
@@ -47,7 +47,8 @@ pub const OPERATIONS: &[(&str, &str, &str)] = &[
 pub struct Limits {
     /// How long a request may take to arrive.
     pub read: Duration,
-    /// How long a write may wait for a caller that does not read.
+    /// How long the write of an answer, or of one line of a stream, may take, however slowly the
+    /// caller reads.
     pub write: Duration,
     /// How often an event stream shows that it is alive.
     pub heartbeat: Duration,
@@ -138,7 +139,7 @@ impl Server {
         // caller would lose it, and nobody else would wait.
         let turn_away = |status, code, message| {
             let _ = stream.set_nonblocking(true);
-            let _ = http::respond(&stream, status, &problem(code, message));
+            let _ = http::respond(&stream, status, &problem(code, message), self.limits.write);
         };
         let Ok(user) = peer::user(&stream) else {
             return;
@@ -162,8 +163,7 @@ impl Server {
     }
 
     fn answer(&self, stream: &UnixStream, caller: &Caller, slot: &Slot) -> io::Result<()> {
-        // See `http::more` for why this may be refused.
-        let _ = stream.set_write_timeout(Some(self.limits.write));
+        let limit = self.limits.write;
         let request = match http::read(stream, self.limits.read) {
             Ok(request) => request,
             Err(unread) => {
@@ -173,14 +173,14 @@ impl Server {
                     Unread::TooLong => (413, "too_long", "the request is too long"),
                     Unread::Malformed(why) => (400, "bad_request", why),
                 };
-                return http::respond(stream, status, &problem(code, message));
+                return http::respond(stream, status, &problem(code, message), limit);
             }
         };
         if (request.method.as_str(), request.path.as_str()) == ("GET", "/v1/events") {
             return self.stream(stream, caller, slot);
         }
         let (status, body) = self.reply(stream, caller, &request);
-        http::respond(stream, status, &body)
+        http::respond(stream, status, &body, limit)
     }
 
     fn reply(&self, stream: &UnixStream, caller: &Caller, request: &Request) -> (u16, Vec<u8>) {
@@ -243,13 +243,19 @@ impl Server {
     /// is queued: a caller that reads slowly gets the latest view next, and one
     /// that does not read at all is let go once a write has waited too long.
     fn stream(&self, stream: &UnixStream, caller: &Caller, slot: &Slot) -> io::Result<()> {
+        let limit = self.limits.write;
         if !slot.become_stream() {
             let message = "this user has too many event streams open";
-            return http::respond(stream, 503, &problem("too_many_connections", message));
+            return http::respond(
+                stream,
+                503,
+                &problem("too_many_connections", message),
+                limit,
+            );
         }
         let mut view = self.coordinator.view(caller);
-        http::begin_stream(stream)?;
-        send(stream, &Event::State(&view))?;
+        http::begin_stream(stream, limit)?;
+        send(stream, &Event::State(&view), limit)?;
         loop {
             match self
                 .coordinator
@@ -257,10 +263,10 @@ impl Server {
             {
                 Some(next) => {
                     view = next;
-                    send(stream, &Event::State(&view))?;
+                    send(stream, &Event::State(&view), limit)?;
                 }
                 // This also finds a reader that has gone.
-                None => send(stream, &Event::Heartbeat)?,
+                None => send(stream, &Event::Heartbeat, limit)?,
             }
         }
     }
@@ -324,10 +330,10 @@ enum Event<'a> {
     Heartbeat,
 }
 
-fn send(mut stream: &UnixStream, event: &Event) -> io::Result<()> {
+fn send(stream: &UnixStream, event: &Event, limit: Duration) -> io::Result<()> {
     let mut line = json(event);
     line.push(b'\n');
-    stream.write_all(&line)
+    http::write_all(stream, &line, limit)
 }
 
 /// An answer, or the answer that says why there is none.

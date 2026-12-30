@@ -19,8 +19,10 @@ pub(crate) trait Stream {
     fn wait_at_most(&self, limit: Duration) -> io::Result<()>;
     /// Reads what is there.
     fn take(&self, into: &mut [u8]) -> io::Result<usize>;
-    /// Writes all of it.
-    fn give(&self, bytes: &[u8]) -> io::Result<()>;
+    /// Limits how long the next write may wait.
+    fn give_within(&self, limit: Duration) -> io::Result<()>;
+    /// Writes what there is room for.
+    fn give(&self, bytes: &[u8]) -> io::Result<usize>;
     /// Has no read wait from here on.
     fn never_wait(&self) -> io::Result<()>;
 }
@@ -37,9 +39,13 @@ macro_rules! stream {
                 stream.read(into)
             }
 
-            fn give(&self, bytes: &[u8]) -> io::Result<()> {
+            fn give_within(&self, limit: Duration) -> io::Result<()> {
+                self.set_write_timeout(Some(limit))
+            }
+
+            fn give(&self, bytes: &[u8]) -> io::Result<usize> {
                 let mut stream = self;
-                stream.write_all(bytes)
+                stream.write(bytes)
             }
 
             fn never_wait(&self) -> io::Result<()> {
@@ -217,10 +223,40 @@ const fn reason(status: u16) -> &'static str {
     }
 }
 
+/// The most that is given to the system in one write.
+const MOST_AT_ONCE: usize = 4096;
+
+/// Writes all of it within `limit`, however slowly the caller reads.
+pub(crate) fn write_all(stream: &impl Stream, mut bytes: &[u8], limit: Duration) -> io::Result<()> {
+    let deadline = Instant::now() + limit;
+    while !bytes.is_empty() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        // See `more` for why this may be refused.
+        let _ = stream.give_within(left);
+        // The system waits anew for each part that it takes of one long write, so a long one
+        // would outlast its limit.
+        match stream.give(&bytes[..bytes.len().min(MOST_AT_ONCE)]) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(count) => bytes = &bytes[count..],
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 /// Writes a whole answer of JSON.
-pub(crate) fn respond(stream: &impl Stream, status: u16, body: &[u8]) -> io::Result<()> {
+pub(crate) fn respond(
+    stream: &impl Stream,
+    status: u16,
+    body: &[u8],
+    limit: Duration,
+) -> io::Result<()> {
     let headers = "Content-Type: application/json\r\nCache-Control: no-store\r\n";
-    respond_with(stream, status, headers, body)
+    respond_with(stream, status, headers, body, limit)
 }
 
 /// Writes a whole answer with these headers, each with its end of a line, and
@@ -232,6 +268,7 @@ pub(crate) fn respond_with(
     status: u16,
     headers: &str,
     body: &[u8],
+    limit: Duration,
 ) -> io::Result<()> {
     let mut answer = format!(
         "HTTP/1.1 {status} {}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
@@ -240,7 +277,7 @@ pub(crate) fn respond_with(
     )
     .into_bytes();
     answer.extend_from_slice(body);
-    stream.give(&answer)?;
+    write_all(stream, &answer, limit)?;
     stream.never_wait()?;
     let mut left = [0; 4096];
     for _ in 0..(LONGEST_HEAD + LONGEST_BODY) / left.len() {
@@ -253,9 +290,8 @@ pub(crate) fn respond_with(
 }
 
 /// Begins an answer that ends only with the connection.
-pub(crate) fn begin_stream(mut stream: &UnixStream) -> io::Result<()> {
-    stream.write_all(
-        b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n\
-          Cache-Control: no-store\r\nConnection: close\r\n\r\n",
-    )
+pub(crate) fn begin_stream(stream: &impl Stream, limit: Duration) -> io::Result<()> {
+    let head = b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n\
+                 Cache-Control: no-store\r\nConnection: close\r\n\r\n";
+    write_all(stream, head, limit)
 }

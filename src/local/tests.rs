@@ -119,3 +119,32 @@ fn a_caller_that_closes_its_sending_side_or_sends_more_has_left() {
     drop(near);
     assert!(!peer::is_there(&far));
 }
+
+/// A caller that reads a little now and then keeps no thread for longer than the limit.
+#[test]
+fn an_answer_has_a_limit_however_slowly_it_is_read() {
+    let (ours, theirs) = UnixStream::pair().expect("two ends");
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    let reader = std::thread::spawn(move || {
+        let mut stream = theirs;
+        let mut few = [0; 1024];
+        while stopped.recv_timeout(Duration::from_millis(20)).is_err() {
+            if !matches!(std::io::Read::read(&mut stream, &mut few), Ok(1..)) {
+                break;
+            }
+        }
+    });
+    let start = std::time::Instant::now();
+    // At this pace it would take minutes.
+    let long = vec![b'x'; 16 * 1024 * 1024];
+    let sent = crate::http::respond(&ours, 200, &long, Duration::from_millis(300));
+    assert!(sent.is_err());
+    assert!(
+        start.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        start.elapsed()
+    );
+    let _ = stop.send(());
+    drop(ours);
+    reader.join().expect("the reader");
+}
