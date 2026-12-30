@@ -14,8 +14,16 @@ mod support;
 #[allow(dead_code)]
 mod temp;
 
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
 use browser::Browser;
 use hostmux::engine::simulated::{Fault, SimulatedHost};
+use hostmux::ui::Ended;
 use page::{Page, limits};
 use support::{KEY, host, kit};
 
@@ -340,7 +348,7 @@ fn a_page_that_was_closed_shows_the_run_again() {
     browser.eval("window.isSame = true");
     is_for_everyone(&mut browser, "8-running");
     // It is asked for again without a new page.
-    std::thread::sleep(std::time::Duration::from_millis(2500));
+    thread::sleep(Duration::from_millis(2500));
     assert_eq!(browser.eval("window.isSame"), true);
     let polls = browser
         .requests()
@@ -368,7 +376,7 @@ fn a_page_that_was_closed_shows_the_run_again() {
     // Whoever hears the page hears that it is over.
     assert_eq!(browser.eval("document.activeElement.id"), "headline");
     let polls = browser.requests().len();
-    std::thread::sleep(std::time::Duration::from_millis(1500));
+    thread::sleep(Duration::from_millis(1500));
     browser.eval("1");
     assert_eq!(
         browser.requests().len(),
@@ -474,13 +482,7 @@ fn a_page_whose_server_is_gone_says_so() {
     let mut page = opened(&mut browser, &machine);
     browser.click("a.next");
     at(&mut browser, "/marketplaces", "marketplaces");
-    // Another tab stops it.
-    browser.eval(
-        "fetch('/stop', { method: 'POST', body: new URLSearchParams(new \
-         FormData(document.querySelector('header form'))) }).then((it) => it.status)",
-    );
-    let ended = page.thread.take().expect("the server").join();
-    assert_eq!(ended.expect("it ends"), hostmux::ui::Ended::Stopped);
+    ends(&mut browser, &mut page);
     browser.click("main .next");
     browser
         .wait("document.querySelector('#trouble').innerText.includes('hostmux does not answer')");
@@ -489,6 +491,203 @@ fn a_page_whose_server_is_gone_says_so() {
         false
     );
     is_for_everyone(&mut browser, "11-gone");
+}
+
+/// Somebody else on the machine, who listens on the port as soon as hostmux has left it. He
+/// answers everything with a page like ours that asks for a key, and keeps what he was sent.
+fn stranger(address: &str) -> Arc<Mutex<Vec<String>>> {
+    let limit = Instant::now() + Duration::from_secs(20);
+    let listener = loop {
+        match TcpListener::bind(address) {
+            Ok(listener) => break listener,
+            Err(error) => assert!(Instant::now() < limit, "{error}"),
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&got);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+            let mut request = Vec::new();
+            let mut part = [0; 4096];
+            while let Ok(count @ 1..) = stream.read(&mut part) {
+                request.extend(&part[..count]);
+            }
+            kept.lock()
+                .expect("what he got")
+                .push(String::from_utf8_lossy(&request).into_owned());
+            let html = "<title>hostmux</title><div id=page data-screen=keys><main id=main>\
+                        <h1 id=headline>Connect Alpha</h1><form method=post action=/keys>\
+                        <input name=stolen type=password><button class=next>Check</button></form>\
+                        </main></div>";
+            // Whatever htmx would do for him, and a proof that is none.
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nHostmux-Proof: {}\r\nHX-Redirect: \
+                 /his\r\nHX-Trigger: his\r\nHX-Push-Url: /his\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{html}",
+                "0".repeat(64),
+                html.len()
+            );
+        }
+    });
+    got
+}
+
+/// The page has said that it is somebody else, shows nothing of his, and he got nothing.
+#[track_caller]
+fn is_not_fooled(browser: &mut Browser, got: &Mutex<Vec<String>>) {
+    browser.wait(
+        "document.querySelector('#trouble').innerText.includes('is not the hostmux that made \
+         this page') && !document.querySelector('.next:disabled')",
+    );
+    assert_eq!(
+        browser.eval("document.querySelector('[name=stolen]')"),
+        serde_json::Value::Null
+    );
+    assert_ne!(browser.eval("location.pathname"), "/his");
+    let left = "[...document.querySelectorAll('[type=password]')].map((it) => it.value).join('')";
+    assert_eq!(browser.eval(left), "");
+    let got = got.lock().expect("what he got");
+    assert!(!got.is_empty(), "he was asked");
+    for request in got.iter() {
+        assert!(!request.contains(KEY), "{request}");
+        assert!(!request.contains("token="), "{request}");
+    }
+}
+
+/// Ends the server as another tab does.
+fn ends(browser: &mut Browser, page: &mut Page) {
+    browser.eval(
+        "fetch('/stop', { method: 'POST', body: new URLSearchParams(new \
+         FormData(document.querySelector('header form'))) }).then((it) => it.status)",
+    );
+    let ended = page.thread.take().expect("the server").join();
+    assert_eq!(ended.expect("it ends"), Ended::Stopped);
+}
+
+/// A key that is typed after the end goes to nobody, and no link leads to his page.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn whoever_has_the_port_after_the_end_gets_no_key() {
+    let mut browser = Browser::start();
+    let machine = host();
+    for is_link in [false, true] {
+        let mut page = opened(&mut browser, &machine);
+        answer(&mut browser, |_, _| ());
+        browser.go(&format!("http://{}/keys", page.address));
+        at(&mut browser, "/keys", "keys");
+        browser.click("main summary");
+        browser.type_into("[name='key:alpha:main']", KEY);
+        ends(&mut browser, &mut page);
+        let got = stranger(&page.address);
+        browser.click(if is_link { ".ways a" } else { "main .next" });
+        is_not_fooled(&mut browser, &got);
+        browser.wait("document.querySelector('#trouble').innerText.includes('was cleared')");
+        // He is not asked again, whatever is clicked.
+        let count = got.lock().expect("what he got").len();
+        browser.type_into("[name='key:alpha:main']", KEY);
+        for what in ["main .next", ".ways a", "header button"] {
+            browser.click(what);
+            is_not_fooled(&mut browser, &got);
+        }
+        assert_eq!(got.lock().expect("what he got").len(), count);
+    }
+    is_for_everyone(&mut browser, "11-stranger");
+}
+
+/// hostmux has shown that it is there, and ends before the form is sent. What he gets then
+/// cannot be read.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_form_that_a_stranger_gets_is_sealed() {
+    let mut browser = Browser::start();
+    let machine = host();
+    let mut page = opened(&mut browser, &machine);
+    answer(&mut browser, |_, _| ());
+    browser.go(&format!("http://{}/keys", page.address));
+    at(&mut browser, "/keys", "keys");
+    browser.click("main summary");
+    browser.type_into("[name='key:alpha:main']", KEY);
+    browser.eval(
+        "(() => { const real = window.fetch; window.fetch = async (to, how) => { \
+         const answer = await real(to, how); if (to === '/alive') { window.isShown = true; \
+         await new Promise((go) => { window.goOn = go; }); } return answer; }; })()",
+    );
+    browser.click("main .next");
+    browser.wait("window.isShown");
+    ends(&mut browser, &mut page);
+    let got = stranger(&page.address);
+    browser.eval("window.goOn()");
+    is_not_fooled(&mut browser, &got);
+    let got = got.lock().expect("what he got");
+    assert!(
+        got.iter().any(|it| it.contains("\r\n\r\nsealed=")),
+        "{got:?}"
+    );
+}
+
+/// The server of the next test, in a process that can be killed in the middle of a run.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_server_to_be_killed() {
+    if std::env::var_os("HOSTMUX_TEST_SERVER").is_none() {
+        return;
+    }
+    let machine = host();
+    machine.before_call(4, |_| thread::sleep(Duration::from_secs(60)));
+    let page = Page::start(&machine, kit(false), true, limits());
+    println!("\nLINK {}", page.link);
+    thread::sleep(Duration::from_secs(60));
+}
+
+/// A page that follows a run asks by itself, and takes nothing from whoever answers instead.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_run_is_not_taken_over() {
+    let program = std::env::current_exe().expect("this program");
+    let mut server = Command::new(program)
+        .args([
+            "a_server_to_be_killed",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("HOSTMUX_TEST_SERVER", "1")
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("it starts");
+    let lines = BufReader::new(server.stdout.take().expect("its output")).lines();
+    let mut lines = lines.map_while(Result::ok);
+    let link = lines.find_map(|line| line.strip_prefix("LINK ").map(str::to_owned));
+    let link = link.expect("a link");
+    let address = link.trim_start_matches("http://").split('/').next();
+    let address = address.expect("an address").to_owned();
+    let mut browser = Browser::start();
+    browser.go(&link);
+    browser.click("button");
+    at(&mut browser, "/", "found");
+    answer(&mut browser, |_, _| ());
+    say_yes(&mut browser);
+    at(&mut browser, "/run", "run");
+    server.kill().expect("the server that this test started");
+    server.wait().expect("it ends");
+    browser
+        .wait("document.querySelector('#trouble').innerText.includes('hostmux does not answer')");
+    let got = stranger(&address);
+    is_not_fooled(&mut browser, &got);
+    assert_eq!(
+        browser.eval("document.querySelector('#page').dataset.screen"),
+        "run"
+    );
+    // It has stopped asking.
+    thread::sleep(Duration::from_millis(500));
+    let count = got.lock().expect("what he got").len();
+    thread::sleep(Duration::from_millis(3500));
+    browser.eval("1");
+    assert_eq!(got.lock().expect("what he got").len(), count);
 }
 
 #[test]
@@ -500,5 +699,5 @@ fn the_page_is_stopped_from_the_page() {
     browser.click("header button");
     browser.wait("document.querySelector('h1').innerText === 'This page was stopped'");
     let ended = page.thread.take().expect("the server").join();
-    assert_eq!(ended.expect("it ends"), hostmux::ui::Ended::Stopped);
+    assert_eq!(ended.expect("it ends"), Ended::Stopped);
 }

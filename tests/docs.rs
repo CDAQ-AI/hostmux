@@ -248,7 +248,17 @@ fn the_page_on_the_web_page_says_what_the_server_does() {
     let ui = hostmux::commands::find("ui").expect("the command");
     assert_eq!(ui.status, Status::Available);
     let help = ui.details.split_whitespace().collect::<Vec<_>>().join(" ");
-    for what in ["`127.0.0.1` alone", "`--port <port>`", &link, &idle] {
+    let places = format!("the {} connections", limits.connections);
+    for what in [
+        "`127.0.0.1` alone",
+        "`--port <port>`",
+        "-o ExitOnForwardFailure=yes",
+        "close the page and end the `ssh` line",
+        "sends the cookie of `127.0.0.1` to every port",
+        &places,
+        &link,
+        &idle,
+    ] {
         assert!(page.contains(what), "docs/web.md does not say {what}");
     }
     assert!(help.contains(&idle), "{help}");

@@ -9,6 +9,7 @@ mod form;
 mod gate;
 mod html;
 mod pages;
+mod proof;
 #[cfg(test)]
 mod tests;
 
@@ -22,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use self::gate::{Gate, Refusal};
 use self::pages::{Page, Site};
+use self::proof::{CHALLENGE, Proof};
 use crate::cli::{Exit, Session};
 use crate::clock::Clock;
 use crate::engine::host::Look;
@@ -180,6 +182,7 @@ fn tunnel(look: &dyn Look, port: u16) -> String {
 struct Server<'a> {
     site: Site<'a>,
     gate: Gate,
+    proof: Proof,
     limits: Limits,
     /// When someone with the session asked for something last.
     used: Mutex<Instant>,
@@ -220,8 +223,9 @@ pub fn serve(
 ) -> io::Result<Ended> {
     let address = listener.local_addr()?;
     let server = Server {
-        site: Site::new(Wizard::new(kit, hosts, clock)),
+        site: Site::new(Wizard::new(kit, hosts, clock), &gate::secret()?),
         gate: Gate::new(address.port(), limits.link)?,
+        proof: Proof::new()?,
         limits,
         used: Mutex::new(Instant::now()),
         turn: Mutex::default(),
@@ -302,6 +306,9 @@ fn path_of(screen: Screen) -> &'static str {
     found.map_or("/", |(path, _)| path)
 }
 
+/// For an answer that is no page.
+const PLAIN: &str = "Content-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\n";
+
 impl Server<'_> {
     /// Does what the host says yes to, until the page is stopped or nobody uses it.
     fn work(&self, hosts: &dyn Hosts) -> Ended {
@@ -356,7 +363,7 @@ impl Server<'_> {
         let connection = thread::Builder::new().stack_size(self.limits.stack);
         let started = connection.spawn_scoped(scope, move || {
             let reply = match http::read(&stream, self.limits.request) {
-                Ok(request) => Some(self.answer(&request)),
+                Ok(request) => Some(self.proven(&request, self.answer(&request))),
                 // Browsers open connections ahead and never use them.
                 Err(Unread::Gone | Unread::TooSlow) => None,
                 Err(Unread::TooLong) => Some(self.refused(413)),
@@ -386,6 +393,21 @@ impl Server<'_> {
     }
 
     /// Answers a request. Who asks is looked at before what is asked.
+    /// Has an answer to the session show that it is ours, if it was asked to.
+    fn proven(&self, request: &Request, mut reply: Reply) -> Reply {
+        let is_ours = self.gate.is_ours(request, false).is_ok();
+        if let Some(challenge) = request.header(CHALLENGE) {
+            if is_ours && self.gate.has_session(request).is_ok() {
+                if let Some(proof) = self.proof.of(challenge, reply.status, &reply.body) {
+                    reply
+                        .headers
+                        .push_str(&format!("Hostmux-Proof: {proof}\r\n"));
+                }
+            }
+        }
+        reply
+    }
+
     fn answer(&self, request: &Request) -> Reply {
         let (path, query) = request.path.split_once('?').unwrap_or((&request.path, ""));
         let is_entrance = path == "/open";
@@ -427,6 +449,14 @@ impl Server<'_> {
         if let Err(refusal) = self.gate.has_session(request) {
             return self.refusal(request, refusal);
         }
+        // The page's own script seals what it sends. Without scripts, a form comes as it is.
+        let form = match form.as_ref().and_then(|form| form.get("sealed")) {
+            None => form,
+            Some(sealed) => match self.proof.open(path, sealed).as_deref().map(form::read) {
+                Some(Some(form)) => Some(form),
+                _ => return self.refused(400),
+            },
+        };
         *locked(&self.used) = Instant::now();
         match form {
             None => self.look(request, path),
@@ -465,6 +495,15 @@ impl Server<'_> {
 
     fn look(&self, request: &Request, path: &str) -> Reply {
         let wizard = &self.site.wizard;
+        // What a page asks before it sends a form.
+        if path == "/alive" {
+            return Reply {
+                status: 200,
+                headers: PLAIN.to_owned(),
+                body: b"hostmux\n".to_vec(),
+                is_last: false,
+            };
+        }
         if path == "/run" {
             return match wizard.run() {
                 Some(run) => self.page(request, 200, &pages::run(&run)),
@@ -565,7 +604,7 @@ impl Server<'_> {
         }
         let html = match is_part {
             true => self.site.part(page),
-            false => self.site.whole(page, self.gate.token()),
+            false => self.site.whole(page, self.gate.token(), self.proof.key()),
         };
         Reply {
             status,
@@ -579,8 +618,7 @@ impl Server<'_> {
     fn refused(&self, status: u16) -> Reply {
         Reply {
             status,
-            headers: "Content-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\n"
-                .to_owned(),
+            headers: PLAIN.to_owned(),
             body: b"hostmux does not answer this request.\n".to_vec(),
             is_last: false,
         }

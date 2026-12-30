@@ -14,12 +14,13 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use hostmux::Exit;
+use hostmux::digest::hmac;
 use hostmux::engine::change::Change;
 use hostmux::engine::host::Look;
 use hostmux::engine::record::{Row, State};
 use hostmux::engine::simulated::{Fault, Item};
 use hostmux::ui::{Ended, Limits};
-use page::{Page, Reply, consent, limits};
+use page::{Page, Reply, consent, encoded, limits};
 use support::{KEY, KEY_FILE, host, kit, record};
 
 /// The answers of the page that are those of the answers file of the tests.
@@ -141,6 +142,114 @@ fn the_page_goes_on_after_a_step_that_failed() {
     let review = page.get("/review");
     review.says("other steps are done already");
     assert_eq!(page.does_it().headline(), "This machine is set up");
+}
+
+/// What a page asks to have proven, and what shows that the server is still the one it was.
+fn proof(key: &str, challenge: &str, reply: &Reply) -> String {
+    let status = reply.status;
+    let text = format!("answer\n{challenge}\n{status}\n{}", reply.body);
+    hex(&hmac(key.as_bytes(), text.as_bytes()))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// A form as the page's own script sends it.
+fn sealed(key: &str, path: &str, form: &str) -> String {
+    let sign = |parts: &[&[u8]]| hmac(key.as_bytes(), &parts.concat());
+    let once = [7; 16];
+    let mut text = form.as_bytes().to_vec();
+    for (at, block) in text.chunks_mut(32).enumerate() {
+        let stream = sign(&[b"stream\n", &once, at.to_string().as_bytes()]);
+        block.iter_mut().zip(stream).for_each(|(a, b)| *a ^= b);
+    }
+    let tag = sign(&[format!("form\n{path}\n").as_bytes(), &once, &text]);
+    format!("sealed={}{}{}", hex(&once), hex(&text), hex(&tag))
+}
+
+/// Whoever has the port after hostmux cannot pass for it: each answer to the session shows that
+/// it is the server's own, to this question alone, and nobody else gets such an answer.
+#[test]
+fn the_server_shows_a_page_who_it_is() {
+    let page = Page::opened(&host(), kit(false));
+    let key = page.key();
+    let (one, other) = ("0a".repeat(32), "0b".repeat(32));
+    let asked = |path: &str, challenge: &str| {
+        page.ask("GET", path, &[("Hostmux-Challenge", challenge)], "")
+    };
+    for path in [
+        "/",
+        "/alive",
+        "/marketplaces",
+        "/licences",
+        "/nothing",
+        "/run",
+    ] {
+        let reply = asked(path, &one);
+        let given = reply.header("hostmux-proof").map(str::to_owned);
+        assert_eq!(given, Some(proof(&key, &one, &reply)), "{path}");
+        assert_ne!(given, Some(proof(&key, &other, &reply)));
+    }
+    assert_eq!(asked("/alive", &one).body, "hostmux\n");
+    for challenge in ["", "0a", &"x".repeat(64), &"0a".repeat(33)] {
+        assert!(asked("/", challenge).header("hostmux-proof").is_none());
+    }
+    // Only a whole page has the key, and no answer says it anywhere else.
+    let part = [("HX-Request-Type", "partial")];
+    assert!(!page.ask("GET", "/", &part, "").body.contains(&key));
+    assert!(!page.get("/").head.contains(&key));
+
+    let mine = page.cookie.lock().expect("the cookie").take();
+    for path in ["/", "/alive", "/open?code=x"] {
+        let reply = asked(path, &one);
+        assert!(reply.header("hostmux-proof").is_none(), "{path}");
+        assert!(!reply.body.contains("hostmux-key"));
+    }
+    *page.cookie.lock().expect("the cookie") = mine;
+    let of_another = [("Hostmux-Challenge", one.as_str()), ("Origin", "null")];
+    let reply = page.ask("GET", "/", &of_another, "");
+    assert!(reply.header("hostmux-proof").is_none());
+
+    // The next server is another one, on whatever port.
+    assert_ne!(Page::opened(&host(), kit(false)).key(), key);
+}
+
+/// A form can be read only by the server that made the page, and only for its own path.
+#[test]
+fn a_sealed_form_is_for_the_server_alone() {
+    let page = Page::opened(&host(), kit(false));
+    let (key, token) = (page.key(), page.token());
+    let form = encoded(&[("token", &token), ("of:alpha", "yes")]);
+    let good = sealed(&key, "/marketplaces", &form);
+    assert!(!good.contains(&token));
+    let status = |path: &str, body: &str| page.ask("POST", path, &[], body).status;
+    let last = if good.ends_with('0') { '1' } else { '0' };
+    let mut changed = good.clone();
+    changed.replace_range(good.len() - 1.., &last.to_string());
+    let mut other = good.clone();
+    let at = "sealed=".len() + 40;
+    let digit = if &good[at..=at] == "0" { "1" } else { "0" };
+    other.replace_range(at..=at, digit);
+    for bad in [
+        &changed,
+        &other,
+        &good[..good.len() - 2],
+        &good[..good.len() - 1],
+        "sealed=",
+        "sealed=00",
+        "sealed=\u{e9}\u{e9}",
+        &sealed(&page.token(), "/marketplaces", &form),
+        &sealed(&key, "/price", &form),
+    ] {
+        assert_eq!(status("/marketplaces", bad), 400, "{bad}");
+    }
+    assert_eq!(status("/price", &good), 400);
+    // It needs all that an open one needs.
+    let bare = sealed(&key, "/marketplaces", &encoded(&[("of:alpha", "yes")]));
+    assert_eq!(status("/marketplaces", &bare), 403);
+    assert_eq!(status("/marketplaces", &good), 303);
+    page.get("/price").says("Alpha");
 }
 
 /// A choice that cannot be taken leaves every answer as it was.

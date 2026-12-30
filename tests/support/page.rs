@@ -277,6 +277,15 @@ impl Page {
         self.get("/licences").value("token").expect("a token")
     }
 
+    /// What a page knows the server by.
+    pub fn key(&self) -> String {
+        let page = self.get("/licences").body;
+        let (_, rest) = page
+            .split_once("name=\"hostmux-key\" content=\"")
+            .expect("a key");
+        rest.split('"').next().expect("its end").to_owned()
+    }
+
     /// Sends a form of ours, and gives the answer to it.
     pub fn form(&self, path: &str, fields: &[(&str, &str)]) -> Reply {
         let token = self.token();

@@ -61,12 +61,19 @@ const CROSS: &str = r##"<svg class="mark" viewBox="0 0 24 24" aria-hidden="true"
 pub(super) struct Site<'a> {
     pub(super) wizard: Wizard<'a>,
     machine: Option<String>,
+    /// What is behind the paths of the files, and never the same twice. The browser may have
+    /// kept files of whoever had this port before.
+    once: String,
 }
 
 impl<'a> Site<'a> {
-    pub(super) fn new(wizard: Wizard<'a>) -> Self {
+    pub(super) fn new(wizard: Wizard<'a>, once: &str) -> Self {
         let machine = wizard.machine_name();
-        Self { wizard, machine }
+        Self {
+            wizard,
+            machine,
+            once: once.to_owned(),
+        }
     }
 
     /// A screen of setup. `form` is what was typed, if it could not be taken.
@@ -150,10 +157,15 @@ impl<'a> Site<'a> {
         )
     }
 
-    /// A whole page.
-    pub(super) fn whole(&self, page: &Page, token: &str) -> Html {
-        let script = |path: &str| el("script", &[("src", path)], "");
-        let style = |path: &str| void("link", &[("rel", "stylesheet"), ("href", path)]);
+    /// A whole page. `key` is what the page knows this server by.
+    pub(super) fn whole(&self, page: &Page, token: &str, key: &str) -> Html {
+        let of = |path: &str| format!("{path}?{}", self.once);
+        let script = |path: &str| el("script", &[("src", &of(path))], "");
+        let style = |path: &str| void("link", &[("rel", "stylesheet"), ("href", &of(path))]);
+        let key = (!page.is_outside).then(|| {
+            let attributes = [("name", "hostmux-key"), ("content", key)];
+            void("meta", &attributes)
+        });
         // Without scripts, the browser loads a page that goes on by itself again.
         let again = page.is_live.then(|| {
             let refresh = void("meta", &[("http-equiv", "refresh"), ("content", "3")]);
@@ -187,6 +199,7 @@ impl<'a> Site<'a> {
                 style("/files/tokens.css"),
                 style("/files/page.css"),
                 void("meta", &[("name", "htmx-config"), ("content", HTMX)]),
+                key.into(),
                 script("/files/htmx.js"),
                 script("/files/page.js"),
                 again.into(),
@@ -288,7 +301,12 @@ impl<'a> Site<'a> {
             .map(|name| el("span", &[("class", "machine")], name));
         let stop = el(
             "form",
-            &[("method", "post"), ("action", "/stop")],
+            &[
+                ("method", "post"),
+                ("action", "/stop"),
+                ("hx-post", "/stop"),
+                ("hx-target", "body"),
+            ],
             Html::from([
                 ours(token),
                 el("button", &[("class", "quiet")], "Stop this page"),
