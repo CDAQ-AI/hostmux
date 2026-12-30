@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use hostmux::Exit;
-use hostmux::digest::hmac;
+use hostmux::digest::{for_browser, hmac};
 use hostmux::engine::change::Change;
 use hostmux::engine::host::Look;
 use hostmux::engine::record::{Row, State};
@@ -434,8 +434,7 @@ fn every_answer_is_guarded_and_no_page_is_kept() {
         ("/files/tokens.css", "text/css; charset=utf-8"),
         ("/files/page.css", "text/css; charset=utf-8"),
         ("/files/htmx.js", "text/javascript; charset=utf-8"),
-        ("/files/hostmux.svg", "image/svg+xml"),
-        ("/files/inter.woff2", "font/woff2"),
+        ("/files/typefaces.css", "text/css; charset=utf-8"),
     ];
     for (path, kind) in files {
         let reply = page.get(path);
@@ -891,6 +890,60 @@ fn a_part_is_sent_to_htmx_alone() {
     );
 }
 
+/// Whoever has the port after hostmux can answer what a page loads. So a page has no address but
+/// those of its links and forms, and of files that the browser compares with a digest. The same
+/// goes for the styles, and for whatever attribute a page gets later.
+#[track_caller]
+fn loads_nothing_unchecked(page: &Page, body: &str) {
+    for tag in body.split('<').skip(1) {
+        let tag = tag.split('>').next().expect("its end");
+        let element = tag.split_whitespace().next().unwrap_or_default();
+        let mut parts = tag.split('"');
+        let mut attributes = std::collections::BTreeMap::new();
+        while let (Some(name), Some(value)) = (parts.next(), parts.next()) {
+            let name = name.trim().trim_end_matches('=');
+            let name = name.rsplit(' ').next().expect("a name");
+            attributes.insert(name, value);
+        }
+        for (name, value) in &attributes {
+            let is_address = value.starts_with('/') || value.contains("://");
+            let is_loading = ["src", "srcset", "href", "xlink:href", "data", "poster"];
+            if !is_address && !is_loading.contains(name) {
+                assert!(!value.contains("url("), "{tag}");
+                continue;
+            }
+            match (element, *name) {
+                ("a", "href") | ("form", "action") => {}
+                // htmx asks for these, and `page.js` has each answer proven.
+                (_, "hx-get" | "hx-post") => assert!(value.starts_with('/'), "{tag}"),
+                // It is only a name.
+                (_, "xmlns") => assert_eq!(*value, "http://www.w3.org/2000/svg"),
+                ("link", "href") if value.starts_with("data:") => {}
+                ("link", "href") | ("script", "src") => {
+                    let digest = attributes.get("integrity").copied();
+                    let file = page.get(value).body;
+                    assert_eq!(digest, Some(&*for_browser(file.as_bytes())), "{tag:.99}");
+                    if element == "link" {
+                        let checked = file.matches("url(\"data:font/woff2;base64,").count();
+                        assert_eq!(file.matches("url(").count(), checked, "{value}");
+                        for never in ["@import", "image-set(", "src(", "//"] {
+                            let text = file.split("url(\"").map(|it| match it.split_once("\")") {
+                                Some((_, rest)) if it.starts_with("data:") => rest,
+                                _ => it,
+                            });
+                            assert!(
+                                !text.collect::<String>().contains(never),
+                                "{value}: {never}"
+                            );
+                        }
+                    }
+                }
+                _ => panic!("{tag:.99} loads something"),
+            }
+        }
+    }
+}
+
 /// Every screen has one headline and few words, is made of what the policy lets through, and
 /// leads only to pages that are there.
 #[test]
@@ -951,6 +1004,9 @@ fn every_screen_is_short_and_leads_somewhere() {
         ] {
             body = body.replace(script, "");
         }
+        loads_nothing_unchecked(&page, &body);
+        // The name of what an SVG is made of, which nothing asks for.
+        let body = body.replace("http://www.w3.org/2000/svg", "");
         for never in [
             " style=",
             " on",
@@ -987,6 +1043,7 @@ fn every_screen_is_short_and_leads_somewhere() {
                 match value.split_at(1) {
                     ("/", _) => drop(paths.insert(value.to_owned())),
                     ("#", id) => assert!(body.contains(&format!("id=\"{id}\"")), "{value}"),
+                    ("d", _) => assert!(value.starts_with("data:image/svg+xml;base64,"), "{value}"),
                     _ => assert!(value.starts_with("https://"), "{value}"),
                 }
             }
@@ -996,7 +1053,7 @@ fn every_screen_is_short_and_leads_somewhere() {
             assert!(body.contains(&format!("id=\"{id}\"")), "{id}");
         }
     }
-    assert!(paths.len() > 15, "{paths:?}");
+    assert!(paths.len() > 12, "{paths:?}");
     for path in paths {
         let reply = page.get(&path);
         // One that has nothing to show leads to one that has.

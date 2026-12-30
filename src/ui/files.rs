@@ -1,40 +1,74 @@
 //! The files of the page, which are in the program. Nothing is loaded from anywhere else.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
-use crate::digest::for_browser;
+use crate::digest::{base64, for_browser};
 
 /// A file with the path under which it is served.
 pub(super) struct Served {
     pub(super) path: &'static str,
     pub(super) kind: &'static str,
-    pub(super) bytes: &'static [u8],
+    pub(super) bytes: Cow<'static, [u8]>,
+    /// What the browser compares it with before it uses it.
+    pub(super) integrity: String,
 }
 
 const CSS: &str = "text/css; charset=utf-8";
 const SCRIPT: &str = "text/javascript; charset=utf-8";
-const FONT: &str = "font/woff2";
-const DRAWING: &str = "image/svg+xml";
 
-macro_rules! served {
-    ($($path:literal, $kind:expr, $file:literal;)*) => {
-        &[$(Served { path: $path, kind: $kind, bytes: include_bytes!($file) }),*]
+/// Every file that a page loads. A browser can check a style and a script, and neither a typeface
+/// nor a drawing. So there are none of these here: whoever has the port after hostmux would be
+/// asked for them. CDAQ's colours are in a folder of their own, which a fork replaces.
+pub(super) static FILES: LazyLock<[Served; 5]> = LazyLock::new(|| {
+    let served = |path, kind, bytes: Cow<'static, [u8]>| Served {
+        path,
+        kind,
+        integrity: for_browser(&bytes),
+        bytes,
     };
+    let style = |path, text: &'static str| served(path, CSS, text.as_bytes().into());
+    [
+        style(
+            "/files/cdaq-tokens.css",
+            include_str!("files/cdaq/tokens.css"),
+        ),
+        served("/files/typefaces.css", CSS, typefaces().into_bytes().into()),
+        style("/files/tokens.css", include_str!("files/tokens.css")),
+        style("/files/page.css", include_str!("files/page.css")),
+        served(
+            "/files/htmx.js",
+            SCRIPT,
+            include_bytes!("files/htmx/htmx.min.js").into(),
+        ),
+    ]
+});
+
+/// The typefaces that CDAQ's design tokens name, in a style, so that its digest is theirs too.
+fn typefaces() -> String {
+    let face = |name: &str, weights: &str, file: &[u8]| {
+        let file = base64(file);
+        format!(
+            "@font-face {{\n  font-family: \"{name}\";\n  font-weight: {weights};\n  \
+             src: url(\"data:font/woff2;base64,{file}\") format(\"woff2\");\n}}\n"
+        )
+    };
+    let inter = include_bytes!("files/fonts/inter.woff2");
+    let mono = include_bytes!("files/fonts/jetbrains-mono.woff2");
+    face("Inter", "400 700", inter) + &face("JetBrains Mono", "400 500", mono)
 }
 
-/// Every file. CDAQ's marks are in one folder and its colours in another. A fork replaces both.
-pub(super) const FILES: &[Served] = served![
-    "/files/cdaq-tokens.css", CSS, "files/cdaq/tokens.css";
-    "/files/tokens.css", CSS, "files/tokens.css";
-    "/files/page.css", CSS, "files/page.css";
-    "/files/htmx.js", SCRIPT, "files/htmx/htmx.min.js";
-    "/files/inter.woff2", FONT, "files/fonts/inter.woff2";
-    "/files/jetbrains-mono.woff2", FONT, "files/fonts/jetbrains-mono.woff2";
-    "/files/hostmux.svg", DRAWING, "../../assets/hostmux-mark.svg";
-    "/files/sponsor-light.svg", DRAWING, "../../assets/cdaq/cdaq-logo-horizontal-ink.svg";
-    "/files/sponsor-dark.svg", DRAWING, "../../assets/cdaq/cdaq-logo-horizontal-paper.svg";
-];
+/// The drawings, which are in the pages themselves. CDAQ's are in a folder of their own, which a
+/// fork replaces.
+pub(super) const MARK: &str = include_str!("../../assets/hostmux-mark.svg");
+pub(super) const SPONSOR_ON_LIGHT: &str =
+    include_str!("../../assets/cdaq/cdaq-logo-horizontal-ink.svg");
+pub(super) const SPONSOR_ON_DARK: &str =
+    include_str!("../../assets/cdaq/cdaq-logo-horizontal-paper.svg");
+
+/// hostmux's mark for the browser's tab, as an address that holds all of it.
+pub(super) static ICON: LazyLock<String> =
+    LazyLock::new(|| format!("data:image/svg+xml;base64,{}", base64(MARK.as_bytes())));
 
 /// The scripts that are in the pages themselves, in their order. They decide what a page sends and
 /// what it believes, so no page is without them, whatever becomes of a later request.
@@ -43,16 +77,10 @@ pub(super) const INLINE: [&str; 2] = [
     include_str!("files/page.js"),
 ];
 
-/// What the browser compares a script or a style with before it uses it.
+/// What the browser compares a file with before it uses it.
 pub(super) fn integrity(path: &str) -> &'static str {
-    static ALL: LazyLock<BTreeMap<&str, String>> = LazyLock::new(|| {
-        let files = FILES.iter();
-        let files = files.filter(|file| [CSS, SCRIPT].contains(&file.kind));
-        files
-            .map(|file| (file.path, for_browser(file.bytes)))
-            .collect()
-    });
-    ALL.get(path).map_or("", String::as_str)
+    let file = FILES.iter().find(|file| file.path == path);
+    file.map_or("", |file| &file.integrity)
 }
 
 /// What the program has of others, each with its licence, for the page that shows them.

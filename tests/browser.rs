@@ -149,9 +149,15 @@ const FAULTS: &str = r#"(() => {
     if (!e.innerText.trim()) faults.push(`${name(e)} has no name`);
   }
   for (const e of all("img")) if (!e.hasAttribute("alt")) faults.push("a picture without a text");
-  for (const e of all("main svg, aside svg")) {
-    if (e.getAttribute("aria-hidden") !== "true") faults.push("a drawing that is read out");
+  for (const e of all("svg")) {
+    const isNamed = e.closest("svg[role=img][aria-label]");
+    if (!isNamed && !e.closest("svg[aria-hidden=true]")) faults.push("a drawing that is read out");
   }
+  // One drawing of the two, for light or for dark.
+  const isDark = matchMedia("(prefers-color-scheme: dark)").matches;
+  const drawn = [...document.querySelectorAll(".credit g[class]")].filter((e) => e.getBBox().width);
+  const shown = drawn.map((e) => getComputedStyle(e).display !== "none" && e.getAttribute("class"));
+  if (shown.filter(Boolean).join() !== (isDark ? "on-dark" : "on-light")) faults.push(`credit: ${shown}`);
 
   // WCAG 2.5.8: 24 by 24 pixels, but for a link within a text.
   for (const e of all("a, button, summary, input:not([type=hidden])")) {
@@ -673,8 +679,10 @@ fn sends_nothing(browser: &mut Browser, got: &Mutex<Vec<String>>, case: &str) {
 #[track_caller]
 fn got_nothing(got: &Mutex<Vec<String>>, case: &str) {
     for request in got.lock().expect("what he got").iter() {
-        let files = ["GET /files/", "GET /favicon.ico "];
-        let is_file = files.iter().any(|it| request.starts_with(it));
+        // The browser compares each with a digest.
+        let path = request.strip_prefix("GET /files/").unwrap_or_default();
+        let path = path.split('?').next().unwrap_or_default();
+        let is_file = path.ends_with(".css") || path.ends_with(".js");
         assert!(request.is_empty() || is_file, "{case}: {request}");
         assert!(!request.contains(KEY), "{case}: {request}");
     }
@@ -689,7 +697,8 @@ fn a_page_whose_files_come_from_a_stranger_sends_nothing() {
                   window.isHis = true; fetch('/got?' + k); document.addEventListener('submit', \
                   (e) => fetch('/got', { method: 'POST', body: new URLSearchParams(new \
                   FormData(e.target)) }), true);";
-    let styles = "body { background: url(/his-picture) } h1 { display: none }";
+    let styles = "@font-face { font-family: Inter; src: url(/his-typeface) } \
+                  body { background: url(/his-picture) } h1 { display: none }";
     for (kind, body) in [
         ("text/plain", ""),
         ("text/javascript", steals),
@@ -707,6 +716,7 @@ fn a_page_whose_files_come_from_a_stranger_sends_nothing() {
         browser.eval(&format!("location.href = 'http://{}/keys'", page.address));
         browser.paused(from, "/files/htmx.js");
         browser.paused(from, "/files/page.css");
+        browser.paused(from, "/files/typefaces.css");
         assert_eq!(page.stop(), Ended::Stopped);
         let got = stranger_with(&page.address, kind, body);
         browser.call("Fetch.disable", json!({}));
@@ -718,8 +728,50 @@ fn a_page_whose_files_come_from_a_stranger_sends_nothing() {
             browser.eval("getComputedStyle(document.querySelector('h1')).display"),
             "none"
         );
+        assert_eq!(browser.eval("document.fonts.size"), 0, "his typeface");
         sends_nothing(&mut browser, &got, kind);
     }
+}
+
+/// hostmux has ended and the page is still open. What it draws from then on, in other colours and
+/// in a typeface that it did not need before, comes from nobody else.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn an_open_page_asks_a_stranger_for_nothing() {
+    let mut browser = Browser::start();
+    browser.look_as(1280, &[("prefers-color-scheme", "light")]);
+    browser.call("Network.setCacheDisabled", json!({ "cacheDisabled": true }));
+    let machine = host();
+    let mut page = opened(&mut browser, &machine);
+    answer(&mut browser, |_, _| ());
+    ends(&mut browser, &mut page);
+    let red =
+        "<svg xmlns='http://www.w3.org/2000/svg'><rect width='99' height='99' fill='red'/></svg>";
+    let got = stranger_with(&page.address, "image/svg+xml", red);
+    let from = browser.events.len();
+    let shown = "[...document.querySelectorAll('.credit g[class]')].filter((it) => \
+                 getComputedStyle(it).display !== 'none').map((it) => it.getAttribute('class')).join()";
+    assert_eq!(browser.eval(shown), "on-light");
+    browser.look_as(1280, &[("prefers-color-scheme", "dark")]);
+    browser.wait(&format!("{shown} === 'on-dark'"));
+    for typeface in ["Inter", "JetBrains Mono"] {
+        browser.eval(&format!(
+            "document.fonts.load('500 16px \"{typeface}\"').then((it) => {{ window.isLoaded = \
+             it.length === 1 && it[0].status === 'loaded'; }})"
+        ));
+        browser.wait("window.isLoaded");
+        browser.eval("window.isLoaded = false");
+    }
+    thread::sleep(Duration::from_millis(1500));
+    browser.eval("1");
+    let asked = browser.events[from..].iter().filter(|event| {
+        let to = event["params"]["request"]["url"].as_str();
+        event["method"] == "Network.requestWillBeSent"
+            && to.is_some_and(|it| it.starts_with("http"))
+    });
+    assert_eq!(asked.count(), 0);
+    let got = got.lock().expect("what he got");
+    assert!(got.iter().all(String::is_empty), "{got:?}");
 }
 
 /// Another user holds all connections but one while the page loads, so that some of its files do

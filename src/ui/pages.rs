@@ -2,7 +2,7 @@
 //! headline, at most one sentence and the control. What else there is to say is in a part that
 //! opens. The review alone says all of it.
 
-use super::files::{INLINE, LICENCES, integrity};
+use super::files::{ICON, INLINE, LICENCES, MARK, SPONSOR_ON_DARK, SPONSOR_ON_LIGHT, integrity};
 use super::html::{Attribute, Html, el, void, when};
 use super::path_of;
 use crate::VERSION;
@@ -207,13 +207,10 @@ impl<'a> Site<'a> {
                 scripts.into(),
                 void(
                     "link",
-                    &[
-                        ("rel", "icon"),
-                        ("href", "/files/hostmux.svg"),
-                        ("type", "image/svg+xml"),
-                    ],
+                    &[("rel", "icon"), ("href", &ICON), ("type", "image/svg+xml")],
                 ),
                 style("/files/cdaq-tokens.css"),
+                style("/files/typefaces.css"),
                 style("/files/tokens.css"),
                 style("/files/page.css"),
                 htmx.into(),
@@ -264,40 +261,34 @@ impl<'a> Site<'a> {
     }
 
     fn header(&self, page: &Page, token: &str) -> Html {
+        // Each drawing stands in one of ours, which gives it its size and what is read out. Without
+        // the styles, the one for a light page is shown.
+        let on_dark = [("class", "on-dark"), ("display", "none")];
         let sponsor = el(
-            "picture",
-            &[],
+            "svg",
+            &[
+                ("role", "img"),
+                ("aria-label", "CDAQ"),
+                ("width", "63"),
+                ("height", "21"),
+            ],
             Html::from([
-                void(
-                    "source",
-                    &[
-                        ("media", "(prefers-color-scheme: dark)"),
-                        ("srcset", "/files/sponsor-dark.svg"),
-                    ],
+                el(
+                    "g",
+                    &[("class", "on-light")],
+                    Html::as_it_is(SPONSOR_ON_LIGHT),
                 ),
-                void(
-                    "img",
-                    &[
-                        ("src", "/files/sponsor-light.svg"),
-                        ("alt", "CDAQ"),
-                        ("width", "63"),
-                        ("height", "21"),
-                    ],
-                ),
+                el("g", &on_dark, Html::as_it_is(SPONSOR_ON_DARK)),
             ]),
         );
         let brand = el(
             "div",
             &[("class", "brand")],
             Html::from([
-                void(
-                    "img",
-                    &[
-                        ("src", "/files/hostmux.svg"),
-                        ("alt", ""),
-                        ("width", "32"),
-                        ("height", "32"),
-                    ],
+                el(
+                    "svg",
+                    &[("aria-hidden", "true"), ("width", "32"), ("height", "32")],
+                    Html::as_it_is(MARK),
                 ),
                 el("strong", &[], "hostmux"),
                 el(

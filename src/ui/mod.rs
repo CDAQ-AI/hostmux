@@ -280,13 +280,14 @@ struct Reply {
     is_last: bool,
 }
 
-/// What every answer says: load nothing from anywhere else, run no script but our file and the two
-/// that are in our pages, which the browser knows by their digests, and be in no other page's frame.
+/// What every answer says: load nothing from anywhere else, take a typeface or a drawing only if it
+/// is in a page or a style of ours, run no script but our file and the two that are in our pages,
+/// which the browser knows by their digests, and be in no other page's frame.
 static GUARDS: LazyLock<String> = LazyLock::new(|| {
     let inline = files::INLINE.map(|script| format!("'{}'", for_browser(script.as_bytes())));
     format!(
         "Content-Security-Policy: default-src 'none'; script-src 'self' {}; style-src 'self'; \
-         font-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; \
+         font-src data:; img-src data:; connect-src 'self'; form-action 'self'; base-uri 'none'; \
          frame-ancestors 'none'\r\n\
          X-Content-Type-Options: nosniff\r\n\
          X-Frame-Options: DENY\r\n\

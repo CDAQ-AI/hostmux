@@ -130,9 +130,18 @@ header {
   font-size: 0.875rem;
 }
 
-.credit picture,
-.credit img {
+.credit svg {
   display: block;
+}
+
+@media (prefers-color-scheme: dark) {
+  .credit .on-light {
+    display: none;
+  }
+
+  .credit .on-dark {
+    display: inline;
+  }
 }
 
 .where {

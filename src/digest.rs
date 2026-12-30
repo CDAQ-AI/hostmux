@@ -83,9 +83,15 @@ pub fn sha256(bytes: &[u8]) -> String {
 /// The digest as a browser is told it: `sha256-` and the bytes in base64.
 #[must_use]
 pub fn for_browser(bytes: &[u8]) -> String {
+    format!("sha256-{}", base64(&digest(bytes)))
+}
+
+/// Bytes as text that can be in an address or a style.
+#[must_use]
+pub fn base64(bytes: &[u8]) -> String {
     const SIGNS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut text = "sha256-".to_owned();
-    for three in digest(bytes).chunks(3) {
+    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for three in bytes.chunks(3) {
         let at = |at: usize| u32::from(three.get(at).copied().unwrap_or_default());
         let bits = at(0) << 16 | at(1) << 8 | at(2);
         for sign in 0..4 {
@@ -167,7 +173,7 @@ fn digest(bytes: &[u8]) -> [u8; 32] {
 
 #[cfg(test)]
 mod tests {
-    use super::{for_browser, hmac, sha256};
+    use super::{base64, for_browser, hmac, sha256};
 
     /// The examples of the standard, and lengths around the end of a block.
     #[test]
@@ -236,6 +242,22 @@ mod tests {
             ("abc", "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0="),
         ] {
             assert_eq!(for_browser(text.as_bytes()), format!("sha256-{digest}"));
+        }
+    }
+
+    /// The examples of RFC 4648, section 10.
+    #[test]
+    fn base64_is_as_the_standard_says() {
+        for (text, expected) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64(text.as_bytes()), expected);
         }
     }
 }

@@ -8,7 +8,7 @@ use super::gate::{Gate, Refusal};
 use super::html::{Html, el, void, when};
 use super::pages::sentence_case;
 use super::{GUARDS, form};
-use crate::digest::{for_browser, sha256};
+use crate::digest::{base64, for_browser, sha256};
 use crate::http::{LONGEST_BODY, Request};
 
 const PORT: u16 = 4000;
@@ -215,11 +215,22 @@ fn what_others_made_is_as_they_made_it() {
     let rows = read_me.lines().filter(|line| line.starts_with("| `"));
     let rows: Vec<&str> = rows.collect();
     assert_eq!(rows.len(), known.len());
+    let typefaces = FILES
+        .iter()
+        .find(|file| file.path == "/files/typefaces.css");
+    let typefaces = std::str::from_utf8(&typefaces.expect("the typefaces").bytes).expect("text");
     for (name, bytes) in known {
         let row = rows.iter().find(|row| row.contains(&format!("`{name}`")));
         let row = row.unwrap_or_else(|| panic!("{name} has no row"));
         assert!(row.contains(&sha256(bytes)), "{name} was changed");
-        assert!(FILES.iter().any(|file| file.bytes == bytes), "{name}");
+        let is_there = match name.ends_with(".woff2") {
+            true => typefaces.contains(&format!(
+                "url(\"data:font/woff2;base64,{}\")",
+                base64(bytes)
+            )),
+            false => FILES.iter().any(|file| *file.bytes == *bytes),
+        };
+        assert!(is_there, "{name}");
     }
     assert_eq!(LICENCES.len(), known.len());
     assert!(LICENCES.iter().all(|(_, text)| text.len() > 400));
@@ -240,17 +251,16 @@ fn the_policy_allows_no_other_inline_code() {
             "default-src 'none'",
             &scripts,
             "style-src 'self'",
-            "font-src 'self'",
-            "img-src 'self'",
+            "font-src data:",
+            "img-src data:",
             "connect-src 'self'",
             "form-action 'self'",
             "base-uri 'none'",
             "frame-ancestors 'none'",
         ]
     );
-    let files = FILES.iter().filter(|file| !file.path.ends_with(".woff2"));
-    let ours = files.filter(|file| file.path != "/files/htmx.js");
-    let ours = ours.map(|file| std::str::from_utf8(file.bytes).expect("text"));
+    let ours = FILES.iter().filter(|file| file.path != "/files/htmx.js");
+    let ours = ours.map(|file| std::str::from_utf8(&file.bytes).expect("text"));
     for text in ours.chain(INLINE) {
         for never in [
             "eval(",
@@ -271,10 +281,11 @@ fn the_policy_allows_no_other_inline_code() {
     // Whatever fails in the second one fails before it has said that it is whole.
     let last = "document.documentElement.setAttribute(\"data-is-whole\", \"\");\n})();\n";
     assert!(INLINE[1].ends_with(last));
-    for file in FILES {
+    // A browser checks nothing but scripts and styles.
+    for file in FILES.iter() {
         let is_checked = file.path.ends_with(".css") || file.path.ends_with(".js");
-        let expected = is_checked.then(|| for_browser(file.bytes));
-        assert_eq!(integrity(file.path), expected.unwrap_or_default());
+        assert!(is_checked, "{}", file.path);
+        assert_eq!(integrity(file.path), for_browser(&file.bytes));
     }
 }
 

@@ -1,19 +1,6 @@
-/* What the page needs beside CDAQ's design tokens, which are in cdaq/tokens.css: the typefaces,
-   and a few measures. A fork that wants its own look replaces that file and the marks. */
-
-@font-face {
-  font-family: "Inter";
-  src: url("/files/inter.woff2") format("woff2");
-  font-weight: 400 700;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "JetBrains Mono";
-  src: url("/files/jetbrains-mono.woff2") format("woff2");
-  font-weight: 400 500;
-  font-display: swap;
-}
+/* What the page needs beside CDAQ's design tokens, which are in cdaq/tokens.css: a few measures.
+   The typefaces are in a style that ../files.rs makes. A fork that wants its own look replaces
+   CDAQ's file and the marks. */
 
 :root {
   color-scheme: light dark;

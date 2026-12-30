@@ -11,4 +11,8 @@ They are in the program, and the page loads nothing from anywhere else.
 
 Nobody edits these. A newer one is taken whole, with its version and checksum here. A test compares them.
 
-`tokens.css`, `page.css`, `guard.js` and `page.js` are hostmux's own. The two scripts are in the pages themselves, and the browser runs them because the policy names their digests. The marks come from `assets/`, where CDAQ's are in a folder of their own. A fork replaces them, and `cdaq/tokens.css` with a file that gives the same names other values. The licence of the tokens is for the values, and gives nobody a right to CDAQ's name or marks.
+`tokens.css`, `page.css`, `guard.js` and `page.js` are hostmux's own. The two scripts are in the pages themselves, and the browser runs them because the policy names their digests.
+
+Nothing is loaded without a digest that the browser compares, because somebody else may have the port once hostmux has ended. A browser compares scripts and styles, and no typefaces or drawings. So hostmux puts the two typefaces, byte for byte, into a style, `/files/typefaces.css`, with the `@font-face` rules that `cdaq/tokens.css` leaves to whoever uses it. `../files.rs` makes that style. The drawings are in the pages themselves. A test holds every page and every style to this.
+
+The marks come from `assets/`, where CDAQ's are in a folder of their own. A fork replaces them, and `cdaq/tokens.css` with a file that gives the same names other values. The licence of the tokens is for the values, and gives nobody a right to CDAQ's name or marks.
