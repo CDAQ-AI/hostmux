@@ -80,6 +80,24 @@ pub fn sha256(bytes: &[u8]) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// The digest as a browser is told it: `sha256-` and the bytes in base64.
+#[must_use]
+pub fn for_browser(bytes: &[u8]) -> String {
+    const SIGNS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = "sha256-".to_owned();
+    for three in digest(bytes).chunks(3) {
+        let at = |at: usize| u32::from(three.get(at).copied().unwrap_or_default());
+        let bits = at(0) << 16 | at(1) << 8 | at(2);
+        for sign in 0..4 {
+            text.push(match sign <= three.len() {
+                true => char::from(SIGNS[(bits >> (18 - 6 * sign)) as usize & 63]),
+                false => '=',
+            });
+        }
+    }
+    text
+}
+
 /// What only somebody who has the key can make of some bytes.
 #[must_use]
 pub fn hmac(key: &[u8], bytes: &[u8]) -> [u8; 32] {
@@ -149,7 +167,7 @@ fn digest(bytes: &[u8]) -> [u8; 32] {
 
 #[cfg(test)]
 mod tests {
-    use super::{hmac, sha256};
+    use super::{for_browser, hmac, sha256};
 
     /// The examples of the standard, and lengths around the end of a block.
     #[test]
@@ -208,6 +226,16 @@ mod tests {
         ] {
             let made: String = hmac(key, text).iter().map(|b| format!("{b:02x}")).collect();
             assert_eq!(made, expected);
+        }
+    }
+
+    #[test]
+    fn a_browser_reads_the_same_digest() {
+        for (text, digest) in [
+            ("", "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="),
+            ("abc", "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0="),
+        ] {
+            assert_eq!(for_browser(text.as_bytes()), format!("sha256-{digest}"));
         }
     }
 }

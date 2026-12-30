@@ -5,6 +5,9 @@
 // Once `hostmux ui` has ended, anybody on the machine can listen on its port. So each request asks
 // for a proof that only the server that made this page can give, and nothing of an answer is used
 // before that. A form is sealed with the same key. `src/ui/proof.rs` is the other side of it.
+//
+// This script is in the page itself and not loaded, because whoever could leave it out or replace
+// it would have the forms. `guard.js` runs before it and holds everything until its last line.
 (() => {
   "use strict";
 
@@ -15,17 +18,24 @@
   const STRANGER =
     "What answers here now is not the hostmux that made this page, so nothing from it is shown. " +
     "Close this page. Stop “hostmux ui” if it still runs, start it again and open its new link.";
+  const TOO_LONG =
+    "What was typed is longer than hostmux takes, so it was not sent. Look for a field with " +
+    "something in it that does not belong there.";
   const UNABLE =
     "This browser cannot check that it is hostmux that answers, so this page sends nothing. Open " +
     "a new link of “hostmux ui” in another browser, or run “hostmux setup”.";
 
   class Stranger extends Error {}
   class Unable extends Error {}
+  class TooLong extends Error {}
+
+  // The most bytes of a form that fit into a request once they are sealed.
+  const LONGEST_FORM = 32716;
 
   // Only here, and in no request: whoever has it can pass for hostmux.
   const meta = document.querySelector('meta[name="hostmux-key"]');
-  const key = meta?.content;
-  meta?.remove();
+  const key = meta.content;
+  meta.remove();
   let isOver = false;
   let screen = "";
   let again = 0;
@@ -92,13 +102,17 @@
   // ends in between, whoever gets the form cannot read it.
   const send = async (address, request) => {
     if (request.method === "GET") return ask(address, request);
+    const form = request.body.toString();
+    // hostmux would refuse it without reading who asks, and so without a proof.
+    if (bytes(form).length > LONGEST_FORM) throw new TooLong();
     await ask("/alive", { method: "GET", signal: AbortSignal.timeout(10000) });
     const path = new URL(address, location.href).pathname;
-    const body = new URLSearchParams({ sealed: await sealed(path, request.body.toString()) });
+    const body = new URLSearchParams({ sealed: await sealed(path, form) });
     return ask(address, { ...request, body });
   };
 
   const lost = (error) => {
+    if (error instanceof TooLong) return void say("trouble", TOO_LONG);
     isOver ||= error instanceof Stranger;
     let text = LOST;
     if (isOver) text = STRANGER;
@@ -113,32 +127,16 @@
     else if (run) again = setTimeout(() => window.htmx.trigger(run, "again"), 3000);
   };
 
-  if (key) {
-    document.addEventListener("htmx:before:request", (event) => {
-      event.detail.ctx.fetch = send;
-    });
+  document.addEventListener("htmx:before:request", (event) => {
+    event.detail.ctx.fetch = send;
+  });
 
-    // No form and no link of this page goes out but through htmx, and so through the check above.
-    document.addEventListener(
-      "submit",
-      (event) => {
-        if (event.target.hasAttribute("data-htmx-powered")) return;
-        event.preventDefault();
-        event.stopPropagation();
-        lost();
-      },
-      true,
-    );
-    document.addEventListener("click", (event) => {
-      const link = event.target.closest?.("a[href]");
-      const isElsewhere = event.ctrlKey || event.metaKey || event.shiftKey || event.altKey;
-      if (!link || event.defaultPrevented || event.button || isElsewhere) return;
-      if (link.origin !== location.origin || link.getAttribute("href").startsWith("#")) return;
-      event.preventDefault();
-      if (!window.htmx) return void lost();
-      window.htmx.ajax("GET", link.pathname, { target: "#page", swap: "outerHTML" });
-    });
-  }
+  // Links go through htmx, and so through the check above. `guard.js` has the browser follow none.
+  document.addEventListener("click", (event) => {
+    const link = event.target.closest?.("a[href]");
+    if (!link || !event.defaultPrevented) return;
+    window.htmx.ajax("GET", link.pathname, { target: "#page", swap: "outerHTML" });
+  });
 
   // What is seen and heard
 
@@ -169,4 +167,7 @@
   });
 
   document.addEventListener("htmx:error", (event) => lost(event.detail?.error));
+
+  // For `guard.js`. Nothing of this script may come after it.
+  document.documentElement.setAttribute("data-is-whole", "");
 })();

@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::sync::{Condvar, LazyLock, Mutex, PoisonError};
 use std::thread::{self, Scope};
 use std::time::{Duration, Instant};
 
@@ -26,6 +26,7 @@ use self::pages::{Page, Site};
 use self::proof::{CHALLENGE, Proof};
 use crate::cli::{Exit, Session};
 use crate::clock::Clock;
+use crate::digest::for_browser;
 use crate::engine::host::Look;
 use crate::http::{self, Request, Unread};
 use crate::recipe::Kit;
@@ -174,7 +175,8 @@ fn tunnel(look: &dyn Look, port: u16) -> String {
     };
     let address = address.unwrap_or_else(|| "<this machine>".to_owned());
     format!(
-        "ssh -N -o ExitOnForwardFailure=yes -L {port}:127.0.0.1:{port} {through}{user}@{address}"
+        "ssh -N -o ExitOnForwardFailure=yes -L {port}:127.0.0.1:{port} \
+         {through}{user}@{address}"
     )
 }
 
@@ -278,16 +280,22 @@ struct Reply {
     is_last: bool,
 }
 
-/// What every answer says: load nothing from anywhere else, run no script but our files, and be
-/// in no other page's frame.
-const GUARDS: &str = "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src \
-                      'self'; font-src 'self'; img-src 'self'; connect-src 'self'; form-action \
-                      'self'; base-uri 'none'; frame-ancestors 'none'\r\n\
-                      X-Content-Type-Options: nosniff\r\n\
-                      X-Frame-Options: DENY\r\n\
-                      Referrer-Policy: same-origin\r\n\
-                      Cross-Origin-Opener-Policy: same-origin\r\n\
-                      Cross-Origin-Resource-Policy: same-origin\r\n";
+/// What every answer says: load nothing from anywhere else, run no script but our file and the two
+/// that are in our pages, which the browser knows by their digests, and be in no other page's frame.
+static GUARDS: LazyLock<String> = LazyLock::new(|| {
+    let inline = files::INLINE.map(|script| format!("'{}'", for_browser(script.as_bytes())));
+    format!(
+        "Content-Security-Policy: default-src 'none'; script-src 'self' {}; style-src 'self'; \
+         font-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; \
+         frame-ancestors 'none'\r\n\
+         X-Content-Type-Options: nosniff\r\n\
+         X-Frame-Options: DENY\r\n\
+         Referrer-Policy: same-origin\r\n\
+         Cross-Origin-Opener-Policy: same-origin\r\n\
+         Cross-Origin-Resource-Policy: same-origin\r\n",
+        inline.join(" ")
+    )
+});
 
 /// The paths of the screens.
 const PATHS: &[(&str, Screen)] = &[
@@ -370,7 +378,7 @@ impl Server<'_> {
                 Err(Unread::Malformed(_)) => Some(self.refused(400)),
             };
             if let Some(reply) = reply {
-                let headers = format!("{GUARDS}{}", reply.headers);
+                let headers = format!("{}{}", *GUARDS, reply.headers);
                 let _ = http::respond_with(
                     &stream,
                     reply.status,
@@ -392,7 +400,6 @@ impl Server<'_> {
         }
     }
 
-    /// Answers a request. Who asks is looked at before what is asked.
     /// Has an answer to the session show that it is ours, if it was asked to.
     fn proven(&self, request: &Request, mut reply: Reply) -> Reply {
         let is_ours = self.gate.is_ours(request, false).is_ok();
@@ -408,6 +415,7 @@ impl Server<'_> {
         reply
     }
 
+    /// Answers a request. Who asks is looked at before what is asked.
     fn answer(&self, request: &Request) -> Reply {
         let (path, query) = request.path.split_once('?').unwrap_or((&request.path, ""));
         let is_entrance = path == "/open";

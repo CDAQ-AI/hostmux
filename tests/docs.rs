@@ -253,6 +253,7 @@ fn the_page_on_the_web_page_says_what_the_server_does() {
         "`127.0.0.1` alone",
         "`--port <port>`",
         "-o ExitOnForwardFailure=yes",
+        "`CAP_NET_RAW`",
         "close the page and end the `ssh` line",
         "sends the cookie of `127.0.0.1` to every port",
         &places,

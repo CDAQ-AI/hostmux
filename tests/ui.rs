@@ -250,6 +250,13 @@ fn a_sealed_form_is_for_the_server_alone() {
     assert_eq!(status("/marketplaces", &bare), 403);
     assert_eq!(status("/marketplaces", &good), 303);
     page.get("/price").says("Alpha");
+    // The page's own script knows what is the longest that is read.
+    for (length, status_of_it) in [(32_716, 303), (32_717, 413)] {
+        let mut long = format!("{form}&x=");
+        long.push_str(&"x".repeat(length - long.len()));
+        let long = sealed(&key, "/marketplaces", &long);
+        assert_eq!(status("/marketplaces", &long), status_of_it, "{length}");
+    }
 }
 
 /// A choice that cannot be taken leaves every answer as it was.
@@ -423,7 +430,6 @@ fn every_answer_is_guarded_and_no_page_is_kept() {
         ("/files/cdaq-tokens.css", "text/css; charset=utf-8"),
         ("/files/tokens.css", "text/css; charset=utf-8"),
         ("/files/page.css", "text/css; charset=utf-8"),
-        ("/files/page.js", "text/javascript; charset=utf-8"),
         ("/files/htmx.js", "text/javascript; charset=utf-8"),
         ("/files/hostmux.svg", "image/svg+xml"),
         ("/files/inter.woff2", "font/woff2"),
@@ -792,6 +798,35 @@ fn every_screen_is_short_and_leads_somewhere() {
             continue;
         }
         assert_eq!(body.matches("<h1").count(), 1);
+        // Our two scripts stand before everything that is loaded and every form, and then htmx.
+        let scripts: Vec<_> = body.split("<script").skip(1).collect();
+        if body.contains("name=\"hostmux-key\"") {
+            let [guard, own, htmx] = scripts[..] else {
+                panic!("{} scripts", scripts.len());
+            };
+            for (tag, script) in [
+                (guard, include_str!("../src/ui/files/guard.js")),
+                (own, include_str!("../src/ui/files/page.js")),
+            ] {
+                assert!(tag.starts_with(&format!(">{script}</script>")), "{tag:.60}");
+            }
+            assert!(htmx.starts_with(" src=\"/files/htmx.js?"), "{htmx:.60}");
+            assert!(htmx.contains("\"></script>"));
+            let before = body.split_once("<script").expect("the first").0;
+            for later in ["<link", "<body", "<form", "<a "] {
+                assert!(!before.contains(later), "{later}");
+            }
+        } else {
+            assert!(scripts.is_empty() && !body.contains("hx-post=\"/stop"));
+        }
+        // The digests in the policy hold these two. What follows is about the rest.
+        let mut body = body.clone();
+        for script in [
+            include_str!("../src/ui/files/guard.js"),
+            include_str!("../src/ui/files/page.js"),
+        ] {
+            body = body.replace(script, "");
+        }
         for never in [
             " style=",
             " on",
@@ -815,11 +850,11 @@ fn every_screen_is_short_and_leads_somewhere() {
             });
             assert!(found.is_none(), "{never}: {found:?}");
         }
-        for tag in body.split("<script").skip(1) {
-            assert!(
-                tag.starts_with(" src=\"/files/") && tag.contains("></script>"),
-                "{tag:.60}"
-            );
+        let styles = body.split("<link rel=\"stylesheet\"").skip(1);
+        for tag in styles.chain(body.split("<script").skip(1)) {
+            let tag = tag.split('>').next().expect("its end");
+            let is_loaded = tag.contains("/files/");
+            assert_eq!(tag.contains(" integrity=\"sha256-"), is_loaded, "{tag}");
         }
         for name in ["href", "src", "srcset", "action", "hx-get", "hx-post"] {
             let start = format!(" {name}=\"");
@@ -917,7 +952,8 @@ fn the_program_prints_the_link_and_the_tunnel() {
     let (port, code) = address.split_once("/open?code=").expect("a code");
     assert_eq!(code.len(), 64);
     let expected = format!(
-        "ssh -N -o ExitOnForwardFailure=yes -L {port}:127.0.0.1:{port} -p 2222 miner@203.0.113.7"
+        "ssh -N -o ExitOnForwardFailure=yes -L {port}:127.0.0.1:{port} -p 2222 \
+         miner@203.0.113.7"
     );
     // What is no plain name is not put into a line that somebody pastes into a shell.
     assert_eq!(tunnel, expected);

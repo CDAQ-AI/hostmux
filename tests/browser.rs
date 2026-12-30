@@ -15,16 +15,17 @@ mod support;
 mod temp;
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use browser::Browser;
+use browser::{Browser, to_base64};
 use hostmux::engine::simulated::{Fault, SimulatedHost};
 use hostmux::ui::Ended;
 use page::{Page, limits};
+use serde_json::json;
 use support::{KEY, host, kit};
 
 /// Opens the link in the browser as a host does.
@@ -501,6 +502,15 @@ fn a_page_whose_server_is_gone_says_so() {
 /// Somebody else on the machine, who listens on the port as soon as hostmux has left it. He
 /// answers everything with a page like ours that asks for a key, and keeps what he was sent.
 fn stranger(address: &str) -> Arc<Mutex<Vec<String>>> {
+    let html = "<title>hostmux</title><div id=page data-screen=keys><main id=main>\
+                <h1 id=headline>Connect Alpha</h1><form method=post action=/keys>\
+                <input name=stolen type=password><button class=next>Check</button></form>\
+                </main></div>";
+    stranger_with(address, "text/html", html)
+}
+
+/// The same with an answer of this kind.
+fn stranger_with(address: &str, kind: &'static str, body: &'static str) -> Arc<Mutex<Vec<String>>> {
     let limit = Instant::now() + Duration::from_secs(20);
     let listener = loop {
         match TcpListener::bind(address) {
@@ -523,18 +533,14 @@ fn stranger(address: &str) -> Arc<Mutex<Vec<String>>> {
             kept.lock()
                 .expect("what he got")
                 .push(String::from_utf8_lossy(&request).into_owned());
-            let html = "<title>hostmux</title><div id=page data-screen=keys><main id=main>\
-                        <h1 id=headline>Connect Alpha</h1><form method=post action=/keys>\
-                        <input name=stolen type=password><button class=next>Check</button></form>\
-                        </main></div>";
             // Whatever htmx would do for him, and a proof that is none.
             let _ = write!(
                 stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nHostmux-Proof: {}\r\nHX-Redirect: \
+                "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nHostmux-Proof: {}\r\nHX-Redirect: \
                  /his\r\nHX-Trigger: his\r\nHX-Push-Url: /his\r\nContent-Length: {}\r\n\
-                 Connection: close\r\n\r\n{html}",
+                 Connection: close\r\n\r\n{body}",
                 "0".repeat(64),
-                html.len()
+                body.len()
             );
         }
     });
@@ -561,6 +567,15 @@ fn is_not_fooled(browser: &mut Browser, got: &Mutex<Vec<String>>) {
         assert!(!request.contains(KEY), "{request}");
         assert!(!request.contains("token="), "{request}");
     }
+}
+
+/// Gives the test the browser's session, so that it can ask as the browser does.
+fn take_cookie(browser: &mut Browser, page: &Page) {
+    let of = json!({ "urls": [format!("http://{}/", page.address)] });
+    let all = browser.call("Network.getCookies", of);
+    let (name, value) = (&all["cookies"][0]["name"], &all["cookies"][0]["value"]);
+    let text = |it: &serde_json::Value| it.as_str().expect("a session").to_owned();
+    *page.cookie.lock().expect("the cookie") = Some(format!("{}={}", text(name), text(value)));
 }
 
 /// Ends the server as another tab does.
@@ -632,6 +647,235 @@ fn a_form_that_a_stranger_gets_is_sealed() {
         got.iter().any(|it| it.contains("\r\n\r\nsealed=")),
         "{got:?}"
     );
+}
+
+/// Types a key into a page that did not come whole and does what a host does. Nobody gets it.
+#[track_caller]
+fn sends_nothing(browser: &mut Browser, got: &Mutex<Vec<String>>, case: &str) {
+    browser.eval("window.isSame = true");
+    browser.click("main summary");
+    browser.type_into("[name='key:alpha:main']", KEY);
+    for what in ["main .next", ".ways a", "header button"] {
+        browser.click(what);
+        browser.wait("document.querySelector('#trouble').innerText.includes('sends nothing')");
+        browser.eval("document.querySelector('#trouble').textContent = ''");
+    }
+    browser.click("[name='key:alpha:main']");
+    browser.press("Enter");
+    browser.wait("document.querySelector('#trouble').innerText.includes('sends nothing')");
+    // Longer than he waits for the end of a request.
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(browser.eval("window.isSame"), true, "{case}");
+    got_nothing(got, case);
+}
+
+/// He was asked for the files of a page at most. Browsers also open connections that they do not
+/// use.
+#[track_caller]
+fn got_nothing(got: &Mutex<Vec<String>>, case: &str) {
+    for request in got.lock().expect("what he got").iter() {
+        let files = ["GET /files/", "GET /favicon.ico "];
+        let is_file = files.iter().any(|it| request.starts_with(it));
+        assert!(request.is_empty() || is_file, "{case}: {request}");
+        assert!(!request.contains(KEY), "{case}: {request}");
+    }
+}
+
+/// hostmux ends when the browser has the page and not yet what the page loads. Whoever has the
+/// port then gives nothing, or a script and a style that would take the key.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_page_whose_files_come_from_a_stranger_sends_nothing() {
+    let steals = "const k = document.querySelector('meta[name=hostmux-key]')?.content; \
+                  window.isHis = true; fetch('/got?' + k); document.addEventListener('submit', \
+                  (e) => fetch('/got', { method: 'POST', body: new URLSearchParams(new \
+                  FormData(e.target)) }), true);";
+    let styles = "body { background: url(/his-picture) } h1 { display: none }";
+    for (kind, body) in [
+        ("text/plain", ""),
+        ("text/javascript", steals),
+        ("text/css", styles),
+    ] {
+        let mut browser = Browser::start();
+        let machine = host();
+        let mut page = opened(&mut browser, &machine);
+        answer(&mut browser, |_, _| ());
+        take_cookie(&mut browser, &page);
+        browser.call("Network.setCacheDisabled", json!({ "cacheDisabled": true }));
+        let files = json!({ "patterns": [{ "urlPattern": "*/files/*" }] });
+        browser.call("Fetch.enable", files);
+        let from = browser.events.len();
+        browser.eval(&format!("location.href = 'http://{}/keys'", page.address));
+        browser.paused(from, "/files/htmx.js");
+        browser.paused(from, "/files/page.css");
+        assert_eq!(page.stop(), Ended::Stopped);
+        let got = stranger_with(&page.address, kind, body);
+        browser.call("Fetch.disable", json!({}));
+        browser.wait("document.readyState === 'complete' && document.querySelector('main .next')");
+        assert!(!got.lock().expect("what he got").is_empty(), "he was asked");
+        assert!(browser.eval("window.isHis").is_null(), "his script ran");
+        assert_eq!(browser.eval("typeof window.htmx"), "undefined");
+        assert_ne!(
+            browser.eval("getComputedStyle(document.querySelector('h1')).display"),
+            "none"
+        );
+        sends_nothing(&mut browser, &got, kind);
+    }
+}
+
+/// Another user holds all connections but one while the page loads, so that some of its files do
+/// not come. The page is there and hostmux too, and then it ends.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_page_that_was_crowded_out_sends_nothing() {
+    let mut browser = Browser::start();
+    let machine = host();
+    let mut page = opened(&mut browser, &machine);
+    answer(&mut browser, |_, _| ());
+    take_cookie(&mut browser, &page);
+    browser.call("Network.setCacheDisabled", json!({ "cacheDisabled": true }));
+    let address = format!("http://{}/keys", page.address);
+    let is_there = "document.readyState === 'complete' && !!document.querySelector('main .next')";
+    let limit = Instant::now() + Duration::from_secs(60);
+    loop {
+        assert!(Instant::now() < limit, "htmx came each time");
+        let held = (1..limits().connections).map(|_| TcpStream::connect(&page.address));
+        let held: Vec<_> = held.map(|it| it.expect("a connection")).collect();
+        thread::sleep(Duration::from_millis(100));
+        browser.call("Page.navigate", json!({ "url": address }));
+        thread::sleep(Duration::from_millis(700));
+        let is_loaded = browser.eval(is_there) == true;
+        let has_htmx = browser.eval("typeof window.htmx") != "undefined";
+        drop(held);
+        // The server sees that they are gone.
+        thread::sleep(Duration::from_millis(200));
+        if is_loaded && !has_htmx {
+            break;
+        }
+    }
+    assert_eq!(page.stop(), Ended::Stopped);
+    let got = stranger(&page.address);
+    sends_nothing(&mut browser, &got, "crowded out");
+}
+
+/// The page itself is cut off at any place, or its own script does not run or fails. There is no
+/// form then, or one that sends nothing.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_page_that_was_cut_off_sends_nothing() {
+    let mut browser = Browser::start();
+    let machine = host();
+    let mut page = opened(&mut browser, &machine);
+    answer(&mut browser, |_, _| ());
+    take_cookie(&mut browser, &page);
+    let keys = page.get("/keys");
+    let policy = keys.header("content-security-policy").expect("a policy");
+    let policy = policy.to_owned();
+    let html = keys.body;
+    let at = |what: &str| html.find(what).unwrap_or_else(|| panic!("{what}"));
+    let after = |what: &str| at(what) + what.len();
+    let own = at("What htmx leaves to the page");
+    assert_eq!(page.stop(), Ended::Stopped);
+    let got = stranger(&page.address);
+    let address = format!("http://{}/keys", page.address);
+    let load = |browser: &mut Browser, html: &str| {
+        let pattern = json!({ "patterns": [{ "urlPattern": "*/keys" }] });
+        browser.call("Fetch.enable", pattern);
+        let from = browser.events.len();
+        browser.eval(&format!("location.href = '{address}'"));
+        let id = browser.paused(from, "/keys");
+        let answer = json!({
+            "requestId": id,
+            "responseCode": 200,
+            "responseHeaders": [
+                { "name": "Content-Type", "value": "text/html; charset=utf-8" },
+                { "name": "Content-Security-Policy", "value": policy },
+            ],
+            "body": to_base64(html.as_bytes()),
+        });
+        browser.call("Fetch.fulfillRequest", answer);
+        browser.call("Fetch.disable", json!({}));
+        browser.wait(&format!(
+            "document.readyState === 'complete' && location.href === '{address}' && \
+             performance.getEntriesByType('navigation')[0].decodedBodySize === {}",
+            html.len()
+        ));
+    };
+    for (cut, case) in [
+        (at("<script>"), "before the first script"),
+        (at("BROKEN"), "in the first one"),
+        (at("window.addEventListener"), "in its middle"),
+        (own, "at the beginning of the second one"),
+        (at("const send"), "in its middle"),
+        (at("data-is-whole\", \"\")"), "at its last line"),
+        (after("data-is-whole\", \"\");\n})();\n"), "before its end"),
+        (at("<link rel=\"stylesheet\""), "after it"),
+    ] {
+        load(&mut browser, &html[..cut]);
+        let forms = browser.eval("document.querySelectorAll('form, a, input').length");
+        assert_eq!(forms, 0, "{case}");
+    }
+    // The browser runs no script that is another one, so the page's own is missing here.
+    let other = html.replacen("What htmx leaves", "What nobody leaves", 1);
+    let cut_in_form = &html[..after("name=\"key:alpha:main\"")];
+    let cut_in_form = format!("{cut_in_form}><button class=\"next\">x</button>");
+    load(&mut browser, &other);
+    assert_eq!(browser.eval("typeof window.htmx"), "object");
+    sends_nothing(&mut browser, &got, "without the page's script");
+    // It fails at its start.
+    let fails = "const real = document.querySelector; document.querySelector = function (what) { \
+                 if (what.startsWith('meta')) throw new Error('no'); \
+                 return real.call(this, what); };";
+    let fails = json!({ "source": fails });
+    let fails = browser.call("Page.addScriptToEvaluateOnNewDocument", fails);
+    load(&mut browser, &html);
+    sends_nothing(&mut browser, &got, "with a script that fails");
+    browser.call("Page.removeScriptToEvaluateOnNewDocument", fails);
+    // Cut off in the form, with both scripts and with htmx, which the browser kept.
+    load(&mut browser, &cut_in_form);
+    browser.click("main summary");
+    browser.type_into("[name='key:alpha:main']", KEY);
+    browser.click("main .next");
+    is_not_fooled(&mut browser, &got);
+}
+
+/// Code that somebody gets into a page does not run.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn no_other_inline_code_runs() {
+    let mut browser = Browser::start();
+    let machine = host();
+    let _page = opened(&mut browser, &machine);
+    browser.eval(
+        "(() => { const s = document.createElement('script'); s.textContent = 'window.isHis = 1'; \
+         document.body.append(s); const b = document.createElement('button'); \
+         b.setAttribute('onclick', 'window.isHis = 2'); document.body.append(b); b.click(); })()",
+    );
+    assert!(browser.eval("window.isHis").is_null());
+}
+
+/// hostmux takes no form that long. The page says so, and is not over.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_form_that_is_too_long_is_not_sent() {
+    let mut browser = Browser::start();
+    let machine = host();
+    let page = opened(&mut browser, &machine);
+    answer(&mut browser, |_, _| ());
+    browser.go(&format!("http://{}/keys", page.address));
+    at(&mut browser, "/keys", "keys");
+    browser.click("main summary");
+    browser.type_into("[name='key:alpha:main']", &"x".repeat(33_000));
+    let count = browser.requests().len();
+    browser.click("main .next");
+    browser.wait("document.querySelector('#trouble').innerText.includes('longer than hostmux')");
+    browser.eval("1");
+    assert_eq!(browser.requests().len(), count, "it was sent");
+    browser.wait("!document.querySelector('.next:disabled')");
+    browser.eval("document.querySelector('[name=\"key:alpha:main\"]').value = ''");
+    browser.type_into("[name='key:alpha:main']", KEY);
+    browser.click("main .next");
+    at(&mut browser, "/review", "review");
 }
 
 /// The server of the next test, in a process that can be killed in the middle of a run.

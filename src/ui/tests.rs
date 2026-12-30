@@ -3,13 +3,13 @@
 
 use std::time::Duration;
 
-use super::files::{FILES, LICENCES};
+use super::files::{FILES, INLINE, LICENCES, integrity};
 use super::gate::{Gate, Refusal};
 use super::html::{Html, el, void, when};
 use super::pages::sentence_case;
 use super::{GUARDS, form};
-use crate::digest::sha256;
-use crate::http::Request;
+use crate::digest::{for_browser, sha256};
+use crate::http::{LONGEST_BODY, Request};
 
 const PORT: u16 = 4000;
 const LONG: Duration = Duration::from_secs(600);
@@ -225,16 +225,33 @@ fn what_others_made_is_as_they_made_it() {
     assert!(LICENCES.iter().all(|(_, text)| text.len() > 400));
 }
 
-/// The browser holds the page to it: no script but the files, nothing from anywhere else.
+/// The browser holds the page to it: no script but the file and our own two, which it knows by
+/// their digests, no other code in a page, and nothing from anywhere else.
 #[test]
-fn the_policy_allows_no_inline_code() {
-    assert!(GUARDS.contains("default-src 'none'"));
-    for never in ["unsafe", "data:", "*", "http:", "https:", "blob:"] {
-        assert!(!GUARDS.contains(never), "{never}");
-    }
-    for file in FILES.iter().filter(|file| !file.path.ends_with(".woff2")) {
-        let text = std::str::from_utf8(file.bytes).expect("text");
-        let is_ours = file.path != "/files/htmx.js";
+fn the_policy_allows_no_other_inline_code() {
+    let policy = GUARDS.lines().next().expect("the policy");
+    let (_, policy) = policy.split_once(": ").expect("its value");
+    let rules: Vec<_> = policy.split("; ").collect();
+    let [guard, page] = INLINE.map(|script| for_browser(script.as_bytes()));
+    let scripts = format!("script-src 'self' '{guard}' '{page}'");
+    assert_eq!(
+        rules,
+        [
+            "default-src 'none'",
+            &scripts,
+            "style-src 'self'",
+            "font-src 'self'",
+            "img-src 'self'",
+            "connect-src 'self'",
+            "form-action 'self'",
+            "base-uri 'none'",
+            "frame-ancestors 'none'",
+        ]
+    );
+    let files = FILES.iter().filter(|file| !file.path.ends_with(".woff2"));
+    let ours = files.filter(|file| file.path != "/files/htmx.js");
+    let ours = ours.map(|file| std::str::from_utf8(file.bytes).expect("text"));
+    for text in ours.chain(INLINE) {
         for never in [
             "eval(",
             "innerHTML",
@@ -242,9 +259,31 @@ fn the_policy_allows_no_inline_code() {
             "sessionStorage",
             "@import",
         ] {
-            assert!(!is_ours || !text.contains(never), "{} {never}", file.path);
+            assert!(!text.contains(never), "{never}");
         }
     }
+    // Nothing in them ends them, or has the browser read them in another way.
+    for script in INLINE {
+        for never in ["</", "<!--", "<script", "\r"] {
+            assert!(!script.contains(never), "{never}");
+        }
+    }
+    // Whatever fails in the second one fails before it has said that it is whole.
+    let last = "document.documentElement.setAttribute(\"data-is-whole\", \"\");\n})();\n";
+    assert!(INLINE[1].ends_with(last));
+    for file in FILES {
+        let is_checked = file.path.ends_with(".css") || file.path.ends_with(".js");
+        let expected = is_checked.then(|| for_browser(file.bytes));
+        assert_eq!(integrity(file.path), expected.unwrap_or_default());
+    }
+}
+
+/// The page refuses a form that is too long for the server, and no other one.
+#[test]
+fn the_page_knows_how_long_a_form_may_be() {
+    // In hexadecimal digits, with the value that is used once and the tag.
+    let longest = (LONGEST_BODY - "sealed=".len()) / 2 - 16 - 32;
+    assert!(INLINE[1].contains(&format!("const LONGEST_FORM = {longest};")));
 }
 
 #[test]

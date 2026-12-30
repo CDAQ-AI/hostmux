@@ -49,7 +49,7 @@ Your browser may offer to save a key as a password. Say no.
 - **The link works once, for 10 minutes.** The browser that opens it can use the page from then on. Nobody else can, and that includes other users of the machine. To let in another browser, stop the command and start it again.
 - **Other websites cannot use it.** hostmux looks at every request: the name that it was sent to, the site that it came from, and whether it is one of the page's own forms.
 - **The browser loads nothing from the internet.** The scripts, the styles and the typefaces are in hostmux, and the browser is told to take nothing from anywhere else.
-- **The page knows its server.** Once hostmux has ended, anybody on the machine can listen on its port. So the page has every answer proven, shows nothing that is not from the hostmux that made it, and sends no form before hostmux has shown that it is there. The form itself can be read by that hostmux alone. If something else answers, the page says so and clears the keys that were typed.
+- **The page knows its server.** Once hostmux has ended, anybody on the machine can listen on its port. So the page has every answer proven, shows nothing that is not from the hostmux that made it, and sends no form before hostmux has shown that it is there. The form itself can be read by that hostmux alone. If something else answers, the page says so and clears the keys that were typed. If a part of the page did not arrive, it sends nothing.
 - **It ends by itself** 30 minutes after the last use, and never during a setup. "Stop this page" ends it at once.
 
 **When the command has ended, close the page and end the `ssh` line.** Use the page while you need it, and stop it then. It is no service, and setup does not install it as one.
@@ -57,9 +57,11 @@ Your browser may offer to save a key as a password. Say no.
 ## What it cannot protect you from
 
 - **Whoever has root** on the machine, or an extension of your browser that can read pages.
+- **Whoever can listen to the machine's own traffic.** The page is not encrypted between hostmux and the browser, or the `ssh` line, on the same machine. Besides root, a container that shares the host's network can read it if it has `CAP_NET_RAW`, which Docker gives by default. It sees the page and the cookie, and with them what you type. If such a container runs and you do not trust it, use `sudo hostmux setup`, or `hostmux ui` while it is stopped.
 - **Somebody who reads the link** in your terminal and is faster than you. If the link says that it does not work any more and you did not open it, press Ctrl-C and start again.
 - **A page of somebody else on the same address.** A browser sends the cookie of `127.0.0.1` to every port there. If you open a page that another user of the machine serves on another port while `hostmux ui` runs, that user gets the cookie and can use your page as you do. Open no other page of `127.0.0.1` meanwhile.
 - **A page that you load again after the end.** The check is in the page that is open. If you load it again by hand, open one of its links in a new tab, or type the address, your browser shows whatever is there now. The same goes for every page if scripts are switched off: type a key then only while you see that `hostmux ui` runs.
+- **The first page, behind the link.** It has the button "Open setup" and no check yet. If hostmux ended before you press it, what comes next can be from somebody else. Press it while you see that `hostmux ui` runs, and type a key only then.
 - **The same port again and again.** Whoever had the port before you can leave something in your browser for it. Without `--port`, hostmux takes another one each time.
 - **Somebody who wants to be in the way.** Any user of the machine can take up the 32 connections that the page has, so that it does not answer. They see and change nothing, and `sudo hostmux setup` works all the same.
 

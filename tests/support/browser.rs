@@ -287,6 +287,28 @@ impl Browser {
         bad.map(ToString::to_string).collect()
     }
 
+    /// Waits until a request that `Fetch.enable` holds back asks for this path, and gives its
+    /// number. `from` is how many events there were before.
+    #[track_caller]
+    pub fn paused(&mut self, from: usize, path: &str) -> String {
+        let until = Instant::now() + LIMIT;
+        loop {
+            let mut events = self.events[from..].iter();
+            let found = events.find(|event| {
+                let url = event["params"]["request"]["url"]
+                    .as_str()
+                    .unwrap_or_default();
+                let url = url.split('?').next().unwrap_or_default();
+                event["method"] == "Fetch.requestPaused" && url.ends_with(path)
+            });
+            if let Some(event) = found {
+                let id = event["params"]["requestId"].as_str();
+                return id.expect("a number").to_owned();
+            }
+            assert!(self.receive(until).is_some(), "{path} was not asked for");
+        }
+    }
+
     /// Every address that was asked for.
     pub fn requests(&self) -> Vec<String> {
         let events = self.events.iter();
@@ -303,6 +325,21 @@ impl Drop for Browser {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+pub fn to_base64(bytes: &[u8]) -> String {
+    let signs = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::new();
+    for three in bytes.chunks(3) {
+        let at = |at: usize| usize::from(three.get(at).copied().unwrap_or_default());
+        let bits = at(0) << 16 | at(1) << 8 | at(2);
+        for sign in 0..4 {
+            let is_there = sign <= three.len();
+            let known = char::from(signs[(bits >> (18 - 6 * sign)) & 63]);
+            text.push(if is_there { known } else { '=' });
+        }
+    }
+    text
 }
 
 fn from_base64(text: &str) -> Vec<u8> {

@@ -11,4 +11,4 @@ They are in the program, and the page loads nothing from anywhere else.
 
 Nobody edits these. A newer one is taken whole, with its version and checksum here. A test compares them.
 
-`tokens.css`, `page.css` and `page.js` are hostmux's own. The marks come from `assets/`, where CDAQ's are in a folder of their own. A fork replaces them, and `cdaq/tokens.css` with a file that gives the same names other values. The licence of the tokens is for the values, and gives nobody a right to CDAQ's name or marks.
+`tokens.css`, `page.css`, `guard.js` and `page.js` are hostmux's own. The two scripts are in the pages themselves, and the browser runs them because the policy names their digests. The marks come from `assets/`, where CDAQ's are in a folder of their own. A fork replaces them, and `cdaq/tokens.css` with a file that gives the same names other values. The licence of the tokens is for the values, and gives nobody a right to CDAQ's name or marks.

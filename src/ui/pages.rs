@@ -2,7 +2,7 @@
 //! headline, at most one sentence and the control. What else there is to say is in a part that
 //! opens. The review alone says all of it.
 
-use super::files::LICENCES;
+use super::files::{INLINE, LICENCES, integrity};
 use super::html::{Attribute, Html, el, void, when};
 use super::path_of;
 use crate::VERSION;
@@ -160,11 +160,27 @@ impl<'a> Site<'a> {
     /// A whole page. `key` is what the page knows this server by.
     pub(super) fn whole(&self, page: &Page, token: &str, key: &str) -> Html {
         let of = |path: &str| format!("{path}?{}", self.once);
-        let script = |path: &str| el("script", &[("src", &of(path))], "");
-        let style = |path: &str| void("link", &[("rel", "stylesheet"), ("href", &of(path))]);
-        let key = (!page.is_outside).then(|| {
+        let style = |path: &str| {
+            let attributes = [
+                ("rel", "stylesheet"),
+                ("href", &of(path)),
+                ("integrity", integrity(path)),
+            ];
+            void("link", &attributes)
+        };
+        // They stand before everything that is loaded and before every form. A page that is cut
+        // off in them has no form yet. Whoever is outside has nothing to send but the code.
+        let scripts = (!page.is_outside).then(|| {
             let attributes = [("name", "hostmux-key"), ("content", key)];
-            void("meta", &attributes)
+            let key = void("meta", &attributes);
+            let inline = INLINE.map(|script| el("script", &[], Html::as_it_is(script)));
+            Html::from([key, inline.into()])
+        });
+        let htmx = (!page.is_outside).then(|| {
+            let path = "/files/htmx.js";
+            let attributes = [("src", &*of(path)), ("integrity", integrity(path))];
+            let config = void("meta", &[("name", "htmx-config"), ("content", HTMX)]);
+            Html::from([config, el("script", &attributes, "")])
         });
         // Without scripts, the browser loads a page that goes on by itself again.
         let again = page.is_live.then(|| {
@@ -188,6 +204,7 @@ impl<'a> Site<'a> {
                     &[("name", "color-scheme"), ("content", "light dark")],
                 ),
                 el("title", &[], title(page)),
+                scripts.into(),
                 void(
                     "link",
                     &[
@@ -199,10 +216,7 @@ impl<'a> Site<'a> {
                 style("/files/cdaq-tokens.css"),
                 style("/files/tokens.css"),
                 style("/files/page.css"),
-                void("meta", &[("name", "htmx-config"), ("content", HTMX)]),
-                key.into(),
-                script("/files/htmx.js"),
-                script("/files/page.js"),
+                htmx.into(),
                 again.into(),
             ]),
         );
