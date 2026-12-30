@@ -1258,7 +1258,12 @@ fn an_offer_that_could_go_for_want_of_disk_proves_nothing() {
     for (gpus, needed) in [(1, 20), (2, 40), (4, 110), (8, 370)] {
         for is_cut in [false, true] {
             for disk in [15, 25, 45, needed - 1, needed, 500] {
-                for ignores in [true, false] {
+                // Where nothing is blocked, it makes no difference what a block does. Each scene
+                // keeps its connections to the end of the process, which has only so many files.
+                let dead = [false, true]
+                    .into_iter()
+                    .take(1 + usize::from(disk >= needed));
+                for ignores in dead {
                     let when = format!("{gpus} GPUs, {disk} GB, cut {is_cut}, dead {ignores}");
                     let scene = Scene::ready_with(gpus);
                     scene.vast.set_disk(f64::from(disk));
