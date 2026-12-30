@@ -628,10 +628,12 @@ components:
         blocked:
           type: [array, "null"]
           description: >-
-            The GPUs that could not be rented there at the last look that it answered, as the
-            marketplace itself shows it. A block that is still being made is not here, and one
-            that is being ended is. Null before the first look, and for one that is not watched.
-            New in 1.2.0.
+            Read `off_market` first. If that is false, these are the GPUs that the marketplace
+            itself showed as blocked at the last look that it answered: a block that is still
+            being made is not here, and one that is being ended is. If `off_market` is true,
+            nothing there can be rented, and every GPU that would need a block is here too,
+            whether or not the marketplace shows one. Null before the first look, and for one
+            that is not watched. New in 1.2.0.
           items: { type: string }
         off_market:
           type: [boolean, "null"]

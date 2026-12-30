@@ -190,9 +190,9 @@ pub struct MarketplaceView {
     /// Whether the whole machine is blocked there while another marketplace has any of its
     /// GPUs. Nothing for one that is not watched.
     pub blocks_whole_machine: Option<bool>,
-    /// The GPUs that could not be rented there at the last look that it answered: hostmux's
-    /// blocks, as the marketplace shows them. Nothing before the first one, and for one that is
-    /// not watched.
+    /// The GPUs that the marketplace showed as blocked at the last look that it answered. While it
+    /// is `off_market`, every GPU that would need a block is here too, with a block or without.
+    /// Nothing before the first look, and for one that is not watched.
     pub blocked: Option<Vec<GpuId>>,
     /// Whether the machine was not on offer there at that look, so that nothing on it can be
     /// rented and no block is needed.

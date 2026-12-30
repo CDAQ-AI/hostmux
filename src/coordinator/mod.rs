@@ -402,7 +402,8 @@ impl Trouble {
 /// What a watched marketplace showed of this machine, for the host to see.
 #[derive(Clone, Debug)]
 struct Shown {
-    /// The GPUs that cannot be rented there, by a block or because nothing can.
+    /// The GPUs that it showed as blocked. While it is off the market, also each that would need
+    /// a block.
     blocked: BTreeSet<GpuId>,
     /// The machine is not on offer there.
     off_market: bool,
