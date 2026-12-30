@@ -7,6 +7,7 @@ use super::goes_by::STATUS;
 use super::machine::NAME;
 use crate::coordinator::book::{self, Kind};
 use crate::engine::host::{Found, Look};
+use crate::engine::record::Record;
 use crate::service::{self, SETTINGS, STATE_DIRECTORY};
 
 /// What the host does to keep them. The other way is to end it.
@@ -65,18 +66,10 @@ pub(super) fn look_for(
 
     let mut name = in_the_file;
     if name.is_none() {
-        // It goes by what it read when it started, whatever became of the file.
-        match look.read_coordinator(&service::socket(&settings), STATUS) {
-            Ok((200, status)) => {
-                let others = status["other_marketplaces"]
-                    .as_array()
-                    .into_iter()
-                    .flatten();
-                let mut others = others.filter_map(|name| name.as_str());
-                name = others.find(|name| !is_known(name)).map(str::to_owned);
-            }
-            _ if is_there => {}
-            _ if look.service(NAME).is_ok_and(|service| service.is_active) => {
+        match in_use(look, &settings, is_known) {
+            Ok(one) => name = one,
+            Err(()) if is_there => {}
+            Err(()) if look.service(NAME).is_ok_and(|service| service.is_active) => {
                 return Some(Asking::Untold(format!(
                     "{SETTINGS} is not there, and the coordinator runs and does not answer. So \
                      whether it lets the agent of another marketplace ask cannot be told, and setup \
@@ -85,7 +78,7 @@ pub(super) fn look_for(
                      stop {NAME}` once nobody has a GPU"
                 )));
             }
-            _ => {}
+            Err(()) => {}
         }
     }
     let Some(name) = name else {
@@ -115,8 +108,73 @@ pub(super) fn look_for(
         ),
     };
     Some(Asking::There(format!(
-        "the coordinator lets the agent of {title} ask for GPUs, and this build of hostmux cannot \
-         connect {title}. Setup would write settings without it, and its agent could ask for \
-         nothing any more.{holds} {ways}"
+        "{}, and this build of hostmux cannot connect {title}. Setup would write settings without \
+         it, and its agent could ask for nothing any more.{holds} {ways}",
+        lets_ask(&title, is_in_the_file)
     )))
+}
+
+fn lets_ask(title: &str, is_in_the_file: bool) -> String {
+    match is_in_the_file {
+        true => format!("the coordinator lets the agent of {title} ask for GPUs"),
+        false => format!("the coordinator that runs lets the agent of {title} ask for GPUs"),
+    }
+}
+
+/// Why hostmux cannot go: the agent of one of them would ask and get no answer. Whether that agent
+/// is still here is nothing that this build could tell. One that hostmux watches does not ask, and
+/// what stays there is told apart from this.
+pub(crate) fn before_an_uninstall(kit: &Kit, look: &dyn Look, record: &Record) -> Option<String> {
+    let settings = match look.find(SETTINGS) {
+        Ok(Found::File(file)) => Some(file.bytes),
+        _ => None,
+    };
+    let is_there = settings.is_some();
+    let settings = settings.unwrap_or_default();
+    let in_the_file = named_by(kit, &settings).into_iter().next();
+    let is_in_the_file = in_the_file.is_some();
+    let title = in_the_file.or_else(|| {
+        let last = record.last_text(SETTINGS).map_or("", |(text, _)| text);
+        let watched = [settings.as_slice(), last.as_bytes()];
+        let watched = watched.map(|text| service::entries(text).unwrap_or_default());
+        let mut watched = watched.iter().flatten().filter(|it| it.is_watched);
+        let is_known = |name: &str| kit.has_recipe(name) || watched.any(|it| it.name == name);
+        in_use(look, &settings, is_known)
+            .ok()?
+            .map(|name| called(kit, &name))
+    })?;
+    let ways = match (is_in_the_file, is_there) {
+        (true, _) => format!(
+            "take {title} out of `cooperating` in {SETTINGS}, and have the coordinator read that \
+             with `systemctl restart {NAME}`"
+        ),
+        (false, true) => format!(
+            "have the coordinator read {SETTINGS}, which does not name {title}, with `systemctl \
+             restart {NAME}`"
+        ),
+        (false, false) => {
+            format!("stop the coordinator with `systemctl stop {NAME}`, because {SETTINGS} is gone")
+        }
+    };
+    Some(format!(
+        "{}, and this build of hostmux cannot connect {title}, so it cannot tell whether that agent \
+         is still here. Without hostmux it would ask and get no answer. Stop the agent of {title} \
+         for good first. Then {ways}, and run this again",
+        lets_ask(&title, is_in_the_file)
+    ))
+}
+
+/// One that the coordinator that runs goes by, whatever became of the file since it started. Fails
+/// if it does not say.
+fn in_use(
+    look: &dyn Look,
+    settings: &[u8],
+    mut is_known: impl FnMut(&str) -> bool,
+) -> Result<Option<String>, ()> {
+    let Ok((200, status)) = look.read_coordinator(&service::socket(settings), STATUS) else {
+        return Err(());
+    };
+    let others = status["other_marketplaces"].as_array();
+    let mut others = others.into_iter().flatten().filter_map(|it| it.as_str());
+    Ok(others.find(|name| !is_known(name)).map(str::to_owned))
 }

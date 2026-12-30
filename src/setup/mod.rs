@@ -47,6 +47,7 @@ use crate::engine::listing::{Market, NotMade, Offer};
 use crate::engine::record::{self, Elsewhere, Left, Record, RecordError};
 use crate::engine::{self, Hands, Plan, Planned, Probe, Stop, UninstallStop};
 use crate::machine::Gpu;
+use crate::recipe::asking;
 use crate::recipe::goes_by::{Heard, as_planned};
 use crate::recipe::list::{Entry, Kind, State};
 use crate::recipe::machine::{self, NAME};
@@ -1763,6 +1764,9 @@ fn nobody_holds(look: &dyn Look) -> Result<(), String> {
 /// Whether no marketplace's agent that asks the coordinator before it takes a renter is here,
 /// because it goes first, if setup prepared the machine for it. The error is for the host.
 fn nobody_asks(kit: &Kit, look: &dyn Look, record: &Record) -> Result<(), String> {
+    if let Some(why) = asking::before_an_uninstall(kit, look, record) {
+        return Err(why);
+    }
     // An agent that hostmux never had to do with is none of its business.
     let settings = match look.find(service::SETTINGS) {
         Ok(Found::File(file)) => service::entries(&file.bytes).unwrap_or_default(),

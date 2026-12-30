@@ -3818,3 +3818,52 @@ fn a_marketplace_whose_agent_asks_is_ended_by_the_host() {
     }
     assert_eq!(run(&host, &kit, UNINSTALL).exit, Exit::Ok);
 }
+
+/// Without hostmux its agent would ask and get no answer. This build knows nothing of it, so it
+/// says what it cannot look at.
+#[test]
+fn an_uninstall_refuses_while_the_agent_of_a_marketplace_that_it_cannot_connect_may_ask() {
+    let kit = kit(false);
+    for (names, title) in [(["beta"], "Beta"), (["omega"], "`omega`")] {
+        let host = host();
+        set_up(&host, &kit);
+        let own = host.text(SETTINGS).expect("the settings");
+        lets_ask(&host, &names);
+        starts_again(&host);
+        let refuses = |what: &str| {
+            let before = host.content();
+            for args in [UNINSTALL, &["uninstall", "--dry-run"]] {
+                let ran = run(&host, &kit, args);
+                assert_eq!(ran.exit, Exit::Attention, "{}", ran.text());
+                ran.says(&format!("lets the agent of {title} ask for GPUs"));
+                ran.says(&format!("Stop the agent of {title} for good first"));
+                ran.says(what);
+                assert_same(&host.content(), &before, "nothing changes");
+            }
+        };
+        refuses(&format!("take {title} out of `cooperating` in {SETTINGS}"));
+        // It is out of the file, and the coordinator has not read that.
+        write_settings(&host, &own);
+        refuses("`systemctl restart hostmux`");
+        // What the refusal names goes on.
+        starts_again(&host);
+        let ran = run(&host, &kit, UNINSTALL);
+        assert_eq!(ran.exit, Exit::Ok, "{}", ran.text());
+
+        // The settings are gone.
+        let host = support::host();
+        set_up(&host, &kit);
+        lets_ask(&host, &names);
+        starts_again(&host);
+        host.change(|content| drop(content.items.remove(SETTINGS)));
+        let ran = run(&host, &kit, UNINSTALL);
+        assert_eq!(ran.exit, Exit::Attention, "{}", ran.text());
+        ran.says("`systemctl stop hostmux`");
+        assert_eq!(host.calls(), [""; 0]);
+        host.run("hostmux", false).expect("it stops");
+        host.restart();
+        let ran = run(&host, &kit, UNINSTALL);
+        assert!(!ran.text().contains(title), "{}", ran.text());
+        assert!(!host.calls().is_empty(), "it goes on");
+    }
+}
