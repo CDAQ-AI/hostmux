@@ -92,6 +92,8 @@ cargo build --release --locked
 ./target/release/hostmux commands
 ```
 
+Built like this, hostmux uses your system's C library, which is glibc on Ubuntu. In glibc a thread that is detached can come to share its memory with another one, which could end the coordinator or confuse it. hostmux detaches no thread, and its tests fail if it does. A program that you built before that was so has the fault: build it again. A release will be linked with musl, which does not have it.
+
 `hostmux check` reads the machine and changes nothing. To have `setup` prepare it, put the program where the service starts it, and run it from there:
 
 ```sh
