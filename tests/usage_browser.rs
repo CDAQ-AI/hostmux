@@ -701,6 +701,22 @@ fn the_card_counts_only_as_long_as_it_may() {
     is_for_everyone(&mut browser, "usage-live-old");
 }
 
+/// From here on the page's clock of the day runs so many times faster.
+fn runs_faster(browser: &mut Browser, times: u32) {
+    browser.eval(&format!(
+        "(() => {{ const real = Date.now.bind(Date); const from = real(); \
+         Date.now = () => from + (real() - from) * {times}; }})()"
+    ));
+}
+
+/// Counts in `window.stood` each 50 ms in which the card is not live.
+fn counts_what_is_not_live(browser: &mut Browser) {
+    browser.wait(&format!("{CARD}.startsWith('Live.')"));
+    browser.eval(&format!(
+        "window.stood = 0; setInterval(() => {{ window.stood += !{CARD}.startsWith('Live.'); }}, 50)"
+    ));
+}
+
 /// The card goes on over a redrawing, and does not wait for the next event. That comes only after
 /// some seconds, as it does for a host.
 #[test]
@@ -710,18 +726,14 @@ fn a_redrawing_does_not_stop_the_card() {
     let scene = Scene::new(1);
     scene.go(3600);
     let slow = Limits {
-        look: Duration::from_secs(6),
+        look: Duration::from_secs(3),
         ..limits()
     };
     let page = usage_of(&mut browser, &scene, slow);
-    // Every moment in which it was not live, once it was.
-    browser.wait(&format!("{CARD}.startsWith('Live.')"));
-    browser.eval(&format!(
-        "window.stood = 0; setInterval(() => {{ window.stood += !{CARD}.startsWith('Live.'); }}, 50)"
-    ));
+    counts_what_is_not_live(&mut browser);
     scene.take("one", &[0]);
     browser.wait(&format!("{CARD}.includes('Rented on Alpha')"));
-    browser.wait(&format!("{LASTS}[0] >= '00:00:03'"));
+    browser.wait(&format!("{LASTS}[0] >= '00:00:02'"));
     // To choose another view does not stop it either.
     browser.click("#tab-days");
     shows(&mut browser, "days");
@@ -731,7 +743,59 @@ fn a_redrawing_does_not_stop_the_card() {
     let stood = browser.eval("window.stood").as_u64().expect("a number");
     // One such moment can fall between the drawing and what follows it.
     assert!(stood <= 2, "it stood for {stood} times 50 ms");
+
+    // Each look finds something else now, for longer than one drawing may take. Each is drawn in
+    // time, so none of them is late.
+    runs_faster(&mut browser, 2);
+    for _ in 0..45 {
+        scene.world.clock.advance(Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let stood = browser.eval("window.stood").as_u64().expect("a number");
+    assert!(stood <= 5, "it stood for {stood} times 50 ms");
     drop(page);
+}
+
+/// What was taken back while its drawing hangs is no news. The page is right as it is.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_change_that_was_undone_is_not_waited_for() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(1);
+    scene.go(3600);
+    let _page = usage_of(&mut browser, &scene, limits());
+    counts_what_is_not_live(&mut browser);
+    let held = json!({ "patterns": [{ "urlPattern": "*/usage?*" }] });
+    browser.call("Fetch.enable", held);
+    let from = browser.events.len();
+    let hold = scene.take("one", &[0]);
+    let request = browser.paused(from, "/usage");
+    scene.release(&hold);
+    // The page has heard of it once its count is that of the GPU since then.
+    browser.wait(&format!("{LASTS}[0] < '00:01:00'"));
+    runs_faster(&mut browser, 5);
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(browser.eval("window.stood"), 0);
+    browser.call("Fetch.continueRequest", json!({ "requestId": request }));
+    browser.call("Fetch.disable", json!({}));
+}
+
+/// After something was lost, a view that is opened is not live before hostmux says something new.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_view_after_a_loss_waits_for_news() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(1);
+    scene.go(3600);
+    let _page = usage_of(&mut browser, &scene, one_look());
+    browser.wait(&format!("{CARD}.startsWith('Live.')"));
+    browser.cut_off(true);
+    browser.click("#tab-days");
+    browser.wait("document.querySelector('#trouble').innerText.includes('does not answer')");
+    browser.cut_off(false);
+    browser.click("#tab-days");
+    shows(&mut browser, "days");
+    assert_eq!(browser.eval(&format!("{CARD}.startsWith('As of')")), true);
 }
 
 /// Once the page knows of something else, the old card is live no longer than a drawing may take.
@@ -751,10 +815,7 @@ fn a_drawing_that_does_not_come_ends_live() {
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(browser.eval(&format!("{CARD}.startsWith('Live.')")), true);
     // Events go on to come, so it is not their silence that ends it.
-    browser.eval(
-        "(() => { const real = Date.now.bind(Date); const from = real(); \
-         Date.now = () => from + (real() - from) * 5; })()",
-    );
+    runs_faster(&mut browser, 5);
     browser.wait(&format!(
         "{CARD} === 'This is how it was at 2026-01-01T01:00:00Z. It is not kept current now. \
          GPU 0 Idle 01:00:00'"

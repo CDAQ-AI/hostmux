@@ -207,7 +207,7 @@
     }
     ear.last = { ...event, heard: clocks() };
     // Until it is drawn again the page shows what was so before. It has a while for that.
-    if (event.seen !== page.dataset.seen) ear.due ??= clocks();
+    ear.due = event.seen === page.dataset.seen ? null : (ear.due ?? clocks());
     if (wasOld || event.seen !== page.dataset.seen) {
       return void window.htmx.trigger(byId("poll"), "again");
     }
