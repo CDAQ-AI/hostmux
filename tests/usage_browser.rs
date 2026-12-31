@@ -646,7 +646,11 @@ fn the_usage_keeps_itself_current() {
     browser.wait(&format!(
         "{CARD}.includes('GPU 0 Rented on Alpha 00:00:00')"
     ));
-    browser.wait("document.querySelector('.live .changed')?.innerText === 'Rented on Alpha'");
+    // The other GPU is as it was, and has no mark.
+    browser.wait(
+        "[...document.querySelectorAll('.live .changed')].map((it) => it.innerText).join() \
+         === 'Rented on Alpha'",
+    );
     // Nothing moves that nobody chose.
     assert_eq!(
         browser.eval("document.documentElement.dataset.moves"),
