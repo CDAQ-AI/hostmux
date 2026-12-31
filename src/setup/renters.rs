@@ -947,7 +947,12 @@ pub(super) fn csv(
                 "gpus",
                 "id",
             ]))?;
-            for rental in list(&answer["rentals"]) {
+            // Whoever is there now is not known to be there on a day to come.
+            let rentals = match is_to_come(answer, now) {
+                true => Vec::new(),
+                false => list(&answer["rentals"]),
+            };
+            for rental in rentals {
                 let gpus: Vec<String> = list(&rental["gpus"]).iter().map(text).collect();
                 line(&[
                     rental["since"].clone(),

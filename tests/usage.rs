@@ -692,6 +692,10 @@ fn days_to_come_are_neither_missing_nor_zero() {
     assert!(!table.contains('0'), "{table}");
     let days = scene.run(&[&["usage", "--csv", "--by-day"], &ahead[..]].concat());
     assert_eq!(days.out.lines().count(), 1, "{}", days.out);
+    // One that began today and is still there can be there then, but nobody knows that.
+    scene.take("one", &[0]);
+    let rentals = scene.run(&[&["usage", "--csv", "--rentals"], &ahead[..]].concat());
+    assert_eq!(rentals.out, "since,ended,marketplace,kind,class,gpus,id\n");
 }
 
 /// A marketplace that has no figure for three of its days.
