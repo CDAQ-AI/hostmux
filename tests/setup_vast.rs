@@ -3712,6 +3712,16 @@ fn what_is_in_the_way_of_vasts_installer_is_said() {
         ),
         (
             |host| {
+                host.change(|it| {
+                    it.commands.insert("docker".to_owned());
+                    it.containers.insert("web".to_owned(), "runc".to_owned());
+                });
+            },
+            "There are containers here, one of them web. Vast's installer stops Docker and \
+             moves its files",
+        ),
+        (
+            |host| {
                 let answers = host.text("/answers").expect("the answers");
                 let answers = answers.replace("40000-40200", "40000-40003");
                 host.put("/answers", &answers);

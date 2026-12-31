@@ -206,9 +206,8 @@ fn probe(
         let containers = look.containers().map_err(unknown)?;
         if let Some(name) = containers.first() {
             return blocked(format!(
-                "Docker has {} containers here, one of them {name}. Vast's installer stops Docker \
-                 and moves its files. Remove the containers first, or move them to another machine",
-                containers.len()
+                "There are containers here, one of them {name}. Vast's installer stops Docker and \
+                 moves its files. Remove the containers first, or move them to another machine"
             ));
         }
     }
