@@ -177,7 +177,8 @@ struct State {
     paused_unseen: BTreeSet<u64>,
     lost: Vec<String>,
     /// The pages that are no part of the API, each with its answer as it goes over the wire.
-    pages: BTreeMap<String, Vec<u8>>,
+    /// Whether the connection breaks after it is the second.
+    pages: BTreeMap<String, (Vec<u8>, bool)>,
     /// What was asked for of those.
     pages_asked: Vec<String>,
 }
@@ -813,7 +814,7 @@ impl Double {
         answer.extend(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes());
         let end = if is_cut { body.len() / 2 } else { body.len() };
         answer.extend(&body[..end]);
-        self.state().pages.insert(path.to_owned(), answer);
+        self.state().pages.insert(path.to_owned(), (answer, is_cut));
     }
 
     /// Which of those were asked for.
@@ -1049,11 +1050,13 @@ impl Double {
             thread::sleep(Duration::from_millis(5));
         }
         let page = self.state().pages.get(&target).cloned();
-        if let Some(page) = page {
+        if let Some((page, is_cut)) = page {
             assert!(key.is_empty(), "a key went to {target}");
             self.state().pages_asked.push(target);
             reader.get_mut().write_all(&page)?;
-            return Ok(false);
+            // The client may use a connection again whose end it was not told of. If it were
+            // closed here, the next request could go out right before the end comes in.
+            return Ok(!is_cut);
         }
         let latency = self.state().faults.latency;
         self.clock.advance(latency);
