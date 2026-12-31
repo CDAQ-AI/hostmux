@@ -17,6 +17,12 @@ body {
   overflow-wrap: break-word;
 }
 
+/* A command or a digest can be one long word. */
+main li,
+code {
+  overflow-wrap: anywhere;
+}
+
 h1,
 h2,
 h3,
