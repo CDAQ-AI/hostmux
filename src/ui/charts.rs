@@ -517,8 +517,11 @@ pub(super) fn round_scale(most: f64) -> Scale {
         let step = step * 10_f64.powi(*decimals);
         (step - step.round()).abs() < 1e-6
     };
-    let decimals = (0..9).find(is_whole).unwrap_or(9);
-    let decimals = usize::try_from(decimals).unwrap_or(0);
+    // A part of an amount has two at least, as money is written.
+    let decimals = match (0..9).find(is_whole).unwrap_or(9) {
+        0 => 0,
+        more => usize::try_from(more).unwrap_or(0).max(2),
+    };
     let ticks = (0..=4).map(|at| {
         let at = f64::from(at) * step;
         (at, format!("{at:.decimals$}"))

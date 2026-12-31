@@ -683,6 +683,39 @@ fn a_grant_waits_for_one_write_alone() {
     assert_eq!(grant(&mut play), 0);
 }
 
+/// A GPU counts from when it was put in until it was taken out, and not while nothing was written.
+#[test]
+fn a_gpu_is_there_only_while_the_machine_has_it() {
+    let directory = TempDir::new();
+    let mut play = Play::new(directory.path(), "2026-01-10T00:00:00Z", 1);
+    play.go(300);
+    play.gpus = 2;
+    play.go(300);
+    play.gpus = 1;
+    play.go(300);
+    play.restart(3600);
+    play.go(300);
+    let tally = play.tally("2026-01-10", "2026-01-10");
+    let there = |number| {
+        let stretches = tally.gpus[&gpu(number)].iter();
+        let long = stretches.map(|(from, to)| to.unix() - from.unix());
+        long.collect::<Vec<_>>()
+    };
+    let [first, second] = [there(0), there(1)];
+    assert_eq!(
+        first.len(),
+        2,
+        "in two parts, for nobody wrote between: {first:?}"
+    );
+    assert_eq!(second, [300], "{second:?}");
+    let all: u64 = first.iter().chain(&second).sum();
+    assert_eq!(
+        all,
+        tally.total.all(),
+        "no more and no less than what is counted"
+    );
+}
+
 /// Another GPU, a GPU that is gone, a renter of another class, and a driver that says nothing.
 #[test]
 fn what_changes_beside_the_holders_is_recorded_too() {
