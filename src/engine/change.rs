@@ -14,7 +14,9 @@ use super::entry::{self, Entry, Standing, Without};
 use super::host::{
     About, Act, FileAt, Found, Group, HostError, Kind, Look, Reload, Service, User, group, user,
 };
+use super::installer::Installer;
 use super::listing::Offer;
+use super::packages::Packages;
 use crate::clock::Clock;
 use crate::coordinator::book;
 use crate::secret::Secret;
@@ -134,6 +136,11 @@ pub enum Change {
     },
     /// A listing on a marketplace. It is made through [`super::listing::Market`].
     Listing(Offer),
+    /// Packages of the machine's own base, with their publisher's source. They stay in an undo:
+    /// others may need them by then.
+    Packages(Packages),
+    /// A run of a marketplace's own installer, which comes through [`super::listing::Market`].
+    Installer(Installer),
 }
 
 /// How a change's place stood before a run made the change.
@@ -155,6 +162,8 @@ impl Before {
 /// Why something was not done, or not seen to work.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Miss {
+    /// It went wrong before anything was changed, or all that was changed is as it was.
+    NotBegun(HostError),
     /// It went wrong.
     Failed(HostError),
     /// Everything was done, and whether the coordinator stays up cannot be told. It may work
@@ -173,7 +182,7 @@ impl Miss {
     #[must_use]
     pub fn why(self) -> String {
         match self {
-            Self::Failed(error) | Self::Unseen(error) => error.0,
+            Self::NotBegun(error) | Self::Failed(error) | Self::Unseen(error) => error.0,
         }
     }
 }
@@ -181,6 +190,8 @@ impl Miss {
 const NOT_AS_MADE: &str = "it is not as setup makes it";
 /// Why a directory stays.
 pub const NOT_EMPTY: &str = "something is in it";
+/// Why installed software stays.
+const NOT_REMOVED: &str = "hostmux removes no software but its own";
 const NO_DIRECTORY: &str = "it is no directory any more";
 
 /// What became of a change that was to be undone.
@@ -286,6 +297,8 @@ impl Change {
                 "sends {} these values for machine {}, once",
                 offer.title, offer.machine
             ),
+            Self::Packages(packages) => packages.says(),
+            Self::Installer(installer) => installer.says(),
         }
     }
 
@@ -302,7 +315,9 @@ impl Change {
             | Self::Directory { .. }
             | Self::Holds
             | Self::Service { .. }
-            | Self::Listing(_) => false,
+            | Self::Listing(_)
+            | Self::Packages(_)
+            | Self::Installer(_) => false,
         }
     }
 
@@ -328,6 +343,8 @@ impl Change {
             Self::Holds => format!("{STATE_DIRECTORY}/{}", book::FILE),
             Self::Service { name, .. } => format!("the service {name}"),
             Self::Listing(offer) => format!("the listing on {}", offer.title),
+            Self::Packages(packages) => packages.place(),
+            Self::Installer(installer) => installer.place(),
         }
     }
 
@@ -353,7 +370,7 @@ impl Change {
             Self::User { name, home, .. } => name == NAME && home == STATE_DIRECTORY,
             Self::Service { name, .. } => name == NAME,
             // Undoing one does nothing to it.
-            Self::Listing(_) | Self::Holds => true,
+            Self::Listing(_) | Self::Holds | Self::Packages(_) | Self::Installer(_) => true,
         }
     }
 
@@ -364,6 +381,8 @@ impl Change {
         match (self, other) {
             (Self::File { path: one, .. }, Self::File { path: two, .. }) => one == two,
             (Self::Listing(one), Self::Listing(two)) => one.marketplace == two.marketplace,
+            (Self::Packages(one), Self::Packages(two)) => one.what == two.what,
+            (Self::Installer(one), Self::Installer(two)) => one.marketplace == two.marketplace,
             _ => self == other,
         }
     }
@@ -468,7 +487,7 @@ impl Change {
                 false
             }
             Self::Holds => look.about(&self.place())?.is_some(),
-            Self::Listing(_) => false,
+            Self::Listing(_) | Self::Packages(_) | Self::Installer(_) => false,
         };
         Ok(Before { is_there, service })
     }
@@ -612,7 +631,10 @@ impl Change {
                 act.run(name, true)?;
                 stays_up(act.as_look(), clock, name)
             }
-            Self::Listing(_) => failed("a marketplace makes a listing".to_owned()),
+            Self::Packages(packages) => packages.make(act, clock),
+            Self::Listing(_) | Self::Installer(_) => {
+                failed("this comes from a marketplace".to_owned())
+            }
         }
     }
 
@@ -733,6 +755,7 @@ impl Change {
                 })
             }
             Self::Listing(_) => Some("hostmux ends no listing".to_owned()),
+            Self::Packages(_) | Self::Installer(_) => Some(NOT_REMOVED.to_owned()),
             Self::Directory { .. } | Self::Service { .. } | Self::Holds => None,
         })
     }
@@ -823,6 +846,7 @@ impl Change {
                 Ok(Undone::Yes)
             }
             Self::Listing(_) => Ok(Undone::Left("hostmux ends no listing".to_owned())),
+            Self::Packages(_) | Self::Installer(_) => Ok(Undone::Left(NOT_REMOVED.to_owned())),
         }
     }
 }

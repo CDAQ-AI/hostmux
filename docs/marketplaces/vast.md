@@ -24,6 +24,8 @@ Vast knows nothing about hostmux. The coordinator watches it from your machine.
 
 A block is an instance in your Vast account with the label `hostmux-` and your machine's number. It runs `sleep` in a small public image and keeps the disk that the other marketplace's renter was promised. Do not stop or destroy it yourself: the GPUs would be on offer again until hostmux notices.
 
+If Vast's own software is missing, setup can [run Vast's installer](../installers.md#vasts-software), after a yes for that alone.
+
 ## What it never does
 
 - The coordinator never lists, unlists or prices a machine, and grants nothing with a key that could. Only `setup`, `add` and `list` can list, with another key, and only [what its plan showed](../listing.md).
@@ -64,6 +66,15 @@ A build with the feature `usage` can make one more, and does only once you have 
 | --- | --- |
 | `GET /api/v0/users/me/machine-earnings` | What this machine earned on each day, and the account's balance |
 <!-- earnings-calls:end -->
+
+Setup, and `check` with answers, also fetch Vast's installer if Vast's software is missing. That is no call of the API, and no key goes with it:
+
+<!-- installer:start -->
+| Address | What for |
+| --- | --- |
+| `https://console.vast.ai/install` | Vast's installer, which Vast sends on to its store |
+| `https://s3.amazonaws.com/public.vast.ai/` | That store. hostmux follows no other redirect |
+<!-- installer:end -->
 
 **Two of the first table's, the price for machine 0 and the removal of instance 0, are writes that are meant to find nothing to change.** Vast does not show what a key may do, but it says so when it refuses. So the coordinator sends each of these once when it starts, and does not send it again until the next start. A run of `setup`, or of `check` with answers or a key that setup wrote, sends each once as well. There is one exception. If Vast answers that the request came too soon (429), it did not look at it, and hostmux sends it again after the wait that Vast names, four times in all at the most:
 

@@ -3,22 +3,27 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use std::{collections::BTreeSet, fs::Permissions};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::Permissions,
+};
 
 use nix::unistd::{getegid, geteuid};
 use serde_json::{Value, json};
 
 use super::change::{Change, Keys};
 use super::entry::{Standing, Without, put_in, runtimes, standing, take_out};
-use super::host::{About, Act, FileAt, Found, HostError, Look, Reload, Service};
+use super::host::{About, Act, FileAt, Found, HostError, Look, Package, Reload, Service};
 use super::listing::{Market, NotMade, Offer};
 use super::record::{Record, Row, State};
 use super::rooted::{Locked, Rooted, device_of, is_anothers_lock, is_still_at, lock_open};
 use super::simulated::{DOCKER, Fault, Item, SimulatedHost};
+use super::work::WORK;
 use super::{Coordinator, Hands, Phase, Plan, Probe, Step, Stop, apply, record};
 use crate::clock::{Clock, ManualClock};
 use crate::coordinator::book;
 use crate::local::client::Silence;
+use crate::machine::long::{Ended, Long, OUTPUT, RUNNING};
 use crate::machine::{Container, Exec, Gpu, MachineError, Reading};
 use crate::recipe::machine::Machine;
 use crate::recipe::{At, Choices, Recipe};
@@ -143,11 +148,34 @@ impl Exec for Notes {
             ["--query-gpu=index,uuid,name", ..] => "0, GPU-00000000, A model\n",
             ["--context", _, "ps", ..] => "c1\nc2\nc3\n",
             ["--context", _, "inspect", ..] => "nvidia /one\nrunc /two\nnvidia /three\n",
+            ["--show", format] => {
+                assert_eq!(
+                    *format,
+                    "--showformat=${Package}\t${db:Status-Status}\t${Version}\n"
+                );
+                "one\tinstalled\t1:2-3\ngone\tconfig-files\t1\nhalf\thalf-configured\t2\n\
+                 never\tnot-installed\t\n"
+            }
             ["--context", ..] => "{\"runc\":{\"path\":\"runc\"},\"nvidia\":{\"path\":\"x\"}}\n",
             _ => "",
         };
         self.0.lock().expect("the notes").push(command);
         Ok(answer.to_owned())
+    }
+
+    fn run_long(&self, long: &Long<'_>, directory: &Path) -> Result<Ended, MachineError> {
+        let mut all = self.0.lock().expect("the notes");
+        let inside = fs::read_dir(directory).expect("its directory");
+        let inside = inside.map(|it| it.expect("a file").file_name().into_string());
+        let mut inside: Vec<String> = inside.map(|name| name.expect("a name")).collect();
+        inside.sort_unstable();
+        all.push(format!(
+            "{} {} in {inside:?}",
+            long.program,
+            long.args.join(" ")
+        ));
+        fs::write(directory.join(OUTPUT), "said").expect("its output");
+        Ok(super::simulated::ended(0, "said"))
     }
 }
 
@@ -578,6 +606,14 @@ impl Look for AsRoots<'_> {
         self.0.containers_of(runtime)
     }
 
+    fn containers(&self) -> Result<BTreeSet<String>, HostError> {
+        self.0.containers()
+    }
+
+    fn packages(&self) -> Result<BTreeMap<String, Package>, HostError> {
+        self.0.packages()
+    }
+
     fn service(&self, name: &str) -> Result<Service, HostError> {
         // Before setup, systemd knows Docker and not hostmux.
         self.0.service(if name == "docker" { name } else { "gone" })
@@ -594,6 +630,7 @@ fn lay_out(root: &Path) {
     let simulated = SimulatedHost::ready().content();
     for (path, item) in &simulated.items {
         let at = root.join(path.trim_start_matches('/'));
+        fs::create_dir_all(at.parent().expect("a parent")).expect("a directory");
         let mode = match item {
             Item::Directory(mode, ..) => {
                 fs::create_dir_all(&at).expect("a directory");
@@ -619,6 +656,51 @@ fn lay_out(root: &Path) {
     for command in ["docker", "nvidia-smi", "systemctl"] {
         fs::write(root.join("usr/bin").join(command), "").expect("a command");
     }
+}
+
+/// What is installed is read from dpkg, and what takes long gets a directory that is cleared.
+#[test]
+fn packages_are_read_and_the_work_is_cleared() {
+    let directory = TempDir::new();
+    let notes = Notes::default();
+    let host = Rooted::under(directory.path(), &notes, &notes).expect("a machine");
+    let there = host.packages().expect("the packages");
+    let there: Vec<_> = there
+        .iter()
+        .map(|(name, it)| (name.as_str(), it.version.as_str(), it.is_whole))
+        .collect();
+    assert_eq!(there, [("half", "2", false), ("one", "1:2-3", true)]);
+    let names = host.containers().expect("the containers");
+    assert_eq!(names, ["one", "two", "three"].map(str::to_owned).into());
+    notes.all();
+
+    let work = directory.path().join(WORK.trim_start_matches('/'));
+    host.clear_work().expect("nothing is there");
+    fs::create_dir_all(&work).expect("a directory");
+    let args = ["x".to_owned()];
+    let long = Long {
+        program: "sh",
+        args: &args,
+        variables: &[],
+        limit: Duration::from_secs(1),
+    };
+    for _ in 0..2 {
+        // Neither the output of the one before is there, nor its process.
+        fs::write(work.join(RUNNING), "1 1").expect("a file");
+        fs::write(work.join("kept"), "").expect("a file");
+        host.run_long(&long).expect("it ran");
+    }
+    assert_eq!(notes.all(), ["sh x in [\"kept\"]"; 2]);
+    // What a link leads to stays.
+    let other = directory.path().join("other");
+    fs::create_dir(&other).expect("a directory");
+    fs::write(other.join("theirs"), "").expect("a file");
+    symlink(&other, work.join("link")).expect("a link");
+    host.clear_work().expect("it is cleared");
+    assert!(!work.exists() && other.join("theirs").exists());
+    symlink(&other, &work).expect("a link");
+    let _ = host.clear_work();
+    assert!(other.join("theirs").exists());
 }
 
 /// The probes find the same on real files as on the simulated machine.
@@ -754,6 +836,10 @@ struct NoMarket;
 impl Market for NoMarket {
     fn list(&self, _: &Offer, _: &Keys, _: &dyn Look) -> Result<Vec<String>, NotMade> {
         panic!("nothing is listed");
+    }
+
+    fn installer(&self, _: &str, _: &dyn Look) -> Result<Vec<u8>, String> {
+        panic!("nothing is installed");
     }
 }
 

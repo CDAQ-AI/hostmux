@@ -43,7 +43,7 @@ flowchart LR
 - **First come, first served.** No marketplace is preferred. By default a running renter keeps the GPU until they finish.
 - **If hostmux stops, nothing new starts.** Cooperating agents treat every GPU as taken. Running renters are not touched.
 
-Setup is plan, then apply. `hostmux setup` reads the machine, shows every step it would take and every risk, with the marketplace's own words in quotation marks, and changes nothing until you type yes. Every change is recorded, and `hostmux uninstall` reverses them.
+Setup is plan, then apply. `hostmux setup` reads the machine, shows every step it would take and every risk, with the marketplace's own words in quotation marks, and changes nothing until you type yes. Every change is recorded, and `hostmux uninstall` reverses them, but for software that setup installed: that needs a yes of its own, and `uninstall` says how you remove it.
 
 More in [How it works](docs/how-it-works.md).
 
@@ -63,7 +63,7 @@ More in [How it works](docs/how-it-works.md).
 | **First release** | Signed releases, an installer, and [`upgrade`](docs/upgrade.md) | Built, tested against a double of the releases page. An earlier build has run on one real host with a test key, `upgrade` also while a hold stood. No release has been made |
 | Web page | [Setup, status and every later change in a browser](docs/web.md), served from your machine (`ui`) | Built, tested in a browser on a simulated machine |
 | Usage | [Which marketplace rented your GPUs and when](docs/usage.md), with earnings where a marketplace reports them (`usage`) | Built for the terminal and the web page, tested on a simulated machine and against a double of Vast. Not in the first release. In a build only if you ask for it |
-| Fresh machines | Setup also installs each marketplace's own software | Planned |
+| Fresh machines | [Setup also installs](docs/installers.md) NVIDIA's driver, Docker, the container toolkit and Vast's own software where they are missing | Built, tested on a simulated machine with doubles of the installers. Not tried on a real fresh machine yet. CDAQ's software is not part of it |
 | More marketplaces | Each one after its own test on a real machine | Planned |
 | Windows | hostmux on Windows hosts | Planned |
 
@@ -104,7 +104,7 @@ sudo hostmux setup
 
 To answer setup's questions in a browser instead, run [`sudo hostmux ui`](docs/web.md). Afterwards the same page shows who has each GPU, and does what the other commands do. If the machine's `sshd` refuses the `ssh` line that leads a browser on another computer there, [these are the ways on](docs/web.md#if-the-machines-sshd-refuses-the-ssh-line). The terminal always works.
 
-This build prepares the machine and connects no marketplace. One with Vast in it needs a C compiler, and is made with `cargo build --release --locked --features vast,vast-listing`. Without `vast-listing` it never lists, and shows you the values instead. [Setup](docs/setup.md) says what it changes, and [Uninstalling](docs/uninstall.md) how to undo it.
+This build prepares the machine and connects no marketplace. One with Vast in it needs a C compiler, and is made with `cargo build --release --locked --features vast,vast-listing`. Without `vast-listing` it never lists, and shows you the values instead. It needs Ubuntu 22.04 or 24.04. [Setup](docs/setup.md) says what it changes, [What setup installs](docs/installers.md) what it does on a machine without a driver or Docker, and [Uninstalling](docs/uninstall.md) how to undo it.
 
 From the first release, hostmux will be one binary for Linux with a signed installer, and the path will be:
 

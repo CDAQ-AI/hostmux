@@ -108,6 +108,10 @@ hostmux never changes the settings of `sshd`, and `hostmux uninstall` does not r
 
 **Without root, a machine that is set up shows almost nothing.** Who has each GPU, the holds, whether sharing works, the coordinator's settings and the record of changes are for root alone, for the page as for `hostmux status`. The page says so. To see them, use `sudo hostmux ui`.
 
+## On a fresh machine
+
+If NVIDIA's driver, Docker, NVIDIA's container toolkit or Vast's own software is missing, the first screen says what setup would [install](installers.md), and the plan has a box to tick for each step that installs. After such a part the page says what comes next. If you have to start the machine again, the page ends with it: run `sudo hostmux ui` again afterwards.
+
 ## While setup or a command runs
 
 You can close the page. What runs goes on as long as `hostmux ui` runs in the terminal, and the page shows it again when you open it. If you end the command itself with Ctrl-C, or the connection that it runs in breaks off, setup or the command stops where it is, as at a terminal. If `hostmux ui` alone is killed while an upgrade works, the new program can go on to its end without it: look with `sudo hostmux status`.

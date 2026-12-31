@@ -4,6 +4,9 @@
 #[path = "support/browser.rs"]
 #[allow(dead_code)]
 mod browser;
+#[path = "support/fresh.rs"]
+#[allow(dead_code)]
+mod fresh;
 #[path = "support/page.rs"]
 #[allow(dead_code)]
 mod page;
@@ -186,6 +189,103 @@ fn every_screen_is_for_everyone() {
         browser.go(&format!("http://{}/{path}", page.address));
         is_for_everyone(&mut browser, &format!("10-{path}"));
     }
+}
+
+/// A machine that lacks what the rest needs gets it in parts, each with its own yes, and the
+/// host starts it again in between.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_fresh_machine_is_set_up_in_parts() {
+    let mut browser = Browser::start();
+    let machine = fresh::fresh();
+    let look = |browser: &mut Browser, name: &str| {
+        browser.picture(name);
+        is_for_everyone(browser, name);
+    };
+    let page = Page::start(&machine, fresh::kit(), true, limits());
+    browser.go(&page.link);
+    browser.click("button");
+    at(&mut browser, "/", "found");
+    look(&mut browser, "f1-found");
+    browser.click("a.next");
+    at(&mut browser, "/marketplaces", "marketplaces");
+    for name in ["alpha", "beta"] {
+        let is_on = format!("document.querySelector('[name=\"of:{name}\"]').checked");
+        if browser.eval(&is_on) != true {
+            browser.click(&format!("[name='of:{name}']"));
+        }
+    }
+    browser.click(".next");
+    at(&mut browser, "/review", "review");
+    look(&mut browser, "f2-review");
+    let steps = ["install-driver", "install-docker", "install-toolkit"];
+    for step in &steps[..2] {
+        browser.click(&format!("[name='install:{step}']"));
+    }
+    browser.type_into("[name='yes']", "yes");
+    browser.click(".next");
+    browser.wait("document.activeElement.id === 'problem'");
+    look(&mut browser, "f3-one-is-missing");
+    assert!(machine.calls().is_empty());
+    for step in steps {
+        let it = format!("[name='install:{step}']");
+        if browser.eval(&format!("document.querySelector(\"{it}\").checked")) != true {
+            browser.click(&it);
+        }
+    }
+    browser.eval("document.querySelector(\"[name='yes']\").value = ''");
+    browser.type_into("[name='yes']", "yes");
+    browser.click(".next");
+    at(&mut browser, "/run", "ended");
+    look(&mut browser, "f4-start-again");
+    let headline = "document.querySelector('h1').innerText";
+    assert_eq!(browser.eval(headline), "This part of setup is done");
+    drop(page);
+
+    machine.reboot();
+    let page = Page::start(&machine, fresh::kit(), true, limits());
+    browser.go(&page.link);
+    browser.click("button");
+    at(&mut browser, "/", "found");
+    look(&mut browser, "f5-found-again");
+    browser.click("a.next");
+    at(&mut browser, "/marketplaces", "marketplaces");
+    if browser.eval("document.querySelector('[name=\"of:beta\"]').checked") != true {
+        browser.click("[name='of:beta']");
+    }
+    browser.click(".next");
+    at(&mut browser, "/keys", "keys");
+    look(&mut browser, "f6-command");
+    browser.type_into("[name='ports:beta']", "40000-40200");
+    browser.type_into("[name='key:beta:command']", fresh::COMMAND);
+    browser.click(".next");
+    at(&mut browser, "/review", "review");
+    look(&mut browser, "f7-installer");
+    browser.click("[name='install:install-beta']");
+    browser.click("[name='risk:beta-disks']");
+    browser.type_into("[name='yes']", "yes");
+    browser.click(".next");
+    at(&mut browser, "/run", "ended");
+    look(&mut browser, "f8-ended");
+    assert_eq!(browser.eval(headline), "This part of setup is done");
+    assert_eq!(machine.ran()[1], fresh::BETAS_KEY);
+    // It goes on where the machine is now, on the same page.
+    browser.click(".next");
+    at(&mut browser, "/", "found");
+    look(&mut browser, "f9-what-is-next");
+    let page = browser
+        .eval("document.querySelector('main').innerText")
+        .to_string();
+    assert!(
+        page.contains("Setup has installed what was missing"),
+        "{page}"
+    );
+    // The plan that lacked a yes, and nothing else.
+    let complaints = browser.complaints();
+    assert!(
+        complaints.len() == 1 && complaints[0].contains("status of 422"),
+        "{complaints:?}"
+    );
 }
 
 /// With scripts switched off, the browser itself sends each form and loads each page.

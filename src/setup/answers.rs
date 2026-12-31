@@ -27,6 +27,7 @@ pub const FIELDS: &[&str] = &[
     "installer_may_report",
     "look_for_newer_version",
     "accept_risks",
+    "accept_installs",
 ];
 
 /// Reads the answers for this kit.
@@ -97,6 +98,22 @@ pub fn read(text: &str, kit: &Kit) -> Result<Choices, Wrong> {
             choices.accepted_risks.insert(id.to_owned());
         }
     }
+    if let Some(steps) = file.get("accept_installs") {
+        let known = kit.installs();
+        for step in steps.list("`accept_installs`")? {
+            let id = step.text("a step")?;
+            // A build can lack the marketplace, which is said where it is chosen.
+            let of = id.strip_prefix("install-");
+            let is_theirs = of.is_some_and(|name| kit.entry(name).is_some());
+            if !is_theirs && !known.iter().any(|it| it == id) {
+                return Err(step.wrong(format!(
+                    "this is not the name of a step that installs software, which are {}",
+                    known.join(", ")
+                )));
+            }
+            choices.accepted_installs.insert(id.to_owned());
+        }
+    }
     Ok(choices)
 }
 
@@ -121,7 +138,14 @@ pub fn cannot_choose(entry: &Entry) -> String {
 fn choice(entry: &Entry, recipe: Option<&dyn Recipe>, node: &Node) -> Result<Choice, Wrong> {
     let fields = node.known(
         "a marketplace",
-        &["listing", "machine", "commitments", "advanced", "keys"],
+        &[
+            "listing",
+            "machine",
+            "ports",
+            "commitments",
+            "advanced",
+            "keys",
+        ],
     )?;
     let mut choice = Choice::default();
     if let Some(listing) = fields.get("listing") {
@@ -136,6 +160,10 @@ fn choice(entry: &Entry, recipe: Option<&dyn Recipe>, node: &Node) -> Result<Cho
     if let Some(node) = fields.get("machine") {
         let number = machine(node.text("`machine`")?);
         choice.machine = Some(number.ok_or_else(|| node.wrong(MACHINE))?);
+    }
+    if let Some(node) = fields.get("ports") {
+        let range = ports(node.text("`ports`")?);
+        choice.ports = Some(range.ok_or_else(|| node.wrong(PORTS))?);
     }
     if choice.listing == Some(ListingChoice::Keep) {
         for name in ["commitments", "advanced"] {
@@ -234,6 +262,24 @@ pub fn machine(text: &str) -> Option<u64> {
     text.trim().parse().ok().filter(|number| *number > 0)
 }
 
+/// What a range of ports looks like.
+pub const PORTS: &str = "`ports` is a range such as 40000-40200, from 1024 to 65535";
+
+/// That range, if it is one.
+#[must_use]
+pub fn ports(text: &str) -> Option<(u16, u16)> {
+    let (first, last) = text.trim().split_once('-')?;
+    let port = |text: &str| {
+        let text = text.trim();
+        let is_number = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+        text.parse::<u16>()
+            .ok()
+            .filter(|it| is_number && *it >= 1024)
+    };
+    let (first, last) = (port(first)?, port(last)?);
+    (first < last).then_some((first, last))
+}
+
 /// What a price looks like.
 pub const PRICE: &str = "a price is dollars, such as 0.42, above 0 and below 1000";
 /// What a date looks like.
@@ -291,7 +337,7 @@ pub fn date(text: &str) -> Option<String> {
 
 /// What a run without questions would still have to ask.
 #[must_use]
-pub fn missing(kit: &Kit, choices: &Choices, gpus: &[Gpu]) -> Vec<String> {
+pub fn missing(kit: &Kit, choices: &Choices, gpus: &[Gpu], look: Option<&dyn Look>) -> Vec<String> {
     let mut missing = Vec::new();
     let models: BTreeSet<&str> = gpus.iter().map(|gpu| gpu.name.as_str()).collect();
     let mut creates = false;
@@ -303,6 +349,11 @@ pub fn missing(kit: &Kit, choices: &Choices, gpus: &[Gpu]) -> Vec<String> {
             continue;
         }
         let name = &entry.name;
+        let recipe = kit.recipe(name);
+        let asks = |look| recipe.is_some_and(|it| it.asks_for_ports(look).is_some());
+        if choice.ports.is_none() && look.is_some_and(asks) {
+            missing.push(format!("`marketplaces.{name}.ports`"));
+        }
         match choice.listing {
             None => missing.push(format!("`marketplaces.{name}.listing`")),
             Some(ListingChoice::Create | ListingChoice::Change) => {
@@ -332,7 +383,11 @@ pub fn missing(kit: &Kit, choices: &Choices, gpus: &[Gpu]) -> Vec<String> {
 ///
 /// Says what is wrong. It repeats neither the key nor the name of the file or
 /// the variable, which may be the key.
-pub fn key(look: &dyn Look, source: &KeySource) -> Result<Secret, String> {
+pub fn key(
+    look: &dyn Look,
+    source: &KeySource,
+    read: &dyn Fn(&str) -> Result<Secret, String>,
+) -> Result<Secret, String> {
     let text = match source {
         KeySource::Variable(name) => look
             .variable(name)
@@ -355,7 +410,7 @@ pub fn key(look: &dyn Look, source: &KeySource) -> Result<Secret, String> {
             }
         }
     };
-    Secret::new(&text).map_err(|why| match source {
+    read(&text).map_err(|why| match source {
         KeySource::Variable(_) => format!("the variable that the answers file names: {why}"),
         KeySource::File(_) => format!("the file that the answers file names: {why}"),
     })

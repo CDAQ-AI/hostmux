@@ -1,0 +1,104 @@
+# What setup installs
+
+On a machine that lacks NVIDIA's driver, Docker, NVIDIA's container toolkit or Vast's own software, `hostmux setup` offers to install what is missing. This page says what that is, what each installer does to the machine, in its publisher's words, and how it goes away again.
+
+> [!WARNING]
+> **None of this has run on a real fresh machine yet.** It is tested on a simulated machine, with doubles of the installers and the package sources. It changes a machine more than anything else that hostmux does, and hostmux cannot undo it. Do not try it first on a machine that you need.
+
+## The rules it keeps
+
+- **You say yes to each by itself.** At a terminal you type `yes` for each step that installs, and then for the plan. With [an answers file](setup.md#answers-from-a-file) you name each step in `accept_installs`. Without that nothing is installed, and `--yes` alone does not say it.
+- **You see it first.** The plan has every command that hostmux runs, each file that it writes, each key by its fingerprint, and what becomes of the machine.
+- **What is there stays as it is.** hostmux never replaces, upgrades or removes a driver, a Docker or a toolkit that it finds. If only a part of one is there, or one in another form, it stops and says so.
+- **It never starts the machine again.** After the driver it stops and tells you to.
+- **Nothing goes from the network into a shell.** Packages are checked by apt against their publisher's key, which is built into hostmux. A marketplace's installer is written to a file, its SHA-256 is in the plan, and any other file is not run.
+- **Only Ubuntu 22.04 and 24.04 on x86-64.** On anything else setup stops before it changes anything.
+
+## In which order
+
+What comes later needs what comes first, so setup goes in parts. Each part has its own plan, does nothing but install, and exits with `4`, because something is left: you run the same command again.
+
+1. The driver, and Docker with the toolkit. If Vast's software is missing too, only the driver: Vast's installer brings the rest.
+2. **You start the machine again** if a driver was installed. Until then setup changes nothing and says so.
+3. Vast's software, if you chose Vast.
+4. [Setup as it is on any machine](setup.md#what-it-changes).
+
+If a part is cut off, or a step fails, run setup again. It looks at what is there and goes on. A package that was left half installed is named, with the command that finishes it.
+
+## NVIDIA's driver, Docker and the toolkit
+
+| Step | Packages | From | Key |
+| --- | --- | --- | --- |
+| `install-driver` | `nvidia-open`, and Ubuntu's `linux-headers-` for the kernel that runs | [NVIDIA's CUDA repository](https://docs.nvidia.com/datacenter/tesla/driver-installation-guide/ubuntu.html) | `EB693B3035CD5710E231E123A4B469963BF863CC` |
+| `install-docker` | `docker-ce`, `docker-ce-cli`, `containerd.io`, `docker-buildx-plugin`, `docker-compose-plugin` | [Docker's repository](https://docs.docker.com/engine/install/ubuntu/) | `9DC858229FC7DD38854AE2D88D81803C0EBFCD88` |
+| `install-toolkit` | `nvidia-container-toolkit`, `nvidia-container-toolkit-base`, `libnvidia-container-tools`, `libnvidia-container1` | [NVIDIA's container toolkit repository](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) | `C95B321B61E88C1809C4F759DDCAE044F796ECB0` |
+
+For each, hostmux does this as root, with `DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1`, so that no package asks a question or starts services of others again:
+
+1. It writes the publisher's key and a file with the source. The key is trusted for that source alone, and for nothing else on the machine.
+2. `apt-get update` for that source alone. If its list is not signed with that key, it stops and takes both files away again.
+3. `apt-get update` for all of your sources, because the packages need others of Ubuntu's.
+4. `apt-cache madison`, which says what the newest version in that source is.
+5. `apt-get install --simulate`, which says what apt would do. If it would remove, replace or upgrade one package that is there, hostmux stops and takes both files away again.
+6. `apt-get install` with exactly those versions.
+
+If another program has apt's lock, as Ubuntu's own upgrades do, hostmux tries again for five minutes. The publishers' pages do not print the fingerprints. The keys are the files that the pages above tell you to fetch, as they were on 2026-12-31, and `gpg --show-keys <file>` shows the fingerprint of one.
+
+**After your yes, apt asks these servers and those of your own sources for their packages.** They see the machine's address, as with every `apt-get update`.
+
+Good to know before you say yes:
+
+- **The driver** has NVIDIA's open kernel modules, which need a GPU of the Turing generation or newer. An older one, a machine with NVSwitch, and one with Secure Boot on are not for this step: setup says so and leaves the driver to you. The module is built on the machine, which takes some minutes.
+- **The driver's source stays,** so a later `apt-get upgrade` can bring a newer driver while a renter is there. Vast: ["Please never update the NVIDIA driver automatically."](https://docs.vast.ai/host/upgrade-nvidia-driver) `sudo apt-mark hold nvidia-open` keeps it from that. hostmux does not do it for you.
+- **Docker and your firewall:** Docker says that ["when you expose container ports using Docker, these ports bypass your firewall rules"](https://docs.docker.com/engine/install/ubuntu/).
+- **A machine with your data on it:** Docker keeps images and containers in `/var/lib/docker` and `/var/lib/containerd`.
+
+## Vast's software
+
+The step `install-vast` runs Vast's own installer. hostmux keeps no copy of it and does not change it.
+
+**What Vast says it does:** ["The installer will install Docker, nvidia-ctk, and other related packages automatically."](https://cloud.vast.ai/host/setup/) And of your disks: ["If there is no empty partition or not enough free space, the installer will create a loopback (emulated) XFS partition as a fallback."](https://docs.vast.ai/host/hosting-overview)
+
+**What its text does,** as hostmux's authors read it on 2026-12-31. It can be another one today:
+
+- **It changes your disks.** It stops Docker, moves `/var/lib/docker`, and puts it on an XFS area of its own: a partition that it makes in free space of a disk, or a large file. By default it takes most of the free space. It writes that into `/etc/fstab`.
+- It adds Docker's package source and installs Docker, NVIDIA's toolkit and more, and it writes the settings of Docker, containerd and apt. It gives apt Docker's key for every source, and not for Docker's alone.
+- It makes the user `vastai_kaalia`, who may do everything that root can, and the service `vastai`, and it registers the machine with your account.
+- It fetches more programs from Vast and runs them. The SHA-256 in the plan covers only the first one.
+- It starts a test of the machine that goes on after it has ended.
+- If it fails, it sends logs of the machine to Vast.
+
+**What you need for it:**
+
+1. **Its command, from [Vast's console](https://cloud.vast.ai/host/setup/).** Copy it with the button there. Vast: "The installation command contains your account identity and is valid for one hour only." After that hour, load the page again for a new one.
+2. **A range of ports** that are open to the internet for TCP and UDP, also in your router: at least five for each GPU, and Vast recommends 100. Vast: ["You can still list a machine without open ports, but it is unlikely to get rentals."](https://docs.vast.ai/host/hosting-overview)
+3. No containers on the machine, and password logins off in `sshd`, on which Vast's installer insists.
+
+**What hostmux takes of that command is the key in it, and nothing else.** It accepts only the two forms that Vast's console gives for a new machine, the guided one and the standard one, word for word. The form with `--no-docker` it refuses, because that is for a machine whose Docker you set up by hand. It runs no text of yours. What it runs is always this, with your key and your ports:
+
+```text
+DEBIAN_FRONTEND=noninteractive python3 install <your install_command> --ports <first> <last>
+```
+
+**The command is a secret.** Setup asks for it without showing it, or reads it from the file or the variable that the answers file names. It is no option of `hostmux`, and hostmux writes it nowhere: not into the plan, the record or a message. While Vast's installer runs, the key is in the machine's list of processes, as it is with Vast's own command, and whoever is logged in can see it there. If the installer fails, hostmux shows the last lines that it wrote, without the key and without any other long word that looks like one.
+
+hostmux fetches the installer from `console.vast.ai` when it makes the plan, so also for `check` and `--dry-run` with answers that choose Vast. Vast sends that on to its store at `s3.amazonaws.com/public.vast.ai`, and hostmux goes nowhere else. Your key is not sent with it. Vast does not sign the file. So hostmux can tell where it came from and that it is the one in the plan, and not that it is harmless.
+
+It may take 90 minutes. Then hostmux ends it. Its status does not always say whether it worked, so hostmux looks whether Vast gave the machine a number.
+
+**You can always do it yourself.** Run Vast's command as its console says, and then `hostmux setup`: it finds Vast's software and goes on after it.
+
+## CDAQ's software
+
+Setup does not install it. No build can connect CDAQ yet.
+
+## How it goes away again
+
+**`hostmux uninstall` removes none of this,** because containers, renters or you may need it by then. It names each and says how you remove it:
+
+| What | How |
+| --- | --- |
+| The driver | `sudo apt-get purge nvidia-open`, `sudo apt-get autoremove --purge` and `sudo rm /etc/apt/sources.list.d/nvidia-cuda.list /usr/share/keyrings/cuda-archive-keyring.gpg`, and start the machine again |
+| Docker | `sudo apt-get purge docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras` and `sudo rm /etc/apt/sources.list.d/docker.list /etc/apt/keyrings/docker.asc`. Images and containers stay until you delete `/var/lib/docker` and `/var/lib/containerd` |
+| The toolkit | `sudo apt-get purge nvidia-container-toolkit nvidia-container-toolkit-base libnvidia-container-tools libnvidia-container1` and `sudo rm /etc/apt/sources.list.d/nvidia-container-toolkit.list /usr/share/keyrings/nvidia-container-toolkit-keyring.asc` |
+| Vast's software | [Vast's own script](https://docs.vast.ai/host/hosting-overview), under "Uninstalling". What became of the disks and of `/etc/fstab` is yours to put back |

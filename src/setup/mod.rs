@@ -56,17 +56,17 @@ use crate::coordinator::book::{self, Book};
 use crate::engine::change::{Change, Keys, NOT_EMPTY, SETTINGS_DIRECTORY, Stays};
 use crate::engine::host::{Act, Found, HostError, Look};
 use crate::engine::listing::{Market, NotMade, Offer};
-use crate::engine::record::{self, Elsewhere, Left, Record, RecordError};
-use crate::engine::{self, Hands, Plan, Planned, Probe, Stop, UninstallStop};
+use crate::engine::record::{self, Elsewhere, Left, Listing, Record, RecordError};
+use crate::engine::{self, Hands, Phase, Plan, Planned, Probe, Stop, UninstallStop, work};
 use crate::machine::Gpu;
-use crate::recipe::asking;
 use crate::recipe::goes_by::{Heard, as_planned};
-use crate::recipe::list::{Entry, Kind, State};
+use crate::recipe::list::{Entry, Kind, Risk, State};
 use crate::recipe::machine::{self, NAME};
 use crate::recipe::{
     Advanced, At, ByHand, Choice, Choices, Kit, ListingChoice, Priority, Recipe, SETTINGS_ANEW,
     Setting, Standing,
 };
+use crate::recipe::{asking, base};
 use crate::release::Version;
 use crate::secret::{Secret, keep_out_of_dumps};
 use crate::service;
@@ -284,18 +284,49 @@ fn preselected(look: &dyn Look, kit: &Kit) -> Choices {
     }
 }
 
+/// Said of a plan that installs what is missing.
+const IS_PART: &str = "This is a part of setup by itself: it installs what is missing. What comes \
+                       after it can be planned only once that is there, so run `hostmux setup` \
+                       again then, with the same answers. It is asked and shown before anything \
+                       of it is done";
+
+/// Whether a step of a plan needs a yes of its own: it installs software, and hostmux cannot
+/// undo that.
+fn needs_own_yes(step: &Planned) -> bool {
+    step.phase == Phase::Install && matches!(step.probe, Probe::Needed(_))
+}
+
+/// The risks that a run brings. One that only installs brings those of the marketplaces whose
+/// own software it installs.
+fn risks_of<'a>(kit: &'a Kit, choices: &'a Choices, plan: &Plan, is_part: bool) -> Vec<&'a Risk> {
+    let mut risks = kit.risks(choices);
+    if is_part {
+        let steps = plan.steps.iter().filter(|it| it.phase == Phase::Install);
+        let names = steps.filter_map(|it| it.marketplace.as_deref());
+        let entries: Vec<&Entry> = names.filter_map(|name| kit.entry(name)).collect();
+        risks.retain(|risk| entries.iter().any(|entry| entry.risks.contains(risk)));
+    }
+    risks
+}
+
 /// Everything that was read and planned, before anything is changed.
 struct Survey {
     /// What the run is about. The choices are about nothing else.
     task: Task,
     choices: Choices,
     gpus: Result<Vec<Gpu>, HostError>,
+    /// How many GPUs there are if nobody can say which.
+    on_the_bus: Option<usize>,
     record: Result<Record, RecordError>,
     is_root: bool,
     /// Empty if there is no record to plan with.
     plan: Plan,
+    /// The run is the part of setup that installs what is missing, and no more.
+    is_part: bool,
     /// The risks that are not accepted yet.
     open_risks: Vec<String>,
+    /// The steps that install software and that nobody said yes to by their name yet.
+    open_installs: Vec<String>,
     /// The answers came from a file, so nobody is asked for a risk.
     is_from_file: bool,
     /// The digest of what the host is shown, if there is a plan from a file.
@@ -328,7 +359,7 @@ fn survey(
     };
     let known = record.clone().unwrap_or_default();
     let accepted = |id: &String| choices.accepted_risks.contains(id);
-    let risks = kit.risks(&choices).into_iter().map(|risk| risk.id.clone());
+    let is_part = steps.iter().any(|step| step.phase == Phase::Install);
     let heard = Heard::new(look);
     let mut plan = Plan::build(&steps, &heard, &known);
     // Nothing of a plan that something is in the way of is done, and what that keeps from
@@ -336,19 +367,38 @@ fn survey(
     if !plan.is_blocked() && !plan.is_unknown() {
         plan.hold_back(look, &|look, changes| kit.comes_up(look, changes));
     }
-    let (notes, is_untold) = match notes(look, kit, task, &choices, &known) {
+    let risks = risks_of(kit, &choices, &plan, is_part).into_iter();
+    let risks = risks.map(|risk| risk.id.clone());
+    let installs = plan.steps.iter().filter(|it| needs_own_yes(it));
+    let installs = installs.map(|it| it.id.clone());
+    let open_installs = installs.filter(|id| !choices.accepted_installs.contains(id));
+    let (mut notes, is_untold) = match notes(look, kit, task, &choices, &known) {
         Ok(notes) => (notes, false),
         Err(why) => (vec![why], true),
     };
+    if is_part {
+        notes.push(IS_PART.to_owned());
+    }
+    let gpus = look.gpus();
+    let on_the_bus = match &gpus {
+        Ok(_) => None,
+        Err(_) => base::gpus(look),
+    };
     let mut survey = Survey {
+        on_the_bus,
         notes,
         is_untold,
         task: task.clone(),
         is_root: look.is_root(),
+        is_part,
         open_risks: risks.filter(|id| !accepted(id)).collect(),
-        gpus: look.gpus(),
+        open_installs: open_installs.collect(),
+        gpus,
         plan,
-        by_hand: kit.by_hand(&choices, look),
+        by_hand: match is_part {
+            true => Vec::new(),
+            false => kit.by_hand(&choices, look),
+        },
         record,
         choices,
         is_from_file,
@@ -492,9 +542,27 @@ impl Survey {
         }
     }
 
-    /// Whether the answers file leaves a risk out.
+    /// Whether the answers file leaves a risk out, or the yes to a step that installs.
     fn lacks_risks(&self) -> bool {
-        self.is_from_file && !self.open_risks.is_empty()
+        self.is_from_file && !(self.open_risks.is_empty() && self.open_installs.is_empty())
+    }
+
+    /// The risks that the run brings.
+    fn risks<'a>(&'a self, kit: &'a Kit) -> Vec<&'a Risk> {
+        risks_of(kit, &self.choices, &self.plan, self.is_part)
+    }
+
+    /// The listings that the run makes or keeps.
+    fn listings(&self, kit: &Kit) -> Vec<Listing> {
+        match self.is_part {
+            true => Vec::new(),
+            false => kit.listings(&self.choices),
+        }
+    }
+
+    /// Whether there is a rehearsal at the end.
+    fn rehearses(&self) -> bool {
+        !self.is_part && self.choices.rehearse == Some(true)
     }
 
     /// Whether an earlier run was stopped in one of these steps. A step that is not
@@ -515,7 +583,7 @@ impl Survey {
         let Ok(record) = &self.record else {
             return false;
         };
-        let listings = kit.listings(&self.choices);
+        let listings = self.listings(kit);
         let is_noted = |title: &String| record.listings.iter().any(|it| it.marketplace == *title);
         self.plan.missing().next().is_some()
             || self.goes_on(record)
@@ -584,7 +652,14 @@ pub fn check(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result<
         return stopped(session, options.json, Standing::NotInThisBuild, &why);
     }
     let mut keys = Keys::new();
-    if options.answers.is_some() {
+    let is_part = {
+        let at = At {
+            look: &*look,
+            keys: &keys,
+        };
+        Task::Setup.is_part(kit, &choices, at)
+    };
+    if options.answers.is_some() && !is_part {
         // Who has no key at hand can still see what is there without answers.
         if let Err(why) = read_wanted(kit, &choices, &*look, &mut keys, false, session)? {
             return stopped(session, options.json, Standing::NeedsAttention, &why);
@@ -838,14 +913,27 @@ fn plan(
         return Ok(Err(stopped(session, options.json, standing, &why)?));
     }
     let gpus = look.gpus().unwrap_or_default();
-    let missing = missing(kit, &choices, &gpus);
+    let is_part = task.is_part(kit, &choices, At { look, keys });
+    // Who is asked is asked the rest once it is its turn.
+    let missing = match is_part && options.answers.is_none() {
+        true => Vec::new(),
+        false => {
+            let is_setup = matches!(task, Task::Setup);
+            missing(kit, &choices, &gpus, is_setup.then_some(look))
+        }
+    };
     if !missing.is_empty() {
         let missing = missing.join(", ");
         let why = format!("the answers file does not say {missing}");
         let standing = Standing::NeedsAttention;
         return Ok(Err(stopped(session, options.json, standing, &why)?));
     }
-    if let Err(why) = read_wanted(kit, &choices, look, keys, !options.json, session)? {
+    let wanted = match is_part {
+        // Those are for what comes after it.
+        true => Ok(()),
+        false => read_wanted(kit, &choices, look, keys, !options.json, session)?,
+    };
+    if let Err(why) = wanted {
         let standing = Standing::NeedsAttention;
         return Ok(Err(stopped(session, options.json, standing, &why)?));
     }
@@ -906,13 +994,26 @@ fn ask(
             .collect(),
         ..Choices::default()
     };
+    if kit.part(&choices, At { look, keys }).is_some() {
+        return ask_ports(kit, choices, look, session);
+    }
     for entry in &kit.marketplaces {
         // What this build cannot do anything with is not asked for.
         let is_chosen = choices.chosen.contains_key(&entry.name);
         let Some(recipe) = kit.recipe(&entry.name).filter(|_| is_chosen) else {
             continue;
         };
-        if let Err(why) = ask_one(entry, recipe, None, &mut choices, gpus, look, keys, session)? {
+        if let Err(why) = ask_one(
+            kit,
+            entry,
+            recipe,
+            None,
+            &mut choices,
+            gpus,
+            look,
+            keys,
+            session,
+        )? {
             return Ok(Err(why));
         }
     }
@@ -944,6 +1045,32 @@ fn ask(
             false => Err(LEFT.to_owned()),
         },
     )
+}
+
+/// Asks for the ports of the installers that are due. It is all that a run which installs asks
+/// before its plan.
+fn ask_ports(
+    kit: &Kit,
+    mut choices: Choices,
+    look: &dyn Look,
+    session: &mut Session<'_>,
+) -> io::Result<Result<Choices, String>> {
+    for (name, choice) in &mut choices.chosen {
+        let question = kit.recipe(name).and_then(|it| it.asks_for_ports(look));
+        let Some(question) = question.filter(|_| can_install(look)) else {
+            continue;
+        };
+        choice.ports = ask_until(session, &question, answers::PORTS, answers::ports)?;
+        if choice.ports.is_none() {
+            return Ok(Err(LEFT.to_owned()));
+        }
+    }
+    Ok(Ok(choices))
+}
+
+/// Whether a marketplace's installer can be next: the machine's driver comes before it.
+fn can_install(look: &dyn Look) -> bool {
+    look.gpus().is_ok()
 }
 
 /// Offers a rehearsal, if none has passed and hostmux blocks GPUs on a marketplace of `whole`.
@@ -981,6 +1108,7 @@ fn ask_rehearsal(
     reason = "each is one thing that a question needs"
 )]
 fn ask_one(
+    kit: &Kit,
     entry: &Entry,
     recipe: &dyn Recipe,
     verb: Option<Verb>,
@@ -1006,7 +1134,7 @@ fn ask_one(
     let record = Record::read(look).unwrap_or_default();
     choices.chosen.insert(entry.name.clone(), choice.clone());
     while let Some(key) = recipe.wants(choices, &record, At { look, keys }) {
-        if let Err(why) = read_key(entry, key, &choice, look, keys, session)? {
+        if let Err(why) = read_key(kit, entry, key, &choice, look, keys, session)? {
             return Ok(Err(why));
         }
     }
@@ -1273,7 +1401,7 @@ fn read_wanted(
             if !may_ask && !choice.keys.contains_key(key) {
                 return Ok(Err(not_named(&entry.name, key)));
             }
-            if let Err(why) = read_key(entry, key, choice, look, keys, session)? {
+            if let Err(why) = read_key(kit, entry, key, choice, look, keys, session)? {
                 return Ok(Err(why));
             }
         }
@@ -1281,7 +1409,20 @@ fn read_wanted(
     Ok(Ok(()))
 }
 
-/// Reads the keys that the plan writes to a file and that are not at hand yet. The
+/// The marketplace and the name of the key that a change needs from the host.
+fn key_of<'a>(change: &'a Change, look: &dyn Look) -> Option<(&'a str, &'a str)> {
+    match change {
+        // An earlier run wrote it, and only the coordinator's new start is missing.
+        Change::Key { path, .. } if matches!(look.about(path), Ok(Some(_))) => None,
+        Change::Key {
+            marketplace, key, ..
+        } => Some((marketplace, key)),
+        Change::Installer(installer) => Some((&installer.marketplace, &installer.key)),
+        _ => None,
+    }
+}
+
+/// Reads the keys that the plan's changes need and that are not at hand yet. The
 /// error is for the host.
 fn read_keys(
     kit: &Kit,
@@ -1291,27 +1432,17 @@ fn read_keys(
     session: &mut Session<'_>,
 ) -> io::Result<Result<(), String>> {
     for (_, change) in survey.plan.missing() {
-        let Change::Key {
-            path,
-            marketplace,
-            key,
-            ..
-        } = change
-        else {
+        let Some((marketplace, key)) = key_of(change, look) else {
             continue;
         };
-        // An earlier run wrote it, and only the coordinator's new start is missing.
-        if matches!(look.about(path), Ok(Some(_))) {
-            continue;
-        }
         let (Some(entry), Some(choice)) = (
             kit.entry(marketplace),
             survey.choices.chosen.get(marketplace),
         ) else {
             continue;
         };
-        if !keys.contains_key(&(marketplace.clone(), key.clone())) {
-            if let Err(why) = read_key(entry, key, choice, look, keys, session)? {
+        if !keys.contains_key(&(marketplace.to_owned(), key.to_owned())) {
+            if let Err(why) = read_key(kit, entry, key, choice, look, keys, session)? {
                 return Ok(Err(why));
             }
         }
@@ -1326,6 +1457,7 @@ fn not_named(marketplace: &str, key: &str) -> String {
 /// Reads one key from where the host said it is, or asks for it. The error is for
 /// the host.
 fn read_key(
+    kit: &Kit,
     entry: &Entry,
     key: &str,
     choice: &Choice,
@@ -1334,8 +1466,12 @@ fn read_key(
     session: &mut Session<'_>,
 ) -> io::Result<Result<(), String>> {
     let (name, title) = (&entry.name, &entry.title);
+    let read = |text: &str| match kit.recipe(name) {
+        Some(recipe) => recipe.key_from(key, text),
+        None => Secret::new(text).map_err(str::to_owned),
+    };
     let secret = match choice.keys.get(key) {
-        Some(source) => answers::key(look, source),
+        Some(source) => answers::key(look, source, &read),
         None if !session.person.is_there() => return Ok(Err(not_named(name, key))),
         None => {
             writeln!(session.out)?;
@@ -1347,7 +1483,7 @@ fn read_key(
             let typed = session.person.ask_unseen()?;
             writeln!(session.out)?;
             match typed {
-                Some(text) => Secret::new(&text).map_err(str::to_owned),
+                Some(text) => read(&text),
                 None => Err("none was given".to_owned()),
             }
         }
@@ -1514,7 +1650,7 @@ fn apply(
     }
     let standing = survey.whole_standing();
     if !survey.has_work(kit) {
-        *has_to_rehearse = survey.choices.rehearse == Some(true);
+        *has_to_rehearse = survey.rehearses();
         let answers = verify::summary(kit, &survey.choices, act.as_look(), session.out)?;
         options.tell(|progress| {
             progress.is_applied(answers, &survey.by_hand);
@@ -1533,11 +1669,19 @@ fn apply(
         return attention(session, &why);
     }
     if !options.has_answers() {
-        for risk in kit.risks(&survey.choices) {
+        for risk in survey.risks(kit) {
             writeln!(session.out)?;
             show::risk(session.out, risk)?;
             if !says_yes(session, "Do you accept this risk?")? {
                 return attention(session, "the risk was not accepted");
+            }
+        }
+        for step in survey.plan.steps.iter().filter(|it| needs_own_yes(it)) {
+            writeln!(session.out)?;
+            show::install(session.out, step)?;
+            if !says_yes(session, "Do this on this machine?")? {
+                let why = format!("there was no yes to {}", step.id);
+                return attention(session, &why);
             }
         }
     }
@@ -1579,10 +1723,15 @@ fn apply(
         }
         Err(error) => return failed(session, &error.to_string()),
     };
+    // What a run left that was ended while an installer ran.
+    work::end(act);
     let look = act.as_look();
-    let steps = survey.task.steps(kit, &survey.choices, At { look, keys });
+    let at = At { look, keys };
+    let steps = survey
+        .task
+        .steps_again(survey.is_part, kit, &survey.choices, at);
     let steps = as_planned(steps, &survey.plan);
-    let listings = kit.listings(&survey.choices);
+    let listings = survey.listings(kit);
     let clock = SystemClock::default();
     let clock = session.clock.unwrap_or(&clock);
     writeln!(session.out)?;
@@ -1611,8 +1760,13 @@ fn apply(
         let _ = record.save(act);
     }
     match result {
+        Ok(()) if survey.is_part => {
+            show::installed(session.out, &survey, &record)?;
+            options.tell(|progress| progress.has_installed(&show::of_installed(&survey)));
+            Ok(Exit::Attention)
+        }
         Ok(()) => {
-            *has_to_rehearse = survey.choices.rehearse == Some(true);
+            *has_to_rehearse = survey.rehearses();
             show::done(session.out, &record)?;
             show::by_hand(session.out, &survey.by_hand)?;
             let answers = verify::summary(kit, &survey.choices, act.as_look(), session.out)?;
@@ -1692,6 +1846,17 @@ impl Market for Shop<'_> {
             })
         };
         self.0.list(offer, At { look, keys }, &may_send)
+    }
+
+    fn installer(&self, marketplace: &str, look: &dyn Look) -> Result<Vec<u8>, String> {
+        // It stops Docker, and with it every container of a renter.
+        nobody_holds(&|name| self.0.has_recipe(name), look).map_err(|why| {
+            format!(
+                "this could end a renter's containers, so it was not run. {}",
+                why.trim_end_matches('.')
+            )
+        })?;
+        self.0.installer(marketplace)
     }
 }
 
@@ -2017,6 +2182,11 @@ pub fn uninstall(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Res
         Ok(None) => return attention(session, "another setup or uninstall is running"),
         Err(error) => return failed(session, &error.0),
     };
+    match work::still_runs(act.as_look()) {
+        Ok(None) => work::end(act),
+        Ok(Some(number)) => return attention(session, &work::says_it_runs(&number)),
+        Err(error) => return failed(session, &error.0),
+    }
     let mut record = match Record::read(act.as_look()) {
         Ok(record) if record == before => record,
         Ok(_) => return attention(session, "another run changed this machine meanwhile"),

@@ -3,13 +3,14 @@
 //!
 //! A probe is given a [`Look`]. It has nothing to change the machine with.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 
 use serde_json::Value;
 
 use crate::local::client::Silence;
+use crate::machine::long::{Ended, Long};
 use crate::machine::{Container, Gpu, Reading};
 
 /// The longest file that setup reads.
@@ -117,6 +118,15 @@ pub struct Service {
     pub is_changing: bool,
 }
 
+/// A package of the system, as dpkg shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Package {
+    /// Its version.
+    pub version: String,
+    /// It is installed as a whole. If not, dpkg was stopped in the middle of it.
+    pub is_whole: bool,
+}
+
 /// Something that has to read its files again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -221,6 +231,20 @@ pub trait Look: Send + Sync {
     ///
     /// Fails if Docker does not answer.
     fn containers_of(&self, runtime: &str) -> Result<BTreeSet<String>, HostError>;
+
+    /// The names of all of Docker's containers, running or not.
+    ///
+    /// # Errors
+    ///
+    /// Fails if Docker does not answer.
+    fn containers(&self) -> Result<BTreeSet<String>, HostError>;
+
+    /// The packages that are installed, as a whole or in part, by their names.
+    ///
+    /// # Errors
+    ///
+    /// Fails if dpkg does not answer.
+    fn packages(&self) -> Result<BTreeMap<String, Package>, HostError>;
 
     /// A service.
     ///
@@ -363,6 +387,22 @@ pub trait Act: Look {
         path: &str,
         body: Option<&Value>,
     ) -> Result<(u16, Value), Silence>;
+
+    /// Runs a program that takes long, such as apt or a marketplace's installer, in
+    /// [`super::work::WORK`], and waits for its end. Its status is for the caller to judge.
+    ///
+    /// # Errors
+    ///
+    /// It did not start then, or it goes on and cannot be ended.
+    fn run_long(&self, long: &Long<'_>) -> Result<Ended, HostError>;
+
+    /// Removes [`super::work::WORK`] with everything in it, and nothing else. That it is not
+    /// there is no error.
+    ///
+    /// # Errors
+    ///
+    /// Some of it may still be there.
+    fn clear_work(&self) -> Result<(), HostError>;
 
     /// Keeps every other setup and uninstall out for as long as the value
     /// lives. `None` if one is running.

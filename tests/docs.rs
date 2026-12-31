@@ -13,6 +13,7 @@ use std::process::Command;
 
 use hostmux::commands::{COMMANDS, SERVICE, Status, find};
 use hostmux::engine::change::Keys;
+use hostmux::engine::packages::{Packages, What};
 use hostmux::engine::record;
 use hostmux::engine::simulated::SimulatedHost;
 use hostmux::local::OPERATIONS;
@@ -907,6 +908,92 @@ fn the_page_on_setup_has_every_step_and_the_record() {
     }
     for page in ["docs/setup.md", "docs/uninstall.md", "docs/how-it-works.md"] {
         assert!(read(page).contains(record::FILE), "{page}");
+    }
+}
+
+/// The page on what setup installs says of each package, key, file and command what the code
+/// does, and that it was not tried on a real machine.
+#[test]
+fn the_page_on_installers_says_what_the_code_does() {
+    let page = read("docs/installers.md");
+    let setup = read("docs/setup.md");
+    let base = fs::read_to_string(root().join("src/recipe/base.rs")).expect("the code");
+    let one_line = |text: &str| {
+        let text = text.replace("\\\n", " ");
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let base = one_line(&base);
+    for (what, step) in [
+        (What::Driver, "install-driver"),
+        (What::Docker, "install-docker"),
+        (What::Toolkit, "install-toolkit"),
+    ] {
+        let packages = Packages::new(what, "24.04", "6.8.0-1-generic");
+        assert!(setup.contains(&format!("| `{step}` |")), "{step}");
+        let row = page
+            .lines()
+            .find(|it| it.starts_with(&format!("| `{step}` |")));
+        let row = row.unwrap_or_else(|| panic!("{step}"));
+        assert!(
+            row.contains(&format!("`{}`", packages.fingerprint)),
+            "{row}"
+        );
+        for name in &packages.names {
+            assert!(row.contains(&format!("`{name}`")), "{name}");
+        }
+        // The page and the plan say the same of how it goes away again.
+        let gone = format!("sudo rm {} {}", packages.source_file, packages.key_file);
+        assert!(page.contains(&gone), "{gone}");
+        assert!(base.contains(&gone), "{gone}");
+        let purge = format!("sudo apt-get purge {}", packages.names.join(" "));
+        assert!(page.contains(&purge) && base.contains(&purge), "{purge}");
+        for command in ["update", "madison", "install --simulate", "install"] {
+            assert!(packages.runs.iter().any(|run| run.contains(command)));
+            assert!(page.contains(command), "{command}");
+        }
+    }
+    assert!(setup.contains("| `install-vast` |"));
+    for text in [
+        "--ports <first> <last>",
+        "DEBIAN_FRONTEND=noninteractive python3 install",
+    ] {
+        assert!(page.contains(text), "{text}");
+    }
+    let vast = read("docs/marketplaces/vast.md");
+    let (_, table) = vast
+        .split_once("<!-- installer:start -->")
+        .expect("a table");
+    let (table, _) = table.split_once("<!-- installer:end -->").expect("its end");
+    let code = fs::read_to_string(root().join("src/adapter/vast/installer.rs")).expect("the code");
+    assert!(table.contains("https://console.vast.ai/install"));
+    assert!(table.contains("`https://s3.amazonaws.com/public.vast.ai/`"));
+    assert!(code.contains("\"https://s3.amazonaws.com/public.vast.ai/\""));
+    // Nobody is to think that this is proven.
+    for (page, says) in [
+        (
+            "docs/installers.md",
+            "None of this has run on a real fresh machine yet",
+        ),
+        (
+            "docs/setup.md",
+            "This was not tried on a real fresh machine yet",
+        ),
+        (
+            "docs/agent-setup.md",
+            "it was not tried on a real fresh machine yet",
+        ),
+        ("README.md", "Not tried on a real fresh machine yet"),
+        ("CHANGELOG.md", "Not tried on a real fresh machine yet"),
+    ] {
+        assert!(read(page).contains(says), "{page}");
+    }
+    let help = find("setup").expect("setup").details;
+    for says in [
+        "which it cannot undo",
+        "hostmux never does",
+        "accept_installs",
+    ] {
+        assert!(help.contains(says), "{says}");
     }
 }
 

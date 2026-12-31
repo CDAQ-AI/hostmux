@@ -2829,7 +2829,7 @@ fn a_way_back_that_an_undone_step_gives_again_is_named_with_that() {
 /// Has the record in the form of an earlier version, which this one reads and never writes.
 fn has_an_older_record(host: &SimulatedHost) {
     let record = host.text(FILE).expect("a record");
-    let older = record.replacen("\"format\": 4", "\"format\": 3", 1);
+    let older = record.replacen("\"format\": 5", "\"format\": 4", 1);
     assert_ne!(record, older);
     host.put(FILE, &older);
     host.change(|content| {
@@ -2863,7 +2863,7 @@ fn an_undone_step_is_no_way_back_from_a_record_in_an_older_form() {
     world.cut_at("write /etc/systemd/system/hostmux.service");
     has_an_older_record(&world.host);
     let note = world.host.text(NOTE).expect("a note");
-    let older = note.replacen("\"record\":4", "\"record\":3", 1);
+    let older = note.replacen("\"record\":5", "\"record\":4", 1);
     assert_ne!(note, older);
     put_as_it_was(&world.host, NOTE, &older);
     world.crash(Some(NEW));

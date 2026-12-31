@@ -19,8 +19,9 @@ pub const FILE: &str = "/var/lib/hostmux-setup/changes.json";
 
 /// The version of the file's format. Version 1 had no listing among the changes, and
 /// not what an uninstall found. Version 2 had no first file of holds. Version 3 did not keep
-/// what a `remove` took out of the settings. All of them are read as well.
-const FORMAT: u32 = 4;
+/// what a `remove` took out of the settings. Version 4 had no software that setup installed. All
+/// of them are read as well.
+const FORMAT: u32 = 5;
 
 /// How far a change has come.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +54,12 @@ impl Row {
     #[must_use]
     pub const fn is_listing(&self) -> bool {
         matches!(self.change, Change::Listing(_))
+    }
+
+    /// Whether it is software that setup installed, which stays when hostmux goes.
+    #[must_use]
+    pub const fn is_install(&self) -> bool {
+        matches!(self.change, Change::Packages(_) | Change::Installer(_))
     }
 }
 

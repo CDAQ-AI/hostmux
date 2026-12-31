@@ -20,8 +20,10 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 | `src/coordinator/` | Who holds each GPU: the grant, its undo, the release, what is kept on disk, what a caller may see, and the checks of setup's steps in `drift.rs` | A marketplace's name or API |
 | `src/adapter/` | What a watched marketplace must be able to do, and a double of one for tests. Every adapter passes `tests/support/contract.rs`. | |
 | `src/adapter/vast/` | The adapter for Vast. `client.rs` has every call it can make, and `docs/marketplaces/vast.md` lists them. `listing.rs` makes a listing, only with the feature `vast-listing`. | A call that is not in that list |
-| `src/machine/` | Reading the GPUs and containers, and a simulated machine for tests | Anything that changes the machine |
+| `src/machine/` | Reading the GPUs and containers, running a command, in `long.rs` one that takes minutes, and a simulated machine for tests | Anything that changes the machine |
 | `src/engine/` | Setup's engine: steps, the plan, every change and its undo, the record, and a simulated machine for tests. `change.rs` is the one place that changes a machine. | A marketplace's name. A probe that is given more than `Look` |
+| `src/engine/packages.rs`, `src/engine/installer.rs`, `src/engine/work.rs` | The two changes that install: packages from their publisher's own source, and a run of a marketplace's own installer. The keys of the sources are in `packaging/apt-keys/` | A copy of an installer. A command that is made from a host's text |
+| `src/recipe/base.rs`, `src/recipe/vast/install.rs` | What setup offers to install, and what is in the way of it. `docs/installers.md` tells the host | |
 | `src/recipe/` | The machine's own steps, what a marketplace's recipe is, and Vast's. Reads `marketplaces.yaml`. | Anything that changes the machine. A marketplace's name or address in another one's recipe |
 | `src/release/` | A release's version, its signed list, how one is fetched, and how its program is run from memory | A decision about the machine. A key that is not in `packaging/release-keys.pem` |
 | `src/web.rs` | The HTTPS client that each marketplace's own client is made from, and how it looks up a name | An address |
@@ -41,7 +43,7 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 | `src/file.rs` | Writing a file that has to survive a loss of power | |
 | `src/service/` | The service's settings and start, and the host's own command for alerts | |
 | `api/local/` | The local interface's document, under its own Apache-2.0 licence | |
-| `packaging/` | The systemd unit that setup installs, and the public keys of the releases | A private key |
+| `packaging/` | The systemd unit that setup installs, the public keys of the releases, and those of the package sources that setup adds | A private key |
 | `install.sh` | The installer of a release. `tests/install.rs` runs it | A way to install a file that is not signed |
 | `vendor/` | The dependencies' source, made by `make vendor` | Any edit by hand |
 | `vendor-stubs/` | An empty stand-in for a large crate that only Windows builds need | Code |

@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 
 use super::asking::ComesUp;
+use super::base::DRIVER_IN_USE;
 use super::goes_by::GoesBy;
 use super::{At, Choices, Kept, REPAIR, Recipe, Setting, asking, start};
 use crate::coordinator::book;
@@ -31,6 +32,7 @@ const ABOVE_PROGRAM: &[&str] = &["/", "/usr", "/usr/local", "/usr/local/bin"];
 const ABOVE_RUNTIME: &[&str] = &["/", "/usr", "/usr/bin"];
 /// The versions of Ubuntu that hostmux is meant for.
 const SYSTEMS: &[&str] = &["22.04", "24.04"];
+const NEEDS_UBUNTU: &str = "hostmux needs Ubuntu 22.04 or 24.04";
 /// The free space it wants for its records, in bytes. A full disk stops every
 /// hold.
 const FREE: u64 = 1 << 30;
@@ -56,6 +58,8 @@ pub struct Machine {
 /// What that file holds if it may.
 pub const MAY_LOOK: &str = "yes\n";
 
+/// The step that looks whether the driver answers.
+pub(super) const DRIVER_STEP: &str = "machine-driver";
 const RUNTIME_STEP: &str = "machine-runtime";
 const USER_STEP: &str = "machine-user";
 /// The step that writes the coordinator's settings.
@@ -178,7 +182,7 @@ impl Recipe for Machine {
                 "The system is Ubuntu 22.04 or 24.04 with systemd",
                 system,
             ),
-            condition("machine-driver", "NVIDIA's driver answers", driver),
+            condition(DRIVER_STEP, "NVIDIA's driver answers", driver),
             condition(
                 "machine-docker",
                 "Docker runs as a service of the system",
@@ -264,7 +268,8 @@ pub(super) fn settings_text(
     format!("{settings:#}\n")
 }
 
-fn system(look: &dyn Look) -> Probe {
+/// The version of Ubuntu that this is, if hostmux is meant for it.
+pub(super) fn release_of(look: &dyn Look) -> Result<String, Probe> {
     // On a stock machine the first one is a link to the second one, and hostmux
     // follows no link.
     let found = match look.find("/etc/os-release") {
@@ -273,18 +278,24 @@ fn system(look: &dyn Look) -> Probe {
     };
     let text = match found {
         Ok(Found::File(file)) => String::from_utf8_lossy(&file.bytes).into_owned(),
-        Ok(_) => return Probe::Blocked("hostmux needs Ubuntu 22.04 or 24.04".to_owned()),
-        Err(error) => return Probe::Unknown(format!("the system's os-release: {error}")),
+        Ok(_) => return Err(Probe::Blocked(NEEDS_UBUNTU.to_owned())),
+        Err(error) => return Err(Probe::Unknown(format!("the system's os-release: {error}"))),
     };
     let value = |name: &str| {
         let mut fields = text.lines().filter_map(|line| line.split_once('='));
         let field = fields.find(|(field, _)| *field == name);
         field.map(|(_, value)| value.trim_matches('"').to_owned())
     };
-    let is_known = value("ID").as_deref() == Some("ubuntu")
-        && value("VERSION_ID").is_some_and(|version| SYSTEMS.contains(&version.as_str()));
-    if !is_known {
-        return Probe::Blocked("hostmux needs Ubuntu 22.04 or 24.04".to_owned());
+    let release = value("VERSION_ID").filter(|version| SYSTEMS.contains(&version.as_str()));
+    match release {
+        Some(release) if value("ID").as_deref() == Some("ubuntu") => Ok(release),
+        _ => Err(Probe::Blocked(NEEDS_UBUNTU.to_owned())),
+    }
+}
+
+fn system(look: &dyn Look) -> Probe {
+    if let Err(why) = release_of(look) {
+        return why;
     }
     if !look.has_command("systemctl") {
         return Probe::Blocked(format!(
@@ -297,11 +308,17 @@ fn system(look: &dyn Look) -> Probe {
 fn driver(look: &dyn Look) -> Probe {
     if !look.has_command("nvidia-smi") {
         return Probe::Blocked(format!(
-            "there is no `nvidia-smi` in {PATH}. Install NVIDIA's driver first"
+            "there is no `nvidia-smi` in {PATH}. `hostmux setup` offers to install NVIDIA's driver"
         ));
     }
     match look.gpus() {
         Ok(_) => Probe::Satisfied,
+        Err(_) if look.find(DRIVER_IN_USE) == Ok(Found::Nothing) => Probe::Blocked(
+            "NVIDIA's driver is installed, and the machine does not use it yet. Start the machine \
+             again, for example with `sudo reboot`, and run setup again. hostmux never does that \
+             itself. If it stays so after that, `sudo dmesg | grep -i nvidia` can say why"
+                .to_owned(),
+        ),
         Err(error) => Probe::Unknown(format!("the GPUs cannot be read: {error}")),
     }
 }
@@ -309,7 +326,8 @@ fn driver(look: &dyn Look) -> Probe {
 fn docker(look: &dyn Look) -> Probe {
     if !look.has_command("docker") {
         return Probe::Blocked(format!(
-            "there is no `docker` in {PATH}. Install Docker first, and not as a snap"
+            "there is no `docker` in {PATH}. `hostmux setup` offers to install Docker, and says what \
+             is in the way if it is there as a snap"
         ));
     }
     match look.service("docker") {

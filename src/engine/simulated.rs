@@ -10,12 +10,15 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use serde_json::Value;
 
 use super::host::{
-    About, Act, BESIDE, FileAt, Found, HostError, Kind, LONGEST, Look, Reload, Service,
+    About, Act, BESIDE, FileAt, Found, HostError, Kind, LONGEST, Look, Package, Reload, Service,
 };
+use super::packages::What;
 use super::program::PROGRAM;
+use super::work::WORK;
 use crate::coordinator::book;
 use crate::digest::sha256;
 use crate::local::client::Silence;
+use crate::machine::long::{Ended, Long};
 use crate::machine::{Container, Gpu, Reading};
 use crate::names::GpuId;
 use crate::service::{SETTINGS, STATE_DIRECTORY};
@@ -93,7 +96,34 @@ pub struct Content {
     /// Docker's containers, running or not, each with the runtime that it was made
     /// with. No reload touches one.
     pub containers: BTreeMap<String, String>,
+    /// The packages that are installed.
+    pub packages: BTreeMap<String, Package>,
+    /// The commands that are installed.
+    pub commands: BTreeSet<String>,
 }
+
+/// What goes wrong with apt.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Apt {
+    /// Somebody else has its lock for so many more calls.
+    pub locked_for: usize,
+    /// A publisher's source does not answer, answers with something else, or with another key.
+    pub bad_lists: bool,
+    /// Ubuntu's own sources do not answer.
+    pub bad_ubuntu: bool,
+    /// A publisher's source is empty.
+    pub is_empty: bool,
+    /// What apt says of others' packages if it is asked what it would do.
+    pub would: String,
+    /// An installation fails, with this many of the packages there and the next one in part.
+    pub fails_after: Option<usize>,
+    /// An installation fails before the first package.
+    pub refuses: bool,
+}
+
+/// Plays a marketplace's installer: what it does to the machine with its arguments, and how it
+/// ends.
+pub type Plays = Arc<dyn Fn(&mut Content, &[String]) -> Ended + Send + Sync>;
 
 /// Answers what the coordinator is asked: the method, the path and the body.
 pub type Answers =
@@ -115,7 +145,6 @@ type Meanwhile = Box<dyn FnOnce(&mut Content) + Send>;
 struct Inner {
     content: Content,
     variables: BTreeMap<String, String>,
-    commands: BTreeSet<String>,
     broken: BTreeSet<&'static str>,
     program: String,
     gpus: Vec<Gpu>,
@@ -162,6 +191,10 @@ struct Inner {
     /// The GPUs that a process computes on, and the running containers that have some.
     busy: BTreeSet<GpuId>,
     running: Vec<Container>,
+    apt: Apt,
+    installer: Option<Plays>,
+    /// The arguments that the installer was run with last.
+    ran: Vec<String>,
 }
 
 /// The machine.
@@ -188,6 +221,9 @@ const DIRECTORIES: &[&str] = &[
     "/etc/docker",
     "/etc/systemd",
     "/etc/systemd/system",
+    "/etc/apt",
+    "/etc/apt/keyrings",
+    "/etc/apt/sources.list.d",
     "/proc",
     "/proc/net",
     "/usr",
@@ -195,6 +231,8 @@ const DIRECTORIES: &[&str] = &[
     "/usr/lib",
     "/usr/local",
     "/usr/local/bin",
+    "/usr/share",
+    "/usr/share/keyrings",
     "/var",
     "/var/lib",
 ];
@@ -224,7 +262,7 @@ impl SimulatedHost {
             let mut inner = host.inner();
             inner.program = "hostmux".to_owned();
             inner.free = 1 << 40;
-            inner.commands = ["docker", "nvidia-smi", "systemctl"]
+            inner.content.commands = ["docker", "nvidia-smi", "systemctl"]
                 .map(str::to_owned)
                 .into();
             inner.gpus = (0..2)
@@ -275,6 +313,14 @@ impl SimulatedHost {
             "root:x:0:\nnogroup:x:65534:\ndocker:x:998:owner\nowner:x:1000:\n",
         );
         host.put("/etc/docker/daemon.json", DOCKER);
+        host.put(DRIVER, "NVRM version: NVIDIA UNIX Open Kernel Module\n");
+        host.put("/proc/sys/kernel/osrelease", "6.8.0-1-generic\n");
+        host.put(
+            "/etc/apt/sources.list",
+            "deb http://archive.ubuntu.com/ubuntu jammy main\n",
+        );
+        host.put_gpu("0000:01:00.0", "0x2684", "0x030000");
+        host.put_gpu("0000:02:00.0", "0x2684", "0x030000");
         // SSH listens, and nothing else.
         let row = format!("{:08X}:{:04X} {:08X}:{:04X} 0A", 0, 22, 0, 0);
         host.put(
@@ -283,6 +329,74 @@ impl SimulatedHost {
         );
         host.change(reload_docker);
         host
+    }
+
+    /// The same machine as a fresh system has it: the GPUs are in it, and neither their driver nor
+    /// Docker nor NVIDIA's container toolkit.
+    #[must_use]
+    pub fn fresh() -> Self {
+        let host = Self::ready();
+        host.change(|content| {
+            let gone = [
+                "/etc/docker",
+                "/etc/docker/daemon.json",
+                "/usr/bin/nvidia-container-runtime",
+                DRIVER,
+            ];
+            gone.iter()
+                .for_each(|path| drop(content.items.remove(*path)));
+            content.services.clear();
+            content.runtimes.clear();
+            content.commands = ["systemctl", "python3", "wget", "curl", "lsb_release"]
+                .map(str::to_owned)
+                .into();
+            for name in ["python3", "python3-requests", "wget"] {
+                install(content, name, "1");
+            }
+        });
+        let groups = "root:x:0:\nnogroup:x:65534:\nowner:x:1000:\n";
+        host.put("/etc/group", groups);
+        host
+    }
+
+    /// Puts something of NVIDIA's on the PCI bus.
+    pub fn put_gpu(&self, slot: &str, device: &str, class: &str) {
+        let at = format!("{PCI}/{slot}");
+        self.change(|content| {
+            for path in ["/sys", "/sys/bus", "/sys/bus/pci", PCI, at.as_str()] {
+                let directory = Item::Directory(0o755, 0, 0);
+                content.items.insert(path.to_owned(), directory);
+            }
+        });
+        for (name, value) in [("vendor", "0x10de"), ("device", device), ("class", class)] {
+            self.put(&format!("{at}/{name}"), &format!("{value}\n"));
+        }
+    }
+
+    /// Starts the whole machine again: a driver that was installed since is in use then, and
+    /// nothing that ran goes on. This process is a new one.
+    pub fn reboot(&self) {
+        self.restart();
+        let has_driver = self.content().commands.contains("nvidia-smi");
+        if has_driver {
+            self.put(DRIVER, "NVRM version: NVIDIA UNIX Open Kernel Module\n");
+        }
+    }
+
+    /// Has apt go wrong.
+    pub fn set_apt(&self, apt: Apt) {
+        self.inner().apt = apt;
+    }
+
+    /// Whoever runs a marketplace's installer runs this.
+    pub fn set_installer(&self, plays: Plays) {
+        self.inner().installer = Some(plays);
+    }
+
+    /// The arguments that the installer was run with last.
+    #[must_use]
+    pub fn ran(&self) -> Vec<String> {
+        self.inner().ran.clone()
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
@@ -342,7 +456,7 @@ impl SimulatedHost {
 
     /// Takes a command away.
     pub fn uninstall_command(&self, name: &str) {
-        self.inner().commands.remove(name);
+        self.inner().content.commands.remove(name);
     }
 
     /// The driver shows these GPUs.
@@ -896,11 +1010,16 @@ impl Look for SimulatedHost {
     }
 
     fn has_command(&self, name: &str) -> bool {
-        self.inner().commands.contains(name)
+        self.inner().content.commands.contains(name)
     }
 
     fn gpus(&self) -> Result<Vec<Gpu>, HostError> {
-        self.look("nvidia-smi", |inner| Ok(inner.gpus.clone()))
+        self.look("nvidia-smi", |inner| {
+            match inner.content.items.contains_key(DRIVER) {
+                true => Ok(inner.gpus.clone()),
+                false => Err("nvidia-smi failed (exit status: 9)".to_owned()),
+            }
+        })
     }
 
     fn on_gpus(&self) -> Result<(Reading, Vec<Container>), HostError> {
@@ -912,7 +1031,7 @@ impl Look for SimulatedHost {
     }
 
     fn docker_runtimes(&self) -> Result<BTreeSet<String>, HostError> {
-        self.look("docker", |inner| match inner.content.services["docker"] {
+        self.look("docker", |inner| match docker(&inner.content) {
             // Whoever is not in the group cannot reach it.
             _ if inner.is_user => Err("docker failed (exit status: 1)".to_owned()),
             Service {
@@ -928,6 +1047,15 @@ impl Look for SimulatedHost {
         let containers = inner.content.containers.iter();
         let of = containers.filter(|(_, with)| *with == runtime);
         Ok(of.map(|(name, _)| name.clone()).collect())
+    }
+
+    fn containers(&self) -> Result<BTreeSet<String>, HostError> {
+        self.docker_runtimes()?;
+        Ok(self.inner().content.containers.keys().cloned().collect())
+    }
+
+    fn packages(&self) -> Result<BTreeMap<String, Package>, HostError> {
+        self.look("dpkg-query", |inner| Ok(inner.content.packages.clone()))
     }
 
     fn service(&self, name: &str) -> Result<Service, HostError> {
@@ -1220,7 +1348,7 @@ impl Act for SimulatedHost {
             let deaf = inner.deaf_docker;
             let content = &mut inner.content;
             match what {
-                Reload::Docker if !content.services["docker"].is_active => {
+                Reload::Docker if !docker(content).is_active => {
                     return Err("docker does not run".to_owned());
                 }
                 Reload::Docker if deaf => {}
@@ -1286,6 +1414,54 @@ impl Act for SimulatedHost {
         }
     }
 
+    fn run_long(&self, long: &Long<'_>) -> Result<Ended, HostError> {
+        let is_apt = matches!(long.program, "apt-get" | "apt-cache");
+        // The arguments of an installer have a key in them.
+        let name = match is_apt {
+            true => format!("{} {}", long.program, long.args.join(" ")),
+            false => format!("{} (an installer)", long.program),
+        };
+        let half = |inner: &mut Inner| {
+            if long.args.iter().any(|arg| arg == "--no-remove") {
+                let half = Some(inner.apt.fails_after.unwrap_or(1));
+                let _ = play_apt(
+                    &mut inner.content,
+                    long,
+                    &Apt {
+                        fails_after: half,
+                        ..Apt::default()
+                    },
+                );
+            }
+        };
+        self.call_in_two(name, half, |inner| {
+            if !inner.content.items.contains_key(WORK) {
+                return Err("there is no directory for it".to_owned());
+            }
+            if is_apt {
+                if inner.apt.locked_for > 0 {
+                    inner.apt.locked_for -= 1;
+                    let said = "E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by \
+                                process 77 (unattended-upgr)";
+                    return Ok(ended(100, said));
+                }
+                let apt = inner.apt.clone();
+                return Ok(play_apt(&mut inner.content, long, &apt));
+            }
+            inner.ran = long.args.to_vec();
+            let plays = inner.installer.clone().ok_or("nobody plays it")?;
+            Ok(plays(&mut inner.content, long.args))
+        })
+    }
+
+    fn clear_work(&self) -> Result<(), HostError> {
+        self.call("clear the work".to_owned(), |inner| {
+            let is_in = |path: &str| path == WORK || path.starts_with(&format!("{WORK}/"));
+            inner.content.items.retain(|path, _| !is_in(path));
+            Ok(())
+        })
+    }
+
     fn lock(&self, directory: &str) -> Result<Option<Box<dyn Send>>, HostError> {
         if self.find(directory)? == Found::Nothing {
             return Err(HostError(format!("{directory} is not there")));
@@ -1299,6 +1475,159 @@ impl Act for SimulatedHost {
         }
         *is_locked = true;
         Ok(Some(Box::new(Lock(Arc::clone(&self.is_locked)))))
+    }
+}
+
+/// Where the driver that is in use says which one it is.
+const DRIVER: &str = "/proc/driver/nvidia/version";
+/// Where the devices of the PCI bus are.
+const PCI: &str = "/sys/bus/pci/devices";
+
+fn docker(content: &Content) -> Service {
+    content.services.get("docker").copied().unwrap_or_default()
+}
+
+fn install(content: &mut Content, name: &str, version: &str) {
+    let package = Package {
+        version: version.to_owned(),
+        is_whole: true,
+    };
+    content.packages.insert(name.to_owned(), package);
+}
+
+/// How a program ended, with what it said.
+#[must_use]
+pub fn ended(status: i32, output: &str) -> Ended {
+    Ended {
+        status: Some(status),
+        is_stopped: false,
+        has_left: false,
+        output: format!("{output}\n"),
+    }
+}
+
+/// apt, with the sources that are on the machine. It takes a publisher's packages from their own
+/// source alone.
+fn play_apt(content: &mut Content, long: &Long<'_>, apt: &Apt) -> Ended {
+    let args: Vec<&str> = long.args.iter().map(String::as_str).collect();
+    let has = |arg: &str| args.contains(&arg);
+    let has_source = |content: &Content, what: What| {
+        let key = |text: &str| {
+            let path = text.split("signed-by=").nth(1)?.split(']').next()?;
+            matches!(content.items.get(path)?, Item::File(file) if file.bytes == what.key().0)
+                .then_some(())
+        };
+        match content.items.get(what.source_file()) {
+            Some(Item::File(file)) => {
+                let text = String::from_utf8_lossy(&file.bytes);
+                text.contains(what.address()) && key(&text).is_some()
+            }
+            _ => false,
+        }
+    };
+    if has("update") {
+        let is_own = args
+            .iter()
+            .any(|arg| arg.starts_with("Dir::Etc::sourcelist="));
+        return match (is_own, apt.bad_lists, apt.bad_ubuntu) {
+            (true, true, _) => ended(100, "E: The repository is not signed."),
+            (false, _, true) => ended(100, "E: Failed to fetch http://archive.ubuntu.com/ubuntu"),
+            _ => ended(0, "Reading package lists..."),
+        };
+    }
+    let all = [What::Driver, What::Docker, What::Toolkit];
+    if has("madison") {
+        let rows = all
+            .into_iter()
+            .filter(|what| has_source(content, *what) && !apt.is_empty);
+        let rows = rows.flat_map(|what| {
+            let from = what.address();
+            what.names()
+                .iter()
+                .map(move |name| format!(" {name} | 9.1 | {from} amd64 Packages"))
+        });
+        return ended(0, &rows.collect::<Vec<_>>().join("\n"));
+    }
+    if has("--simulate") {
+        return ended(0, &apt.would);
+    }
+    if apt.refuses {
+        return ended(
+            100,
+            "E: You don't have enough free space in /var/cache/apt/archives/.",
+        );
+    }
+    let named = args
+        .iter()
+        .filter(|arg| arg.contains('=') && !arg.contains("::"));
+    let named = named.filter_map(|arg| arg.split_once('='));
+    let headers = args.iter().filter(|arg| arg.starts_with("linux-headers-"));
+    let named = headers.map(|name| (*name, "6.8")).chain(named);
+    for (at, (name, version)) in named.enumerate() {
+        install(content, name, version);
+        if apt.fails_after == Some(at) {
+            if let Some(package) = content.packages.get_mut(name) {
+                package.is_whole = false;
+            }
+            return ended(
+                100,
+                "E: Sub-process /usr/bin/dpkg returned an error code (1)",
+            );
+        }
+        for what in all
+            .into_iter()
+            .filter(|what| what.names().first() == Some(&name))
+        {
+            unpack(content, what);
+        }
+    }
+    ended(0, "Processing triggers")
+}
+
+/// What dpkg does with packages that it unpacked and did not finish.
+pub fn finish(content: &mut Content, what: What) {
+    if content.packages.contains_key(what.names()[0]) {
+        unpack(content, what);
+    }
+}
+
+/// What the packages put on the machine.
+fn unpack(content: &mut Content, what: What) {
+    let command = match what {
+        What::Driver => "nvidia-smi",
+        What::Docker => "docker",
+        What::Toolkit => "nvidia-container-runtime",
+    };
+    content.commands.insert(command.to_owned());
+    match what {
+        What::Driver => {}
+        What::Toolkit => {
+            let program = Item::Program {
+                build: "NVIDIA's".to_owned(),
+                mode: 0o755,
+                uid: 0,
+            };
+            let path = "/usr/bin/nvidia-container-runtime";
+            content.items.insert(path.to_owned(), program);
+        }
+        What::Docker => {
+            let service = Service {
+                is_known: true,
+                is_enabled: true,
+                is_active: true,
+                is_changing: false,
+            };
+            content.services.insert("docker".to_owned(), service);
+            let own = ["runc", "io.containerd.runc.v2"].map(str::to_owned);
+            content.runtimes = own.into();
+            let directory = Item::Directory(0o755, 0, 0);
+            content.items.insert("/etc/docker".to_owned(), directory);
+            let mut groups = rows(content, "/etc/group");
+            if !groups.iter().any(|row| is_row(row, "docker")) {
+                groups.push("docker:x:998:".to_owned());
+            }
+            set_rows(content, "/etc/group", &groups);
+        }
     }
 }
 

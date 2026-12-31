@@ -18,6 +18,30 @@ const PRINTED: &[(&str, &str)] = &[
     ("src/lib.rs", "://www.cdaq.ai"),
     ("src/recipe/vast.rs", "://cloud.vast.ai"),
     ("src/recipe/vast.rs", "://docs.vast.ai"),
+    ("src/recipe/vast/install.rs", "://cloud.vast.ai"),
+    ("src/recipe/vast/install.rs", "://docs.vast.ai"),
+    // The command of Vast's console, which is compared with and not run, and what it names.
+    ("src/recipe/vast/install.rs", "://console.vast.ai"),
+    ("src/recipe/vast/install.rs", "://s3.amazonaws.com"),
+    ("src/recipe/vast/install.rs", "wget"),
+    // Programs that Vast's installer needs. hostmux looks whether they are there.
+    ("src/recipe/vast/install.rs", "curl"),
+    // The source of Docker's packages, which Vast's installer adds in another form.
+    ("src/recipe/vast/install.rs", "://download.docker.com"),
+    // What a host reads about an installation.
+    ("src/recipe/base.rs", "://docs.docker.com"),
+    ("src/recipe/base.rs", "://docs.nvidia.com"),
+    // What a simulated machine has.
+    ("src/engine/simulated.rs", "://archive.ubuntu.com"),
+    ("src/engine/simulated.rs", "wget"),
+    ("src/engine/simulated.rs", "curl"),
+];
+
+/// The package sources that apt is given, after the host's yes. hostmux itself never asks them.
+const SOURCES: &[(&str, &str)] = &[
+    ("src/engine/packages.rs", "://developer.download.nvidia.com"),
+    ("src/engine/packages.rs", "://download.docker.com"),
+    ("src/engine/packages.rs", "://nvidia.github.io"),
 ];
 
 /// Names that are written like a host and are none.
@@ -31,6 +55,18 @@ const NAMES: &[(&str, &str)] = &[
     ("src/commands/mod.rs", "0.42"),
     ("src/commands/mod.rs", "0.10"),
     ("src/recipe/vast.rs", "0.4"),
+    // Names of packages, versions and files.
+    ("src/recipe/base.rs", "docker.io"),
+    ("src/recipe/base.rs", "containerd.io"),
+    ("src/engine/packages.rs", "containerd.io"),
+    ("src/engine/packages.rs", "22.04"),
+    ("src/engine/simulated.rs", "9.1"),
+    ("src/engine/simulated.rs", "6.8"),
+    // The end of the name of an option of dpkg's.
+    ("src/engine/simulated.rs", "::"),
+    // An address that is taken apart, so that nobody's password in it is shown.
+    ("src/engine/work.rs", "://"),
+    ("src/engine/work.rs", "://{host}{path}"),
     // Runtimes of Docker's own.
     ("src/recipe/machine.rs", "io.containerd"),
     ("src/engine/simulated.rs", "io.containerd.runc.v2"),
@@ -211,13 +247,19 @@ fn the_code_reaches_only_the_marketplaces_its_adapters_name() {
         .chain(PRINTED)
         .chain(NAMES)
         .chain(LISTENS)
+        .chain(SOURCES)
         .copied()
         .collect();
     for file in &files {
         let text = fs::read_to_string(file).expect("readable code");
         let mut found = found(&text);
         found.retain(|reaches| {
-            let mut allowed = CLIENTS.iter().chain(PRINTED).chain(NAMES).chain(LISTENS);
+            let mut allowed = CLIENTS
+                .iter()
+                .chain(PRINTED)
+                .chain(NAMES)
+                .chain(LISTENS)
+                .chain(SOURCES);
             let allowed = allowed.find(|(path, what)| file.ends_with(path) && reaches == what);
             if let Some(allowed) = allowed {
                 known.remove(allowed);
@@ -274,7 +316,22 @@ fn a_recipe_reaches_only_its_own_marketplace() {
                 "{name}: {reaches}"
             );
         }
-        let lower = text.to_lowercase();
+        let mut lower = text.to_lowercase();
+        let mut parts = Vec::new();
+        if recipes.join(name).is_dir() {
+            code_under(&recipes.join(name), &mut parts);
+        }
+        for part in parts {
+            lower.push_str(
+                &fs::read_to_string(part)
+                    .expect("readable code")
+                    .to_lowercase(),
+            );
+        }
+        assert!(
+            !lower.contains("ureq") && !lower.contains("tcpstream"),
+            "{name}"
+        );
         for other in names.iter().filter(|other| **other != name) {
             assert!(!lower.contains(other), "{name} names {other}");
         }
@@ -289,6 +346,7 @@ fn a_recipe_reaches_only_its_own_marketplace() {
     let known = known.map(|it| it.expect("a file").file_name().into_string().expect("text"));
     let shared = [
         "asking.rs",
+        "base.rs",
         "goes_by.rs",
         "list.rs",
         "machine.rs",

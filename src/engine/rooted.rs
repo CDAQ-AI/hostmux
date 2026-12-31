@@ -1,6 +1,6 @@
 //! The machine under one directory: the real one, or a test's.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
@@ -18,11 +18,13 @@ use serde_json::Value;
 
 use super::change::SHELL;
 use super::host::{
-    About, Act, BESIDE, FileAt, Found, HostError, Kind, LONGEST, Look, Reload, Service,
+    About, Act, BESIDE, FileAt, Found, HostError, Kind, LONGEST, Look, Package, Reload, Service,
 };
+use super::work::WORK;
 use crate::digest::sha256;
 use crate::file::flush;
 use crate::local::client::{self, Silence};
+use crate::machine::long::{Ended, Long, OUTPUT, RUNNING};
 use crate::machine::{Container, Exec, Gpu, Machine, PATH, Reading, RealMachine, SystemExec};
 
 /// The longest program that is read for its digest. A build with everything for a debugger in it
@@ -430,37 +432,39 @@ impl<E: Exec> Look for Rooted<E> {
     }
 
     fn containers_of(&self, runtime: &str) -> Result<BTreeSet<String>, HostError> {
-        let docker = |args: &[&str]| {
-            let args = [&["--context", "default"], args].concat();
-            self.look.run("docker", &args)
-        };
-        let mut last = None;
-        // One that goes between the two calls makes the second one fail.
-        for _ in 0..3 {
-            let numbers = docker(&["ps", "--all", "--quiet", "--no-trunc"]);
-            let numbers = numbers.map_err(|error| HostError(error.0))?;
-            let numbers: Vec<&str> = numbers.split_whitespace().collect();
-            if numbers.is_empty() {
-                return Ok(BTreeSet::new());
+        let all = self.with_runtimes()?.into_iter();
+        let of = all.filter(|(with, _)| with == runtime);
+        Ok(of.map(|(_, name)| name).collect())
+    }
+
+    fn containers(&self) -> Result<BTreeSet<String>, HostError> {
+        let all = self.with_runtimes()?.into_iter();
+        Ok(all.map(|(_, name)| name).collect())
+    }
+
+    fn packages(&self) -> Result<BTreeMap<String, Package>, HostError> {
+        let format = "--showformat=${Package}\t${db:Status-Status}\t${Version}\n";
+        let answer = self.look.run("dpkg-query", &["--show", format]);
+        let answer = answer.map_err(|error| HostError(error.0))?;
+        let mut packages = BTreeMap::new();
+        for line in answer.lines() {
+            let cells: Vec<&str> = line.split('\t').collect();
+            let [name, status, version] = cells[..] else {
+                return Err(HostError(
+                    "dpkg-query did not say what is installed".to_owned(),
+                ));
+            };
+            // Of one that was removed, only its settings can be there.
+            if matches!(status, "not-installed" | "config-files") {
+                continue;
             }
-            let format = "{{.HostConfig.Runtime}} {{.Name}}";
-            let inspect = [
-                &["inspect", "--type", "container", "--format", format],
-                &numbers[..],
-            ];
-            match docker(&inspect.concat()) {
-                Ok(answer) => {
-                    let rows = answer.lines().filter_map(|line| line.split_once(' '));
-                    let of = rows.filter(|(name, _)| *name == runtime);
-                    return Ok(of
-                        .map(|(_, name)| name.trim_start_matches('/').to_owned())
-                        .collect());
-                }
-                Err(error) => last = Some(error),
-            }
+            let package = Package {
+                version: version.to_owned(),
+                is_whole: status == "installed",
+            };
+            packages.insert(name.to_owned(), package);
         }
-        let why = last.map(|error| error.0).unwrap_or_default();
-        Err(HostError(format!("the containers cannot be read: {why}")))
+        Ok(packages)
     }
 
     fn service(&self, name: &str) -> Result<Service, HostError> {
@@ -506,6 +510,39 @@ impl<E: Exec> Look for Rooted<E> {
 }
 
 impl<E: Exec> Rooted<E> {
+    /// Every container of Docker's, with the runtime that it was made with.
+    fn with_runtimes(&self) -> Result<Vec<(String, String)>, HostError> {
+        let docker = |args: &[&str]| {
+            let args = [&["--context", "default"], args].concat();
+            self.look.run("docker", &args)
+        };
+        let mut last = None;
+        // One that goes between the two calls makes the second one fail.
+        for _ in 0..3 {
+            let numbers = docker(&["ps", "--all", "--quiet", "--no-trunc"]);
+            let numbers = numbers.map_err(|error| HostError(error.0))?;
+            let numbers: Vec<&str> = numbers.split_whitespace().collect();
+            if numbers.is_empty() {
+                return Ok(Vec::new());
+            }
+            let format = "{{.HostConfig.Runtime}} {{.Name}}";
+            let inspect = [
+                &["inspect", "--type", "container", "--format", format],
+                &numbers[..],
+            ];
+            match docker(&inspect.concat()) {
+                Ok(answer) => {
+                    let rows = answer.lines().filter_map(|line| line.split_once(' '));
+                    let name = |name: &str| name.trim_start_matches('/').to_owned();
+                    return Ok(rows.map(|(of, it)| (of.to_owned(), name(it))).collect());
+                }
+                Err(error) => last = Some(error),
+            }
+        }
+        let why = last.map(|error| error.0).unwrap_or_default();
+        Err(HostError(format!("the containers cannot be read: {why}")))
+    }
+
     fn at_io(&self, path: &str) -> io::Result<PathBuf> {
         self.at(path).map_err(|error| io::Error::other(error.0))
     }
@@ -680,6 +717,26 @@ impl<E: Exec> Act for Rooted<E> {
             .at(socket)
             .map_err(|error| Silence::NotAsked(error.0))?;
         client::ask(&at, method, path, body)
+    }
+
+    fn run_long(&self, long: &Long<'_>) -> Result<Ended, HostError> {
+        let work = self.at(WORK)?;
+        // Of an earlier program in the same directory.
+        let cleared = remove(&work.join(OUTPUT)).and_then(|()| remove(&work.join(RUNNING)));
+        cleared.map_err(|error| HostError(format!("{WORK} cannot be used: {error}")))?;
+        let ended = self.act.run_long(long, &work);
+        ended.map_err(|error| HostError(error.0))
+    }
+
+    fn clear_work(&self) -> Result<(), HostError> {
+        let work = self.at(WORK)?;
+        // It follows no link.
+        match fs::remove_dir_all(&work) {
+            Err(error) if !is_missing(&error) => {
+                Err(HostError(format!("{WORK} cannot be removed: {error}")))
+            }
+            _ => Ok(()),
+        }
     }
 
     fn lock(&self, directory: &str) -> Result<Option<Box<dyn Send>>, HostError> {

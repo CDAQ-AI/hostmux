@@ -6,6 +6,8 @@ This page has the same text that `hostmux check` and `hostmux setup` show. A mar
 
 A build that cannot connect a marketplace yet shows its risks and does not ask you to accept them.
 
+On a machine without their software, setup can also run installers. What each does to the machine is no marketplace's rule, so it is not here: [What setup installs](installers.md) has it, and each needs a yes of its own too.
+
 ## CDAQ
 
 None. CDAQ's agent asks hostmux before it starts a renter.

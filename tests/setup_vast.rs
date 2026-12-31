@@ -3477,3 +3477,268 @@ fn an_unread_key_that_is_no_good_starts_nothing() {
         }
     }
 }
+
+/// A command as Vast's console gives it, with a key that is made up.
+const INSTALLS: &str = "wget https://console.vast.ai/install -O install; sudo python3 install \
+                        planted0installer0key01 --interactive; history -d $((HISTCMD-1))";
+const INSTALL_KEY: &str = "planted0installer0key01";
+const INSTALLER: &[u8] = b"#!/usr/bin/env python3\n# a double of Vast's installer\n";
+
+/// A machine without Vast's software, Docker and the toolkit, and with a driver.
+fn without_vast() -> Scene {
+    let scene = Scene::new();
+    let host = &scene.host;
+    for path in [NUMBER_FILE, "/var/lib/vastai_kaalia"] {
+        host.change(|content| drop(content.items.remove(path)));
+    }
+    host.change(|content| {
+        content.items.remove("/usr/bin/nvidia-container-runtime");
+        content.commands.remove("docker");
+        content.commands.remove("nvidia-container-runtime");
+        // What Vast's installer needs of Ubuntu, which a fresh machine has here.
+        let fresh = SimulatedHost::fresh().content();
+        content.commands.extend(fresh.commands);
+        content.packages.extend(fresh.packages);
+    });
+    let answers = answers("later").replace(
+        "    keys:\n",
+        "    ports: 40000-40200\n    keys:\n      install_command: { variable: VAST_COMMAND }\n",
+    );
+    let answers = format!("{answers}accept_installs: [install-vast]\n");
+    host.put("/answers", &answers);
+    host.set_variable("VAST_COMMAND", INSTALLS);
+    host.set_installer(Arc::new(|content, _| {
+        let file = |text: &str| {
+            Item::File(FileAt {
+                bytes: text.as_bytes().to_vec(),
+                mode: 0o644,
+                uid: 0,
+                gid: 0,
+            })
+        };
+        let ready = SimulatedHost::ready().content();
+        let software = Item::Directory(0o755, 0, 0);
+        let path = "/var/lib/vastai_kaalia".to_owned();
+        content.items.insert(path, software);
+        let number = file(&format!("{MACHINE}\n"));
+        content.items.insert(NUMBER_FILE.to_owned(), number);
+        let runtime = "/usr/bin/nvidia-container-runtime";
+        let program = ready.items[runtime].clone();
+        content.items.insert(runtime.to_owned(), program);
+        content.commands = ready.commands;
+        let service = ready.services["docker"];
+        content.services.insert("vastai".to_owned(), service);
+        hostmux::engine::simulated::ended(0, "installed")
+    }));
+    let location = format!("Location: {}/store/installer", scene.vast.address());
+    scene.vast.put_page("/install", 301, &location, b"", false);
+    scene
+        .vast
+        .put_page("/store/installer", 200, "", INSTALLER, false);
+    scene
+}
+
+/// Vast's own installer is fetched for the plan, run as the plan says and followed by the setup
+/// that there was before.
+#[test]
+fn vasts_own_installer_is_run_and_setup_goes_on() {
+    let scene = without_vast();
+    let shown = scene.run(&["check", "--answers", "/answers"]);
+    assert_eq!(shown.exit, Exit::Ok, "{}", shown.text());
+    let command = "python3 install <your install_command> --ports 40000 40200";
+    shown.says(command);
+    shown.says(&hostmux::digest::sha256(INSTALLER));
+    shown.says("It CHANGES DOCKER'S STORAGE AND YOUR DISKS");
+    assert_eq!(scene.host.ran(), [""; 0]);
+    assert_eq!(scene.vast.log(), [], "Vast's API is not asked");
+
+    let part = scene.setup();
+    assert_eq!(part.exit, Exit::Attention, "{}", part.text());
+    part.says("This part of setup is done");
+    assert_eq!(
+        scene.host.ran(),
+        ["install", INSTALL_KEY, "--ports", "40000", "40200"]
+    );
+    // Once for each run, the check and the setup.
+    let asked = ["/install", "/store/installer"];
+    assert_eq!(scene.vast.pages_asked(), [asked, asked].concat());
+    for item in scene.host.content().items.values() {
+        if let Item::File(file) = item {
+            assert!(!String::from_utf8_lossy(&file.bytes).contains(INSTALL_KEY));
+        }
+    }
+    assert!(!format!("{}{}", shown.text(), part.text()).contains(INSTALL_KEY));
+
+    // The number is of a machine that Vast knows, so the rest goes as it always did.
+    let rest = scene.setup();
+    assert_eq!(rest.exit, Exit::Ok, "{}", rest.text());
+    assert!(!rest.text().contains("Run Vast's own installer"));
+    let undone = scene.run(UNINSTALL);
+    assert_eq!(undone.exit, Exit::Ok, "{}", undone.text());
+    undone.says("hostmux cannot undo what Vast's installer did");
+}
+
+/// A file that is cut, wrong or from somebody else is no installer, and nothing is run.
+#[test]
+fn an_installer_that_did_not_come_from_vast_whole_is_not_run() {
+    let long = [b"#!/bin/sh\n".to_vec(), vec![b'a'; 3 << 20]].concat();
+    type Page<'a> = (&'a str, u16, &'a str, &'a [u8], bool, &'a str);
+    let cases: [Page<'_>; 9] = [
+        (
+            "/store/installer",
+            200,
+            "",
+            INSTALLER,
+            true,
+            "cannot be fetched from",
+        ),
+        (
+            "/store/installer",
+            200,
+            "",
+            b"<!DOCTYPE html>",
+            false,
+            "is no script",
+        ),
+        ("/store/installer", 200, "", b"", false, "is no script"),
+        (
+            "/store/installer",
+            200,
+            "",
+            b"#!\xff\xfe",
+            false,
+            "is no script",
+        ),
+        (
+            "/store/installer",
+            200,
+            "",
+            &long,
+            false,
+            "cannot be fetched from",
+        ),
+        (
+            "/store/installer",
+            503,
+            "",
+            b"",
+            false,
+            "answered with status 503",
+        ),
+        (
+            "/store/installer",
+            302,
+            "Location: /install",
+            b"",
+            false,
+            "with status 302",
+        ),
+        (
+            "/install",
+            302,
+            "Location: https://s3.amazonaws.com/public.vast.ai.example/x",
+            b"",
+            false,
+            "sent hostmux on for Vast's installer to a place that is not known",
+        ),
+        ("/install", 302, "", b"", false, "a place that is not known"),
+    ];
+    for (path, status, header, body, is_cut, says) in cases {
+        let scene = without_vast();
+        scene.vast.put_page(path, status, header, body, is_cut);
+        let before = scene.host.content();
+        let stopped = scene.setup();
+        assert_eq!(stopped.exit, Exit::Failed, "{says}: {}", stopped.text());
+        stopped.says(says);
+        assert_eq!(scene.host.ran(), [""; 0]);
+        assert_eq!(scene.host.calls(), [""; 0]);
+        support::assert_same(&scene.host.content(), &before, says);
+    }
+}
+
+/// An installer that failed left its directory. At a terminal the host is asked for the ports and
+/// the command again, and it is run again.
+#[test]
+fn vasts_installer_is_asked_for_again_after_it_failed() {
+    let scene = without_vast();
+    scene
+        .host
+        .set_installer(Arc::new(|content: &mut Content, _| {
+            let software = Item::Directory(0o755, 0, 0);
+            let path = "/var/lib/vastai_kaalia".to_owned();
+            content.items.insert(path, software);
+            hostmux::engine::simulated::ended(0, "Installation failed")
+        }));
+    let failed = scene.setup();
+    assert_eq!(failed.exit, Exit::Failed, "{}", failed.text());
+    failed.says("Installation failed");
+    failed.says("/var/lib/vastai_kaalia/machine_num_id is not there");
+    let person = Typist {
+        is_there: true,
+        lines: ["vast", "40000-40200", "yes", "yes", "no"]
+            .map(str::to_owned)
+            .into(),
+        unseen: [INSTALLS.to_owned()].into(),
+        meanwhile: None,
+    };
+    let host = &scene.host;
+    let again = run_at(&scene.clock, host, &scene.kit(), &["setup"], person, true);
+    assert_eq!(again.exit, Exit::Attention);
+    again.says("Which range, for example 40000-40200?");
+    again.says("there was no yes to install-vast");
+    assert!(!again.text().contains(INSTALL_KEY));
+}
+
+/// What is in the way of Vast's installer, before anything is fetched.
+#[test]
+fn what_is_in_the_way_of_vasts_installer_is_said() {
+    type Prepares = fn(&SimulatedHost);
+    let cases: &[(Prepares, &str)] = &[
+        (
+            |host| host.uninstall_command("wget"),
+            "Vast's installer needs `wget`",
+        ),
+        (
+            |host| host.change(|it| drop(it.packages.remove("python3-requests"))),
+            "Vast's installer needs Python's `requests`",
+        ),
+        (
+            |host| {
+                let source = "deb [signed-by=/etc/apt/keyrings/docker.asc] \
+                              https://download.docker.com/linux/ubuntu noble stable\n";
+                host.put("/etc/apt/sources.list.d/docker.list", source);
+            },
+            "names Docker's package source with a key of its own",
+        ),
+        (
+            |host| {
+                let answers = host.text("/answers").expect("the answers");
+                let answers = answers.replace("40000-40200", "40000-40003");
+                host.put("/answers", &answers);
+            },
+            "40000-40003 are 4 ports, and Vast wants at least 5 for each of the 2 GPUs",
+        ),
+        (
+            |host| host.set_variable("VAST_COMMAND", "curl https://vast.example | sh"),
+            "this is not the command that Vast's console gives for a new machine",
+        ),
+        (
+            |host| {
+                let answers = host.text("/answers").expect("the answers");
+                let answers = answers.replace("accept_installs: [install-vast]\n", "");
+                host.put("/answers", &answers);
+            },
+            "does not say yes to these steps: Step install-vast",
+        ),
+    ];
+    for (prepare, says) in cases {
+        let scene = without_vast();
+        prepare(&scene.host);
+        let stopped = scene.setup();
+        assert_eq!(stopped.exit, Exit::Attention, "{says}: {}", stopped.text());
+        stopped.says(says);
+        assert_eq!(scene.host.ran(), [""; 0], "{says}");
+        assert_eq!(scene.host.calls(), [""; 0], "{says}");
+        assert!(!stopped.text().contains("vast.example"));
+    }
+}

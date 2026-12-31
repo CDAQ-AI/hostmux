@@ -4,6 +4,8 @@
 //! What it takes for granted about Vast is in `docs/marketplaces/vast.md` and
 //! `docs/listing.md`, each with whether Vast says it or it was only seen.
 
+mod install;
+
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 #[cfg(feature = "vast-listing")]
@@ -14,8 +16,8 @@ use serde_json::{Value, json};
 #[cfg(feature = "usage")]
 use super::ReadsEarnings;
 use super::{
-    Advanced, Amount, Answer, At, Choice, Choices, Existing, Kept, ListingChoice, Offers, Options,
-    ReadsKey, Recipe, SETUP_AGAIN, Setting, Standing, Wait,
+    Advanced, Amount, Answer, At, Choice, Choices, Existing, Install, Kept, ListingChoice, Offers,
+    Options, ReadsKey, Recipe, SETUP_AGAIN, Setting, Standing, Wait,
 };
 use crate::adapter::AdapterError;
 #[cfg(feature = "vast-listing")]
@@ -33,6 +35,7 @@ use crate::engine::listing::{NotMade, Offer};
 use crate::engine::record::{Left, Record, State};
 use crate::engine::{Phase, Probe, Step};
 use crate::machine::{Container, Inventory, Machine, MachineError, Reading};
+use crate::recipe::base::is_begun;
 use crate::secret::Secret;
 use crate::service;
 
@@ -161,6 +164,8 @@ pub struct VastRecipe {
     sessions: Arc<Mutex<Vec<Arc<Session>>>>,
     /// Every key that this process was given, so that no message holds one.
     hidden: Others,
+    /// Vast's own installer, once it was fetched.
+    fetched: install::Fetched,
     #[cfg(feature = "vast-listing")]
     listers: Arc<Mutex<Vec<KnownLister>>>,
 }
@@ -205,6 +210,7 @@ impl Clone for VastRecipe {
             pace: self.pace,
             sessions: self.sessions.clone(),
             hidden: self.hidden.clone(),
+            fetched: self.fetched.clone(),
             #[cfg(feature = "vast-listing")]
             listers: self.listers.clone(),
         }
@@ -270,8 +276,8 @@ fn number(look: &dyn Look, choice: Option<&Choice>) -> Result<u64, Trouble> {
     let given = choice.and_then(|choice| choice.machine);
     if look.about(SOFTWARE)?.is_none() {
         return blocked(
-            "Vast's own software is not on this machine. Set the machine up on Vast first, as its \
-             console says",
+            "Vast's own software is not on this machine. `hostmux setup` runs Vast's installer, or \
+             set the machine up on Vast yourself first, as its console says",
         );
     }
     let unread = |why: &str| Trouble::Unknown(format!("{NUMBER_FILE}: {why}"));
@@ -727,6 +733,7 @@ impl VastRecipe {
             pace,
             sessions: Arc::default(),
             hidden: Others::default(),
+            fetched: install::Fetched::default(),
             #[cfg(feature = "vast-listing")]
             listers: Arc::default(),
         }
@@ -1228,6 +1235,40 @@ impl Recipe for VastRecipe {
         }
         steps.push(list);
         steps
+    }
+
+    fn install(&self, choices: &Choices, at: At<'_>) -> Option<Install> {
+        let choice = choices.chosen.get(NAME);
+        Some(install::install(
+            &self.fetched,
+            &self.address,
+            choice,
+            at.look,
+        ))
+    }
+
+    fn asks_for_ports(&self, look: &dyn Look) -> Option<String> {
+        let is_missing = matches!(look.about(SOFTWARE), Ok(None));
+        // One that failed has left its directory, and is run again.
+        let is_cut = Record::read(look).is_ok_and(|record| is_begun(&record, install::STEP))
+            && !matches!(look.find(NUMBER_FILE), Ok(Found::File(_)));
+        (is_missing || is_cut)
+            .then(|| install::asks_for_ports(look.gpus().map_or(1, |gpus| gpus.len())))
+    }
+
+    fn installers_key(&self) -> Option<&'static str> {
+        Some(install::COMMAND)
+    }
+
+    fn installer(&self) -> Result<Vec<u8>, String> {
+        install::program(&self.fetched, &self.address)
+    }
+
+    fn key_from(&self, name: &str, text: &str) -> Result<Secret, String> {
+        match name {
+            install::COMMAND => install::key_of(text),
+            _ => Secret::new(text).map_err(str::to_owned),
+        }
     }
 
     fn kept(&self) -> Vec<Kept> {

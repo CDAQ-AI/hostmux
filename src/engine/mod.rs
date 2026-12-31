@@ -7,13 +7,16 @@
 pub mod change;
 pub mod entry;
 pub mod host;
+pub mod installer;
 pub mod listing;
+pub mod packages;
 pub mod program;
 pub mod record;
 pub mod rooted;
 pub mod simulated;
 #[cfg(test)]
 mod tests;
+pub mod work;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -38,7 +41,8 @@ pub const SERVICE_STEP: &str = "machine-coordinator";
 pub enum Phase {
     /// What has to be there already. These steps change nothing.
     PreFlight,
-    /// A marketplace's own software. No step does this yet.
+    /// The machine's own base, and a marketplace's own software. It is a part of setup that is
+    /// planned and done by itself, before the rest can be planned.
     Install,
     /// What lets marketplaces share the machine.
     Coexist,
@@ -255,7 +259,7 @@ impl Coordinator {
     const fn of(looked: &Result<(), Miss>) -> Self {
         match looked {
             Ok(()) => Self::AsBefore,
-            Err(Miss::Failed(_)) => Self::Down,
+            Err(Miss::Failed(_) | Miss::NotBegun(_)) => Self::Down,
             Err(Miss::Unseen(_)) => Self::Unseen,
         }
     }
@@ -324,7 +328,9 @@ pub fn apply(
                 // Something else than a look at it may have failed, a read of systemd's before
                 // its new start for example. That does not say that it is down.
                 let coordinator = match miss {
-                    Miss::Failed(_) => Coordinator::of(&stays_up(act.as_look(), hands.clock, NAME)),
+                    Miss::Failed(_) | Miss::NotBegun(_) => {
+                        Coordinator::of(&stays_up(act.as_look(), hands.clock, NAME))
+                    }
                     Miss::Unseen(_) => Coordinator::Unseen,
                 };
                 (miss.why(), coordinator)
@@ -475,8 +481,19 @@ fn one(
                 }
                 Err(NotMade::Unclear(why)) => Err(HostError(why).into()),
             },
+            Change::Installer(installer) => {
+                let program = market.installer(&installer.marketplace, act.as_look());
+                let of = (installer.marketplace.clone(), installer.key.clone());
+                installer.make(act, program, hands.keys.get(&of))
+            }
             _ => change.make(act, clock, hands.keys, starts_again),
         };
+        if let Err(Miss::NotBegun(_)) = &result {
+            // There is nothing to take back here either.
+            begun.pop();
+            record.changes.clone_from(&earlier);
+            save(act, record, None)?;
+        }
         if result.is_err() {
             break;
         }
@@ -539,7 +556,7 @@ fn one(
             })
         };
         let miss = match miss {
-            Miss::Failed(_) => miss,
+            Miss::Failed(_) | Miss::NotBegun(_) => miss,
             Miss::Unseen(_) => match look_again() {
                 // Every look was answered this time, so the step can be taken back after all.
                 Err(down @ Miss::Failed(_)) => down,
@@ -948,7 +965,7 @@ pub fn undo(
                 let again = row.change.make(act, clock, hands.keys, true);
                 return Err(UninstallStop::InUse(match again {
                     Ok(()) => format!("{why} The service was started again"),
-                    Err(Miss::Failed(error)) => format!(
+                    Err(Miss::Failed(error) | Miss::NotBegun(error)) => format!(
                         "{why} The service was stopped for this and could not be started again: \
                          {error}"
                     ),
