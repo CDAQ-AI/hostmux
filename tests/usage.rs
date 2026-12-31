@@ -694,6 +694,41 @@ fn days_to_come_are_neither_missing_nor_zero() {
     assert_eq!(days.out.lines().count(), 1, "{}", days.out);
 }
 
+/// A marketplace that has no figure for three of its days.
+struct Forgets(Teller);
+
+impl Earnings for Forgets {
+    fn marketplace(&self) -> &Marketplace {
+        self.0.marketplace()
+    }
+
+    fn is_reported(&self) -> bool {
+        self.0.is_reported()
+    }
+
+    fn read(&self, first: Day, last: Day) -> Result<Statement, NoStatement> {
+        let mut said = self.0.read(first, last)?;
+        let forgotten = ["2026-01-02", "2026-01-04", "2026-01-05"];
+        said.days
+            .retain(|day, _| !forgotten.contains(&day.to_string().as_str()));
+        Ok(said)
+    }
+}
+
+/// The days without a figure are counted up to today, and none that is still to come.
+#[test]
+fn a_period_that_is_partly_ahead_lacks_only_days_that_have_come() {
+    let teller = Forgets(Teller(name("watched-1"), Source::Reported));
+    let scene = Scene::with(1, vec![Arc::new(teller)]);
+    scene.go(60);
+    scene.world.clock.advance(Duration::from_secs(9 * 86_400));
+    scene.coordinator.tick();
+    scene.usage.look_at_earnings();
+    let run = scene.run(&["usage", "--from", "2026-01-01", "--to", "2026-01-31"]);
+    run.says("watched-1 says 70.00 USD as of");
+    run.says(". 3 days have no figure.");
+}
+
 /// A period that is over, and of which nothing was recorded, has no hours and no count.
 #[test]
 fn a_spreadsheet_without_a_record_is_empty() {
