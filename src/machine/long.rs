@@ -40,7 +40,7 @@ pub(super) struct Bounds {
     pub(super) read: u64,
 }
 
-const BOUNDS: Bounds = Bounds {
+pub(super) const BOUNDS: Bounds = Bounds {
     grace: Duration::from_secs(30),
     written: 256 * 1024 * 1024,
     read: 16 * 1024 * 1024,

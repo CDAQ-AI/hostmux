@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 
-use super::long::{self, Bounds, Ended, Long, OUTPUT, RUNNING, began, run_within};
+use super::long::{BOUNDS, Bounds, Ended, Long, OUTPUT, RUNNING, began, run_within};
 use super::{Exec, Machine, MachineError, RealMachine, SystemExec};
 use crate::names::GpuId;
 use crate::temp::TempDir;
@@ -459,7 +459,7 @@ fn a_long_list_is_read_from_its_beginning() {
         is_apart: true,
         log: None,
     };
-    let ended = long::run(&list, temp.path()).expect("it ran");
+    let ended = run_within(&list, temp.path(), BOUNDS).expect("it ran");
     assert!(!ended.is_cut && ended.output.starts_with("first\n"));
     assert!(ended.output.ends_with("\nlast\n"));
 }
