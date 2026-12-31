@@ -437,6 +437,10 @@ fn every_answer_is_guarded_and_no_page_is_kept() {
         ("/files/page.css", "text/css; charset=utf-8"),
         ("/files/htmx.js", "text/javascript; charset=utf-8"),
         ("/files/typefaces.css", "text/css; charset=utf-8"),
+        #[cfg(feature = "usage")]
+        ("/files/usage.css", "text/css; charset=utf-8"),
+        #[cfg(feature = "usage")]
+        ("/files/usage.js", "text/javascript; charset=utf-8"),
     ];
     for (path, kind) in files {
         let reply = page.get(path);
@@ -966,7 +970,9 @@ fn loads_nothing_unchecked(page: &Page, body: &str) {
             let is_address = value.starts_with('/') || value.contains("://");
             let is_loading = ["src", "srcset", "href", "xlink:href", "data", "poster"];
             if !is_address && !is_loading.contains(name) {
-                assert!(!value.contains("url("), "{tag}");
+                // A pattern that is in the page itself.
+                let is_own = *name == "fill" && value.starts_with("url(#hatch-");
+                assert!(is_own || !value.contains("url("), "{tag}");
                 continue;
             }
             match (element, *name) {
@@ -1035,9 +1041,13 @@ fn every_screen_is_short_and_leads_somewhere() {
         // Our two scripts stand before everything that is loaded and every form, and then htmx.
         let scripts: Vec<_> = body.split("<script").skip(1).collect();
         if body.contains("name=\"hostmux-key\"") {
-            let [guard, own, htmx] = scripts[..] else {
+            let [guard, own, htmx, ref usage @ ..] = scripts[..] else {
                 panic!("{} scripts", scripts.len());
             };
+            assert_eq!(usage.len(), usize::from(cfg!(feature = "usage")));
+            for tag in usage {
+                assert!(tag.starts_with(" src=\"/files/usage.js?"), "{tag:.60}");
+            }
             for (tag, script) in [
                 (guard, include_str!("../src/ui/files/guard.js")),
                 (own, include_str!("../src/ui/files/page.js")),

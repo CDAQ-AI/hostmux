@@ -149,11 +149,31 @@
     event.detail.ctx.fetch = send;
   });
 
+  // A file goes to the person's downloads only once it is known to be hostmux's. The browser would
+  // fetch it without that.
+  const keep = async (address) => {
+    try {
+      const answer = await ask(address, { method: "GET" });
+      const kind = answer.headers.get("Content-Type");
+      const named = /filename="([\w.-]+)"/.exec(answer.headers.get("Content-Disposition") ?? "");
+      if (answer.status !== 200 || !named) throw new Error("no file");
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(new Blob([await answer.text()], { type: kind }));
+      link.download = named[1];
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    } catch (error) {
+      lost(error);
+    }
+  };
+
   // Links go through htmx, and so through the check above. `guard.js` has the browser follow none.
   document.addEventListener("click", (event) => {
     const link = event.target.closest?.("a[href]");
     if (!link || !event.defaultPrevented) return;
-    window.htmx.ajax("GET", link.pathname, { target: "#page", swap: "outerHTML" });
+    const address = link.pathname + link.search;
+    if (link.hasAttribute("download")) return void keep(address);
+    window.htmx.ajax("GET", address, { target: "#page", swap: "outerHTML" });
   });
 
   // What is seen and heard

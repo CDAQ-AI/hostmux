@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::iter::Sum;
-use std::ops::{Add, AddAssign};
+use std::ops::{Add, AddAssign, Sub};
 
 use serde::{Deserialize, Serialize};
 
@@ -48,6 +48,22 @@ impl Amount {
             0 => None,
             _ => Some(Self(self.0 * 3600 / seconds as i128)),
         }
+    }
+
+    /// One part of it, if it is divided into so many.
+    #[must_use]
+    pub const fn divided_by(self, parts: usize) -> Self {
+        match parts {
+            0 => self,
+            _ => Self(self.0 / parts as i128),
+        }
+    }
+
+    /// About how much it is, for a drawing or a share. Nothing is ever added up with it.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn size(self) -> f64 {
+        self.0 as f64 / PARTS as f64
     }
 
     /// Whether the two are one sum but for the rounding of so many figures, a cent for each.
@@ -119,6 +135,14 @@ impl Add for Amount {
 
     fn add(self, other: Self) -> Self {
         Self(self.0.saturating_add(other.0))
+    }
+}
+
+impl Sub for Amount {
+    type Output = Self;
+
+    fn sub(self, other: Self) -> Self {
+        Self(self.0.saturating_sub(other.0))
     }
 }
 

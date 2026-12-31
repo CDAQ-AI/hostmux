@@ -3,6 +3,12 @@
 
 #![cfg(feature = "usage")]
 
+#[path = "support/page.rs"]
+#[allow(dead_code)]
+mod page;
+#[path = "support/scene.rs"]
+#[allow(dead_code)]
+mod scene;
 #[path = "support/served.rs"]
 mod served;
 #[path = "support/setup.rs"]
@@ -28,134 +34,18 @@ use hostmux::Exit;
 use hostmux::adapter::Scope;
 use hostmux::clock::Clock;
 use hostmux::coordinator::book::Kind;
-use hostmux::coordinator::{Alert, Caller, Coordinator, HoldRequest, TICK};
+use hostmux::coordinator::{Alert, Caller, HoldRequest};
 use hostmux::engine::simulated::SimulatedHost;
-use hostmux::local::{self, Limits, Server, client};
 use hostmux::names::{Class, Marketplace};
+use hostmux::usage::Day;
 use hostmux::usage::earnings::{Earned, Earnings, NoStatement, Source, Statement};
 use hostmux::usage::money::Amount;
-use hostmux::usage::{Day, Usage};
+use scene::{Scene, start};
 use serde_json::{Value, json};
-use served::{kit, ready, serve};
-use support::{Run, Typist, assert_same, run_at};
+use served::{kit, ready};
+use support::assert_same;
 use temp::TempDir;
 use world::{World, cdaq, name, tick_later};
-
-/// A machine that is set up, with a coordinator that keeps a record.
-struct Scene {
-    host: SimulatedHost,
-    world: World,
-    directory: TempDir,
-    coordinator: Arc<Coordinator>,
-    usage: Arc<Usage>,
-    readers: Vec<Arc<dyn Earnings>>,
-}
-
-impl Scene {
-    fn new(gpus: u32) -> Self {
-        Self::with(gpus, Vec::new())
-    }
-
-    fn with(gpus: u32, readers: Vec<Arc<dyn Earnings>>) -> Self {
-        let world = World::new(gpus, &[Scope::Gpu]);
-        let directory = TempDir::new();
-        let (coordinator, usage) = start(&world, &directory, &readers);
-        let scene = Self {
-            host: ready(),
-            world,
-            directory,
-            coordinator,
-            usage,
-            readers,
-        };
-        scene.serve();
-        scene
-    }
-
-    /// Has the simulated machine ask the coordinator at a socket of its own.
-    fn serve(&self) {
-        serve(&self.host, &self.coordinator);
-        let socket = self.directory.path().join(format!("{:p}", self.usage));
-        let listener = local::bind(&socket).expect("a socket");
-        let me = nix::unistd::geteuid().as_raw();
-        let callers = BTreeMap::from([(me, Caller::Host)]);
-        let server = Server::new(self.coordinator.clone(), callers, Limits::default());
-        hostmux::threads::start("test", move || server.serve(&listener)).expect("a thread");
-        let text = self.host.text(served::SETTINGS).expect("the settings");
-        let digest = hostmux::digest::sha256(text.as_bytes());
-        self.host
-            .set_coordinator(Some(Arc::new(move |method, path, body| {
-                let (status, mut answer) = client::ask(&socket, method, path, body)?;
-                if path == "/v1/report" {
-                    answer["status"]["settings_digest"] = json!(digest);
-                }
-                Ok((status, answer))
-            })));
-    }
-
-    /// The coordinator ends, and another one starts after this time.
-    fn restart(&mut self, after: Duration) {
-        self.world.clock.advance(after);
-        (self.coordinator, self.usage) = start(&self.world, &self.directory, &self.readers);
-        self.serve();
-    }
-
-    /// Goes on for so long, with a look at each tick.
-    fn go(&self, seconds: u64) {
-        for _ in 0..seconds / TICK.as_secs() {
-            tick_later(&self.world, &self.coordinator);
-        }
-        self.world
-            .clock
-            .advance(Duration::from_secs(seconds % TICK.as_secs()));
-    }
-
-    fn take(&self, reference: &str, gpus: &[usize]) -> String {
-        let request = self.world.request(reference, gpus);
-        let hold = self.coordinator.create_hold(&cdaq(), &request);
-        hold.expect("a hold").id
-    }
-
-    fn release(&self, id: &str) {
-        let released = self.coordinator.release_hold(&Caller::Host, id, None);
-        released.expect("released");
-    }
-
-    fn run(&self, args: &[&str]) -> Run {
-        self.type_in(args, &[])
-    }
-
-    fn type_in(&self, args: &[&str], lines: &[&str]) -> Run {
-        let person = Typist {
-            is_there: !lines.is_empty(),
-            lines: lines.iter().map(|line| (*line).to_owned()).collect(),
-            ..Typist::default()
-        };
-        run_at(&self.world.clock, &self.host, &kit(), args, person, true)
-    }
-
-    fn json(&self, args: &[&str]) -> Value {
-        let run = self.run(&[&["usage", "--json"], args].concat());
-        assert_eq!(run.exit, Exit::Ok, "{}", run.text());
-        serde_json::from_str(&run.out).expect("one line of JSON")
-    }
-
-    fn record(&self) -> String {
-        let file = self.directory.path().join("usage/2026-01.jsonl");
-        fs::read_to_string(file).expect("the record")
-    }
-}
-
-fn start(
-    world: &World,
-    directory: &TempDir,
-    readers: &[Arc<dyn Earnings>],
-) -> (Arc<Coordinator>, Arc<Usage>) {
-    let usage = Usage::new(directory.path(), world.clock.clone(), readers.to_vec());
-    let (parts, book) = (world.parts(), world.disk.book());
-    let coordinator = Coordinator::start_recording(parts, book, usage.clone());
-    (Arc::new(coordinator), usage)
-}
 
 fn row<'a>(answer: &'a Value, marketplace: &str) -> &'a Value {
     let rows = answer["marketplaces"].as_array().expect("rows");
@@ -745,7 +635,8 @@ mod vast {
     use hostmux::recipe::{Kit, list};
 
     use super::*;
-    use crate::support::SETUP;
+    use crate::page::{Page, limits};
+    use crate::support::{Run, SETUP, Typist, run_at};
     use crate::vastdouble::{self, KEY, MACHINE, OTHER_MACHINE};
 
     /// Fields of the answer that no part of hostmux may keep, show or send on.
@@ -1059,12 +950,17 @@ mod vast {
             it
         }
 
-        fn run(&self, args: &[&str]) -> Run {
+        fn kit(&self) -> Kit {
             let text = include_str!("../marketplaces.yaml");
             let recipe = VastRecipe::new(&self.vast.address(), self.clock.clone(), Pace::default());
             let list = list::read(text).expect("the list");
             let mut kit = Kit::new(list, |_| true, vec![Box::new(recipe)]);
             kit.can_displace = false;
+            kit
+        }
+
+        fn run(&self, args: &[&str]) -> Run {
+            let kit = self.kit();
             run_at(&self.clock, &self.host, &kit, args, Typist::default(), true)
         }
 
@@ -1129,6 +1025,49 @@ mod vast {
         it.runs(&[OFF, &["--yes"]].concat());
         assert_eq!(it.settings(), before);
         it.run(OFF).says("is not read already. Nothing to do");
+    }
+
+    /// The page turns earnings on and off as the command does, with its plan and its question.
+    #[test]
+    fn the_page_turns_earnings_on_as_the_command_does() {
+        let (by_page, by_hand) = (Connected::new(), Connected::new());
+        let clock = by_page.clock.clone();
+        let page = Page::start_at(clock, &by_page.host, by_page.kit(), true, limits());
+        page.open();
+        for (what, args) in [("earnings-on", ON), ("earnings-off", OFF)] {
+            let before = by_page.host.content();
+            let fields = [("what", what), ("name", "vast")];
+            let mut asks = page.goes_on("/do", &fields, "/doing");
+            while asks.value("question").is_none() {
+                assert!(!asks.headline().contains("ended"), "{}", asks.whole_text());
+                std::thread::sleep(Duration::from_millis(10));
+                asks = page.get("/doing");
+            }
+            if what == "earnings-on" {
+                asks.says("needs the permission billing_read");
+            }
+            assert_same(&by_page.host.content(), &before, "before the yes");
+            let question = asks.value("question").expect("a question");
+            let fields = [("question", question.as_str()), ("answer", "yes")];
+            let mut end = page.goes_on("/answer", &fields, "/doing");
+            while !end.headline().contains("ended") {
+                std::thread::sleep(Duration::from_millis(10));
+                end = page.get("/doing");
+            }
+            assert!(
+                end.headline().contains("ended well"),
+                "{}",
+                end.whole_text()
+            );
+            by_hand.runs(&[args, &["--yes"]].concat());
+            assert_eq!(by_page.settings(), by_hand.settings(), "{what}");
+        }
+        let by_hand = by_hand.host.content();
+        assert_same(&by_page.host.content(), &by_hand, "on and off again");
+        for name in ["nowhere", "--yes", ""] {
+            let fields = [("what", "earnings-on"), ("name", name)];
+            assert_eq!(page.form("/do", &fields).status, 422, "{name}");
+        }
     }
 
     fn entry_key(settings: &Value) -> &str {

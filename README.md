@@ -62,7 +62,7 @@ More in [How it works](docs/how-it-works.md).
 | Who comes first | [`set priority` and `reserve`](docs/priority-and-reserve.md): whether a renter may take a GPU from another one, and GPUs that you keep for one marketplace | Done, tested on a simulated machine. An earlier build has run on one real host with one GPU, `reserve` also with a renter there. No renter was displaced |
 | **First release** | Signed releases, an installer, and [`upgrade`](docs/upgrade.md) | Built, tested against a double of the releases page. An earlier build has run on one real host with a test key, `upgrade` also while a hold stood. No release has been made |
 | Web page | [Setup, status and every later change in a browser](docs/web.md), served from your machine (`ui`) | Built, tested in a browser on a simulated machine |
-| Usage | [Which marketplace rented your GPUs and when](docs/usage.md), with earnings where a marketplace reports them (`usage`) | Built for the terminal, tested on a simulated machine and against a double of Vast. Not in the first release. In a build only if you ask for it |
+| Usage | [Which marketplace rented your GPUs and when](docs/usage.md), with earnings where a marketplace reports them (`usage`) | Built for the terminal and the web page, tested on a simulated machine and against a double of Vast. Not in the first release. In a build only if you ask for it |
 | Fresh machines | Setup also installs each marketplace's own software | Planned |
 | More marketplaces | Each one after its own test on a real machine | Planned |
 | Windows | hostmux on Windows hosts | Planned |

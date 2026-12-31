@@ -18,6 +18,10 @@ It says what [`hostmux status`](status.md) says, from the same place: hostmux's 
 
 Each status has the time that it is from, and the time at which the coordinator last looked. If the coordinator does not run, or cannot be asked, the page says that and not that all is well. The holds are then those that it wrote down last, and none can be cleared before it answers again. If hostmux itself no longer answers, the page says that what it shows is not current any more.
 
+## Usage
+
+In a build that has [`usage`](usage.md#on-the-web-page), which no release does yet, "Usage" beside "Now" leads to which marketplace had your GPUs and when, and what that earned.
+
 ## Everything else
 
 | On the page | The command |
@@ -32,6 +36,7 @@ Each status has the time that it is from, and the time at which the coordinator 
 | Upgrade hostmux | [`upgrade`](upgrade.md) |
 | Uninstall | [`uninstall`](uninstall.md) |
 | See changes | [`status --changes`](status.md) |
+| Clear the record, and turn earnings on or off, in a build that has `usage` | [`usage clear`, `usage earnings`](usage.md#on-the-web-page) |
 | Set up again | [`setup`](setup.md) |
 
 Each button begins the command that stands in the table, and the page shows its name and what it prints. Where the command asks you something at a terminal, the page asks it. It changes nothing before you typed `yes` to the plan that is on the page. A rehearsal has no plan to say yes to: the page says what it does, and a button begins it. "Leave it" ends a command that waits for your answer, and so does beginning another one, which cannot be done while one works, stopping the page, or 30 minutes without use. Nothing is changed then, and the command says so. An answer counts only for the question that you saw: if another tab went on meanwhile, the page shows how it is now and asks again.

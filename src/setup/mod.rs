@@ -5,6 +5,8 @@ pub mod answers;
 pub mod desk;
 #[cfg(feature = "usage")]
 mod earnings;
+#[cfg(feature = "usage")]
+pub mod figures;
 pub mod glance;
 mod lost;
 mod one;
@@ -39,7 +41,7 @@ pub use self::priority::set;
 pub use self::release::release;
 pub use self::remove::remove;
 #[cfg(feature = "usage")]
-pub use self::renters::renters;
+pub use self::renters::{Rows, renters};
 use self::repair::has_not_said;
 pub use self::repair::repair;
 pub use self::reserve::reserve;

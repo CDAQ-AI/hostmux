@@ -4,6 +4,8 @@
 //! shows what `setup` does, through [`crate::setup::page`], and knows nothing of marketplaces or
 //! of how a machine is changed.
 
+#[cfg(feature = "usage")]
+mod charts;
 mod files;
 mod form;
 mod gate;
@@ -13,6 +15,8 @@ mod proof;
 mod status;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "usage")]
+mod usage;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -37,6 +41,8 @@ use crate::recipe::Kit;
 use crate::secret::keep_out_of_dumps;
 use crate::setup::Hosts;
 use crate::setup::desk::{self, Action, Desk, Talk};
+#[cfg(feature = "usage")]
+use crate::setup::figures::{self, Figures};
 use crate::setup::glance::{self, Glance};
 use crate::setup::page::{Form, Run, Screen, Wizard, Wrong};
 use crate::{FIRST_SCREEN_CREDIT, VERSION};
@@ -205,6 +211,9 @@ struct Server<'a> {
     desk: Desk,
     /// How the machine stood when it was looked at last, for every page that asks.
     seen: Mutex<Option<(Instant, Arc<Glance>)>>,
+    /// What was asked of the rental record last, with when that was.
+    #[cfg(feature = "usage")]
+    figures: Mutex<Vec<(Asked, Instant, Told)>>,
     newer: Mutex<Newer>,
     /// This program was the installed one, and is it no more.
     program: Mutex<Installed>,
@@ -219,6 +228,18 @@ struct Server<'a> {
     open: Mutex<Open>,
     is_awake: AtomicBool,
 }
+
+/// A stretch of the rental record that a page asks for.
+#[cfg(feature = "usage")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    Period(figures::Period),
+    Day(crate::usage::Day),
+}
+
+/// What the coordinator said to that, or why it did not.
+#[cfg(feature = "usage")]
+type Told = Result<Arc<Figures>, String>;
 
 /// How long an answer waits for a command to ask or end, so that no page is shown in between.
 const SETTLES: Duration = Duration::from_millis(700);
@@ -289,6 +310,8 @@ pub fn serve(
         clock,
         desk: Desk::default(),
         seen: Mutex::default(),
+        #[cfg(feature = "usage")]
+        figures: Mutex::default(),
         newer: Mutex::default(),
         program: Mutex::default(),
         gate: Gate::new(address.port(), limits.link)?,
@@ -461,6 +484,8 @@ impl Server<'_> {
     fn has_changed(&self) {
         self.see_program();
         *locked(&self.seen) = None;
+        #[cfg(feature = "usage")]
+        locked(&self.figures).clear();
         *locked(&self.newer) = Newer::default();
         // How long nobody uses the page is counted from the end of a run.
         *locked(&self.used) = Instant::now();
@@ -497,6 +522,58 @@ impl Server<'_> {
         let glance = Arc::new(glance::glance(&*self.look, self.kit, self.clock));
         *seen = Some((Instant::now(), glance.clone()));
         glance
+    }
+
+    /// What the rental record says. As with [`Self::glance`], whoever asks while another does waits
+    /// for that answer, so however many pages are open, the coordinator is asked once.
+    #[cfg(feature = "usage")]
+    fn figures(&self, asked: Asked) -> Told {
+        let mut known = locked(&self.figures);
+        known.retain(|(_, at, _)| at.elapsed() < self.limits.look);
+        if let Some((.., told)) = known.iter().find(|it| it.0 == asked) {
+            return told.clone();
+        }
+        let (look, kit, clock) = (&*self.look, self.kit, self.clock);
+        let told = match asked {
+            Asked::Period(period) => figures::of_period(look, kit, clock, period),
+            Asked::Day(day) => figures::figures(look, kit, clock, day, day),
+        };
+        let told = told.map(Arc::new);
+        known.push((asked, Instant::now(), told.clone()));
+        told
+    }
+
+    /// The page on usage, or its table for a spreadsheet.
+    #[cfg(feature = "usage")]
+    fn usage(&self, request: &Request, path: &str, query: &str) -> Reply {
+        let asked = usage::Asked::read(query);
+        let told = self.figures(Asked::Period(asked.period));
+        let it = match told {
+            Ok(it) => it,
+            Err(why) => return self.page(request, 200, &usage::silent(&asked, &why)),
+        };
+        if path == usage::CSV {
+            let (name, body) = usage::csv(&asked, &it);
+            return Reply {
+                status: 200,
+                headers: format!(
+                    "Content-Type: text/csv; charset=utf-8\r\nCache-Control: no-store\r\n\
+                     Content-Disposition: attachment; filename=\"{name}\"\r\n"
+                ),
+                body,
+                is_last: false,
+            };
+        }
+        let opened = asked.day(&it).map(|day| self.figures(Asked::Day(day)));
+        let opened = match opened.transpose() {
+            Ok(opened) => opened,
+            Err(why) => return self.page(request, 200, &usage::silent(&asked, &why)),
+        };
+        // The status has the names of the GPUs.
+        let glance = self.glance();
+        let gpus = glance.gpus.as_deref().unwrap_or_default();
+        let page = usage::usage(&self.at_desk(), asked, &it, opened.as_deref(), gpus);
+        self.page(request, 200, &page)
     }
 
     /// What the pages of a machine that is set up are made with.
@@ -638,6 +715,8 @@ impl Server<'_> {
             *locked(&self.used) = Instant::now();
         }
         match form {
+            #[cfg(feature = "usage")]
+            None if [usage::PATH, usage::CSV].contains(&path) => self.usage(request, path, query),
             None => self.look(request, path),
             Some(form) => match self.gate.has_token(form.get("token")) {
                 Ok(()) => self.take_form(request, path, &form),
@@ -869,11 +948,13 @@ impl Server<'_> {
                            Vary: HX-Request-Type\r\n"
             .to_owned();
         let current = request.header("hx-current-url").unwrap_or_default();
-        // The path alone, which is one of ours if there is a page.
-        let is_there = current
-            .split('?')
-            .next()
-            .is_some_and(|it| it.ends_with(path));
+        // The path alone, which is one of ours if there is a page, or the address that the page
+        // has for itself.
+        let (path, current) = match page.address() {
+            Some(address) => (address, current),
+            None => (path, current.split('?').next().unwrap_or_default()),
+        };
+        let is_there = current.ends_with(path);
         let is_new = path != pages::NOW.path && (path == "/" || !is_there);
         if is_part && status == 200 && request.method == "GET" && is_new {
             headers.push_str(&format!("HX-Push-Url: {path}\r\n"));

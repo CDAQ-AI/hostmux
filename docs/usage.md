@@ -46,6 +46,30 @@ Idle             372.7  25.9%
 
 `sudo hostmux status` also says for how long each free GPU has been idle.
 
+## On the web page
+
+`sudo hostmux ui` has the same figures. On a machine that is set up, "Usage" stands beside "Now" over the status, in a build that has `usage`. A sentence says which marketplace came first. Below it are two totals, the hours that were rented and what was earned. Choose one, and the charts show that. You choose the period too: 7 days, 14 days, or since setup, which is 400 days at the most.
+
+| View | What it shows |
+| --- | --- |
+| **Marketplaces** | A row for each: its hours and share, what it earned, its rentals, and a small chart of its days. All the small charts have one scale |
+| **Days** | A column for each day, up to a line for all GPUs all day. More than 62 days are shown as weeks, which begin on Monday |
+| **Trend** | Each marketplace's part of the whole, and its running total |
+| **Timeline** | A strip for each GPU with a block for each rental. The strips show time in both measures |
+| **Calendar** | A month, with one day of it opened |
+| **Payouts** | What each marketplace owes you, the payouts that it lists, and how it pays, as far as it says so |
+
+- **Every figure is one that `usage` has.** The page asks the coordinator as the command does, once in a few seconds at the most however many pages are open. It asks no marketplace. The days are those of UTC here too.
+- **"Download as CSV"** gives the table of `--csv` for the period: with `--by-day` for Days, Trend and Calendar, and with `--rentals` for Timeline.
+- **An estimate is hatched** in every chart, and beside its amount the page says that it is one. A total with one in it says how much of it that is.
+- **What was not recorded has a pattern of its own** and is never shown as idle. Days before the record began are shown like that too.
+- **Charts of earnings are in dollars.** What a marketplace pays in something else stands beside them in its own unit, in no chart and in no sum. A marketplace without a figure shows none, which is not the same as zero.
+- **No amount stands on a single rental or GPU,** because no marketplace says what one earned.
+- **Many short rentals are one block** in the Timeline if they are too close to be told apart, and it says how many it has. The table under it has the latest 200, and the CSV up to 5000.
+- **To clear the record, or to turn earnings on or off,** use the buttons under "Earnings and the record". Each begins the command of that name, with the same plan and the same question.
+
+Each mark says what it is if you point at it. With the keyboard, go to a chart with Tab, and from mark to mark with the arrow keys. Every chart's figures are also in a table.
+
 ## What each figure is
 
 | Figure | What it counts |

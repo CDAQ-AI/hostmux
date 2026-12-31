@@ -20,7 +20,7 @@ const SCRIPT: &str = "text/javascript; charset=utf-8";
 /// Every file that a page loads. A browser can check a style and a script, and neither a typeface
 /// nor a drawing. So there are none of these here: whoever has the port after hostmux would be
 /// asked for them. CDAQ's colours are in a folder of their own, which a fork replaces.
-pub(super) static FILES: LazyLock<[Served; 5]> = LazyLock::new(|| {
+pub(super) static FILES: LazyLock<Vec<Served>> = LazyLock::new(|| {
     let served = |path, kind, bytes: Cow<'static, [u8]>| Served {
         path,
         kind,
@@ -28,7 +28,7 @@ pub(super) static FILES: LazyLock<[Served; 5]> = LazyLock::new(|| {
         bytes,
     };
     let style = |path, text: &'static str| served(path, CSS, text.as_bytes().into());
-    [
+    vec![
         style(
             "/files/cdaq-tokens.css",
             include_str!("files/cdaq/tokens.css"),
@@ -40,6 +40,14 @@ pub(super) static FILES: LazyLock<[Served; 5]> = LazyLock::new(|| {
             "/files/htmx.js",
             SCRIPT,
             include_bytes!("files/htmx/htmx.min.js").into(),
+        ),
+        #[cfg(feature = "usage")]
+        style("/files/usage.css", include_str!("files/usage.css")),
+        #[cfg(feature = "usage")]
+        served(
+            "/files/usage.js",
+            SCRIPT,
+            include_bytes!("files/usage.js").into(),
         ),
     ]
 });

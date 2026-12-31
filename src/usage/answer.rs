@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::earnings::{Earned, Kept, Payout, Source, Trouble};
 use super::money::Amount;
@@ -19,7 +19,7 @@ pub const MOST_RENTALS: usize = 5000;
 const MOST_MISSING: u64 = DAY / 100;
 
 /// Seconds of GPUs. One GPU for an hour is 3600, and so are two for half an hour.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seconds {
     /// How long the machine was watched. It counts once, however many GPUs there are.
     pub recorded_s: u64,
@@ -46,7 +46,7 @@ impl From<&Time> for Seconds {
 }
 
 /// A stretch of time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stretch {
     /// Its start.
     pub from: Timestamp,
@@ -55,7 +55,7 @@ pub struct Stretch {
 }
 
 /// A month whose file was set aside.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Aside {
     /// The month.
     pub month: Month,
@@ -66,7 +66,7 @@ pub struct Aside {
 }
 
 /// One marketplace in the period.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Row {
     /// The marketplace.
     pub marketplace: Marketplace,
@@ -78,10 +78,12 @@ pub struct Row {
     pub rentals: usize,
     /// How long a rental in the middle lasted, of those that ended in the period.
     pub median_s: Option<u64>,
+    /// How long the longest of those lasted.
+    pub longest_s: Option<u64>,
 }
 
 /// One day.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DayRow {
     /// The day, in UTC.
     pub day: Day,
@@ -91,7 +93,7 @@ pub struct DayRow {
 }
 
 /// Somebody who had GPUs.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rental {
     /// Names it.
     pub id: String,
@@ -124,7 +126,7 @@ impl From<Had> for Rental {
 }
 
 /// What one marketplace says that was earned there.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Earnings {
     /// The marketplace.
     pub marketplace: Marketplace,
@@ -153,7 +155,7 @@ pub struct Earnings {
 }
 
 /// Amounts of one unit from every marketplace together.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Total {
     /// The unit.
     pub unit: String,
@@ -164,7 +166,7 @@ pub struct Total {
 }
 
 /// All that is known of a period.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Answer {
     /// The first day that was asked for, in UTC.
     pub from: Day,
@@ -174,6 +176,8 @@ pub struct Answer {
     pub since: Option<Timestamp>,
     /// Until when.
     pub until: Option<Timestamp>,
+    /// Every GPU that the record has in it.
+    pub gpus: Vec<GpuId>,
     /// The whole period together.
     pub total: Seconds,
     /// When nothing was recorded between the two, because the coordinator did not run or could
@@ -244,6 +248,7 @@ impl Answer {
             to,
             since: tally.since,
             until: tally.until,
+            gpus: tally.gpus.into_iter().collect(),
             total: (&tally.total).into(),
             not_recorded: gaps
                 .map(|(from, until)| Stretch {
@@ -284,12 +289,14 @@ fn row(name: &Marketplace, tally: &Tally) -> Row {
         let ended = had.ended?;
         Some(ended.unix() - had.span.since.unix())
     });
+    let long: Vec<u64> = long.collect();
     Row {
         marketplace: name.clone(),
         rented_s,
         share: (all > 0).then(|| rented_s as f64 / all as f64),
         rentals: its.len(),
-        median_s: median(long.collect()),
+        longest_s: long.iter().copied().max(),
+        median_s: median(long),
     }
 }
 

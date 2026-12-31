@@ -26,10 +26,13 @@ use crate::usage::{Day, KEPT_DAYS};
 const DAYS: u64 = 30;
 
 /// Which table is shown.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Rows {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rows {
+    /// One for each marketplace.
     Marketplaces,
+    /// One for each day.
     Days,
+    /// One for each rental.
     Rentals,
 }
 
@@ -134,7 +137,12 @@ fn refuse(exit: Exit, why: &str, session: &mut Session<'_>) -> io::Result<Exit> 
 }
 
 /// Has the coordinator answer. Otherwise it says why it does not, and what to exit with.
-fn ask(look: &dyn Look, kit: &Kit, first: Day, last: Day) -> Result<Value, (Exit, String)> {
+pub(super) fn ask(
+    look: &dyn Look,
+    kit: &Kit,
+    first: Day,
+    last: Day,
+) -> Result<Value, (Exit, String)> {
     let path = format!("/v1/usage?from={first}&to={last}");
     match look.read_coordinator(&socket(look), &path) {
         Ok((200, answer)) if answer["marketplaces"].is_array() => Ok(answer),
@@ -314,13 +322,13 @@ fn hours(seconds: &Value) -> String {
     hours_of(seconds.as_u64().unwrap_or(0))
 }
 
-fn hours_of(seconds: u64) -> String {
+pub(super) fn hours_of(seconds: u64) -> String {
     let tenths = (seconds + 180) / 360;
     format!("{}.{}", tenths / 10, tenths % 10)
 }
 
 /// A length of time for a person.
-fn long(seconds: u64) -> String {
+pub(super) fn long(seconds: u64) -> String {
     let (days, hours, minutes) = (seconds / 86_400, seconds / 3600 % 24, seconds / 60 % 60);
     match (days, hours, minutes) {
         (0, 0, 0) => format!("{seconds} s"),
@@ -384,7 +392,9 @@ fn write(out: &mut dyn Write, kit: &Kit, answer: &Value, rows: Rows) -> io::Resu
     writeln!(out, "{from} to {to}, in days of UTC")?;
     let Some(since) = time(&answer["since"]) else {
         writeln!(out, "Nothing was recorded in this period.")?;
-        write_aside(out, answer)?;
+        for says in set_aside(answer) {
+            show::wrapped(out, "", &says)?;
+        }
         return write_earnings(out, kit, answer);
     };
     writeln!(out)?;
@@ -398,63 +408,70 @@ fn write(out: &mut dyn Write, kit: &Kit, answer: &Value, rows: Rows) -> io::Resu
     let until = text(&answer["until"]);
     let says = format!("Recorded: {}, from {since} to {until}.", long(recorded));
     show::wrapped(out, "", &says)?;
+    for says in not_recorded(answer).iter().chain(&set_aside(answer)) {
+        show::wrapped(out, "", says)?;
+    }
+    if let Some(says) = cannot_be_written(answer) {
+        show::wrapped(out, "", &says)?;
+    }
+    write_earnings(out, kit, answer)
+}
+
+/// For how long and when nothing was recorded, if so.
+pub(super) fn not_recorded(answer: &Value) -> Option<String> {
     let gaps = list(&answer["not_recorded"]);
     let gaps = gaps.iter().filter_map(|gap| {
         let (from, until) = (time(&gap["from"])?, time(&gap["until"])?);
         Some((until.unix() - from.unix(), from, until))
     });
     let gaps: Vec<(u64, Timestamp, Timestamp)> = gaps.collect();
-    if let Some((longest, from, until)) = gaps.iter().max_by_key(|gap| gap.0) {
-        let sum: u64 = gaps.iter().map(|gap| gap.0).sum();
-        let which = match gaps.len() {
-            1 => format!("from {from} to {until}"),
-            count => format!(
-                "{count} times, the longest {} from {from} to {until}",
-                long(*longest)
-            ),
-        };
-        let says = format!(
-            "Not recorded: {}, {which}. The coordinator did not run then, could not write, or had a \
-             wrong clock. Who had the GPUs is not known, so this is in no hour and no share above.",
-            long(sum)
-        );
-        show::wrapped(out, "", &says)?;
-    }
-    write_aside(out, answer)?;
-    if answer["record_error"].is_string() {
-        let says = format!(
-            "THE RECORD CANNOT BE WRITTEN NOW: {}. Holds go on as before.",
-            text(&answer["record_error"])
-        );
-        show::wrapped(out, "", &says)?;
-    }
-    write_earnings(out, kit, answer)
+    let (longest, from, until) = gaps.iter().max_by_key(|gap| gap.0)?;
+    let sum: u64 = gaps.iter().map(|gap| gap.0).sum();
+    let which = match gaps.len() {
+        1 => format!("from {from} to {until}"),
+        count => format!(
+            "{count} times, the longest {} from {from} to {until}",
+            long(*longest)
+        ),
+    };
+    Some(format!(
+        "Not recorded: {}, {which}. The coordinator did not run then, could not write, or had a \
+         wrong clock. Who had the GPUs is not known, so this is in no hour and no share above.",
+        long(sum)
+    ))
 }
 
-fn write_aside(out: &mut dyn Write, answer: &Value) -> io::Result<()> {
-    for aside in list(&answer["set_aside"]) {
+/// What became of each month whose file was set aside.
+pub(super) fn set_aside(answer: &Value) -> Vec<String> {
+    let all = list(&answer["set_aside"]).into_iter().map(|aside| {
         if aside["why"] == "clock" {
-            let says = format!(
+            return format!(
                 "The record of {} went further than the machine's clock, which was wrong then or \
                  before. What lay ahead of the clock is in no figure here. It was not deleted: a \
                  file with all of it is set aside.",
                 text(&aside["month"])
             );
-            show::wrapped(out, "", &says)?;
-            continue;
         }
         let again = match aside["goes_on_at"].as_str() {
             Some(at) => format!("The record goes on at {}.", printable(at)),
             None => "The record does not go on in this period.".to_owned(),
         };
-        let says = format!(
+        format!(
             "The record of {} could not be used, and its file was set aside. What was in it is not \
              in any figure here. {again}",
             text(&aside["month"])
-        );
-        show::wrapped(out, "", &says)?;
-    }
-    Ok(())
+        )
+    });
+    all.collect()
+}
+
+/// That the record cannot be written now, if so.
+pub(super) fn cannot_be_written(answer: &Value) -> Option<String> {
+    let why = answer["record_error"].as_str()?;
+    Some(format!(
+        "THE RECORD CANNOT BE WRITTEN NOW: {}. Holds go on as before.",
+        printable(why)
+    ))
 }
 
 fn write_marketplaces(out: &mut dyn Write, kit: &Kit, answer: &Value) -> io::Result<()> {
@@ -522,11 +539,14 @@ fn rented(seconds: &Value) -> BTreeMap<String, u64> {
 /// The seconds of a day of which nothing was recorded. One that is not over lacks only what was
 /// missed of it so far, up to `last`.
 fn missing(day: &Value, last: Option<Timestamp>) -> u64 {
+    let recorded = day["recorded_s"].as_u64().unwrap_or(0);
     let whole = Day::try_from(text(&day["day"])).ok().zip(last);
-    let whole = whole.map_or(0, |(day, last)| {
-        last.unix().saturating_sub(day.start()).min(86_400)
-    });
-    whole.saturating_sub(day["recorded_s"].as_u64().unwrap_or(0))
+    whole.map_or(0, |(day, last)| missing_of(day, recorded, last))
+}
+
+pub(super) fn missing_of(day: Day, recorded: u64, last: Timestamp) -> u64 {
+    let whole = last.unix().saturating_sub(day.start()).min(86_400);
+    whole.saturating_sub(recorded)
 }
 
 fn write_days(out: &mut dyn Write, kit: &Kit, answer: &Value) -> io::Result<()> {
@@ -643,7 +663,7 @@ fn write_earnings(out: &mut dyn Write, kit: &Kit, answer: &Value) -> io::Result<
 }
 
 /// What a marketplace says of the earnings, and what it does not.
-fn in_words(kit: &Kit, said: &Value) -> String {
+pub(super) fn in_words(kit: &Kit, said: &Value) -> String {
     let title = title(kit, &text(&said["marketplace"]));
     let mut words = Vec::new();
     let why = &said["trouble"]["why"];
@@ -751,7 +771,7 @@ const NOBODYS: [(&str, &str); 3] = [
 ];
 
 /// One table for another program. Lengths are in seconds, so nothing is rounded.
-fn csv(out: &mut dyn Write, answer: &Value, rows: Rows) -> io::Result<()> {
+pub(super) fn csv(out: &mut dyn Write, answer: &Value, rows: Rows) -> io::Result<()> {
     let mut line = |cells: &[Value]| {
         let cells: Vec<String> = cells.iter().map(cell).collect();
         writeln!(out, "{}", cells.join(","))

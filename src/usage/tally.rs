@@ -3,7 +3,7 @@
 //! Each second of each GPU counts once. If two renters were on one, which hostmux is there to
 //! prevent, it counts for the one who had it first.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -71,6 +71,8 @@ pub struct Tally {
     pub since: Option<Timestamp>,
     /// Where the count ends.
     pub until: Option<Timestamp>,
+    /// Every GPU that counts in it.
+    pub gpus: BTreeSet<GpuId>,
     /// Everything together.
     pub total: Time,
     /// By day, for each day of which something was recorded.
@@ -111,6 +113,8 @@ struct Sweep {
     /// Where the last recorded stretch ended.
     left_at: Option<u64>,
     seats: BTreeMap<GpuId, Seat>,
+    /// Every GPU that was counted.
+    gpus: BTreeSet<GpuId>,
     /// Everybody so far, with where their marketplace is in `names`.
     had: Vec<(Had, usize)>,
     places: BTreeMap<String, usize>,
@@ -144,12 +148,15 @@ impl Sweep {
             return;
         }
         self.first.get_or_insert(from);
-        let kinds: Vec<As> = self
-            .seats
-            .values()
-            .filter(|seat| seat.is_there || !seat.on.is_empty())
-            .map(|seat| self.kind_of(seat))
-            .collect();
+        let mut kinds: Vec<As> = Vec::with_capacity(self.seats.len());
+        for (gpu, seat) in &self.seats {
+            if seat.is_there || !seat.on.is_empty() {
+                kinds.push(self.kind_of(seat));
+                if !self.gpus.contains(gpu) {
+                    self.gpus.insert(gpu.clone());
+                }
+            }
+        }
         while from < to {
             let day = from / DAY;
             let end = to.min((day + 1) * DAY);
@@ -310,6 +317,7 @@ impl Sweep {
         Tally {
             since: since.map(moment),
             until: since.map(|_| moment(end)),
+            gpus: self.gpus,
             total,
             days,
             gaps: gaps.collect(),
@@ -341,6 +349,7 @@ pub fn tally(directory: &Path, first: Day, last: Day, live: Option<Extent>) -> i
         at: None,
         left_at: None,
         seats: BTreeMap::new(),
+        gpus: BTreeSet::new(),
         had: Vec::new(),
         places: BTreeMap::new(),
         names: Vec::new(),

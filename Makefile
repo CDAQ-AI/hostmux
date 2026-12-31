@@ -26,7 +26,7 @@ TESTS_none := --workspace
 TESTS_priority := --workspace
 TESTS_vast := --lib --bins --test adapters --test service --test vast --test vast_model --test setup_vast --test one --test rehearsal --test rehearsal_cases --test docs
 TESTS_upgrade := --lib --bins --test upgrade --test docs --test destinations
-TESTS_usage := --lib --bins --test usage --test local_interface --test docs
+TESTS_usage := --lib --bins --test usage --test usage_page --test ui --test desk --test local_interface --test destinations --test docs
 TESTS_full := --workspace
 
 # The features of a released program, here and nowhere else. A release leaves out the
@@ -73,6 +73,7 @@ $(SETS:%=test-%): test-%:
 # browser that is not found is a failure.
 browser: ## Test the page of `ui` in Chrome or Chromium (CHROME=<path>; SCREENSHOTS=<directory> keeps pictures)
 	cargo test --locked --test browser -- --ignored
+	cargo test --locked $(USAGE) --test usage_browser -- --ignored
 
 model: ## Play many random histories (HISTORIES=<number>), or one again with all that happens (SEED=<number>)
 	HISTORIES=$(HISTORIES) SEED=$(SEED) cargo test --release --locked --test model -- --nocapture

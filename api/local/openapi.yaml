@@ -710,7 +710,7 @@ components:
     Usage:
       type: object
       required:
-        [from, to, since, until, total, not_recorded, set_aside, record_error, marketplaces, days, rentals, rentals_left_out, earnings, earned]
+        [from, to, since, until, gpus, total, not_recorded, set_aside, record_error, marketplaces, days, rentals, rentals_left_out, earnings, earned]
       properties:
         from: { $ref: "#/components/schemas/Day" }
         to: { $ref: "#/components/schemas/Day" }
@@ -726,6 +726,10 @@ components:
           oneOf:
             - $ref: "#/components/schemas/Time"
             - type: "null"
+        gpus:
+          type: array
+          description: Every GPU that the record has in this period.
+          items: { $ref: "#/components/schemas/GpuId" }
         total: { $ref: "#/components/schemas/UsageSeconds" }
         not_recorded:
           type: array
@@ -764,7 +768,7 @@ components:
           type: array
           items:
             type: object
-            required: [marketplace, rented_s, share, rentals, median_s]
+            required: [marketplace, rented_s, share, rentals, median_s, longest_s]
             properties:
               marketplace: { $ref: "#/components/schemas/Marketplace" }
               rented_s:
@@ -781,6 +785,9 @@ components:
               median_s:
                 type: [integer, "null"]
                 description: How long the one in the middle lasted, of those that ended.
+              longest_s:
+                type: [integer, "null"]
+                description: How long the longest of those lasted.
         days:
           type: array
           description: Each day of which something was recorded.
