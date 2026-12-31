@@ -36,6 +36,7 @@ jobs:
           - test-priority
           - test-vast
           - test-upgrade
+          - test-usage
           - test-full
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -79,6 +80,7 @@ jobs:
           - msrv-priority
           - msrv-vast
           - msrv-upgrade
+          - msrv-usage
           - msrv-full
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -146,7 +146,7 @@ fn a_released_program_leaves_out_what_is_not_decided() {
     assert!(features.contains(&"upgrade"));
     for feature in features {
         assert!(
-            feature != "priority" && feature != "vast-listing",
+            !["priority", "vast-listing", "usage"].contains(&feature),
             "{feature}"
         );
     }
@@ -159,8 +159,13 @@ fn the_changelog_promises_no_command_that_a_release_leaves_out() {
     let features = MAKEFILE
         .lines()
         .find_map(|line| line.strip_prefix("RELEASE := "));
-    let has_priority = features.expect("the features").contains("priority");
-    assert!(has_priority || !released.contains("set priority"));
+    let features = features.expect("the features");
+    for (feature, says) in [("priority", "set priority"), ("usage", "`usage`")] {
+        assert!(
+            features.contains(feature) || !released.contains(says),
+            "{says}"
+        );
+    }
 }
 
 /// The build with doubles of the compiler and of `readelf`: the last says what the program is.

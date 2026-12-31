@@ -22,6 +22,9 @@ vast-listing = ["vast"]
 # `hostmux upgrade` fetches a release from the project's page and checks it. A build without
 # it has to be replaced by hand.
 upgrade = ["dep:rustls", "dep:ureq"]
+# `hostmux usage`: the record of which marketplace had each GPU and when, and the earnings that
+# a marketplace reports. A build without it keeps no record and asks nobody for earnings.
+usage = []
 
 [dependencies]
 nix = { version = "0.32.0", default-features = false, features = ["fs", "process", "signal", "socket", "term", "user"] }

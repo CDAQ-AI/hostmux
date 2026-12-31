@@ -162,7 +162,8 @@ Each of these builds a plan first. Rules 2 and 3 apply to every one.
 | Stop with one marketplace | `sudo hostmux remove <marketplace>` |
 | Keep some GPUs for one marketplace | `sudo hostmux reserve <marketplace> <number>` |
 | Change the priority setting | `sudo hostmux set priority <never_displace\|on_demand_first>` |
-| See which marketplace rented the GPUs | `hostmux usage` |
+| See which marketplace rented the GPUs | `sudo hostmux usage`, if `commands[]` has it as available. [Usage and earnings](usage.md) |
+| Have hostmux read what a marketplace paid | `sudo hostmux usage earnings on <marketplace>`. Show the owner its plan with `--dry-run` first: the key needs a further permission |
 | Move to a newer release | `sudo hostmux upgrade` |
 | Stop using hostmux | `hostmux uninstall` |
 

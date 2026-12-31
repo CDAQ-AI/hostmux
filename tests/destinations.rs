@@ -168,7 +168,9 @@ fn found(text: &str) -> Vec<String> {
                         && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
                 });
             // The files the coordinator keeps look like hosts and are not.
-            let is_file = host.ends_with(".json") || host.ends_with(".new");
+            let is_file = [".json", ".jsonl", ".new"]
+                .iter()
+                .any(|end| host.ends_with(end));
             // Three numbers are a version. Four are an address.
             let is_version =
                 labels.len() == 3 && labels.iter().all(|label| label.parse::<u32>().is_ok());

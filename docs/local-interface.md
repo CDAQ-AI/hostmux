@@ -20,6 +20,8 @@ There is no key. The coordinator asks the system which user opened the connectio
 | `releaseHold` | `POST /v1/holds/{id}/release` | Give them back |
 | `streamEvents` | `GET /v1/events` | Your whole view as one line of JSON, now and each time it changes |
 | `getReport` | `GET /v1/report` | The host only: everything that `hostmux status` shows |
+| `getUsage` | `GET /v1/usage` | The host only, and only in a build with the feature `usage`: [who had the GPUs](usage.md), and what that earned |
+| `clearUsage` | `POST /v1/usage/clear` | The same: remove that record |
 
 ## What your agent must do
 
@@ -63,7 +65,7 @@ A grant asks every marketplace, one after another, and waits its turn behind oth
 
 | Operation | Timeout |
 | --- | --- |
-| `getStatus`, `listGpus`, `getReport` | 10 seconds |
+| `getStatus`, `listGpus`, `getReport`, `getUsage` | 10 seconds |
 | `releaseHold` | 600 seconds |
 | `createHold` | 600 seconds more than your `wait_s` |
 | `streamEvents` | 45 seconds without a line, which is three heartbeats |

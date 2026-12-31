@@ -395,8 +395,23 @@ impl Picture {
     }
 
     /// Takes in what the coordinator says.
-    fn take(&mut self, kit: &Kit, now: Timestamp, report: Value, entries: &[Named]) {
+    fn take(&mut self, kit: &Kit, now: Timestamp, mut report: Value, entries: &[Named]) {
         let attention = Standing::NeedsAttention;
+        let usage = report["usage"].take();
+        for gpu in report["gpus"].as_array_mut().into_iter().flatten() {
+            let since = &usage["idle_since"][text(&gpu["id"])];
+            if gpu["holder"].is_null() && since.is_string() {
+                gpu["idle_since"] = since.clone();
+            }
+        }
+        if usage["record_error"].is_string() {
+            let why = format!(
+                "the rental record cannot be written, so `hostmux usage` does not show all that \
+                 happens now. Holds go on as before: {}",
+                text(&usage["record_error"])
+            );
+            self.note(attention, why);
+        }
         self.runs = Some(true);
         self.marketplaces = list(&report["marketplaces"]);
         self.repairs = list(&report["repairs"]);
@@ -718,7 +733,11 @@ pub(super) fn who_has(kit: &Kit, gpu: &Value, now: Timestamp) -> String {
             text(&gpu["class"]).replace('_', "-"),
             ago(time(&gpu["since"]), now)
         ),
-        None if gpu["available"] == json!(true) => "free".to_owned(),
+        // Only a coordinator with a rental record knows since when.
+        None if gpu["available"] == json!(true) => match time(&gpu["idle_since"]) {
+            Some(since) => format!("free, {}", ago(Some(since), now)),
+            None => "free".to_owned(),
+        },
         None => "nobody holds it, and something still runs on it".to_owned(),
     }
 }

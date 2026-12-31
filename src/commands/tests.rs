@@ -37,7 +37,7 @@ fn summaries_fit_one_line_of_help() {
 
 #[test]
 fn a_command_that_only_lists_changes_nothing() {
-    for name in ["check", "status", "verify", "usage", "commands", "help"] {
+    for name in ["check", "status", "verify", "commands", "help"] {
         let command = find(name).unwrap_or_else(|| panic!("{name} is missing"));
         assert!(!command.changes, "{name} must not change anything");
     }
@@ -45,7 +45,13 @@ fn a_command_that_only_lists_changes_nothing() {
 
 #[test]
 fn find_knows_listed_commands_only() {
-    assert_eq!(find("usage").map(|c| c.status), Some(Status::Planned));
+    // `usage` itself only reads, but `usage clear` and `usage earnings` do not.
+    let (status, changes) = match cfg!(feature = "usage") {
+        true => (Status::Available, true),
+        false => (Status::Planned, false),
+    };
+    let usage = find("usage").expect("it is listed");
+    assert_eq!((usage.status, usage.changes), (status, changes));
     assert_eq!(find("commands").map(|c| c.status), Some(Status::Available));
     assert_eq!(find("Setup"), None);
     assert_eq!(find(""), None);

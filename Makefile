@@ -4,30 +4,33 @@
 MSRV := $(shell sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml).0
 
 # The option to displace a renter can be left out of a build, and so can the
-# adapter for Vast, from that the call that lists, and `upgrade`. Clippy, which also
-# compiles, sees all five builds. Every test runs in the smallest and in the largest, and in
+# adapter for Vast, from that the call that lists, `upgrade` and `usage`. Clippy, which also
+# compiles, sees all six builds. Every test runs in the smallest and in the largest, and in
 # the others those that such a build changes. The one with the adapter alone is the one that
 # must list nothing.
 PRIORITY := --features priority
 VAST := --features vast
 UPGRADE := --features upgrade
-FULL := --features priority,vast,vast-listing,upgrade
+USAGE := --features usage
+FULL := --features priority,vast,vast-listing,upgrade,usage
 
-# The five builds, and the tests that run in each. `.github/workflows/ci.yml` names the same.
-SETS := none priority vast upgrade full
+# The six builds, and the tests that run in each. `.github/workflows/ci.yml` names the same.
+SETS := none priority vast upgrade usage full
 FEATURES_none :=
 FEATURES_priority := $(PRIORITY)
 FEATURES_vast := $(VAST)
 FEATURES_upgrade := $(UPGRADE)
+FEATURES_usage := $(USAGE)
 FEATURES_full := $(FULL)
 TESTS_none := --workspace
 TESTS_priority := --workspace
 TESTS_vast := --lib --bins --test adapters --test service --test vast --test vast_model --test setup_vast --test one --test rehearsal --test rehearsal_cases --test docs
 TESTS_upgrade := --lib --bins --test upgrade --test docs --test destinations
+TESTS_usage := --lib --bins --test usage --test local_interface --test docs
 TESTS_full := --workspace
 
 # The features of a released program, here and nowhere else. A release leaves out the
-# listing on Vast and the option to displace a renter.
+# listing on Vast, the option to displace a renter, and `usage`.
 RELEASE := vast,upgrade
 
 # Cargo builds from vendor/ and not from the registry (.cargo/config.toml), so

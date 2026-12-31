@@ -204,6 +204,7 @@ impl Document {
                         "array" => value.is_array(),
                         "string" => value.is_string(),
                         "integer" => value.as_f64().is_some_and(|number| number.fract() == 0.0),
+                        "number" => value.is_number(),
                         "boolean" => value.is_boolean(),
                         "null" => value.is_null(),
                         other => panic!("an unknown type {other}"),
@@ -257,9 +258,13 @@ impl Document {
                         }
                     }
                 }
+                // `properties` above refuses what this one would.
+                "additionalProperties" if rule == false => {}
                 "additionalProperties" => {
-                    // `properties` above refuses what this one would.
-                    assert_eq!(rule, &Value::Bool(false));
+                    assert!(schema["properties"].is_null(), "this checks a map alone");
+                    for value in value.as_object().into_iter().flat_map(|map| map.values()) {
+                        self.check(rule, value)?;
+                    }
                 }
                 "items" => {
                     for item in value.as_array().into_iter().flatten() {
@@ -347,10 +352,15 @@ fn the_server_and_the_document_have_the_same_operations() {
         .iter()
         .flat_map(|(path, methods)| {
             let methods = methods.as_object().expect("methods");
-            methods.iter().map(move |(method, operation)| {
-                let id = operation["operationId"].as_str().expect("a name");
-                (method.to_uppercase(), path.clone(), id.to_owned())
-            })
+            // Only a build with the feature serves these, as the document says.
+            let is_served = cfg!(feature = "usage") || !path.starts_with("/v1/usage");
+            methods
+                .iter()
+                .filter(move |_| is_served)
+                .map(move |(method, operation)| {
+                    let id = operation["operationId"].as_str().expect("a name");
+                    (method.to_uppercase(), path.clone(), id.to_owned())
+                })
         })
         .collect();
     let served: BTreeSet<_> = OPERATIONS
@@ -383,8 +393,11 @@ fn the_server_and_the_document_have_the_same_operations() {
 
 #[test]
 fn every_error_code_in_the_code_is_in_the_document() {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/local/mod.rs");
-    let source = fs::read_to_string(source).expect("the server's code");
+    let source = ["src/local/mod.rs", "src/local/usage.rs"].map(|path| {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+        fs::read_to_string(path).expect("the server's code")
+    });
+    let source = source.concat();
     let mut used = BTreeSet::new();
     // A code follows its status, or is the first thing given to `problem`.
     for (at, _) in source.match_indices('"') {
@@ -708,7 +721,13 @@ fn answers_may_grow_and_requests_are_strict() {
         assert!(rules.contains(rule), "no rule on {rule}");
     }
     let status = &World::new(1, &[]).start().view(&cdaq()).status;
-    assert_eq!(status.interface, document.0["info"]["version"]);
+    if cfg!(feature = "usage") {
+        assert_eq!(status.interface, document.0["info"]["version"]);
+    } else {
+        // The document says of itself which one a build without the feature serves.
+        let says = format!("One without it serves {}.", status.interface);
+        assert!(rules.contains(&says), "{says}");
+    }
 }
 
 // Callers that misbehave.
@@ -954,4 +973,166 @@ fn the_socket_replaces_only_a_socket() {
     fs::write(&file, "kept").expect("a file");
     assert!(local::bind(&file).is_err());
     assert_eq!(fs::read_to_string(&file).expect("the file"), "kept");
+}
+
+/// Every kind of answer about the rental record, from one that has everything in it.
+#[cfg(feature = "usage")]
+#[test]
+fn what_is_said_of_the_record_is_as_the_document_says() {
+    use hostmux::names::Marketplace;
+    use hostmux::usage::earnings::{Earned, Earnings, NoStatement, Payout, Source, Statement};
+    use hostmux::usage::money::Amount;
+    use hostmux::usage::{Day, Usage};
+
+    /// It gives figures once, and then refuses.
+    struct Fickle(Marketplace, std::sync::atomic::AtomicBool, bool);
+    impl Earnings for Fickle {
+        fn marketplace(&self) -> &Marketplace {
+            &self.0
+        }
+        fn is_reported(&self) -> bool {
+            false
+        }
+        fn read(&self, _: Day, last: Day) -> Result<Statement, NoStatement> {
+            if self.1.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                let permission = "read_things".to_owned();
+                return Err(NoStatement::NotPermitted { permission });
+            }
+            let one = Amount::from_number(1.25).expect("an amount");
+            let earned = Earned {
+                amount: one,
+                source: Source::Estimated,
+                gpu: self.2.then_some(one),
+                storage: None,
+                bandwidth: None,
+            };
+            let payout = Payout {
+                day: last,
+                amount: one,
+                state: "paid".to_owned(),
+            };
+            Ok(Statement {
+                unit: "USD".to_owned(),
+                net_of: self.2.then(|| "a fee".to_owned()),
+                days: [(last, earned)].into(),
+                balance: self.2.then_some(one),
+                payouts: self.2.then(|| vec![payout]),
+            })
+        }
+    }
+
+    let document = Document::read();
+    let world = World::new(2, &[Scope::Gpu]);
+    let directory = TempDir::new();
+    let start = |refuses: bool| {
+        let fickle = |name: &str, has_all| {
+            let name = Marketplace::try_from(name).expect("a name");
+            Arc::new(Fickle(name, refuses.into(), has_all)) as Arc<dyn Earnings>
+        };
+        let readers = vec![fickle("cdaq", true), fickle("second", false)];
+        let usage = Usage::new(directory.path(), world.clock.clone(), readers);
+        let (parts, book) = (world.parts(), world.disk.book());
+        let coordinator = Coordinator::start_recording(parts, book, usage.clone());
+        (usage, Arc::new(coordinator))
+    };
+    let (usage, coordinator) = start(false);
+    let host = open_door(&coordinator, Some(Caller::Host), Limits::default());
+    let ask = |door: &Door, method: &str, path: &str, expected| {
+        let (status, answer) = door.ask(method, path, None);
+        let bare = path.split('?').next().expect("a path");
+        document.check_answer(method, bare, "application/json", status, &answer);
+        assert_eq!(status, expected, "{method} {path}: {answer}");
+        answer
+    };
+    ask(&host, "GET", "/v1/usage", 200);
+    usage.look_at_earnings();
+    world.markets[0].rent(&world.gpu(1), Class::Interruptible);
+    let (status, _) = host.ask(
+        "POST",
+        "/v1/holds",
+        Some(&{
+            let mut kept = hold(&world, "k", 0);
+            kept["standing"] = json!(true);
+            kept["marketplace"] = json!("cdaq");
+            kept
+        }),
+    );
+    assert_eq!(status, 201);
+    world::tick_later(&world, &coordinator);
+    // It stops, and starts again two hours later.
+    world.clock.advance(Duration::from_secs(7200));
+    let (usage, coordinator) = start(true);
+    let host = open_door(&coordinator, Some(Caller::Host), Limits::default());
+    let agent = open_door(&coordinator, Some(cdaq()), Limits::default());
+    usage.look_at_earnings();
+    world.markets[0].finish(&world.gpu(1));
+    for _ in 0..3 {
+        world::tick_later(&world, &coordinator);
+    }
+    let answer = ask(&host, "GET", "/v1/usage", 200);
+    assert_eq!(
+        answer["earnings"][0]["trouble"]["why"]["kind"],
+        "not_permitted"
+    );
+    assert_eq!(answer["earned"][0]["amount"], "2.50");
+    assert_eq!(answer["not_recorded"].as_array().map(Vec::len), Some(1));
+    assert!(answer["marketplaces"][2]["median_s"].is_u64(), "{answer}");
+    let report = host.ask("GET", "/v1/report", None).1;
+    document.check_answer("GET", "/v1/report", "application/json", 200, &report);
+    assert!(report["usage"]["idle_since"][world.gpu(1).as_str()].is_string());
+
+    // What one marketplace earned is nothing for another one's agent, nor who had what when.
+    for (method, path) in [("GET", "/v1/usage"), ("POST", "/v1/usage/clear")] {
+        assert_eq!(code(&ask(&agent, method, path, 403)), "forbidden");
+    }
+    assert!(
+        agent
+            .ask("GET", "/v1/gpus", None)
+            .1
+            .to_string()
+            .find("idle")
+            .is_none()
+    );
+    for query in [
+        "from=today",
+        "to=2026-02-30",
+        "x=1",
+        "from=1990-01-01",
+        "from=2026-02-01&to=2026-01-01",
+        "from=2026-01-01&from=2026-01-01",
+    ] {
+        ask(&host, "GET", &format!("/v1/usage?{query}"), 400);
+    }
+
+    let file = directory.path().join("usage/2026-01.jsonl");
+    let text = fs::read_to_string(&file).expect("the record");
+    fs::write(&file, text.replacen("began", "x", 1)).expect("a damaged file");
+    let answer = ask(&host, "GET", "/v1/usage", 200);
+    let aside = &answer["set_aside"][0];
+    assert_eq!(
+        (&aside["month"], &aside["why"]),
+        (&json!("2026-01"), &json!("damaged"))
+    );
+    let copy = directory.path().join("usage/2026-01.jsonl.aside-5-clock");
+    fs::write(copy, "").expect("a copy");
+    let answer = ask(&host, "GET", "/v1/usage", 200);
+    assert_eq!(answer["set_aside"][1]["why"], "clock");
+    ask(&host, "POST", "/v1/usage/clear", 200);
+    let answer = ask(&host, "GET", "/v1/usage", 200);
+    assert_eq!(
+        (&answer["since"], &answer["set_aside"]),
+        (&Value::Null, &json!([]))
+    );
+    fs::remove_dir_all(directory.path().join("usage")).expect("it goes");
+    fs::write(directory.path().join("usage"), "no directory").expect("a file");
+    ask(&host, "GET", "/v1/usage", 500);
+    ask(&host, "POST", "/v1/usage/clear", 500);
+    world::tick_later(&world, &coordinator);
+    let report = host.ask("GET", "/v1/report", None).1;
+    assert!(report["usage"]["record_error"].is_string(), "{report}");
+
+    // One that keeps none says so.
+    let door = open_door(&world.start(), Some(Caller::Host), Limits::default());
+    ask(&door, "GET", "/v1/usage", 404);
+    ask(&door, "POST", "/v1/usage/clear", 404);
 }

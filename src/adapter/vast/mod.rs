@@ -37,6 +37,8 @@
 mod account;
 mod answers;
 mod client;
+#[cfg(feature = "usage")]
+mod earnings;
 mod key;
 #[cfg(feature = "vast-listing")]
 mod listing;
@@ -56,8 +58,10 @@ pub use account::{Owned, Shown, disk_beside_blocks, is_about_the_key};
 use answers::{
     Contract, Contracts, Created, Instance, Instances, Machine, Machines, Offer, Offers,
 };
-pub use client::{CALLS, LISTING_CALLS, Pace};
+pub use client::{CALLS, EARNINGS_CALLS, LISTING_CALLS, Pace};
 use client::{Call, Client, LONGEST_PAUSE, Limit, Silence};
+#[cfg(feature = "usage")]
+pub use earnings::{EarningsReader, PERMISSION as EARNINGS_PERMISSION};
 pub use key::{Key, Others};
 #[cfg(feature = "vast-listing")]
 pub use listing::Lister;
@@ -139,6 +143,9 @@ pub struct Vast {
     /// What Vast last said of the machine itself, and when.
     about: Mutex<Option<(Duration, Machine)>>,
     memory: Mutex<Memory>,
+    /// Reads what was earned, if the host turned that on.
+    #[cfg(feature = "usage")]
+    earnings: Option<Arc<EarningsReader>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -390,15 +397,28 @@ impl Vast {
             .key_file
             .as_ref()
             .ok_or("the settings do not name the file with the key, as \"key_file\"")?;
-        Self::new(Parts {
+        let key = read(file)?;
+        #[cfg(feature = "usage")]
+        let earnings = options.earnings.then(|| {
+            let clock = Arc::new(SystemClock::default());
+            let pace = Pace::default();
+            EarningsReader::new(client::ADDRESS, machine_id, key.clone(), clock, pace)
+        });
+        let vast = Self::new(Parts {
             address: client::ADDRESS.to_owned(),
             machine_id,
-            key: read(file)?,
+            key,
             machine: Arc::new(RealMachine::new(SystemExec::new(COMMAND_LIMIT))),
             clock: Arc::new(SystemClock::default()),
             pace: Pace::default(),
             proofs: options.state_directory.as_ref().map(|dir| dir.join(PROOFS)),
-        })
+        })?;
+        #[cfg(feature = "usage")]
+        let vast = Self {
+            earnings: earnings.transpose()?.map(Arc::new),
+            ..vast
+        };
+        Ok(vast)
     }
 
     /// An adapter from its parts.
@@ -423,6 +443,8 @@ impl Vast {
             machine: parts.machine,
             about: Mutex::default(),
             memory: Mutex::new(Memory::new(parts.proofs, parts.machine_id)),
+            #[cfg(feature = "usage")]
+            earnings: None,
         })
     }
 
@@ -1425,6 +1447,12 @@ fn picture(
 impl Adapter for Vast {
     fn marketplace(&self) -> &Marketplace {
         &self.name
+    }
+
+    #[cfg(feature = "usage")]
+    fn earnings(&self) -> Option<Arc<dyn crate::usage::earnings::Earnings>> {
+        let reader = Arc::clone(self.earnings.as_ref()?);
+        Some(reader)
     }
 
     fn scope(&self) -> Scope {

@@ -125,6 +125,7 @@ Each failure has a chosen direction, and the direction is always away from a dou
 | The coordinator cannot write to its disk | Nothing is granted or released, and agents are told that no holds can be taken. If the disk may have kept a grant that was refused, its block stays until the disk works again. |
 | What is known of the blocks on Vast is lost or damaged | The coordinator starts. If the file was there and could not be used, the service's log says so. Each block is looked at anew and none that a held GPU may rest on is removed. If one may have paused a renter, no new hold is granted until that is settled, and the service's log names the renter. |
 | The record of holds is gone or damaged | The coordinator does not start, and leaves every block as it is. Starting without it could free a GPU that has a renter. Setup writes the first one, so one that is missing was lost, whatever else went with it. [`repair --lost-holds`](status.md#if-the-holds-are-lost) shows what is still known, and begins with a new one after your yes. |
+| The rental record of a build with the feature `usage` cannot be written or read | Holds go on, because the record decides nothing. The service's log and `status` say so. What happened meanwhile is written once that works again, and a file that cannot be read is set aside. |
 | A block is taken away by someone else while a GPU is held | The GPU is on offer there until it is blocked again. That comes before anything else that is open at that marketplace. |
 | A marketplace shows something that is wrong and can still be read | No new hold is granted and the service's log says why. Its renters are still seen, and keep their GPUs on every other marketplace. |
 | A marketplace fails in several ways, one after the other | The service's log tells you once when it starts and once when all of it is over. If it stopped no hold at first and then does, it tells you that too. |
@@ -166,7 +167,7 @@ A key is typed at a prompt that does not echo or into the [web page](web.md#your
 
 ## What is stored, and where
 
-hostmux has no database. It keeps plain files on the machine, under `/var/lib/hostmux`, which only its own user can enter: the current holds with the renters last seen and the steps of setup that no longer hold (`holds.json`), what is known of the blocks on Vast (`vast-blocks.json`), and, once usage is built, one small file per month of who held each GPU and when. Nothing is sent anywhere.
+hostmux has no database. It keeps plain files on the machine, under `/var/lib/hostmux`, which only its own user can enter: the current holds with the renters last seen and the steps of setup that no longer hold (`holds.json`), what is known of the blocks on Vast (`vast-blocks.json`), and, in a build with the feature `usage`, one small file per month of who held each GPU and when, with what a marketplace says that it earned if you turn that on ([Usage and earnings](usage.md)). Nothing is sent anywhere.
 
 The record of setup's changes is apart from them, in `/var/lib/hostmux-setup/changes.json`, which only root can read or write. Root undoes what it says, so the coordinator's user may not be able to change it.
 

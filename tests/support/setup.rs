@@ -362,6 +362,8 @@ fn run_on(
         "status" => setup::status(&args[1..], kit, &mut session),
         "release" => setup::release(&args[1..], kit, &mut session),
         "repair" => setup::repair(&args[1..], kit, &mut session),
+        #[cfg(feature = "usage")]
+        "usage" => setup::renters(&args[1..], kit, &mut session),
         "upgrade" => setup::upgrade(&args[1..], kit, &mut session),
         other => panic!("{other}"),
     };

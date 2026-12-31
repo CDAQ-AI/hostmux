@@ -72,6 +72,7 @@ impl Note {
                 ("gpu_gone", Vec::new())
             }
             Alert::StorageFailed(_) => ("storage_failed", Vec::new()),
+            Alert::UsageNotRecorded(_) => ("usage_not_recorded", Vec::new()),
             Alert::StillBlocked(name) => ("still_blocked", vec![name.clone()]),
             Alert::Unwatched(name) => ("not_watched", vec![name.clone()]),
             Alert::RepairNeeded {

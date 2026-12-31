@@ -197,6 +197,13 @@ pub trait Adapter: Send + Sync {
     /// Some blocks may remain, or it cannot be told whether one harms someone.
     /// The coordinator asks again, and grants nothing meanwhile.
     fn unblock(&self, keep: &Block) -> Result<(), AdapterError>;
+
+    /// What reads the host's earnings there, if the host turned that on. It is asked on another
+    /// thread, and nothing above ever waits for it.
+    #[cfg(feature = "usage")]
+    fn earnings(&self) -> Option<std::sync::Arc<dyn crate::usage::earnings::Earnings>> {
+        None
+    }
 }
 
 /// What the settings say about one watched marketplace.
@@ -206,6 +213,10 @@ pub struct Options {
     pub machine: Option<u64>,
     /// The file that holds the coordinator's key, and nothing else.
     pub key_file: Option<PathBuf>,
+    /// Whether the host's earnings there are read.
+    #[cfg(feature = "usage")]
+    #[serde(default)]
+    pub earnings: bool,
     /// The coordinator's directory. It is not a setting of the marketplace's.
     #[serde(skip)]
     pub state_directory: Option<PathBuf>,

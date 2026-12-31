@@ -130,6 +130,8 @@ fn dispatch(args: &[String], session: &mut Session<'_>) -> io::Result<Exit> {
         ("repair", args) => setup::repair(args, &Kit::of_this_build(), session),
         ("release", args) => setup::release(args, &Kit::of_this_build(), session),
         ("verify", args) => setup::verify(args, &Kit::of_this_build(), session),
+        #[cfg(feature = "usage")]
+        ("usage", args) => setup::renters(args, &Kit::of_this_build(), session),
         ("ui", args) => ui::ui(args, &Kit::of_this_build(), session),
         ("upgrade", args) => setup::upgrade(args, &Kit::of_this_build(), session),
         ("uninstall", args) => setup::uninstall(args, &Kit::of_this_build(), session),

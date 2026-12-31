@@ -26,6 +26,8 @@ pub mod setup;
 mod text;
 pub mod threads;
 pub mod ui;
+#[cfg(feature = "usage")]
+pub mod usage;
 #[cfg(any(feature = "vast", feature = "upgrade"))]
 mod web;
 pub mod yaml;

@@ -138,6 +138,11 @@ fn the_readme_lists_the_commands_as_the_tool_does() {
     assert_eq!(rows.len(), COMMANDS.len(), "one row for each command");
 
     for (row, command) in rows.iter().zip(COMMANDS) {
+        // The table is of a release, which leaves this one out.
+        if cfg!(feature = "usage") && command.name == "usage" {
+            assert_eq!((row[2], row[3]), ("No", "Not yet"));
+            continue;
+        }
         let expected = [
             format!("`{}`", command.name),
             command.summary.to_owned(),
@@ -197,7 +202,14 @@ fn read(path: &str) -> String {
 fn the_page_on_the_local_interface_lists_its_operations() {
     let page = read("docs/local-interface.md");
     let rows = page.lines().filter(|line| line.contains("` | `")).count();
-    assert_eq!(rows, OPERATIONS.len(), "one row for each operation");
+    // Only a build with the feature `usage` has the last two, and the page says so.
+    let left_out = if cfg!(feature = "usage") { 0 } else { 2 };
+    assert_eq!(
+        rows,
+        OPERATIONS.len() + left_out,
+        "one row for each operation"
+    );
+    assert!(page.contains("feature `usage`"));
     for (method, path, name) in OPERATIONS {
         let row = format!("| `{name}` | `{method} {path}` |");
         assert!(page.contains(&row), "the page has no row {row}");
@@ -386,6 +398,58 @@ fn the_page_on_vast_says_what_the_adapter_does() {
         .collect();
     let key = format!(r#"{{ "api": {{ {} }} }}"#, permissions.join(", "));
     assert!(page.contains(&key), "the page does not show the key {key}");
+}
+
+/// The one call for earnings is in the page's table, with the permission and the key for it. So
+/// is what the page on usage says of each option.
+#[cfg(all(feature = "vast", feature = "usage"))]
+#[test]
+fn the_pages_say_what_reading_earnings_takes() {
+    use hostmux::adapter::vast::{EARNINGS_CALLS, EARNINGS_PERMISSION, PERMISSIONS};
+    let page = read("docs/marketplaces/vast.md");
+    let (_, table) = page
+        .split_once("<!-- earnings-calls:start -->")
+        .expect("the start");
+    let (table, _) = table
+        .split_once("<!-- earnings-calls:end -->")
+        .expect("the end");
+    let rows: Vec<&str> = table
+        .lines()
+        .filter(|line| line.starts_with("| `"))
+        .collect();
+    let expected: Vec<String> = EARNINGS_CALLS
+        .iter()
+        .map(|(method, path, purpose)| format!("| `{method} {path}` | {purpose} |"))
+        .collect();
+    assert_eq!(rows, expected);
+    let all = PERMISSIONS.iter().chain([&EARNINGS_PERMISSION]);
+    let all: Vec<String> = all.map(|name| format!("\"{name}\": {{}}")).collect();
+    let key = format!(r#"{{ "api": {{ {} }} }}"#, all.join(", "));
+    assert!(page.contains(&key), "the page does not show the key {key}");
+    let recipe = hostmux::recipe::vast::VastRecipe::of_this_build();
+    let offer = recipe.earnings().expect("it can");
+    assert!(offer.key.contains(EARNINGS_PERMISSION), "{}", offer.key);
+    let usage = read("docs/usage.md");
+    assert!(usage.contains(&format!("| `{EARNINGS_PERMISSION}` |")));
+}
+
+#[cfg(feature = "usage")]
+#[test]
+fn the_page_on_usage_has_every_option_and_file() {
+    let page = read("docs/usage.md");
+    let help = find("usage").expect("usage").details;
+    for line in help.lines().filter(|line| line.starts_with("  --")) {
+        let option = line.trim().split_once("  ").expect("what it does").0;
+        assert!(page.contains(&format!("`{option}`")), "{option}");
+    }
+    for exit in ["0", "4", "1", "3"] {
+        assert!(help.contains(&format!("\n  {exit}  ")));
+        assert!(page.contains(&format!("| `{exit}` |")), "{exit}");
+    }
+    let days = hostmux::usage::KEPT_DAYS.to_string();
+    assert!(page.contains(&format!("older than {days} days")) && help.contains(&days));
+    let directory = format!("/{}`", hostmux::usage::DIRECTORY);
+    assert!(page.contains(&directory), "{directory}");
 }
 
 /// The page on listing has every value that is sent, and the calls of the build that

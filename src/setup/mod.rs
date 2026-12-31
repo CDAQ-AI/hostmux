@@ -3,6 +3,8 @@
 
 pub mod answers;
 pub mod desk;
+#[cfg(feature = "usage")]
+mod earnings;
 pub mod glance;
 mod lost;
 mod one;
@@ -12,6 +14,8 @@ mod priority;
 mod rehearsal;
 mod release;
 mod remove;
+#[cfg(feature = "usage")]
+mod renters;
 mod repair;
 mod reserve;
 mod show;
@@ -34,6 +38,8 @@ use self::page::{Given, Progress};
 pub use self::priority::set;
 pub use self::release::release;
 pub use self::remove::remove;
+#[cfg(feature = "usage")]
+pub use self::renters::renters;
 use self::repair::has_not_said;
 pub use self::repair::repair;
 pub use self::reserve::reserve;

@@ -62,7 +62,7 @@ More in [How it works](docs/how-it-works.md).
 | Who comes first | [`set priority` and `reserve`](docs/priority-and-reserve.md): whether a renter may take a GPU from another one, and GPUs that you keep for one marketplace | Done, tested on a simulated machine. An earlier build has run on one real host with one GPU, `reserve` also with a renter there. No renter was displaced |
 | **First release** | Signed releases, an installer, and [`upgrade`](docs/upgrade.md) | Built, tested against a double of the releases page. An earlier build has run on one real host with a test key, `upgrade` also while a hold stood. No release has been made |
 | Web page | [Setup, status and every later change in a browser](docs/web.md), served from your machine (`ui`) | Built, tested in a browser on a simulated machine |
-| Usage | Which marketplace rented your GPUs and when, with earnings where a marketplace reports them (`usage`) | Planned |
+| Usage | [Which marketplace rented your GPUs and when](docs/usage.md), with earnings where a marketplace reports them (`usage`) | Built for the terminal, tested on a simulated machine and against a double of Vast. Not in the first release. In a build only if you ask for it |
 | Fresh machines | Setup also installs each marketplace's own software | Planned |
 | More marketplaces | Each one after its own test on a real machine | Planned |
 | Windows | hostmux on Windows hosts | Planned |
@@ -154,6 +154,8 @@ The guide is [docs/agent-setup.md](docs/agent-setup.md). It tells the agent what
 
 `verify --rehearse` is the exception: it takes one free GPU, shows that sharing works, and gives the GPU back. Nobody can rent that GPU meanwhile, and on Vast none of the machine's free GPUs, because Vast can only be blocked on all of them at once.
 
+`usage` is only in a build made with `--features usage`. There, `usage clear` and `usage earnings` change something, each after you confirm.
+
 A test keeps this table equal to what the tool itself reports, so it cannot drift.
 
 The coordinator is a service, not a command for you to run. The system runs it as `hostmux run`, and setup installs it.
@@ -185,6 +187,7 @@ If you host GPUs, [cdaq.ai/host](https://www.cdaq.ai/host) says what selling on 
 - [Who comes first](docs/priority-and-reserve.md): the priority between renters, and GPUs that you keep for one marketplace
 - [hostmux in your browser](docs/web.md): `hostmux ui`, setup and status there, and who can open its page
 - [Upgrading](docs/upgrade.md): how another version takes the place of the one you have
+- [Usage and earnings](docs/usage.md): who had your GPUs and what that earned, in a build that has it
 - [Many machines](docs/fleet.md): one file of answers, over SSH or with Ansible
 - [Uninstalling](docs/uninstall.md): what is undone and what is left
 - [Risks](docs/risks.md): what sharing can cost you on each marketplace

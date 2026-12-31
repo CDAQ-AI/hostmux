@@ -1409,7 +1409,7 @@ fn a_caller_learns_nothing_more_about_another_marketplace() {
     assert_eq!(
         view["status"],
         serde_json::json!({
-            "interface": "1.2.0",
+            "interface": if cfg!(feature = "usage") { "1.3.0" } else { "1.2.0" },
             "version": hostmux::VERSION,
             "marketplace": "second",
             "can_take_holds": false,

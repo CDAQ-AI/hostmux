@@ -9,8 +9,8 @@ use super::client::{Call, retry_after, threshold};
 use super::memory::Memory;
 use super::probe::missing_permission;
 use super::{
-    AdapterError, Block, Blocks, CALLS, Key, LISTING_CALLS, Others, PERMISSIONS, View, label, open,
-    read_label,
+    AdapterError, Block, Blocks, CALLS, EARNINGS_CALLS, Key, LISTING_CALLS, Others, PERMISSIONS,
+    View, label, open, read_label,
 };
 
 use crate::machine::Gpu;
@@ -1069,6 +1069,7 @@ fn no_call_is_made_but_those_in_the_table() {
     let listed: Vec<_> = CALLS
         .iter()
         .chain(LISTING_CALLS)
+        .chain(EARNINGS_CALLS)
         .map(|(_, path, _)| ("client.rs".to_owned(), (*path).to_owned()))
         .collect();
     assert_eq!(found, listed);

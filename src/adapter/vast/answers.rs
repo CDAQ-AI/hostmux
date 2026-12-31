@@ -200,3 +200,46 @@ pub(super) struct Created {
     #[serde(rename = "new_contract")]
     pub(super) id: u64,
 }
+
+/// What was earned, with the parts by Vast's names. The answer also has the account's name,
+/// address and tax details, which are left where they are.
+#[cfg(feature = "usage")]
+#[derive(Deserialize)]
+pub(super) struct Earnings {
+    pub(super) current: Option<Current>,
+    pub(super) per_machine: Vec<EarnedByMachine>,
+    pub(super) per_day: Vec<EarnedByDay>,
+}
+
+#[cfg(feature = "usage")]
+#[derive(Deserialize)]
+pub(super) struct Current {
+    #[serde(default, deserialize_with = "number")]
+    pub(super) balance: Option<f64>,
+}
+
+#[cfg(feature = "usage")]
+#[derive(Deserialize)]
+pub(super) struct EarnedByMachine {
+    pub(super) machine_id: u64,
+    #[serde(flatten)]
+    pub(super) earned: EarnedThere,
+}
+
+#[cfg(feature = "usage")]
+#[derive(Deserialize)]
+pub(super) struct EarnedByDay {
+    /// Counted from 1970-01-01.
+    pub(super) day: u64,
+    #[serde(flatten)]
+    pub(super) earned: EarnedThere,
+}
+
+#[cfg(feature = "usage")]
+#[derive(Deserialize)]
+pub(super) struct EarnedThere {
+    pub(super) gpu_earn: Option<f64>,
+    pub(super) sto_earn: Option<f64>,
+    pub(super) bwu_earn: Option<f64>,
+    pub(super) bwd_earn: Option<f64>,
+}

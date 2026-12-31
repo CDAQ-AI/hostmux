@@ -27,6 +27,7 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 | `src/web.rs` | The HTTPS client that each marketplace's own client is made from, and how it looks up a name | An address |
 | `src/threads.rs` | How a thread is started that nobody waits for | |
 | `src/setup/` | What each of the host's commands, from `check` to `uninstall`, asks, shows and does, and the answers file | A key in any message |
+| `src/usage/` | Who had each GPU and when, kept by month, what is worked out from it, and what marketplaces say that was earned. Only with the feature `usage` | A decision about a hold. A marketplace's name |
 | `src/yaml/`, `src/secret.rs`, `src/digest.rs`, `src/text.rs` | Reading YAML with its lines, a key that cannot be printed, SHA-256 for the digest of a plan, and text from outside made fit to be shown | |
 | `marketplaces.yaml` | The list that setup shows, with each risk. `docs/risks.md` has the same text. | A marketplace that may not be named yet |
 | `src/setup/page.rs` | Setup as the web page asks it: the answers in memory, the plan, and the run through setup's own code | HTML. A second way to change a machine |
