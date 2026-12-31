@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::answer::median;
+use super::answer::{Answer, MOST_RENTALS, median};
 use super::earnings::{Earned, Earnings, HOUR, NoStatement, Source, Statement, Till};
 use super::lines::{Line, Span};
 use super::money::Amount;
@@ -445,6 +445,54 @@ fn an_answer_ends_where_everything_is_on_the_disk() {
     let first = day("2026-01-31");
     let tally = tally(directory.path(), first, day("2026-02-01"), then).expect("the record");
     assert_eq!(tally, before);
+}
+
+/// A look comes after the fact. What is recorded is when it was, unless the look before it had
+/// already seen that it was not so.
+#[test]
+fn a_rental_begins_when_it_began_and_not_when_it_was_seen() {
+    let directory = TempDir::new();
+    let mut play = Play::new(directory.path(), "2026-01-10T00:00:00Z", 1);
+    play.follow();
+    let span = |id: &str, since: &str| Span {
+        id: id.to_owned(),
+        marketplace: name("vast"),
+        gpus: vec![gpu(0)],
+        class: Class::OnDemand,
+        kind: Kind::Renter,
+        since: at(since),
+    };
+    play.open
+        .insert("a".to_owned(), span("a", "2026-01-10T00:00:10Z"));
+    play.go(30);
+    play.end("a");
+    assert_eq!(rented(&play.tally("2026-01-10", "2026-01-10"), "vast"), 20);
+    play.go(30);
+    play.open
+        .insert("b".to_owned(), span("b", "2026-01-10T00:00:00Z"));
+    play.go(30);
+    assert_eq!(rented(&play.tally("2026-01-10", "2026-01-10"), "vast"), 50);
+}
+
+/// A long list is cut at its old end, says so, and changes no sum.
+#[test]
+fn only_the_latest_rentals_are_listed() {
+    let directory = TempDir::new();
+    let mut play = Play::new(directory.path(), "2026-01-10T00:00:00Z", 1);
+    play.follow();
+    for number in 0..MOST_RENTALS + 2 {
+        play.begin(&number.to_string(), "vast", &[0], Kind::Renter);
+        play.go(1);
+        play.end(&number.to_string());
+    }
+    let day = day("2026-01-10");
+    let tally = play.tally("2026-01-10", "2026-01-10");
+    let answer = Answer::new((day, day), tally, None, &[], Vec::new());
+    assert_eq!(answer.rentals.len(), MOST_RENTALS);
+    assert_eq!(answer.rentals_left_out, 2);
+    assert_eq!(answer.rentals[0].since, at("2026-01-10T00:00:02Z"));
+    let sum = serde_json::to_value(&answer).expect("an answer");
+    assert_eq!(sum["total"]["rented_s"]["vast"], MOST_RENTALS as u64 + 2);
 }
 
 /// Two who ask find the same damaged file, and the second must not take the new one away.
