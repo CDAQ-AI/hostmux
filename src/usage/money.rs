@@ -86,6 +86,17 @@ impl Amount {
         }
     }
 
+    /// The amount for a person: with two decimals, or with as many as it takes to be more than
+    /// nothing if it is.
+    #[must_use]
+    pub fn shown(self) -> String {
+        let is_told = |decimals: &usize| {
+            let text = self.rounded(*decimals);
+            self == Self::default() || text.bytes().any(|it| (b'1'..=b'9').contains(&it))
+        };
+        self.rounded((2..=DIGITS).find(is_told).unwrap_or(DIGITS))
+    }
+
     fn in_full(self) -> String {
         let sign = if self.0 < 0 { "-" } else { "" };
         let parts = self.0.abs();

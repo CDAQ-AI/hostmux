@@ -149,8 +149,13 @@ pub(super) fn bar(parts: &[(Ink, f64)], height: u32) -> Html {
 
 /// Amounts beside each other on a line that has zero in it, for a day of the calendar. Those above
 /// zero go to the right of it, and those below to the left. The whole width goes from `below` to
-/// `above`.
-pub(super) fn balance(parts: &[(Ink, f64)], (above, below): (f64, f64), height: u32) -> Html {
+/// `above`. All of it is hatched if something of the day is not known.
+pub(super) fn balance(
+    parts: &[(Ink, f64)],
+    (above, below): (f64, f64),
+    is_partly_known: bool,
+    height: u32,
+) -> Html {
     let height = height.to_string();
     let whole = (above + below).max(f64::MIN_POSITIVE);
     let zero = below / whole;
@@ -167,6 +172,8 @@ pub(super) fn balance(parts: &[(Ink, f64)], (above, below): (f64, f64), height: 
         rect("cut", *ink, [&part(x), "0", &part(long), &height], "2")
     });
     let rects: Html = rects.collect();
+    let whole = ["0", "0", "100%", &height];
+    let ground = is_partly_known.then(|| rect("cut", Ink::NotRecorded, whole, "2"));
     let zero = part(zero);
     let zero = [
         ("class", "zero"),
@@ -182,15 +189,29 @@ pub(super) fn balance(parts: &[(Ink, f64)], (above, below): (f64, f64), height: 
         ("width", "100%"),
         ("height", height.as_str()),
     ];
-    el("svg", &about, Html::from([rects, zero.into()]))
+    el(
+        "svg",
+        &about,
+        Html::from([ground.into(), rects, zero.into()]),
+    )
+}
+
+/// What part of a column is not known, from 0 to 1. Its ground is hatched for it.
+#[derive(Clone, Copy)]
+pub(super) enum Unknown {
+    /// A part of the time, as high.
+    High(f64),
+    /// A part of the days, as wide and over the whole height. An amount can be below zero, and a
+    /// part of the height would look like one.
+    Wide(f64),
 }
 
 /// One column: what is on it from zero on, up or down, what is said of it, and what stands under
 /// it.
 pub(super) struct Column {
     pub(super) parts: Vec<(Ink, f64)>,
-    /// What part of it is not known, from 0 to 1. Its ground is hatched as high.
-    pub(super) unknown: f64,
+    /// What is not known of it.
+    pub(super) unknown: Unknown,
     pub(super) says: String,
     pub(super) label: String,
     pub(super) under: String,
@@ -349,11 +370,19 @@ fn slot(at: usize, count: usize, height: f64, class: &str, says: &str, inside: H
     )
 }
 
-/// The ground of a slot, hatched as high as the part of which nothing is known.
-fn unknown(size: f64, whole: f64, above: f64) -> Option<Html> {
-    let long = whole * size.clamp(0.0, 1.0);
-    (long > 0.0).then(|| {
-        let at = ["0", &pixels(above + whole - long), "100%", &pixels(long)];
+/// The ground of a slot, hatched for the part of which nothing is known.
+fn unknown(size: Unknown, whole: f64, above: f64) -> Option<Html> {
+    let (long, wide) = match size {
+        Unknown::High(size) => (whole * size.clamp(0.0, 1.0), 1.0),
+        Unknown::Wide(size) => (whole, size.clamp(0.0, 1.0)),
+    };
+    (long > 0.0 && wide > 0.0).then(|| {
+        let at = [
+            "0",
+            &pixels(above + whole - long),
+            &part(wide),
+            &pixels(long),
+        ];
         rect("unknown", Ink::NotRecorded, at, "0")
     })
 }

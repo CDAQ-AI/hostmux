@@ -8,6 +8,8 @@ mod earnings;
 #[cfg(feature = "usage")]
 pub mod figures;
 pub mod glance;
+#[cfg(feature = "usage")]
+mod known;
 mod lost;
 mod one;
 pub mod page;

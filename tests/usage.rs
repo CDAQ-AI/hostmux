@@ -154,9 +154,9 @@ fn a_record_that_cannot_be_written_stops_no_hold() {
     let status = scene.run(&["status"]);
     assert_eq!(status.exit, Exit::Attention);
     status.says("the rental record cannot be written");
-    scene
-        .run(&["usage"])
-        .says("THE RECORD CANNOT BE WRITTEN NOW");
+    let run = scene.run(&["usage"]);
+    run.says("THE RECORD CANNOT BE WRITTEN NOW");
+    run.says("Not recorded: 20 min, from 2026-01-01T00:05:00Z to 2026-01-01T00:25:00Z.");
     // Once it can, what was seen is there with its true times.
     set(0o700, 0o600);
     scene.go(10);
@@ -342,7 +342,7 @@ fn every_table_says_the_same_in_every_form() {
         ("(tested)", "tested_s"),
         ("(idle)", "idle_s"),
     ] {
-        let row = format!("\n{what},{},{:?},,,,,,\n", total[field], share(field));
+        let row = format!("\n{what},{},{:?},,,,,,,0\n", total[field], share(field));
         assert!(table.contains(&row), "{row} in {table}");
     }
     let table = csv(&["--by-day"]);
@@ -545,6 +545,104 @@ fn a_spreadsheet_says_how_much_of_a_day_is_missing() {
     let table = scene.run(&["usage", "--by-day", "--csv"]).out;
     let row = format!("\n2026-01-01,(idle),{},,,,{missing}\n", day["idle_s"]);
     assert!(table.contains(&row), "{row} in {table}");
+}
+
+/// Five minutes of a record that then cannot be written any more, a renter, and thirty hours.
+fn unwritten() -> Option<Scene> {
+    let scene = Scene::new(1);
+    scene.go(300);
+    let usage = scene.directory.path().join("usage");
+    for entry in fs::read_dir(&usage).expect("the files").flatten() {
+        fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o400)).expect("a mode");
+    }
+    fs::set_permissions(&usage, fs::Permissions::from_mode(0o500)).expect("a mode");
+    if fs::write(usage.join("probe"), "").is_ok() {
+        // Root writes where it likes, and can test nothing here.
+        return None;
+    }
+    scene.take("one", &[0]);
+    scene.go(30 * 3600);
+    Some(scene)
+}
+
+/// So that the directory can be removed.
+fn free(scene: &Scene) {
+    let usage = scene.directory.path().join("usage");
+    fs::set_permissions(usage, fs::Permissions::from_mode(0o700)).expect("a mode");
+}
+
+const TWO_DAYS: [&str; 4] = ["--from", "2026-01-01", "--to", "2026-01-02"];
+
+/// Since the record cannot be written, nothing is known, and no table says that nobody was there.
+#[test]
+fn what_cannot_be_written_is_missing_in_the_table_by_day() {
+    let Some(scene) = unwritten() else { return };
+    let run = scene.run(&[&["usage", "--by-day"], &TWO_DAYS[..]].concat());
+    free(&scene);
+    let rows = run.out.lines().map(|line| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        words.join(" ")
+    });
+    let rows: Vec<String> = rows.filter(|it| it.starts_with("2026-01-0")).collect();
+    assert_eq!(
+        rows[1..],
+        [
+            "2026-01-01 0.0 0.0 0.0 0.0 0.1 23 h 55 min",
+            "2026-01-02 - - - - - 6 h 5 min",
+        ]
+    );
+    run.says("Not recorded: 1 d 6 h, from 2026-01-01T00:05:00Z to 2026-01-02T06:05:00Z.");
+}
+
+#[test]
+fn what_cannot_be_written_is_missing_in_the_spreadsheet() {
+    let Some(scene) = unwritten() else { return };
+    let csv = |more: &[&str]| scene.run(&[&["usage", "--csv"], &TWO_DAYS[..], more].concat());
+    let (days, all) = (csv(&["--by-day"]).out, csv(&[]).out);
+    free(&scene);
+    for row in [
+        "2026-01-01,cdaq,0,,,,86100",
+        "2026-01-01,(idle),300,,,,86100",
+        "2026-01-02,cdaq,,,,,21900",
+        "2026-01-02,(idle),,,,,21900",
+    ] {
+        assert!(days.lines().any(|it| it == row), "{row} in {days}");
+    }
+    assert!(all.contains("\n(idle),300,1.0,,,,,,,108000\n"), "{all}");
+}
+
+/// A day in a gap has a row, and so has one from before the record.
+#[test]
+fn each_day_that_was_asked_for_has_a_row() {
+    let mut scene = Scene::new(1);
+    scene.go(3600);
+    scene.restart(Duration::from_secs(3 * 86_400));
+    scene.go(3600);
+    let run = scene.run(&["usage", "--by-day", "--days", "5"]);
+    let table = scene
+        .run(&["usage", "--by-day", "--csv", "--days", "5"])
+        .out;
+    for (day, says) in [
+        ("2025-12-31", "before the record began"),
+        ("2026-01-02", "1 d 0 h"),
+        ("2026-01-03", "1 d 0 h"),
+    ] {
+        let row = run.out.lines().skip(1).find(|line| line.starts_with(day));
+        let row = row.unwrap_or_else(|| panic!("{day} in {}", run.out));
+        assert!(!row.contains("0.0") && row.ends_with(says), "{row}");
+        let row = format!("\n{day},(idle),,,,,86400\n");
+        assert!(table.contains(&row), "{row} in {table}");
+    }
+    // Nothing is said of a day that has not begun.
+    let ahead = [
+        "usage",
+        "--by-day",
+        "--from",
+        "2026-01-03",
+        "--to",
+        "2026-01-09",
+    ];
+    assert!(!scene.run(&ahead).out.contains("2026-01-05 "));
 }
 
 /// What was set aside because of a clock was not damaged, and the host is told so.

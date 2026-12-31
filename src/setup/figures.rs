@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
+use super::known;
 use super::renters::{self, Rows};
 use super::status::title;
 use crate::clock::{Clock, SystemClock, Timestamp};
@@ -23,6 +24,8 @@ use crate::usage::earnings::{Earned, Payout, Source};
 use crate::usage::money::Amount;
 use crate::usage::{DAY, Day, KEPT_DAYS, Month};
 
+pub use super::known::{Known, Recorded, Said};
+
 /// The unit of the totals and the charts. What is in another one is listed beside them, because
 /// hostmux has no rate of exchange.
 pub const CHARTED: &str = "USD";
@@ -30,9 +33,6 @@ pub const CHARTED: &str = "USD";
 pub const MOST_COLUMNS: usize = 62;
 /// Into how many parts a strip is divided at the most.
 const GRAIN: u64 = 720;
-/// The coordinator writes once a minute that it runs. If the last time is longer ago than this, in
-/// seconds, nobody wrote since.
-const LATE: u64 = 600;
 
 /// The stretch of time that a page shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -109,7 +109,7 @@ pub struct Sum {
 }
 
 impl Sum {
-    fn plain(amount: Amount, unit: &str) -> Self {
+    pub(super) fn plain(amount: Amount, unit: &str) -> Self {
         Self {
             amount,
             estimated: Amount::default(),
@@ -126,10 +126,24 @@ impl Sum {
     /// The amount and its unit alone.
     #[must_use]
     pub fn text(&self) -> String {
-        format!("{} {}", self.amount.rounded(2), self.unit)
+        format!("{} {}", self.amount.shown(), self.unit)
     }
 
-    /// The same, with what is an estimate.
+    /// The same, marked if some of it is an estimate.
+    #[must_use]
+    pub fn about(&self) -> String {
+        let about = if self.has_estimate() { "about " } else { "" };
+        format!("{about}{}", self.text())
+    }
+
+    /// The same without the unit.
+    #[must_use]
+    pub fn about_so_much(&self) -> String {
+        let about = if self.has_estimate() { "about " } else { "" };
+        format!("{about}{}", self.amount.shown())
+    }
+
+    /// The amount with what is an estimate.
     #[must_use]
     pub fn in_words(&self) -> String {
         match self.has_estimate() {
@@ -138,7 +152,7 @@ impl Sum {
             true => format!(
                 "about {}, of which {} is estimated",
                 self.text(),
-                self.estimated.rounded(2)
+                self.estimated.shown()
             ),
         }
     }
@@ -160,6 +174,8 @@ pub enum Money {
 pub struct Read {
     /// The period's sum. Nothing if there is no figure.
     pub sum: Option<Sum>,
+    /// How many days of the period have no figure.
+    pub no_figure: u64,
     /// What a rented hour earned.
     pub per_hour: Option<Sum>,
     /// What it owes the whole account now.
@@ -205,6 +221,16 @@ impl Who {
             Money::Read(read) => read.sum.as_ref(),
             _ => None,
         }
+    }
+
+    /// How that is said, with the days of which there is no figure.
+    #[must_use]
+    pub fn earned(&self, words: impl Fn(&Sum) -> String) -> Said {
+        let days = match &self.money {
+            Money::Read(read) => read.no_figure,
+            _ => 0,
+        };
+        Said::money(self.sum(), days, words)
     }
 
     /// The same if the charts have it.
@@ -258,19 +284,15 @@ pub struct Column {
     pub last: Day,
     /// It is not over yet.
     pub is_open: bool,
-    /// Something of it was recorded, or could have been.
-    pub is_known: bool,
-    /// What to say if not.
-    pub unknown: &'static str,
+    /// How much of it was recorded.
+    pub record: Recorded,
     /// Seconds in which renters had GPUs, for each marketplace.
     pub rented_s: Vec<u64>,
     /// Seconds in which GPUs were kept, or tested with.
     pub kept_s: u64,
     /// Seconds in which nobody had them.
     pub idle_s: u64,
-    /// Seconds of its days of which nothing was recorded, also before the record began.
-    pub missing_s: u64,
-    /// The same for every GPU, by how many there were.
+    /// Seconds that were not recorded, for every GPU, by how many there were.
     pub missing_gpu_s: u64,
     /// What was earned, for each marketplace that says so in dollars.
     pub earned: Vec<Option<Sum>>,
@@ -291,14 +313,22 @@ impl Column {
     #[must_use]
     pub fn unknown_part(&self, who: Option<usize>, measure: Measure) -> f64 {
         match (measure, who) {
-            (Measure::Hours, _) if !self.is_known => 1.0,
-            (Measure::Hours, _) => fraction(self.missing_s, self.days() * DAY),
+            (Measure::Hours, _) => match self.record.known() {
+                Known::Nothing(_) => 1.0,
+                Known::AllBut(missing) => fraction(missing, self.days() * DAY),
+            },
             (Measure::Earned, Some(who)) => fraction(self.no_figure[who].unwrap_or(0), self.days()),
             (Measure::Earned, None) => {
                 let all: Vec<u64> = self.no_figure.iter().flatten().copied().collect();
                 fraction(all.iter().sum(), self.days() * all.len() as u64)
             }
         }
+    }
+
+    /// Hours of it, as they are said.
+    #[must_use]
+    pub fn hours(&self, seconds: u64) -> Said {
+        Said::hours(seconds, self.record.known())
     }
 
     /// Whether some marketplace has no figure for some of it.
@@ -318,17 +348,11 @@ impl Column {
         all.fold((0.0, 0.0), |sum, it| (sum.0 + it.0, sum.1 + it.1))
     }
 
-    /// What one marketplace says that it earned, in words.
+    /// What one marketplace says that it earned, as it is said.
     #[must_use]
-    pub fn earned_in_words(&self, who: usize) -> String {
-        match (&self.earned[who], self.no_figure[who]) {
-            (None, _) => "no figure".to_owned(),
-            (Some(sum), Some(1)) => format!("{}, one day has no figure", sum.in_words()),
-            (Some(sum), Some(days @ 2..)) => {
-                format!("{}, {days} days have no figure", sum.in_words())
-            }
-            (Some(sum), _) => sum.in_words(),
-        }
+    pub fn earned(&self, who: usize) -> Said {
+        let days = self.no_figure[who].unwrap_or(0);
+        Said::money(self.earned[who].as_ref(), days, Sum::in_words)
     }
 
     /// All seconds that renters had.
@@ -353,7 +377,7 @@ impl Column {
     #[must_use]
     pub fn size(&self, who: usize, measure: Measure) -> Option<Size> {
         match measure {
-            Measure::Hours => Some(of_hours(self.rented_s[who])),
+            Measure::Hours => Some(of_hours(self.rented_s[who], self.record.known())),
             Measure::Earned => self.earned[who].as_ref().map(Size::of),
         }
     }
@@ -361,13 +385,12 @@ impl Column {
     fn take(&mut self, other: Self) {
         self.last = other.last;
         self.is_open |= other.is_open;
-        self.is_known |= other.is_known;
+        self.record = self.record.and(other.record);
         for (sum, more) in self.rented_s.iter_mut().zip(other.rented_s) {
             *sum += more;
         }
         self.kept_s += other.kept_s;
         self.idle_s += other.idle_s;
-        self.missing_s += other.missing_s;
         self.missing_gpu_s += other.missing_gpu_s;
         for (sum, more) in self.earned.iter_mut().zip(other.earned) {
             *sum = match (sum.take(), more) {
@@ -390,11 +413,11 @@ fn add(one: Sum, other: Sum) -> Sum {
 }
 
 #[allow(clippy::cast_precision_loss)]
-fn of_hours(seconds: u64) -> Size {
+fn of_hours(seconds: u64, known: Known) -> Size {
     Size {
         solid: seconds as f64,
         estimated: 0.0,
-        text: hours(seconds),
+        text: Said::hours(seconds, known).brief(),
     }
 }
 
@@ -533,7 +556,7 @@ impl Figures {
     fn new(kit: &Kit, answer: Answer, said: Value, at: Timestamp) -> Self {
         let who = everybody(kit, &answer, &said);
         let days = days(&answer, &who, at);
-        let notes = renters::not_recorded(&said).into_iter();
+        let notes = renters::not_recorded(&said, at).into_iter();
         let notes = notes.chain(renters::set_aside(&said));
         let notes = notes.chain(renters::cannot_be_written(&said)).collect();
         Self {
@@ -548,8 +571,49 @@ impl Figures {
 
     /// Whether something was recorded.
     #[must_use]
-    pub const fn has_record(&self) -> bool {
-        self.answer.since.is_some()
+    pub fn has_record(&self) -> bool {
+        matches!(self.known(), Known::AllBut(_))
+    }
+
+    /// How much of the period was recorded.
+    fn known(&self) -> Known {
+        let all = self.days.iter().map(|it| it.record);
+        let all = all.reduce(Recorded::and).unwrap_or_default();
+        all.known()
+    }
+
+    /// The sum of the dollars with what is an estimate, and a mark if it is a zero that is only of
+    /// what is known.
+    #[must_use]
+    pub fn dollars_as(&self, sum: &Sum) -> String {
+        Said::money(Some(sum), self.days_without(), Sum::in_words).brief()
+    }
+
+    /// Hours of the period, as they are said.
+    #[must_use]
+    pub fn hours(&self, seconds: u64) -> Said {
+        Said::hours(seconds, self.known())
+    }
+
+    /// The dollars of the period, as they are said.
+    #[must_use]
+    pub fn dollars(&self) -> Said {
+        Said::money(self.earned().as_ref(), self.days_without(), Sum::about)
+    }
+
+    /// How many figures of a day are missing in the sum of the dollars.
+    fn days_without(&self) -> u64 {
+        let known = self.who.iter().filter(|it| it.charted().is_some());
+        let days = known.map(|it| match &it.money {
+            Money::Read(read) => read.no_figure,
+            _ => 0,
+        });
+        // One without a figure lacks them all.
+        let without = self
+            .who
+            .iter()
+            .any(|it| it.sum().is_none() && it.rented_s > 0);
+        days.sum::<u64>() + u64::from(without)
     }
 
     /// All seconds that renters had.
@@ -612,7 +676,7 @@ impl Figures {
     pub fn headline(&self, period: Period, measure: Measure) -> String {
         let when = period.in_words();
         let size = |it: &Who| match measure {
-            Measure::Hours => of_hours(it.rented_s).all(),
+            Measure::Hours => of_hours(it.rented_s, self.known()).all(),
             Measure::Earned => it.charted().map_or(0.0, |sum| sum.amount.size()),
         };
         let mut all: Vec<(&Who, f64)> = self.who.iter().map(|it| (it, size(it))).collect();
@@ -668,9 +732,8 @@ impl Figures {
         let by = by(is_estimate || is_near);
         match (next, rest.first()) {
             (None, _) => {
-                let sum = sum.map(Sum::text).unwrap_or_default();
-                let about = if is_estimate { "about " } else { "" };
-                format!("{as_far}{you} earned {about}{sum} on {} {when}", one.title)
+                let sum = sum.map(Sum::about).unwrap_or_default();
+                format!("{as_far}{you} earned {sum} on {} {when}", one.title)
             }
             (_, Some((other, next))) if most == next => format!(
                 "{as_far}{you} earned the same on {} and {} {when}{by}",
@@ -750,7 +813,7 @@ impl Figures {
     pub fn split(&self, measure: Measure) -> Vec<(usize, f64, Size)> {
         let sizes = self.who.iter().enumerate().filter_map(|(place, it)| {
             let size = match measure {
-                Measure::Hours => of_hours(it.rented_s),
+                Measure::Hours => of_hours(it.rented_s, self.known()),
                 Measure::Earned => Size::of(it.charted()?),
             };
             Some((place, size))
@@ -768,13 +831,16 @@ impl Figures {
     pub fn running(&self, columns: &[Column], measure: Measure) -> Vec<Line> {
         let line = |who: usize| {
             let mut seconds = 0;
-            let mut has_begun = false;
+            let mut record: Option<Recorded> = None;
             let mut sum: Option<Sum> = None;
+            let mut days = 0;
             let points = columns.iter().map(|column| match measure {
                 Measure::Hours => {
                     seconds += column.rented_s[who];
-                    has_begun |= column.is_known;
-                    has_begun.then(|| of_hours(seconds))
+                    let all = record.map_or(column.record, |it| it.and(column.record));
+                    record = Some(all);
+                    let known = all.known();
+                    matches!(known, Known::AllBut(_)).then(|| of_hours(seconds, known))
                 }
                 Measure::Earned => {
                     let more = column.earned[who].clone();
@@ -782,7 +848,16 @@ impl Figures {
                         (Some(one), Some(other)) => Some(add(one, other)),
                         (one, other) => one.or(other),
                     };
-                    sum.as_ref().map(Size::of)
+                    let missing = column.no_figure[who].unwrap_or(0);
+                    days += missing;
+                    let mut size = Size::of(sum.as_ref()?);
+                    // The line goes on flat there, which is not the same as nothing earned.
+                    size.text = match (missing, column.days()) {
+                        (0, _) => Said::money(sum.as_ref(), days, Sum::in_words).brief(),
+                        (_, 1) => format!("{}, no figure for this day", size.text),
+                        _ => Said::money(sum.as_ref(), missing, Sum::in_words).in_full(),
+                    };
+                    Some(size)
                 }
             });
             Line {
@@ -837,8 +912,16 @@ impl Figures {
                     true => ", by an estimate",
                     false => "",
                 };
+                // As the headline says it.
+                let as_far = match self.is_partly_known() {
+                    true => "As far as is known, ",
+                    false => "",
+                };
                 let (one, other) = (title(one), title(other));
-                Some(format!("{one} is {} ahead of {other}{about}.", more.text()))
+                Some(format!(
+                    "{as_far}{one} is {} ahead of {other}{about}.",
+                    more.text()
+                ))
             }
         }
     }
@@ -914,8 +997,7 @@ impl Figures {
         if since.unix() > from {
             gaps.push(gap(Timestamp::from_unix(from), since));
         }
-        let end = Timestamp::from_unix(self.at.unix().min(to));
-        if is_late(until, end) {
+        if let Some((until, end)) = known::unwritten(until, self.answer.to, self.at) {
             gaps.push(gap(until, end));
         }
         let strip = |seen: &Seen| {
@@ -1037,7 +1119,7 @@ impl Figures {
     pub fn csv(&self, rows: Rows) -> Vec<u8> {
         let mut out = Vec::new();
         // What is written to memory is never lost.
-        let _ = renters::csv(&mut out, &self.said, rows);
+        let _ = renters::csv(&mut out, &self.said, rows, self.at);
         out
     }
 }
@@ -1078,7 +1160,9 @@ fn everybody(kit: &Kit, answer: &Answer, said: &Value) -> Vec<Who> {
                     },
                     ..sum(amount)
                 };
+                let days = answer.to.number() - answer.from.number() + 1;
                 Money::Read(Box::new(Read {
+                    no_figure: days.saturating_sub(it.days.len() as u64),
                     sum: it.amount.map(|amount| Sum {
                         estimated: it.estimated,
                         ..sum(amount)
@@ -1091,7 +1175,7 @@ fn everybody(kit: &Kit, answer: &Answer, said: &Value) -> Vec<Who> {
                     }),
                     says: words
                         .and_then(|words| words.get(place))
-                        .map(|said| renters::in_words(kit, said))
+                        .map(|said| renters::in_words(kit, days, said))
                         .unwrap_or_default(),
                     is_old: it.trouble.is_some(),
                 }))
@@ -1132,31 +1216,12 @@ fn days(answer: &Answer, who: &[Who], at: Timestamp) -> Vec<Column> {
         let row = known.get(&day);
         let seconds = row.map(|row| &row.seconds);
         let recorded = seconds.map_or(0, |it| it.recorded_s);
-        let unknown = match answer.since {
-            Some(since) if day < Day::of(since) => "Before the record began",
-            _ => "Not recorded",
-        };
-        let is_known = match (answer.since, answer.until) {
-            (Some(since), Some(until)) => Day::of(since) <= day && day.start() < until.unix(),
-            _ => false,
-        };
-        // What of the day is over.
-        let over = at.unix().saturating_sub(day.start()).min(DAY);
-        let missing_s = match answer.until {
-            Some(until) if is_known => {
-                let end = Timestamp::from_unix(day.start() + over);
-                let since = if is_late(until, end) { over } else { 0 };
-                let written = renters::missing_of(day, recorded, until);
-                written.max(since.saturating_sub(recorded))
-            }
-            _ => over,
-        };
+        let record = Recorded::of_day(day, recorded, (answer.since, answer.until), at);
         let mut column = Column {
             first: day,
             last: day,
             is_open: day >= today,
-            is_known,
-            unknown,
+            record,
             rented_s: who
                 .iter()
                 .map(|it| {
@@ -1167,7 +1232,6 @@ fn days(answer: &Answer, who: &[Who], at: Timestamp) -> Vec<Column> {
                 .collect(),
             kept_s: seconds.map_or(0, |it| it.kept_s + it.tested_s),
             idle_s: seconds.map_or(0, |it| it.idle_s),
-            missing_s,
             missing_gpu_s: 0,
             earned: earnings
                 .iter()
@@ -1188,19 +1252,14 @@ fn days(answer: &Answer, who: &[Who], at: Timestamp) -> Vec<Column> {
                 .collect(),
         };
         column.missing_gpu_s = match recorded {
-            0 => missing_s * gpus,
-            recorded => missing_s * (column.all_s() / recorded),
+            0 => record.missing_s * gpus,
+            recorded => record.missing_s * (column.all_s() / recorded),
         };
         column
     };
     (answer.from.number()..=answer.to.number())
         .map(day)
         .collect()
-}
-
-/// Whether nobody wrote into the record any more before `end`.
-fn is_late(until: Timestamp, end: Timestamp) -> bool {
-    end.unix() > until.unix() + LATE
 }
 
 #[allow(clippy::cast_precision_loss)]
@@ -1215,6 +1274,14 @@ pub fn percent(part: u64, all: u64) -> String {
         0 => "-".to_owned(),
         _ => format!("{:.1}%", fraction(part, all) * 100.0),
     }
+}
+
+/// The same words within a sentence.
+#[must_use]
+pub fn small(text: &str) -> String {
+    let mut all = text.chars();
+    let first = all.next().map(|it| it.to_ascii_lowercase());
+    first.into_iter().chain(all).collect()
 }
 
 /// Hours with one decimal, as `usage` has them.

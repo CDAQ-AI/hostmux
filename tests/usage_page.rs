@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 use hostmux::adapter::Scope;
 use hostmux::clock::{Clock, ManualClock, Timestamp};
 use hostmux::engine::simulated::SimulatedHost;
-use hostmux::setup::figures::{self, Figures, Measure, On, Period};
+use hostmux::setup::figures::{self, Figures, Known, Measure, On, Period};
 use hostmux::ui::Limits;
 use hostmux::usage::Day;
 use hostmux::usage::earnings::Source;
@@ -54,6 +54,7 @@ const VIEWS: [&str; 6] = [
     "calendar",
     "payouts",
 ];
+const BEFORE: Known = Known::Nothing("Before the record began");
 const MEASURES: [&str; 2] = ["hours", "earned"];
 
 /// The fixed record, made once for the tests that run together and only read it.
@@ -181,7 +182,9 @@ fn the_page_has_the_figures_of_the_command() {
     }
     table.says(&format!("Idle {}", hours(&said["total"]["idle_s"])));
     for row in said["days"].as_array().expect("days") {
+        // On one of them the coordinator was off for a while.
         let of = |name: &str| match &row["rented_s"][name] {
+            Value::Null if row["recorded_s"] == 61_200 => "0.0 h recorded".to_owned(),
             Value::Null => "0.0 h".to_owned(),
             seconds => hours(seconds),
         };
@@ -592,10 +595,14 @@ fn a_gap_is_drawn_as_a_gap() {
     let [first, second, third, fourth] = &it.days[..] else {
         panic!("four days");
     };
-    assert!(!first.is_known && second.is_known);
-    assert_eq!((second.idle_s, second.missing_s), (86_400, 43_200));
-    assert_eq!((third.missing_s, third.missing_gpu_s), (21_600, 43_200));
-    assert_eq!(fourth.missing_s, 0);
+    assert_eq!(first.record.known(), BEFORE);
+    assert_eq!(second.record.known(), Known::AllBut(43_200));
+    assert_eq!((second.idle_s, second.record.missing_s), (86_400, 43_200));
+    assert_eq!(
+        (third.record.missing_s, third.missing_gpu_s),
+        (21_600, 43_200)
+    );
+    assert_eq!(fourth.record.missing_s, 0);
     let strips = it.strips();
     assert_eq!(strips.len(), 2);
     let gap = strips[0].blocks.iter().find(|it| it.on == On::NotRecorded);
@@ -615,13 +622,13 @@ fn a_gap_is_drawn_as_a_gap() {
         Some((0.75, 1.0)),
         "nothing before the GPU"
     );
-    assert_eq!(first.unknown, "Before the record began");
+    assert_eq!(first.record.known(), BEFORE);
     // The disk was full on the last day.
     said["until"] = time(after(3));
     said["days"].as_array_mut().expect("days").pop();
     let it = figures_of(&said);
     let last = it.days.last().expect("a day");
-    assert_eq!((last.is_known, last.unknown), (false, "Not recorded"));
+    assert_eq!(last.record.known(), Known::Nothing("Not recorded"));
     assert_eq!(last.missing_gpu_s, 2 * 86_399);
 }
 
@@ -1042,10 +1049,8 @@ fn what_was_not_recorded_never_reads_as_nothing() {
             let its: Vec<_> = its.iter().filter(|it| it.contains(day)).collect();
             assert_eq!(its.len(), all, "{name} {day}");
             for says in its {
-                assert!(
-                    says.contains("Not recorded for") && !says.contains(" 0.0 h"),
-                    "{says}"
-                );
+                assert!(says.ends_with("\nNot recorded"), "{says}");
+                assert!(!says.contains(" 0.0 h"), "{says}");
             }
         }
     }
@@ -1094,8 +1099,8 @@ fn before_the_record_there_is_no_line_at_zero() {
     said["since"] = time(day("2026-03-05").number() * 86_400);
     said["days"].as_array_mut().expect("days").drain(..4);
     let (weeks, _) = figures_of(&said).columns();
-    assert!(!weeks[0].is_known);
-    assert_eq!((weeks[1].is_known, weeks[1].missing_s), (true, 3 * 86_400));
+    assert_eq!(weeks[0].record.known(), BEFORE);
+    assert_eq!(weeks[1].record.known(), Known::AllBut(3 * 86_400));
 }
 
 /// A day without a figure is said and hatched in the charts of earnings.
@@ -1151,7 +1156,7 @@ fn the_sentences_of_the_trend_are_right() {
     );
     assert_eq!(
         it.lead(Measure::Earned).as_deref(),
-        Some("Beta is 8.00 USD ahead of Gamma, by an estimate.")
+        Some("As far as is known, Beta is 8.00 USD ahead of Gamma, by an estimate.")
     );
     let facts = |measure| it.in_short(measure);
     // 35 hours in seven days.
@@ -1416,5 +1421,497 @@ fn no_record_is_not_zero_hours() {
             let shown = view(&page, name, measure, "7").whole_text();
             assert!(!shown.contains("0.0 h"), "{name} {measure}: {shown}");
         }
+    }
+}
+
+/// Fourteen days with one GPU. The record began on the third, has nothing of the fifth, and lacks
+/// six hours of the sixth, when Beta had the rest. Of the eighth there is no figure, and on the
+/// ninth Beta earned nothing. Alpha had no renter.
+fn with_everything_missing() -> Value {
+    let mut said = idle("2026-01-01", "2026-01-14", 1);
+    let days = said["days"].as_array_mut().expect("days");
+    days[5]["recorded_s"] = json!(64_800);
+    days[5]["idle_s"] = json!(0);
+    days[5]["rented_s"] = json!({ "watched-1": 64_800 });
+    days.remove(4);
+    days.drain(..2);
+    said["since"] = time(after(2));
+    said["gpus"][0]["there"] = json!([{ "from": time(after(2)), "until": time(after(14)) }]);
+    said["not_recorded"] = json!([{ "from": time(after(4)), "until": time(after(5) + 21_600) }]);
+    said["marketplaces"] = json!([did("cdaq", 0), did("watched-1", 64_800)]);
+    said["total"] = json!({
+        "recorded_s": 10 * 86_400 + 64_800, "rented_s": { "watched-1": 64_800 }, "kept_s": 0,
+        "tested_s": 0, "idle_s": 10 * 86_400,
+    });
+    let paid_on = (1..=14).filter(|day| *day != 8).map(|day| {
+        let amount = if day == 9 { "0" } else { "2" };
+        (format!("2026-01-{day:02}"), amount)
+    });
+    let paid_on: Vec<(String, &str)> = paid_on.collect();
+    let paid_on: Vec<(&str, &str)> = paid_on.iter().map(|it| (&*it.0, it.1)).collect();
+    // Gamma's sum is zero, with thirteen days of which nothing is known.
+    let gamma = paid("watched-2", "reported", &[("2026-01-10", "0")]);
+    said["marketplaces"]
+        .as_array_mut()
+        .expect("rows")
+        .push(did("watched-2", 0));
+    let mut said = with_earnings(said, &[paid("watched-1", "reported", &paid_on), gamma]);
+    said["earnings"][1]["balance"] = json!("0");
+    said
+}
+
+/// The same answer for one of its days alone, as the coordinator would give it.
+fn cut_to(said: &Value, of: &str) -> Value {
+    let from = day(of).number() * 86_400;
+    let until = from + 86_400;
+    let mut it = said.clone();
+    (it["from"], it["to"]) = (json!(of), json!(of));
+    let is_before = said["since"].as_str() > Some(&*Timestamp::from_unix(from).to_string());
+    (it["since"], it["until"]) = match is_before {
+        true => (Value::Null, Value::Null),
+        false => (time(from), time(until)),
+    };
+    let gaps = said["not_recorded"].as_array().expect("gaps").iter();
+    let gaps = gaps.filter_map(|gap| {
+        let begins = gap["from"]
+            .as_str()?
+            .max(&*Timestamp::from_unix(from).to_string())
+            .to_owned();
+        let ends = gap["until"]
+            .as_str()?
+            .min(&*Timestamp::from_unix(until).to_string())
+            .to_owned();
+        (begins < ends).then(|| json!({ "from": begins, "until": ends }))
+    });
+    let gaps: Vec<Value> = gaps.collect();
+    it["not_recorded"] = json!(gaps);
+    let row = said["days"].as_array().expect("days").iter();
+    let row = row.clone().find(|it| it["day"] == of);
+    it["days"] = row.into_iter().cloned().collect();
+    let nothing = json!({
+        "recorded_s": 0, "rented_s": {}, "kept_s": 0, "tested_s": 0, "idle_s": 0,
+    });
+    it["total"] = row.cloned().unwrap_or(nothing);
+    let rented = it["total"]["rented_s"].clone();
+    for who in it["marketplaces"].as_array_mut().expect("rows") {
+        let name = who["marketplace"].as_str().expect("a name").to_owned();
+        who["rented_s"] = json!(rented[&name].as_u64().unwrap_or(0));
+    }
+    let mut sums = Vec::new();
+    for read in it["earnings"].as_array_mut().expect("earnings") {
+        let its = read["days"][of].clone();
+        read["amount"] = its["amount"].clone();
+        read["estimated"] = match its["source"] == "estimated" {
+            true => its["amount"].clone(),
+            false => json!("0"),
+        };
+        read["days"] = json!({});
+        if !its.is_null() {
+            let sum = amount(its["amount"].as_str().expect("an amount"));
+            sums.push((sum, its["source"] == "estimated"));
+            read["days"][of] = its;
+        }
+    }
+    let sum: Amount = sums.iter().map(|it| it.0).sum();
+    let estimated: Amount = sums.iter().filter(|it| it.1).map(|it| it.0).sum();
+    it["earned"] = match sums.is_empty() {
+        true => json!([]),
+        false => json!([{ "unit": "USD", "amount": sum, "estimated": estimated }]),
+    };
+    it
+}
+
+/// A page over an answer that can also be asked for each of its days.
+fn page_by_day(said: Value) -> (SimulatedHost, Page) {
+    let scene = Scene::new(1);
+    let report = serde_json::to_value(scene.coordinator.report()).expect("JSON");
+    let last = day(said["to"].as_str().expect("a day"));
+    let clock = &scene.world.clock;
+    let now = last.number() * 86_400 + 86_399;
+    clock.advance(Duration::from_secs(now - clock.now().unix()));
+    let host = scene.host.clone();
+    host.set_coordinator(Some(Arc::new(move |_, path, _| {
+        let ends = path
+            .split_once("from=")
+            .and_then(|it| it.1.split_once("&to="));
+        let answer = match ends {
+            None => report.clone(),
+            Some((from, to)) if from == to => cut_to(&said, from),
+            Some(_) => said.clone(),
+        };
+        Ok((200, answer))
+    })));
+    let page = page_of(&scene);
+    (host, page)
+}
+
+/// Every place of a page that says something of its own: each hint, row, day, tile, fact and
+/// sentence.
+fn places(reply: &Reply) -> Vec<String> {
+    let mut all: Vec<String> = hints(reply)
+        .iter()
+        .map(|it| it.replace('\n', " "))
+        .collect();
+    let mut parts = reply.body.split("<a id=\"day-");
+    let mut without_days = parts.next().expect("a page").to_owned();
+    for part in parts {
+        without_days.push_str(part.split_once("</a>").expect("its end").1);
+    }
+    for (begins, ends) in [
+        ("<h1", "</h1>"),
+        ("<tr", "</tr>"),
+        ("<a id=\"day-", "</a>"),
+        ("<a class=\"tile\"", "</a>"),
+        ("<strong", "</strong>"),
+        ("<p", "</p>"),
+        ("<li", "</li>"),
+        ("<div><dt", "</div>"),
+        ("<span", "</span>"),
+    ] {
+        // A day of the month is one place, with its number.
+        let is_day = begins.starts_with("<a id");
+        let body = if is_day { &reply.body } else { &without_days };
+        let all_of_it = body.split(begins).skip(1);
+        // Not `<path` for `<p`.
+        let is_it = |it: &&str| begins.contains(' ') || it.starts_with([' ', '>']);
+        for it in all_of_it.filter(is_it) {
+            let it = it.split(ends).next().expect("its end");
+            all.push(page::words(&format!("{begins}{it}{ends}"), true));
+        }
+    }
+    all
+}
+
+/// The zeros of a place that do not say themselves that they are only of what is known.
+fn plain_zeros(place: &str) -> Vec<String> {
+    let words: Vec<&str> = place.split_whitespace().collect();
+    let zeros = words.iter().enumerate().filter(|(_, word)| {
+        let number = word.trim_end_matches(['.', ',', ';']);
+        number.contains('.') && number.parse() == Ok(0.0)
+    });
+    let plain = zeros.filter_map(|(at, _)| {
+        let (before, after) = (words[..at].join(" "), words[at + 1..].join(" "));
+        let is_marked = match after.strip_prefix("USD") {
+            // What is missing can also stand a little later, and an average can name its days.
+            Some(after) => {
+                after.starts_with(", partly known")
+                    || after.contains("no figure")
+                    || before.ends_with("the days with a figure")
+            }
+            None => {
+                // A whole day is known.
+                let marks = ["h recorded", "partly known", "of 24.0 GPU-hours rented"];
+                marks.iter().any(|mark| after.starts_with(mark))
+            }
+        };
+        (!is_marked).then(|| place.to_owned())
+    });
+    plain.collect()
+}
+
+/// What is not known is never a plain zero, wherever it is said.
+#[test]
+fn no_place_says_zero_for_what_is_not_known() {
+    let (_host, page) = page_by_day(with_everything_missing());
+    // How the days that are known are written. There a zero is one.
+    let known = [3, 4, 7, 8, 9, 10, 11, 12, 13, 14];
+    let is_known = |place: &str| {
+        known.iter().any(|day| {
+            place.starts_with(&format!("2026-01-{day:02}"))
+                || place.contains(&format!("day {day} January 2026"))
+        })
+    };
+    let mut seen = 0;
+    for name in VIEWS {
+        for measure in MEASURES {
+            let shown = view(&page, name, measure, "14");
+            // A running total is of all the days before it too.
+            let is_running = name == "trend";
+            let mut all = places(&shown);
+            if name == "calendar" {
+                all.retain(|it| {
+                    !known.iter().any(|day| {
+                        it.starts_with(&format!("{day} ")) || it.starts_with(&format!("{day}, "))
+                    })
+                });
+            }
+            for place in all {
+                // What Gamma owes now is known, and is nothing.
+                let place = place.replace("owes the whole account 0.00 USD now", "");
+                if name == "payouts" && place.starts_with("Gamma 0.00 USD") {
+                    continue;
+                }
+                seen += 1;
+                // The hours of the eighth are known, and what was earned is not.
+                let is_8th = place.contains("day 8 January") || place.starts_with("2026-01-08");
+                assert!(is_running || !is_8th || !place.contains("0.00"), "{place}");
+                if is_running || !is_known(&place) {
+                    assert_eq!(plain_zeros(&place), [""; 0], "{name} {measure}");
+                }
+            }
+        }
+    }
+    assert!(seen > 500, "{seen} places");
+    // Each of the days alone, beside the month.
+    for (day, hours, earned) in [
+        ("01", "Before the record began.", "Earned 2.00 USD."),
+        ("05", "Not recorded.", "Earned 2.00 USD."),
+        (
+            "06",
+            "18.0 of 18.0 GPU-hours rented, 100.0%. Not recorded for 6 h 0 min.",
+            "Earned 2.00",
+        ),
+        (
+            "08",
+            "0.0 of 24.0 GPU-hours rented, 0.0%.",
+            "No figure in dollars.",
+        ),
+    ] {
+        let shown = page.get(&format!(
+            "/usage?view=calendar&measure=hours&period=14&day=2026-01-{day}"
+        ));
+        let (_, opened) = shown.body.split_once("id=\"opened\"").expect("the day");
+        let opened = page::words(opened, true);
+        assert!(
+            opened.contains(&format!("{hours} {earned}")),
+            "{day}: {opened}"
+        );
+    }
+    // A day, a week and a period of which nothing, a part and all is known.
+    let shown = view(&page, "calendar", "hours", "14");
+    for (day, says) in [
+        ("01", "1 no record"),
+        ("05", "5 no record"),
+        ("06", "6 18.0 h, partly known"),
+        ("08", "8 0.0 h"),
+    ] {
+        assert_eq!(cell(&shown, day), says);
+    }
+    let shown = view(&page, "days", "hours", "14");
+    for (day, says) in [
+        ("Thursday 1", "Before the record began"),
+        ("Monday 5", "Not recorded"),
+        (
+            "Tuesday 6",
+            "Beta 18.0 h\nIdle 0.0 h recorded\nNot recorded for 6 h 0 min",
+        ),
+        ("Thursday 8", "Beta 0.0 h\nIdle 24.0 h"),
+    ] {
+        let says = format!("{day} January 2026\n{says}");
+        assert!(
+            hints(&shown).contains(&&*says),
+            "{says:?} in {:?}",
+            hints(&shown)
+        );
+    }
+    let rows = view(&page, "marketplaces", "hours", "14");
+    rows.says("Alpha 0.0 h recorded")
+        .says("Not recorded for 3 d 6 h.");
+    view(&page, "payouts", "earned", "14").says("Owed to you now 0.00 USD, partly known");
+}
+
+/// The words of a day in the month.
+fn cell(shown: &Reply, day: &str) -> String {
+    let cell = shown.body.split_once(&format!("id=\"day-2026-01-{day}\""));
+    let cell = cell
+        .and_then(|it| it.1.split("</a>").next())
+        .expect("a day");
+    page::words(&format!("<a{cell}</a>"), true).replace(" , today", "")
+}
+
+/// The weeks of a long period lack days, and say so.
+#[test]
+fn no_week_says_zero_for_what_is_not_known() {
+    let mut said = idle("2026-03-02", "2026-06-07", 1);
+    let days = said["days"].as_array_mut().expect("days");
+    let kept = days.clone().into_iter().enumerate();
+    // The second week is missing, and the Monday of each other one.
+    let kept = kept.filter(|(at, _)| at % 7 > 0 && at / 7 != 1);
+    *days = kept.map(|it| it.1).collect();
+    let count = days.len();
+    said["total"]["recorded_s"] = json!(count * 86_400);
+    said["marketplaces"] = json!([did("cdaq", 0), did("watched-1", 0)]);
+    let earned = [("2026-03-04", "0"), ("2026-04-08", "0")];
+    let said = with_earnings(said, &[paid("watched-1", "reported", &earned)]);
+    let (_host, page) = page_that_says(said);
+    for name in ["marketplaces", "days", "trend", "timeline", "payouts"] {
+        for measure in MEASURES {
+            for place in places(&view(&page, name, measure, "all")) {
+                assert_eq!(plain_zeros(&place), [""; 0], "{name} {measure}");
+            }
+        }
+    }
+    let shown = view(&page, "marketplaces", "hours", "all");
+    assert!(hints(&shown).contains(&"9 Mar to 15 Mar\nNot recorded"));
+}
+
+/// A mark for an estimate or for what is missing is in the narrowest place too.
+#[test]
+fn a_day_of_the_month_says_what_kind_of_sum_it_has() {
+    let days = ["2026-01-01", "2026-01-02", "2026-01-03", "2026-01-04"];
+    let beta = paid("watched-1", "reported", &[(days[0], "3"), (days[1], "3")]);
+    let gamma = paid("watched-2", "estimated", &[(days[0], "2"), (days[2], "2")]);
+    let rented = [("watched-1", 36_000), ("watched-2", 3_600)];
+    let (_host, page) = page_by_day(with_earnings(week_of(&rented), &[beta, gamma]));
+    let shown = view(&page, "calendar", "earned", "7");
+    for (day, says) in [
+        ("01", "1 about 5.00"),
+        ("02", "2 3.00, partly known"),
+        ("03", "3 about 2.00, partly known"),
+        ("04", "4 no figure"),
+    ] {
+        assert_eq!(cell(&shown, day), says);
+        // Where there is no room for the words the bar has it.
+        let bar = shown.body.split_once(&format!("id=\"day-2026-01-{day}\""));
+        let bar = bar.and_then(|it| it.1.split("</a>").next()).expect("a day");
+        assert_eq!(bar.contains("cut gap"), day != "01", "{day}");
+    }
+    for (day, says) in [
+        ("01", "Earned about 5.00 USD, of which 2.00 is estimated."),
+        ("02", "Earned 3.00 USD. No figure of Gamma."),
+        ("03", "Earned about 2.00 USD, estimated. No figure of Beta."),
+    ] {
+        let path = format!("/usage?view=calendar&measure=earned&period=7&day=2026-01-{day}");
+        page.get(&path).says(says);
+    }
+}
+
+/// The headline marks an estimate if one marketplace alone earned.
+#[test]
+fn the_headline_says_about_for_an_estimate() {
+    let all: Vec<String> = (1..=7).map(|day| format!("2026-01-0{day}")).collect();
+    let all: Vec<(&str, &str)> = all.iter().map(|day| (&**day, "2")).collect();
+    let gamma = paid("watched-2", "estimated", &all);
+    let said = with_earnings(week_of(&[("watched-2", 3_600)]), &[gamma]);
+    assert_eq!(
+        figures_of(&said).headline(Period::Week, Measure::Earned),
+        "You earned about 14.00 USD on Gamma in the last 7 days"
+    );
+}
+
+/// Part of a chart that is not known is no amount below zero.
+#[test]
+fn hatching_for_a_missing_figure_is_no_amount() {
+    let beta = paid(
+        "watched-1",
+        "reported",
+        &[("2026-01-01", "10"), ("2026-01-02", "-8")],
+    );
+    let gamma = paid("watched-2", "reported", &[("2026-01-01", "3")]);
+    let rented = [("watched-1", 36_000), ("watched-2", 3_600)];
+    let (_host, page) = page_that_says(with_earnings(week_of(&rented), &[beta, gamma]));
+    for (name, whole, wide) in [
+        ("days", 220.0, ["50.000%", "100.000%"]),
+        ("trend", 220.0, ["50.000%", "100.000%"]),
+        ("marketplaces", 44.0, ["100.000%", "100.000%"]),
+    ] {
+        let shown = view(&page, name, "earned", "7");
+        let begins = "<rect class=\"unknown gap\"";
+        let high = numbers(&each(&shown.body, begins, "height"));
+        assert!(high.iter().all(|it| *it == whole), "{name}: {high:?}");
+        assert_eq!(each(&shown.body, begins, "width")[..2], wide, "{name}");
+    }
+    view(&page, "trend", "earned", "7").says("The wider the hatching, the more of the days");
+}
+
+/// An amount that is not zero is never written as one.
+#[test]
+fn a_very_small_amount_is_not_zero() {
+    let headline = |amount: &str| {
+        let beta = paid("watched-1", "reported", &[("2026-01-01", amount)]);
+        let said = with_earnings(week_of(&[("watched-1", 36_000)]), &[beta]);
+        figures_of(&said).headline(Period::Week, Measure::Earned)
+    };
+    assert_eq!(
+        headline("-0.004"),
+        "You earned less than nothing in dollars in the last 7 days: -0.004 USD"
+    );
+    assert_eq!(
+        headline("0.000000001"),
+        "You earned 0.000000001 USD on Beta in the last 7 days"
+    );
+    assert_eq!(
+        headline("0"),
+        "You earned nothing in dollars in the last 7 days"
+    );
+}
+
+/// "Since setup" begins where the record does, also in what is asked of the marketplaces.
+#[test]
+fn since_setup_begins_with_the_record() {
+    let scene = fixed_scene();
+    let clock: &dyn Clock = &*scene.world.clock;
+    let it = figures::of_period(&scene.host, &kit(), Some(clock), Period::All);
+    let it = it.expect("an answer");
+    let since = it.answer.since.map(Day::of).expect("a record");
+    assert_eq!((it.answer.from, it.days[0].first), (since, since));
+    let week = figures::of_period(&scene.host, &kit(), Some(clock), Period::Week);
+    assert_eq!(week.expect("an answer").days.len(), 7);
+}
+
+/// A GPU that was taken out and put back has two stretches, and nothing between them.
+#[test]
+fn a_gpu_that_comes_back_is_there_twice() {
+    let mut said = idle("2026-01-01", "2026-01-04", 1);
+    said["gpus"][0]["there"] = json!([
+        { "from": time(after(0)), "until": time(after(1)) },
+        { "from": time(after(3)), "until": time(after(4)) },
+    ]);
+    let blocks = figures_of(&said).strips().remove(0).blocks;
+    let at: Vec<_> = blocks.iter().map(|it| (it.on, it.at)).collect();
+    assert_eq!(at, [(On::Idle, (0.0, 0.25)), (On::Idle, (0.75, 1.0))]);
+}
+
+/// The total names whoever had renters and has no figure.
+#[test]
+fn the_total_says_who_is_not_in_it() {
+    let days = ["2026-01-01"].map(|day| (day, "3"));
+    let rented = [("cdaq", 3_600), ("watched-1", 3_600), ("watched-2", 3_600)];
+    let beta = paid("watched-1", "reported", &days);
+    let (_host, page) = page_that_says(with_earnings(week_of(&rented), &[beta]));
+    let shown = view(&page, "days", "earned", "7");
+    shown.says("Without Alpha, Gamma, of which there is no figure.");
+    shown.says("Beta: 6 days have no figure.");
+}
+
+/// How a payout stands is in the marketplace's words, without what could change the page's.
+#[test]
+fn a_payouts_state_is_made_fit_to_be_shown() {
+    let mut beta = paid("watched-1", "reported", &[("2026-01-01", "3")]);
+    beta["payouts"] = json!([{ "day": "2026-01-02", "amount": "3", "state": "pa\u{202e}id\u{7}" }]);
+    let (_host, page) = page_that_says(with_earnings(week_of(&[("watched-1", 60)]), &[beta]));
+    let shown = view(&page, "payouts", "earned", "7");
+    assert!(shown.body.matches("pa id").count() >= 2);
+    assert!(!shown.body.contains(['\u{202e}', '\u{7}']));
+}
+
+/// The same from a coordinator that was off for three days, and answers for one of them alone.
+#[test]
+fn a_day_the_coordinator_was_off_has_no_hours() {
+    let mut scene = Scene::new(1);
+    scene.go(7200);
+    scene.restart(Duration::from_secs(3 * 86_400));
+    scene.go(3600);
+    let page = page_of(&scene);
+    for (day, words, opened) in [
+        ("2025-12-31", None, "Before the record began."),
+        ("2026-01-02", Some("2 no record"), "Not recorded."),
+    ] {
+        let path = format!("/usage?view=calendar&measure=hours&period=7&day={day}");
+        let shown = page.get(&path);
+        let (_, beside) = shown.body.split_once("id=\"opened\"").expect("the day");
+        let says = page::words(&format!("<h2 {beside}"), true);
+        let after = says.split_once("202").map(|it| it.1[2..].to_owned());
+        let after = after.expect("the name of the day");
+        assert!(after.starts_with(opened), "{day}: {after}");
+        if let Some(words) = words {
+            assert_eq!(cell(&shown, &day[8..]), words);
+        }
+    }
+    for hint in hints(&view(&page, "days", "hours", "7")) {
+        assert!(
+            !hint.contains(" 0.0 h\n") && !hint.ends_with(" 0.0 h"),
+            "{hint:?}"
+        );
     }
 }

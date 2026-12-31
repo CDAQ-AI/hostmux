@@ -184,13 +184,51 @@ fn a_file_that_is_not_there_is_told_as_that() {
     let mut browser = Browser::start();
     let scene = Scene::new(1);
     scene.go(3600);
+    let kept = temp::TempDir::new();
+    let path = kept.path().display().to_string();
+    let to = json!({ "behavior": "allow", "downloadPath": path });
+    browser.call("Page.setDownloadBehavior", to);
     let page = opened(&mut browser, &scene);
     at(&mut browser, &address(&page, "days", "hours", "14"));
     scene.host.set_coordinator(None);
+    // Not even if the answer has a name for a file. The proof is of the status and the text.
+    browser.eval(
+        "(() => { const ask = window.fetch; window.fetch = async (...all) => { \
+         const it = await ask(...all); const headers = new Headers(it.headers); \
+         headers.set('Content-Disposition', 'attachment; filename=\"table.csv\"'); \
+         return new Response(await it.arrayBuffer(), { status: it.status, headers }); }; })()",
+    );
     // What the page knew is forgotten after a moment.
     std::thread::sleep(limits().look + std::time::Duration::from_millis(50));
     browser.click(".csv");
     browser.wait("document.querySelector('#trouble').innerText.includes('no such file')");
+    let files = std::fs::read_dir(kept.path()).expect("the downloads");
+    assert_eq!(files.count(), 0);
+}
+
+/// The coordinator was off for two whole days and a part of two others.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn days_without_a_record_are_for_everyone() {
+    let mut browser = Browser::start();
+    let mut scene = Scene::new(1);
+    let gpu = scene.world.gpu(0);
+    scene.world.markets[0].rent(&gpu, hostmux::names::Class::OnDemand);
+    scene.go(7200);
+    scene.restart(Duration::from_secs(3 * 86_400));
+    scene.go(3600);
+    let page = opened(&mut browser, &scene);
+    for view in ["marketplaces", "days", "trend", "timeline", "calendar"] {
+        let mut address = address(&page, view, "hours", "7");
+        if view == "calendar" {
+            address.push_str("&day=2026-01-02");
+        }
+        at(&mut browser, &address);
+        let is_there = "document.querySelector('#view .gap') !== null";
+        assert_eq!(browser.eval(is_there), true, "{view}");
+        is_for_everyone(&mut browser, &format!("usage-missing-{view}"));
+    }
+    assert_eq!(browser.complaints(), [""; 0]);
 }
 
 /// hostmux has ended, and somebody else has its port and offers a file. The page does not keep it,
