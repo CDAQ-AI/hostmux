@@ -201,10 +201,20 @@
     const wasOld = isLost || page.dataset.old !== undefined;
     if (isLost) say("trouble", "");
     isLost = false;
-    if (event.seen === null) return void isOld(event.says);
+    if (event.seen === null) {
+      ear.last = null;
+      return void isOld(event.says);
+    }
+    ear.last = { ...event, heard: clocks() };
+    // Until it is drawn again the page shows what was so before. It has a while for that.
+    if (event.seen !== page.dataset.seen) ear.due ??= clocks();
     if (wasOld || event.seen !== page.dataset.seen) {
       return void window.htmx.trigger(byId("poll"), "again");
     }
+    isCurrent(ear.last);
+  };
+
+  const isCurrent = (event) => {
     const asOf = byId("as-of");
     if (asOf) {
       asOf.dataset.at = event.at;
@@ -213,9 +223,19 @@
     pass(event);
   };
 
+  // A page that has just been drawn goes on from the last event, if that is of the same.
+  const goesOn = () => {
+    if (!ear) return;
+    ear.due = null;
+    const { last } = ear;
+    if (!last || isLost || age(last.heard) > QUIET) return;
+    if (last.seen === byId("page").dataset.seen) isCurrent(last);
+  };
+
   // Listens until the stream ends, and gives whether hostmux wants to be asked for the next one.
   const hear = async (own) => {
     own.heard = clocks();
+    own.last = null;
     own.stop = new AbortController();
     const asked = await challenged(`/live?of=${own.of}`, { signal: own.stop.signal });
     if (asked.answer.status !== 200) {
@@ -226,8 +246,9 @@
     let rest = new Uint8Array();
     for (let number = 0; ; ) {
       const { value, done } = await reader.read();
-      // A word without its proof is somebody else's.
-      if (done && rest.length) throw new Stranger();
+      // Whoever has proven nothing yet is somebody else. After that it is a line that was cut off,
+      // and the rest of it is not used.
+      if (done && rest.length && !number) throw new Stranger();
       if (done) return false;
       rest = joined([rest, value]);
       for (let end = rest.indexOf(10); end >= 0; end = rest.indexOf(10)) {
@@ -288,7 +309,8 @@
     const hasSlept = age(beat) > SLEPT;
     beat = clocks();
     if (!ear) return;
-    if (age(ear.heard) > QUIET && byId("page").dataset.old === undefined) isOld(NOT_CURRENT);
+    const isLate = age(ear.heard) > QUIET || (ear.due && age(ear.due) > QUIET);
+    if (isLate && byId("page").dataset.old === undefined) isOld(NOT_CURRENT);
     if (age(ear.heard) > POLL_LIMIT) ear.stop?.abort(hasSlept ? new Late() : undefined);
   }, 1000);
 
@@ -386,6 +408,7 @@
       target.focus({ preventScroll: true });
     }
     listens();
+    goesOn();
   });
 
   // The browser ends the stream of a page that is left, and that is no trouble.

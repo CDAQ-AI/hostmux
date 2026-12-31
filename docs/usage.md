@@ -55,8 +55,8 @@ Idle             372.7  25.9%
 | The card says | What it means |
 | --- | --- |
 | "Live. Updated" and a time | hostmux said so at that time, a few seconds ago at the most |
-| "As of" and a time | The page was made then, and has heard nothing yet. It does not count |
-| "This is how it was at" and a time | The page is not kept current: the connection broke, the computer slept, or the coordinator does not answer. It counts no further, and the figures are those of that time. [It tries again by itself](web.md#how-the-machine-stands) |
+| "As of" and a time | The page was made then, and does not count before it hears something |
+| "This is how it was at" and a time | The page is not kept current: the connection broke, the computer slept, the coordinator does not answer, or what is new did not arrive within 10 seconds. It counts no further, and the figures are those of that time. [It tries again by itself](web.md#how-the-machine-stands) |
 | "Since when is not known" beside a GPU | hostmux does not know since when it is so. That is not the same as no time at all |
 
 **Earnings are never live.** They are as new as the last time that hostmux asked the marketplace, which is once an hour at the most. The card has none, and the page loads them once they were read.

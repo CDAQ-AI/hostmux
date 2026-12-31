@@ -427,6 +427,13 @@ pub struct Ear {
     number: u64,
 }
 
+/// The proof of an event in its place.
+pub fn proof_of(key: &str, challenge: &str, number: u64, event: &str) -> String {
+    let signed = format!("event\n{challenge}\n{number}\n{event}");
+    let proof = hmac(key.as_bytes(), signed.as_bytes());
+    proof.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 impl Ear {
     /// The next event, which has to be signed for its place. `None` at the end.
     #[track_caller]
@@ -436,9 +443,7 @@ impl Ear {
             return None;
         }
         let (proof, event) = line.trim_end().split_once(' ').expect("a proof");
-        let signed = format!("event\n{}\n{}\n{event}", self.challenge, self.number);
-        let expected = hmac(self.key.as_bytes(), signed.as_bytes());
-        let expected: String = expected.iter().map(|byte| format!("{byte:02x}")).collect();
+        let expected = proof_of(&self.key, &self.challenge, self.number, event);
         assert_eq!(proof, expected, "event {}", self.number);
         self.number += 1;
         Some(serde_json::from_str(event).expect("JSON"))

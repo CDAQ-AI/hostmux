@@ -361,6 +361,25 @@ fn a_page_that_listens_is_told_of_each_change() {
     assert_eq!(other["again"], false);
 }
 
+/// What stands beside the grid is told of too.
+#[test]
+fn a_change_outside_of_the_grid_is_told() {
+    let world = World::new(1, &[Scope::Gpu]);
+    let coordinator = world.start();
+    tick_later(&world, &coordinator);
+    let page = page_of(&ready(), &world, &coordinator);
+    let shown = page.get("/status");
+    let mut ear = page.listen("status").expect("a stream");
+    assert_eq!(ear.hears().expect("an event")["seen"], seen(&shown));
+    world.markets[0].notice("the host has mail");
+    coordinator.tick();
+    let event = ear.hears_that(|event| event["seen"] != seen(&shown));
+    let after = page.get("/status");
+    assert_eq!(event["seen"], seen(&after));
+    assert_eq!(grid(&shown), grid(&after));
+    after.says("the host has mail");
+}
+
 /// The stream passes the guards of every request, and one that is refused takes no place.
 #[test]
 fn nobody_else_is_told_of_changes() {

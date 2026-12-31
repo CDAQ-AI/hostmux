@@ -122,7 +122,8 @@
     // What is not current any more goes back to what it was at the time that stands above it.
     if (!event.detail) count(0);
     told = event.detail;
-    heard = performance.now();
+    // It can be of a while ago, if the page was drawn since.
+    heard = told ? told.heard[0] : 0;
     countOn();
   });
   setInterval(countOn, 1000);
@@ -168,6 +169,13 @@
     const mark = isRedrawn(event) && document.querySelector(".spot.on");
     const chart = mark && mark.closest(".chart");
     hint = chart ? [charts().indexOf(chart), marks(chart).indexOf(mark)] : null;
+    if (!hint) return;
+    // The new page has the words of the hint from the start. A screen reader hears them only if they
+    // are other ones than before.
+    const drawn = event.detail.tasks.find((it) => it.type === "main")?.fragment;
+    const next = drawn?.querySelectorAll(".chart")[hint[0]];
+    const same = next && marks(next)[hint[1]];
+    if (same) next.querySelector(".tip").textContent = words(same);
   });
   document.addEventListener("htmx:after:swap", () => {
     const chart = hint && charts()[hint[0]];

@@ -701,6 +701,128 @@ fn the_card_counts_only_as_long_as_it_may() {
     is_for_everyone(&mut browser, "usage-live-old");
 }
 
+/// The card goes on over a redrawing, and does not wait for the next event. That comes only after
+/// some seconds, as it does for a host.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_redrawing_does_not_stop_the_card() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(1);
+    scene.go(3600);
+    let slow = Limits {
+        look: Duration::from_secs(6),
+        ..limits()
+    };
+    let page = usage_of(&mut browser, &scene, slow);
+    // Every moment in which it was not live, once it was.
+    browser.wait(&format!("{CARD}.startsWith('Live.')"));
+    browser.eval(&format!(
+        "window.stood = 0; setInterval(() => {{ window.stood += !{CARD}.startsWith('Live.'); }}, 50)"
+    ));
+    scene.take("one", &[0]);
+    browser.wait(&format!("{CARD}.includes('Rented on Alpha')"));
+    browser.wait(&format!("{LASTS}[0] >= '00:00:03'"));
+    // To choose another view does not stop it either.
+    browser.click("#tab-days");
+    shows(&mut browser, "days");
+    let before = browser.eval(LASTS)[0].clone();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_ne!(browser.eval(LASTS)[0], before);
+    let stood = browser.eval("window.stood").as_u64().expect("a number");
+    // One such moment can fall between the drawing and what follows it.
+    assert!(stood <= 2, "it stood for {stood} times 50 ms");
+    drop(page);
+}
+
+/// Once the page knows of something else, the old card is live no longer than a drawing may take.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_drawing_that_does_not_come_ends_live() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(1);
+    scene.go(3600);
+    let _page = usage_of(&mut browser, &scene, limits());
+    browser.wait(&format!("{CARD}.startsWith('Live.')"));
+    let held = json!({ "patterns": [{ "urlPattern": "*/usage?*" }] });
+    browser.call("Fetch.enable", held);
+    let from = browser.events.len();
+    scene.take("one", &[0]);
+    let request = browser.paused(from, "/usage");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(browser.eval(&format!("{CARD}.startsWith('Live.')")), true);
+    // Events go on to come, so it is not their silence that ends it.
+    browser.eval(
+        "(() => { const real = Date.now.bind(Date); const from = real(); \
+         Date.now = () => from + (real() - from) * 5; })()",
+    );
+    browser.wait(&format!(
+        "{CARD} === 'This is how it was at 2026-01-01T01:00:00Z. It is not kept current now. \
+         GPU 0 Idle 01:00:00'"
+    ));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(
+        browser.eval(&format!("{CARD}.startsWith('This is how')")),
+        true
+    );
+    browser.call("Fetch.continueRequest", json!({ "requestId": request }));
+    browser.call("Fetch.disable", json!({}));
+    browser.wait(&format!("{CARD}.startsWith('Live.')"));
+    browser.wait(&format!("{CARD}.includes('Rented on Alpha')"));
+}
+
+/// Whoever hears the page is told of a hint again only if its words are other ones.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn an_open_hint_is_not_said_again() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(1);
+    scene.go(3600);
+    let page = usage_of(&mut browser, &scene, limits());
+    at(&mut browser, &address(&page, "days", "hours", "14"));
+    browser.wait(&format!("{CARD}.startsWith('Live.')"));
+    browser.eval("document.querySelector('.chart').focus()");
+    // Nothing was recorded on the first day, and that stays so. Today grows.
+    for (key, is_same) in [("Home", true), ("End", false)] {
+        browser.press(key);
+        let tip = "document.querySelector('.tip').innerText";
+        let before = browser.eval(tip);
+        assert_ne!(before, "");
+        browser.eval(
+            "window.said = []; window.sees?.disconnect(); window.sees = new MutationObserver(() \
+             => window.said.push(document.querySelector('.tip').textContent)); \
+             window.sees.observe(document.querySelector('.tip'), \
+             { childList: true, characterData: true, subtree: true })",
+        );
+        let from = browser.asked_for("/usage");
+        scene.go(3600);
+        browser.wait("document.querySelector('.changed')");
+        assert!(browser.asked_for("/usage") > from);
+        browser.wait("!document.querySelector('.changed')");
+        assert_eq!(browser.eval(tip) == before, is_same);
+        let said = browser.eval("window.said");
+        let said = said.as_array().expect("a list");
+        assert_eq!(said.is_empty(), is_same, "{said:?}");
+        assert!(said.iter().all(|it| it != ""), "{said:?}");
+    }
+}
+
+/// A count belongs to the holds that it was told of.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn no_count_is_put_on_other_holds() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(1);
+    scene.go(3600);
+    let _page = usage_of(&mut browser, &scene, one_look());
+    browser.wait(&format!("{LASTS}[0] >= '01:00:02'"));
+    browser.eval(
+        "document.querySelector('#page').dataset.seen = 'other'; \
+         document.querySelector('.live .lasts').textContent = '00:00:07'",
+    );
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(browser.eval(&format!("{LASTS}[0]")), "00:00:07");
+}
+
 /// Before the first event the card says of when it is, and counts nothing.
 #[test]
 #[ignore = "needs a browser: make browser"]

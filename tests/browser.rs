@@ -1239,6 +1239,68 @@ fn news_without_a_proof_is_not_believed() {
     );
 }
 
+/// A line that breaks off after hostmux has proven itself is a lost connection. The page does not
+/// use it, and listens anew. `news_without_a_proof…` has the other case.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_line_that_breaks_off_is_no_stranger() {
+    let mut browser = Browser::start();
+    let (machine, world) = (served::ready(), World::new(1, &[]));
+    let page = status_of(&mut browser, &machine, &world, &world.start());
+    take_cookie(&mut browser, &page);
+    let key = page.key();
+    for is_proven in [true, false] {
+        browser.call(
+            "Fetch.enable",
+            json!({ "patterns": [{ "urlPattern": "*/live*" }] }),
+        );
+        let from = browser.events.len();
+        browser.go(&format!("http://{}/status", page.address));
+        let request = browser.paused(from, "/live");
+        let mut asked = browser.events[from..].iter();
+        let asked = asked.find(|it| it["params"]["requestId"] == *request);
+        let headers = &asked.expect("it")["params"]["request"]["headers"];
+        let mut headers = headers.as_object().expect("headers").iter();
+        let challenge = headers.find(|(name, _)| name.eq_ignore_ascii_case("hostmux-challenge"));
+        let challenge = challenge
+            .expect("a challenge")
+            .1
+            .as_str()
+            .expect("text")
+            .to_owned();
+        let seen = browser.eval("document.querySelector('#page').dataset.seen");
+        let event = |says: &str| {
+            json!({ "at": "2026-01-01T00:00:00Z", "says": says, "seen": seen, "lasts": [],
+                "again": false })
+            .to_string()
+        };
+        let whole = event("It is proven.");
+        let whole = format!("{} {whole}\n", page::proof_of(&key, &challenge, 0, &whole));
+        let cut = event("It broke off.");
+        let cut = format!("{} {cut}", page::proof_of(&key, &challenge, 1, &cut));
+        let body = if is_proven { whole + &cut } else { cut };
+        watch_for(&mut browser, "is not the hostmux that made");
+        browser.eval(
+            "new MutationObserver(() => { window.wasUsed ||= \
+             document.body.innerText.includes('It broke off.'); }).observe(document.body, \
+             { subtree: true, childList: true, characterData: true })",
+        );
+        browser.call(
+            "Fetch.fulfillRequest",
+            json!({ "requestId": request, "responseCode": 200, "body": to_base64(body.as_bytes()) }),
+        );
+        browser.call("Fetch.disable", json!({}));
+        if is_proven {
+            browser.wait("document.querySelector('#trouble').innerText.includes('not answer')");
+            browser.wait(IS_CURRENT);
+        } else {
+            browser.wait("window.wasSaid");
+        }
+        assert_eq!(browser.eval("window.wasSaid"), !is_proven);
+        assert_eq!(browser.eval("window.wasUsed ?? false"), false);
+    }
+}
+
 /// The next stream begins without a word.
 #[test]
 #[ignore = "needs a browser: make browser"]
