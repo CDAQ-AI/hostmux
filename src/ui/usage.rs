@@ -1668,15 +1668,13 @@ impl Shown<'_> {
         let mut words = Vec::new();
         if taken.is_there() {
             let brief = taken.brief();
-            words.push(match brief.ends_with(" h") {
-                true => format!(
-                    "{} of {} GPU-hours rented, {}.",
-                    brief.trim_end_matches(" h"),
-                    hours(it.all_s()).trim_end_matches(" h"),
-                    percent(it.taken_s(), it.all_s())
-                ),
-                false => format!("{brief} of {} GPUs.", it.answer.gpus.len()),
-            });
+            // A zero that is only of a part says so itself.
+            let (rented, of_a_part) = brief.split_once(" h").unwrap_or((&brief, ""));
+            words.push(format!(
+                "{rented} of {}{of_a_part} GPU-hours rented, {}.",
+                hours(it.all_s()).trim_end_matches(" h"),
+                percent(it.taken_s(), it.all_s())
+            ));
         }
         words.extend(taken.lacks().map(|lacks| format!("{lacks}.")));
         // Whoever has a figure for another day of the period and none for this one.

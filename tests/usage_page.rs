@@ -1613,7 +1613,8 @@ fn plain_zeros(place: &str) -> Vec<String> {
             None => {
                 // A whole day is known.
                 let marks = ["h recorded", "partly known", "of 24.0 GPU-hours rented"];
-                marks.iter().any(|mark| after.starts_with(mark))
+                let is_of_a_part = after.contains(" recorded GPU-hours rented, 0.0%.");
+                is_of_a_part || marks.iter().any(|mark| after.starts_with(mark))
             }
         };
         (!is_marked).then(|| place.to_owned())
@@ -1920,6 +1921,9 @@ fn a_day_the_coordinator_was_off_has_no_hours() {
             assert_eq!(cell(&shown, &day[8..]), words);
         }
     }
+    // The GPU was free for the hours that were recorded.
+    let shown = page.get("/usage?view=calendar&measure=hours&period=7&day=2026-01-01");
+    shown.says("0.0 of 2.0 recorded GPU-hours rented, 0.0%. Not recorded for 22 h 0 min.");
     for hint in hints(&view(&page, "days", "hours", "7")) {
         assert!(
             !hint.contains(" 0.0 h\n") && !hint.ends_with(" 0.0 h"),
