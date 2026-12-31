@@ -63,6 +63,18 @@ const APTS_OWN: &[&str] = &[
     "/etc/apt/trusted.gpg.d",
     "/usr/share/keyrings",
 ];
+/// Those of them that hold keys which only a source that names one uses. A link of root's in one
+/// says nothing of hostmux's source, whose key is a file of its own.
+const KEYS: &[&str] = &["/etc/apt/keyrings", "/usr/share/keyrings"];
+
+/// Why a link is in the way: what it leads to is not looked at.
+fn is_a_link<T>(path: &str) -> Result<T, Probe> {
+    blocked(format!(
+        "{path} is a link or another special file. hostmux follows none, so it cannot tell what \
+         apt reads there and who can change it. Put a plain file in its place, or take it away if \
+         nothing needs it, and run setup again"
+    ))
+}
 
 /// Whether an earlier run was stopped in a step.
 pub(super) fn is_begun(record: &Record, step: &str) -> bool {
@@ -307,7 +319,8 @@ fn driver_fits(look: &dyn Look, there: &[&str], is_begun: bool) -> Result<(), Pr
         ));
     }
     let in_use = look.find(DRIVER_IN_USE).map_err(unknown(DRIVER_IN_USE))?;
-    if in_use != Found::Nothing {
+    // One of hostmux's own that was cut can be in use already, without all of its packages.
+    if in_use != Found::Nothing && !is_begun {
         return blocked(format!(
             "a driver of NVIDIA's is in use, and there is no `nvidia-smi`. hostmux replaces no \
              driver. {by_hand}"
@@ -366,16 +379,17 @@ fn sources_fit(look: &dyn Look, packages: &Packages) -> Result<(), Probe> {
         }
         for name in look.entries(path).map_err(unknown(path))? {
             let file = format!("{path}/{name}");
+            let about = look.about(&file).map_err(unknown(&file))?;
+            let is_special = about.is_some_and(|it| it.kind == Kind::Other);
+            if is_special && !KEYS.contains(path) {
+                return is_a_link(&file);
+            }
             // The rights of a link say nothing. Its owner is who made it.
             let is_open = |it: About| match it.kind {
                 Kind::Other => it.uid != 0,
                 Kind::File | Kind::Directory => !it.is_roots_alone(),
             };
-            if look
-                .about(&file)
-                .map_err(unknown(&file))?
-                .is_some_and(is_open)
-            {
+            if about.is_some_and(is_open) {
                 return blocked(format!(
                     "others than root can change {file}, and so what apt installs. Look at what is \
                      in it, and make it root's alone with `sudo chown root:root {file}` and `sudo \
@@ -460,6 +474,7 @@ pub(super) fn signed_source_of(look: &dyn Look, address: &str) -> Result<Option<
                 let is_signed = text.to_lowercase().contains("signed-by");
                 is_signed.then_some(text)
             }
+            Found::Other => return is_a_link(path),
             _ => None,
         })
     };
