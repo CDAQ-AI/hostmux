@@ -710,7 +710,7 @@ components:
     Usage:
       type: object
       required:
-        [from, to, since, until, total, not_recorded, set_aside, record_error, marketplaces, days, rentals, rentals_left_out, earnings, earned]
+        [from, to, since, until, gpus, total, not_recorded, set_aside, record_error, marketplaces, days, rentals, rentals_left_out, earnings, earned]
       properties:
         from: { $ref: "#/components/schemas/Day" }
         to: { $ref: "#/components/schemas/Day" }
@@ -726,6 +726,23 @@ components:
           oneOf:
             - $ref: "#/components/schemas/Time"
             - type: "null"
+        gpus:
+          type: array
+          description: Every GPU that the record has in this period.
+          items:
+            type: object
+            required: [gpu, there]
+            properties:
+              gpu: { $ref: "#/components/schemas/GpuId" }
+              there:
+                type: array
+                description: When the machine had it, as far as that was recorded.
+                items:
+                  type: object
+                  required: [from, until]
+                  properties:
+                    from: { $ref: "#/components/schemas/Time" }
+                    until: { $ref: "#/components/schemas/Time" }
         total: { $ref: "#/components/schemas/UsageSeconds" }
         not_recorded:
           type: array
@@ -764,7 +781,7 @@ components:
           type: array
           items:
             type: object
-            required: [marketplace, rented_s, share, rentals, median_s]
+            required: [marketplace, rented_s, share, rentals, median_s, longest_s]
             properties:
               marketplace: { $ref: "#/components/schemas/Marketplace" }
               rented_s:
@@ -781,6 +798,9 @@ components:
               median_s:
                 type: [integer, "null"]
                 description: How long the one in the middle lasted, of those that ended.
+              longest_s:
+                type: [integer, "null"]
+                description: How long the longest of those lasted.
         days:
           type: array
           description: Each day of which something was recorded.

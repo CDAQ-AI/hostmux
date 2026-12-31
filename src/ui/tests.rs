@@ -359,3 +359,23 @@ fn the_usual_port_may_be_left_out() {
         assert_eq!(gate.is_ours(&other, false), Err(Refusal::OtherHost));
     }
 }
+
+/// However small an amount is, no two lines of a chart have the same name, and none a wrong one.
+#[cfg(feature = "usage")]
+#[test]
+fn each_line_of_a_chart_has_its_own_name() {
+    let least = [0.0, -0.002, -3.0, -8.0, -500.0];
+    let most = [0.0, 0.000_3, 0.004, 0.05, 0.9, 1.7, 9.0, 48.0, 12_345.0];
+    for (least, most) in least.iter().flat_map(|it| most.map(|most| (*it, most))) {
+        let scale = super::charts::round_scale(least, most);
+        assert!(scale.top >= most && -scale.below <= least, "{least} {most}");
+        assert!((2..=5).contains(&scale.ticks.len()), "{least} {most}");
+        assert!(scale.ticks.iter().any(|it| it.0 == 0.0), "{least} {most}");
+        let ends = [scale.ticks.first(), scale.ticks.last()].map(|it| it.expect("a line").0);
+        assert_eq!(ends, [-scale.below, scale.top], "{least} {most}");
+        for (at, name) in &scale.ticks {
+            let named: f64 = name.parse().expect("a number");
+            assert!((named - at).abs() < 1e-9, "{most}: {name} is at {at}");
+        }
+    }
+}

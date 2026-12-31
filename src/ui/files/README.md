@@ -11,7 +11,7 @@ They are in the program, and the page loads nothing from anywhere else.
 
 Nobody edits these. A newer one is taken whole, with its version and checksum here. A test compares them.
 
-`tokens.css`, `page.css`, `guard.js` and `page.js` are hostmux's own. The two scripts are in the pages themselves, and the browser runs them because the policy names their digests.
+`tokens.css`, `page.css`, `guard.js` and `page.js` are hostmux's own, and so are `usage.css` and `usage.js`, which only a build with the feature `usage` has. `guard.js` and `page.js` are in the pages themselves, and the browser runs them because the policy names their digests.
 
 Nothing is loaded without a digest that the browser compares, because somebody else may have the port once hostmux has ended. A browser compares scripts and styles, and no typefaces or drawings. So hostmux puts the two typefaces, byte for byte, into a style, `/files/typefaces.css`, with the `@font-face` rules that `cdaq/tokens.css` leaves to whoever uses it. `../files.rs` makes that style. The drawings are in the pages themselves. A test holds every page and every style to this.
 

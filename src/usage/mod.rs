@@ -51,7 +51,7 @@ const ASIDE: &str = ".aside-";
 const BY_CLOCK: &str = "-clock";
 
 /// Why a month's file was set aside.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Why {
     /// It cannot be read.

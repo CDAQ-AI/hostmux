@@ -59,7 +59,7 @@ impl Desk<'_> {
     }
 
     /// A button that begins a command. Each command shows what it would do, and asks.
-    fn starts(&self, fields: &[(&'static str, &str)], class: &str, words: &str) -> Html {
+    pub(super) fn starts(&self, fields: &[(&'static str, &str)], class: &str, words: &str) -> Html {
         self.starts_with(fields, Html::default(), class, words)
     }
 
@@ -138,6 +138,10 @@ impl Desk<'_> {
             ],
         );
         page.live = Some(NOW);
+        #[cfg(feature = "usage")]
+        if it.is_set_up {
+            page.above = Some(super::usage::switch(false));
+        }
         page
     }
 
@@ -651,6 +655,12 @@ pub(super) const fn title_of(action: &Action) -> &'static str {
         Action::Rehearse => "Rehearsal",
         Action::Upgrade(_) => "Upgrade",
         Action::Uninstall => "Uninstall",
+        #[cfg(feature = "usage")]
+        Action::UsageClear => "Clear the rental record",
+        #[cfg(feature = "usage")]
+        Action::Earnings(_, true) => "Turn on earnings",
+        #[cfg(feature = "usage")]
+        Action::Earnings(_, false) => "Turn off earnings",
     }
 }
 

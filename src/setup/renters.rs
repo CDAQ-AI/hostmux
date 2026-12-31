@@ -8,6 +8,8 @@ use std::io::{self, Write};
 
 use serde_json::{Value, json};
 
+use super::figures::Sum;
+use super::known::{self, Known, Recorded, Said};
 use super::repair::does_not_run;
 use super::status::{list, socket, text, time, title};
 use super::{attention, earnings, failed, says_yes, show, to_change, usage};
@@ -26,10 +28,13 @@ use crate::usage::{Day, KEPT_DAYS};
 const DAYS: u64 = 30;
 
 /// Which table is shown.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Rows {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rows {
+    /// One for each marketplace.
     Marketplaces,
+    /// One for each day.
     Days,
+    /// One for each rental.
     Rentals,
 }
 
@@ -122,8 +127,8 @@ pub fn renters(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Resul
             answer["hostmux"] = json!(crate::VERSION);
             writeln!(session.out, "{answer}")?;
         }
-        (Form::Csv, rows) => csv(session.out, &answer, rows)?,
-        (Form::Text, rows) => write(session.out, kit, &answer, rows)?,
+        (Form::Csv, rows) => csv(session.out, &answer, rows, clock.now())?,
+        (Form::Text, rows) => write(session.out, kit, &answer, rows, clock.now())?,
     }
     Ok(Exit::Ok)
 }
@@ -134,7 +139,12 @@ fn refuse(exit: Exit, why: &str, session: &mut Session<'_>) -> io::Result<Exit> 
 }
 
 /// Has the coordinator answer. Otherwise it says why it does not, and what to exit with.
-fn ask(look: &dyn Look, kit: &Kit, first: Day, last: Day) -> Result<Value, (Exit, String)> {
+pub(super) fn ask(
+    look: &dyn Look,
+    kit: &Kit,
+    first: Day,
+    last: Day,
+) -> Result<Value, (Exit, String)> {
     let path = format!("/v1/usage?from={first}&to={last}");
     match look.read_coordinator(&socket(look), &path) {
         Ok((200, answer)) if answer["marketplaces"].is_array() => Ok(answer),
@@ -314,13 +324,13 @@ fn hours(seconds: &Value) -> String {
     hours_of(seconds.as_u64().unwrap_or(0))
 }
 
-fn hours_of(seconds: u64) -> String {
+pub(super) fn hours_of(seconds: u64) -> String {
     let tenths = (seconds + 180) / 360;
     format!("{}.{}", tenths / 10, tenths % 10)
 }
 
 /// A length of time for a person.
-fn long(seconds: u64) -> String {
+pub(super) fn long(seconds: u64) -> String {
     let (days, hours, minutes) = (seconds / 86_400, seconds / 3600 % 24, seconds / 60 % 60);
     match (days, hours, minutes) {
         (0, 0, 0) => format!("{seconds} s"),
@@ -343,7 +353,7 @@ fn money(amount: &Value, unit: &Value, estimated: &Value) -> String {
     };
     let has_estimate = amount_of(estimated).is_some_and(|it| it != Amount::default());
     let mark = if has_estimate { "~" } else { "" };
-    format!("{mark}{} {}", amount.rounded(2), text(unit))
+    format!("{mark}{} {}", amount.shown(), text(unit))
 }
 
 fn amount_of(value: &Value) -> Option<Amount> {
@@ -379,18 +389,29 @@ fn earnings_of<'a>(answer: &'a Value, marketplace: &Value) -> Option<&'a Value> 
     all.iter().find(|it| it["marketplace"] == *marketplace)
 }
 
-fn write(out: &mut dyn Write, kit: &Kit, answer: &Value, rows: Rows) -> io::Result<()> {
+fn write(
+    out: &mut dyn Write,
+    kit: &Kit,
+    answer: &Value,
+    rows: Rows,
+    now: Timestamp,
+) -> io::Result<()> {
     let (from, to) = (text(&answer["from"]), text(&answer["to"]));
     writeln!(out, "{from} to {to}, in days of UTC")?;
+    if is_to_come(answer, now) {
+        return writeln!(out, "This period has not begun yet.");
+    }
     let Some(since) = time(&answer["since"]) else {
         writeln!(out, "Nothing was recorded in this period.")?;
-        write_aside(out, answer)?;
-        return write_earnings(out, kit, answer);
+        for says in set_aside(answer) {
+            show::wrapped(out, "", &says)?;
+        }
+        return write_earnings(out, kit, answer, now);
     };
     writeln!(out)?;
     match rows {
         Rows::Marketplaces => write_marketplaces(out, kit, answer)?,
-        Rows::Days => write_days(out, kit, answer)?,
+        Rows::Days => write_days(out, kit, answer, now)?,
         Rows::Rentals => write_rentals(out, kit, answer)?,
     }
     writeln!(out)?;
@@ -398,63 +419,75 @@ fn write(out: &mut dyn Write, kit: &Kit, answer: &Value, rows: Rows) -> io::Resu
     let until = text(&answer["until"]);
     let says = format!("Recorded: {}, from {since} to {until}.", long(recorded));
     show::wrapped(out, "", &says)?;
+    for says in not_recorded(answer, now).iter().chain(&set_aside(answer)) {
+        show::wrapped(out, "", says)?;
+    }
+    if let Some(says) = cannot_be_written(answer) {
+        show::wrapped(out, "", &says)?;
+    }
+    write_earnings(out, kit, answer, now)
+}
+
+/// For how long and when nothing was recorded, if so.
+pub(super) fn not_recorded(answer: &Value, now: Timestamp) -> Option<String> {
     let gaps = list(&answer["not_recorded"]);
     let gaps = gaps.iter().filter_map(|gap| {
         let (from, until) = (time(&gap["from"])?, time(&gap["until"])?);
         Some((until.unix() - from.unix(), from, until))
     });
-    let gaps: Vec<(u64, Timestamp, Timestamp)> = gaps.collect();
-    if let Some((longest, from, until)) = gaps.iter().max_by_key(|gap| gap.0) {
-        let sum: u64 = gaps.iter().map(|gap| gap.0).sum();
-        let which = match gaps.len() {
-            1 => format!("from {from} to {until}"),
-            count => format!(
-                "{count} times, the longest {} from {from} to {until}",
-                long(*longest)
-            ),
-        };
-        let says = format!(
-            "Not recorded: {}, {which}. The coordinator did not run then, could not write, or had a \
-             wrong clock. Who had the GPUs is not known, so this is in no hour and no share above.",
-            long(sum)
-        );
-        show::wrapped(out, "", &says)?;
-    }
-    write_aside(out, answer)?;
-    if answer["record_error"].is_string() {
-        let says = format!(
-            "THE RECORD CANNOT BE WRITTEN NOW: {}. Holds go on as before.",
-            text(&answer["record_error"])
-        );
-        show::wrapped(out, "", &says)?;
-    }
-    write_earnings(out, kit, answer)
+    // Nor was anything since it cannot be written any more.
+    let to = Day::try_from(text(&answer["to"])).ok();
+    let since = time(&answer["until"]).zip(to);
+    let since = since.and_then(|(until, to)| known::unwritten(until, to, now));
+    let since = since.map(|(from, until)| (until.unix() - from.unix(), from, until));
+    let gaps: Vec<(u64, Timestamp, Timestamp)> = gaps.chain(since).collect();
+    let (longest, from, until) = gaps.iter().max_by_key(|gap| gap.0)?;
+    let sum: u64 = gaps.iter().map(|gap| gap.0).sum();
+    let which = match gaps.len() {
+        1 => format!("from {from} to {until}"),
+        count => format!(
+            "{count} times, the longest {} from {from} to {until}",
+            long(*longest)
+        ),
+    };
+    Some(format!(
+        "Not recorded: {}, {which}. The coordinator did not run then, could not write, or had a \
+         wrong clock. Who had the GPUs is not known, so this is in no hour and no share above.",
+        long(sum)
+    ))
 }
 
-fn write_aside(out: &mut dyn Write, answer: &Value) -> io::Result<()> {
-    for aside in list(&answer["set_aside"]) {
+/// What became of each month whose file was set aside.
+pub(super) fn set_aside(answer: &Value) -> Vec<String> {
+    let all = list(&answer["set_aside"]).into_iter().map(|aside| {
         if aside["why"] == "clock" {
-            let says = format!(
+            return format!(
                 "The record of {} went further than the machine's clock, which was wrong then or \
                  before. What lay ahead of the clock is in no figure here. It was not deleted: a \
                  file with all of it is set aside.",
                 text(&aside["month"])
             );
-            show::wrapped(out, "", &says)?;
-            continue;
         }
         let again = match aside["goes_on_at"].as_str() {
             Some(at) => format!("The record goes on at {}.", printable(at)),
             None => "The record does not go on in this period.".to_owned(),
         };
-        let says = format!(
+        format!(
             "The record of {} could not be used, and its file was set aside. What was in it is not \
              in any figure here. {again}",
             text(&aside["month"])
-        );
-        show::wrapped(out, "", &says)?;
-    }
-    Ok(())
+        )
+    });
+    all.collect()
+}
+
+/// That the record cannot be written now, if so.
+pub(super) fn cannot_be_written(answer: &Value) -> Option<String> {
+    let why = answer["record_error"].as_str()?;
+    Some(format!(
+        "THE RECORD CANNOT BE WRITTEN NOW: {}. Holds go on as before.",
+        printable(why)
+    ))
 }
 
 fn write_marketplaces(out: &mut dyn Write, kit: &Kit, answer: &Value) -> io::Result<()> {
@@ -519,17 +552,35 @@ fn rented(seconds: &Value) -> BTreeMap<String, u64> {
         .collect()
 }
 
-/// The seconds of a day of which nothing was recorded. One that is not over lacks only what was
-/// missed of it so far, up to `last`.
-fn missing(day: &Value, last: Option<Timestamp>) -> u64 {
-    let whole = Day::try_from(text(&day["day"])).ok().zip(last);
-    let whole = whole.map_or(0, |(day, last)| {
-        last.unix().saturating_sub(day.start()).min(86_400)
-    });
-    whole.saturating_sub(day["recorded_s"].as_u64().unwrap_or(0))
+/// The first and the last day that was asked for.
+fn period(answer: &Value) -> Option<(Day, Day)> {
+    let day = |name: &str| Day::try_from(text(&answer[name])).ok();
+    day("from").zip(day("to"))
 }
 
-fn write_days(out: &mut dyn Write, kit: &Kit, answer: &Value) -> io::Result<()> {
+/// Whether not one of the days that were asked for has begun.
+fn is_to_come(answer: &Value, now: Timestamp) -> bool {
+    period(answer).is_some_and(|(from, _)| from > Day::of(now))
+}
+
+/// Each day that was asked for and has begun, with what the record has of it, which can be nothing.
+fn days(answer: &Value, now: Timestamp) -> Vec<(Day, Value, Recorded)> {
+    let Some((from, to)) = period(answer) else {
+        return Vec::new();
+    };
+    let ends = (time(&answer["since"]), time(&answer["until"]));
+    let known = list(&answer["days"]).into_iter();
+    let known: BTreeMap<String, Value> = known.map(|it| (text(&it["day"]), it)).collect();
+    let days = from.number()..=to.min(Day::of(now)).number();
+    let days = days.map(Day::from_number).map(|day| {
+        let row = known.get(&day.to_string()).cloned().unwrap_or_default();
+        let recorded = row["recorded_s"].as_u64().unwrap_or(0);
+        (day, row, Recorded::of_day(day, recorded, ends, now))
+    });
+    days.collect()
+}
+
+fn write_days(out: &mut dyn Write, kit: &Kit, answer: &Value, now: Timestamp) -> io::Result<()> {
     let names = list(&answer["marketplaces"]);
     let names: Vec<Value> = names.iter().map(|row| row["marketplace"].clone()).collect();
     let earnings = list(&answer["earnings"]);
@@ -542,25 +593,26 @@ fn write_days(out: &mut dyn Write, kit: &Kit, answer: &Value) -> io::Result<()> 
     head.extend(titles.iter().map(String::as_str));
     head.extend(["Kept", "Idle", "Not recorded"]);
     head.extend(earned.iter().map(String::as_str));
-    let last = time(&answer["until"]);
-    let rows = list(&answer["days"]).into_iter().map(|day| {
+    let rows = days(answer, now).into_iter().map(|(date, day, record)| {
         let had = rented(&day);
+        // Of a day of which nothing was recorded, no hours are known.
+        let hours_of = |seconds: u64| match record.known() {
+            Known::Nothing(_) => "-".to_owned(),
+            Known::AllBut { .. } => hours_of(seconds),
+        };
         let hours_there = names.iter().map(|name| {
             let seconds = name.as_str().and_then(|name| had.get(name));
             hours_of(seconds.copied().unwrap_or(0))
         });
-        let missing = missing(&day, last);
         let kept = day["kept_s"].as_u64().unwrap_or(0) + day["tested_s"].as_u64().unwrap_or(0);
-        let mut cells = vec![text(&day["day"])];
+        let date = date.to_string();
+        let mut cells = vec![date.clone()];
         cells.extend(hours_there);
         cells.push(hours_of(kept));
-        cells.push(hours(&day["idle_s"]));
-        cells.push(match missing {
-            0 => "-".to_owned(),
-            missing => long(missing),
-        });
+        cells.push(hours_of(day["idle_s"].as_u64().unwrap_or(0)));
+        cells.push(record.missing());
         cells.extend(earnings.iter().map(|it| {
-            let said = &it["days"][text(&day["day"])];
+            let said = &it["days"][&date];
             let estimated = match said["source"].as_str() {
                 Some("estimated") => &said["amount"],
                 _ => &Value::Null,
@@ -600,7 +652,12 @@ fn write_rentals(out: &mut dyn Write, kit: &Kit, answer: &Value) -> io::Result<(
     table(out, &head, &rows, 5)
 }
 
-fn write_earnings(out: &mut dyn Write, kit: &Kit, answer: &Value) -> io::Result<()> {
+fn write_earnings(
+    out: &mut dyn Write,
+    kit: &Kit,
+    answer: &Value,
+    now: Timestamp,
+) -> io::Result<()> {
     for row in list(&answer["marketplaces"]) {
         let name = text(&row["marketplace"]);
         if earnings_of(answer, &row["marketplace"]).is_some() {
@@ -616,9 +673,14 @@ fn write_earnings(out: &mut dyn Write, kit: &Kit, answer: &Value) -> io::Result<
         }
     }
     let all = list(&answer["earnings"]);
+    // Of a day that has not come nobody can have a figure.
+    let days = period(answer).map_or(0, |(from, to)| {
+        let last = to.min(Day::of(now)).number();
+        (last + 1).saturating_sub(from.number())
+    });
     for said in &all {
         writeln!(out)?;
-        show::wrapped(out, "", &in_words(kit, said))?;
+        show::wrapped(out, "", &in_words(kit, days, said))?;
         for payout in list(&said["payouts"]) {
             let paid = money(&payout["amount"], &said["unit"], &Value::Null);
             let state = text(&payout["state"]);
@@ -629,7 +691,7 @@ fn write_earnings(out: &mut dyn Write, kit: &Kit, answer: &Value) -> io::Result<
         let sums = list(&answer["earned"]);
         let sums = sums.iter().map(|sum| {
             let estimated = amount_of(&sum["estimated"]).filter(|it| *it != Amount::default());
-            let part = estimated.map(|it| format!(", of which {} is estimated", it.rounded(2)));
+            let part = estimated.map(|it| format!(", of which {} is estimated", it.shown()));
             let all = money(&sum["amount"], &sum["unit"], &Value::Null);
             format!("{all}{}", part.unwrap_or_default())
         });
@@ -642,8 +704,8 @@ fn write_earnings(out: &mut dyn Write, kit: &Kit, answer: &Value) -> io::Result<
     Ok(())
 }
 
-/// What a marketplace says of the earnings, and what it does not.
-fn in_words(kit: &Kit, said: &Value) -> String {
+/// What a marketplace says of the earnings of so many days, and what it does not.
+pub(super) fn in_words(kit: &Kit, days: u64, said: &Value) -> String {
     let title = title(kit, &text(&said["marketplace"]));
     let mut words = Vec::new();
     let why = &said["trouble"]["why"];
@@ -689,14 +751,21 @@ fn in_words(kit: &Kit, said: &Value) -> String {
             ("bandwidth", "traffic"),
         ]
         .iter()
-        .filter_map(|(part, says)| Some(format!("{says} {}", parts.get(part)?.rounded(2))))
+        .filter_map(|(part, says)| Some(format!("{says} {}", parts.get(part)?.shown())))
         .collect();
         let split = match split.is_empty() {
             true => String::new(),
             false => format!(", {}", split.join(", ")),
         };
-        let sum = money(&said["amount"], unit, &Value::Null);
-        words.push(format!("{title} says {sum} as of {read_at}{split}"));
+        let known = said["days"].as_object().map_or(0, |it| it.len() as u64);
+        let sum = amount_of(&said["amount"]).map(|it| Sum::plain(it, &text(unit)));
+        let sum = Said::money(sum.as_ref(), days.saturating_sub(known), Sum::text);
+        let lacks = sum.lacks().map(|lacks| format!(". {lacks}"));
+        words.push(format!(
+            "{title} says {} as of {read_at}{split}{}",
+            sum.amount(),
+            lacks.unwrap_or_default()
+        ));
         if let Some(part) = amount_of(&said["estimated"]).filter(|it| *it != Amount::default()) {
             words.push(format!(
                 "{} of it, marked ~, is hostmux's estimate, because {title} gives no figure",
@@ -751,7 +820,12 @@ const NOBODYS: [(&str, &str); 3] = [
 ];
 
 /// One table for another program. Lengths are in seconds, so nothing is rounded.
-fn csv(out: &mut dyn Write, answer: &Value, rows: Rows) -> io::Result<()> {
+pub(super) fn csv(
+    out: &mut dyn Write,
+    answer: &Value,
+    rows: Rows,
+    now: Timestamp,
+) -> io::Result<()> {
     let mut line = |cells: &[Value]| {
         let cells: Vec<String> = cells.iter().map(cell).collect();
         writeln!(out, "{}", cells.join(","))
@@ -769,19 +843,37 @@ fn csv(out: &mut dyn Write, answer: &Value, rows: Rows) -> io::Result<()> {
                 "estimated",
                 "unit",
                 "per_rented_hour",
+                "not_recorded_s",
             ]))?;
+            let all = days(answer, now).into_iter().map(|it| it.2);
+            let record = all.reduce(Recorded::and).unwrap_or_default();
+            // Of days to come there is nothing to say at all.
+            let missing = match is_to_come(answer, now) {
+                true => Value::Null,
+                false => json!(record.missing_s),
+            };
+            // Without a record no hours are known.
+            let seconds = |seconds: Value| match record.known() {
+                Known::Nothing(_) => Value::Null,
+                Known::AllBut { .. } => seconds,
+            };
             for row in list(&answer["marketplaces"]) {
                 let said = earnings_of(answer, &row["marketplace"]).unwrap_or(&Value::Null);
                 line(&[
                     row["marketplace"].clone(),
-                    row["rented_s"].clone(),
+                    seconds(row["rented_s"].clone()),
                     row["share"].clone(),
-                    row["rentals"].clone(),
+                    seconds(row["rentals"].clone()),
                     row["median_s"].clone(),
                     said["amount"].clone(),
-                    said["estimated"].clone(),
+                    // Without an amount no part of it is an estimate.
+                    match said["amount"].is_null() {
+                        true => Value::Null,
+                        false => said["estimated"].clone(),
+                    },
                     said["unit"].clone(),
                     said["per_rented_hour"].clone(),
+                    missing.clone(),
                 ])?;
             }
             let total = &answer["total"];
@@ -791,8 +883,9 @@ fn csv(out: &mut dyn Write, answer: &Value, rows: Rows) -> io::Result<()> {
             for (what, field) in NOBODYS {
                 #[allow(clippy::cast_precision_loss)]
                 let share = (all > 0).then(|| count(field) as f64 / all as f64);
-                let mut cells = vec![json!(what), json!(count(field)), json!(share)];
+                let mut cells = vec![json!(what), seconds(json!(count(field))), json!(share)];
                 cells.resize(9, Value::Null);
+                cells.push(missing.clone());
                 line(&cells)?;
             }
         }
@@ -806,18 +899,23 @@ fn csv(out: &mut dyn Write, answer: &Value, rows: Rows) -> io::Result<()> {
                 "unit",
                 "not_recorded_s",
             ]))?;
-            let last = time(&answer["until"]);
-            for day in list(&answer["days"]) {
+            for (date, day, record) in days(answer, now) {
+                let date = date.to_string();
                 let had = rented(&day);
-                let missing = json!(missing(&day, last));
+                let missing = json!(record.missing_s);
+                // Of a day of which nothing was recorded, no hours are known.
+                let seconds = |seconds: u64| match record.known() {
+                    Known::Nothing(_) => Value::Null,
+                    Known::AllBut { .. } => json!(seconds),
+                };
                 for row in list(&answer["marketplaces"]) {
                     let name = text(&row["marketplace"]);
                     let said = earnings_of(answer, &row["marketplace"]).unwrap_or(&Value::Null);
-                    let earned = &said["days"][text(&day["day"])];
+                    let earned = &said["days"][&date];
                     line(&[
-                        day["day"].clone(),
+                        json!(date),
                         json!(name),
-                        json!(had.get(&name).copied().unwrap_or(0)),
+                        seconds(had.get(&name).copied().unwrap_or(0)),
                         earned["amount"].clone(),
                         earned["source"].clone(),
                         said["unit"].clone(),
@@ -827,9 +925,9 @@ fn csv(out: &mut dyn Write, answer: &Value, rows: Rows) -> io::Result<()> {
                 for (what, field) in NOBODYS {
                     let nothing = Value::Null;
                     line(&[
-                        day["day"].clone(),
+                        json!(date),
                         json!(what),
-                        day[field].clone(),
+                        seconds(day[field].as_u64().unwrap_or(0)),
                         nothing.clone(),
                         nothing.clone(),
                         nothing,

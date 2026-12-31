@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::iter::Sum;
-use std::ops::{Add, AddAssign};
+use std::ops::{Add, AddAssign, Sub};
 
 use serde::{Deserialize, Serialize};
 
@@ -50,6 +50,22 @@ impl Amount {
         }
     }
 
+    /// One part of it, if it is divided into so many.
+    #[must_use]
+    pub const fn divided_by(self, parts: usize) -> Self {
+        match parts {
+            0 => self,
+            _ => Self(self.0 / parts as i128),
+        }
+    }
+
+    /// About how much it is, for a drawing or a share. Nothing is ever added up with it.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn size(self) -> f64 {
+        self.0 as f64 / PARTS as f64
+    }
+
     /// Whether the two are one sum but for the rounding of so many figures, a cent for each.
     #[must_use]
     pub fn is_near(self, other: Self, figures: usize) -> bool {
@@ -68,6 +84,17 @@ impl Amount {
             0 => text[..text.len() - DIGITS - 1].to_owned(),
             _ => text[..text.len() - DIGITS + decimals].to_owned(),
         }
+    }
+
+    /// The amount for a person: with two decimals, or with as many as it takes to be more than
+    /// nothing if it is.
+    #[must_use]
+    pub fn shown(self) -> String {
+        let is_told = |decimals: &usize| {
+            let text = self.rounded(*decimals);
+            self == Self::default() || text.bytes().any(|it| (b'1'..=b'9').contains(&it))
+        };
+        self.rounded((2..=DIGITS).find(is_told).unwrap_or(DIGITS))
     }
 
     fn in_full(self) -> String {
@@ -119,6 +146,14 @@ impl Add for Amount {
 
     fn add(self, other: Self) -> Self {
         Self(self.0.saturating_add(other.0))
+    }
+}
+
+impl Sub for Amount {
+    type Output = Self;
+
+    fn sub(self, other: Self) -> Self {
+        Self(self.0.saturating_sub(other.0))
     }
 }
 

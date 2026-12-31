@@ -452,6 +452,46 @@ fn the_page_on_usage_has_every_option_and_file() {
     assert!(page.contains(&directory), "{directory}");
 }
 
+/// The page on usage says what the page of `ui` has: its views and its periods.
+#[cfg(feature = "usage")]
+#[test]
+fn the_page_on_usage_has_every_view() {
+    let page = read("docs/usage.md");
+    let code = read("src/ui/usage.rs");
+    let (_, titles) = code.split_once("const fn title(self)").expect("titles");
+    let titles = titles.split("\n    }\n").next().expect("their end");
+    let titles: Vec<&str> = titles.split('"').skip(1).step_by(2).collect();
+    assert_eq!(titles.len(), 6);
+    let mut rest = &*page;
+    for title in titles {
+        let row = format!("\n| **{title}** | ");
+        rest = rest.split_once(&row).unwrap_or_else(|| panic!("{title}")).1;
+    }
+    for period in hostmux::setup::figures::Period::ALL {
+        let title = period.title().to_lowercase();
+        assert!(page.contains(&title), "{title}");
+    }
+    let weeks = format!("More than {} days", hostmux::setup::figures::MOST_COLUMNS);
+    assert!(page.contains(&weeks), "{weeks}");
+}
+
+/// How Vast pays is said in the page of `ui` and in the document, with Vast's own page.
+#[cfg(all(feature = "usage", feature = "vast"))]
+#[test]
+fn the_page_on_vast_says_how_it_pays() {
+    let recipe = hostmux::recipe::vast::VastRecipe::of_this_build();
+    let pays = hostmux::recipe::Recipe::earnings(&recipe)
+        .expect("it can")
+        .pays;
+    let page = read("docs/marketplaces/vast.md");
+    let (says, source) = pays.split_once(": https://").expect("its source");
+    assert!(page.contains(&format!("(https://{source})")), "{source}");
+    let page = page.to_lowercase();
+    for part in says.trim_start_matches("Vast makes").split(". ") {
+        assert!(page.contains(part.trim().to_lowercase().as_str()), "{part}");
+    }
+}
+
 /// The page on listing has every value that is sent, and the calls of the build that
 /// lists.
 #[cfg(feature = "vast-listing")]

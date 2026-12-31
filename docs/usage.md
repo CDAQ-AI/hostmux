@@ -31,10 +31,10 @@ Idle             372.7  25.9%
 | --- | --- |
 | `--days <number>` | The last days up to today, 400 at the most |
 | `--from <day>`, `--to <day>` | From and up to a day, both counted, as in `2026-01-31`, 400 days at the most |
-| `--by-day` | A row for each day |
+| `--by-day` | A row for each day of the period up to today. A day of which nothing was recorded has `-` for the hours, and "Not recorded" says how long it was, that it was before the record began, or "nothing yet" in the first minute of a day |
 | `--rentals` | A row for each rental, with its GPUs and its times |
 | `--json` | All of it for a program, as `getUsage` in [the local interface's document](../api/local/openapi.yaml), with `format` and `hostmux` added |
-| `--csv` | The same table for a spreadsheet, with lengths in seconds. `(kept)`, `(tested)` and `(idle)` stand where a marketplace's name does. By day, `not_recorded_s` says how much of the day is missing |
+| `--csv` | The same table for a spreadsheet, with lengths in seconds. `(kept)`, `(tested)` and `(idle)` stand where a marketplace's name does. `not_recorded_s` says how much of the day, or of the period, is missing. If that is all of it, `gpu_s` is empty, not 0. For a period that has not begun `not_recorded_s` is empty too |
 | `--follow` | Stays open and shows each change as the coordinator records it. Only `--json` goes with it, for one JSON object on each line |
 
 | Exit status | Meaning |
@@ -45,6 +45,32 @@ Idle             372.7  25.9%
 | `3` | This build cannot read that marketplace's earnings. |
 
 `sudo hostmux status` also says for how long each free GPU has been idle.
+
+## On the web page
+
+`sudo hostmux ui` has the same figures. On a machine that is set up, "Usage" stands beside "Now" over the status, in a build that has `usage`. A sentence says which marketplace came first. Below it are two totals, the hours that were rented and what was earned. Choose one, and the charts show that. You choose the period too: 7 days, 14 days, or since setup, which is 400 days at the most and begins anew once you clear the record.
+
+| View | What it shows |
+| --- | --- |
+| **Marketplaces** | A row for each: its hours and share, what it earned, its rentals, and a small chart of its days. All the small charts have one scale |
+| **Days** | A column for each day, up to a line for all GPUs all day. More than 62 days are shown as weeks, which begin on Monday |
+| **Trend** | Each marketplace's part of the whole, and its running total |
+| **Timeline** | A strip for each GPU with a block for each rental. The strips show time in both measures |
+| **Calendar** | A month, with one day of it opened |
+| **Payouts** | What each marketplace owes you, the payouts that it lists, and how it pays, as far as it says so |
+
+- **Every figure is one that `usage` has.** The page asks the coordinator as the command does, once in a few seconds at the most for each period and each day, however many pages are open. It asks no marketplace. The days are those of UTC here too.
+- **"Download as CSV"** gives the table of `--csv` for the period: with `--by-day` for Days, Trend and Calendar, and with `--rentals` for Timeline.
+- **An estimate is hatched in its marketplace's colour** in every chart, and beside its amount the page says that it is one. A total with one in it says how much of it that is.
+- **What was not recorded has a pattern of its own,** thin grey hatching, and is never shown as idle or as zero. In the small charts and in Trend the hatching is as high as the part of the day or week that was not recorded. A day of which nothing was recorded has no hours at all, in no chart, hint or table. If only a part is missing, a zero reads "0.0 h recorded", and the Calendar says "partly known". A line of Trend goes on flat there, because nothing is known to add. Time before the record began is shown like that too, and there a line of hours has not begun. While the machine did not have a GPU, its strip is empty.
+- **A day without a figure is not a day without earnings.** The charts of earnings hatch it in the same grey from the top to the bottom, as wide as the part of the marketplaces or days that has none, so that it cannot be taken for an amount. In the Calendar the whole bar is hatched behind the amounts. The page says "no figure" there, and a zero of which a part is missing reads "partly known". For a week it says how many days have none. The average in Trend is that of the days with a figure. The sentence at the top begins with "As far as is known" if a marketplace or a day with a renter has no figure.
+- **An amount can be below zero,** if a marketplace takes something back. Columns then go down from the line of zero, a line of Trend runs under it, and in the Calendar the bar goes to the left. Every scale has room for it. A marketplace whose sum is below zero has no part of the whole, and the page says so. In Payouts, an amount below zero is one that you owe.
+- **Charts of earnings are in dollars.** What a marketplace pays in something else stands beside them in its own unit, in no chart and in no sum. A marketplace without a figure shows none, which is not the same as zero.
+- **No amount stands on a single rental or GPU,** because no marketplace says what one earned.
+- **Many short rentals are one block** in the Timeline if they are too close to be told apart. It has the name and the colour of the longest, and says how many more there are and whose. A renter is never drawn as a part of a GPU that was kept. The table under it has the latest 200, and the CSV up to 5000.
+- **To clear the record, or to turn earnings on or off,** use the buttons under "Earnings and the record". Each begins the command of that name, with the same plan and the same question.
+
+Each mark says what it is if you point at it. With the keyboard, go to a chart with Tab, and from mark to mark with the arrow keys. Every chart's figures are also in a table.
 
 ## What each figure is
 
@@ -57,8 +83,8 @@ Idle             372.7  25.9%
 | **Kept, no renter** | GPUs that you [keep for one marketplace](priority-and-reserve.md#gpus-that-you-keep-for-one-marketplace) while it had no renter on them. |
 | **Tested by hostmux** | A [rehearsal](how-it-works.md#whether-sharing-works-here). |
 | **Idle** | Nobody had them. |
-| **Not recorded** | The coordinator did not run, could not write, or had a wrong clock. Who had the GPUs then is not known. That time is in no hour, in no share, and is not idle. |
-| **Earned** | What the marketplace says, or an estimate that is marked `~`. |
+| **Not recorded** | The coordinator did not run, could not write, or had a wrong clock. Who had the GPUs then is not known. That time is in no hour, in no share, and is not idle. While the record cannot be written, the time since then counts as this too, until it is written after all. A period can also begin before the record does. That time is missing in the tables, on the page and in `not_recorded_s` too, and the page says how much of it that is. |
+| **Earned** | What the marketplace says, or an estimate that is marked `~`. It has two decimals, or more if it would read as zero and is not. Below it stands how many days have no figure. A day that has not come is not one of them. |
 | **Per rented hour** | What was earned on the days that were recorded whole and have a figure, divided by the hours rented on the same days. |
 
 What to know about them:

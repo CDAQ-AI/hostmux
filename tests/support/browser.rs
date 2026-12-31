@@ -72,6 +72,9 @@ impl Browser {
                 "--disable-component-update",
                 "--disable-sync",
                 "--disable-extensions",
+                // Without this Chrome fetches models of its own from Google some ten seconds after
+                // its start, as `downloads.html`, and puts them where a test has its downloads go.
+                "--disable-features=OptimizationHints",
                 "--password-store=basic",
                 "--use-mock-keychain",
                 "--window-size=1280,900",
@@ -203,7 +206,10 @@ impl Browser {
     #[track_caller]
     pub fn click(&mut self, selector: &str) {
         let selector = json!(selector);
-        self.wait(&format!("document.querySelector({selector})"));
+        // Its style sheet can come after its text, and moves the element away from under the click.
+        self.wait(&format!(
+            "document.readyState === 'complete' && document.querySelector({selector})"
+        ));
         let at = self.eval(&format!(
             "(() => {{ const e = document.querySelector({selector}); e.scrollIntoView({{block: \
              'center', behavior: 'instant'}}); const r = e.getBoundingClientRect(); \
@@ -229,12 +235,17 @@ impl Browser {
         self.call("Input.insertText", json!({ "text": text }));
     }
 
-    /// Presses a key: Tab, Enter or Space.
+    /// Presses a key by its name, such as Tab or ArrowLeft.
     pub fn press(&mut self, key: &str) {
         let (code, text) = match key {
             "Tab" => (9, ""),
             "Enter" => (13, "\r"),
             "Space" => (32, " "),
+            "Escape" => (27, ""),
+            "End" => (35, ""),
+            "Home" => (36, ""),
+            "ArrowLeft" => (37, ""),
+            "ArrowRight" => (39, ""),
             other => panic!("{other}"),
         };
         let name = if key == "Space" { " " } else { key };
@@ -268,6 +279,9 @@ impl Browser {
         let Ok(directory) = std::env::var("SCREENSHOTS") else {
             return;
         };
+        // Its text is there before its style sheet, and until then it is drawn nowhere: Chrome then
+        // says that it has no width.
+        self.wait("document.readyState === 'complete'");
         let params = json!({ "captureBeyondViewport": true });
         let picture = self.call("Page.captureScreenshot", params);
         let picture = picture["data"].as_str().expect("a picture").to_owned();
@@ -360,4 +374,144 @@ fn from_base64(text: &str) -> Vec<u8> {
         }
     }
     bytes
+}
+
+/// What a person who cannot see the page, or not well, needs of it. It gives what is wrong.
+pub const FAULTS: &str = r#"(() => {
+  const faults = [];
+  const seen = (e) => e.checkVisibility({ visibilityProperty: true }) && e.getClientRects().length;
+  const name = (e) => `${e.tagName.toLowerCase()}#${e.id}.${e.className} "${(e.innerText ?? "").slice(0, 30)}"`;
+  const all = (what) => [...document.querySelectorAll(what)].filter(seen);
+
+  if (document.documentElement.lang !== "en") faults.push("no language");
+  if (!document.title) faults.push("no title");
+  if (all("h1").length !== 1) faults.push("not one h1");
+  if (all("main").length !== 1) faults.push("not one main");
+  let level = 0;
+  for (const h of all("main h1, main h2, main h3")) {
+    if (+h.tagName[1] > level + 1) faults.push(`${name(h)} skips a level`);
+    level = +h.tagName[1];
+  }
+  const ids = [...document.querySelectorAll("[id]")].map((e) => e.id);
+  for (const id of new Set(ids)) if (ids.filter((it) => it === id).length > 1) faults.push(`two #${id}`);
+  for (const e of document.querySelectorAll("[aria-describedby], [aria-labelledby], label[for]")) {
+    for (const at of ["aria-describedby", "aria-labelledby", "for"]) {
+      for (const id of (e.getAttribute(at) ?? "").split(" ").filter(Boolean)) {
+        if (!document.getElementById(id)) faults.push(`${at}=${id} leads nowhere`);
+      }
+    }
+  }
+  for (const e of document.querySelectorAll("a[href^='#']")) {
+    if (!document.querySelector(e.getAttribute("href"))) faults.push(`${name(e)} leads nowhere`);
+  }
+  for (const e of all("input:not([type=hidden])")) {
+    if (![...e.labels].some((l) => l.innerText.trim())) faults.push(`${e.name} has no label`);
+  }
+  for (const e of all("a, button, summary")) {
+    if (!e.innerText.trim()) faults.push(`${name(e)} has no name`);
+  }
+  for (const e of all("img")) if (!e.hasAttribute("alt")) faults.push("a picture without a text");
+  for (const e of all("svg")) {
+    const isNamed = e.closest("svg[role=img][aria-label]");
+    if (!isNamed && !e.closest("svg[aria-hidden=true]")) faults.push("a drawing that is read out");
+  }
+  // One drawing of the two, for light or for dark.
+  const isDark = matchMedia("(prefers-color-scheme: dark)").matches;
+  const drawn = [...document.querySelectorAll(".credit g[class]")].filter((e) => e.getBBox().width);
+  const shown = drawn.map((e) => getComputedStyle(e).display !== "none" && e.getAttribute("class"));
+  if (shown.filter(Boolean).join() !== (isDark ? "on-dark" : "on-light")) faults.push(`credit: ${shown}`);
+
+  // WCAG 2.5.8: 24 by 24 pixels, but for a link within a text.
+  for (const e of all("a, button, summary, input:not([type=hidden])")) {
+    const box = (e.closest("label") ?? e).getBoundingClientRect();
+    const isInText = e.tagName === "A" && getComputedStyle(e).display === "inline";
+    if (!isInText && (box.width < 24 || box.height < 24)) faults.push(`${name(e)} is small`);
+  }
+
+  // WCAG 1.4.3 and 1.4.11.
+  const numbers = (color) => {
+    const [r, g, b, a = 1] = color.match(/[\d.]+/g).map(Number);
+    return [r, g, b, a];
+  };
+  const light = ([r, g, b]) => {
+    const [x, y, z] = [r, g, b].map((v) => {
+      v /= 255;
+      return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * x + 0.7152 * y + 0.0722 * z;
+  };
+  const contrast = (one, other) => {
+    const [a, b] = [light(one), light(other)].sort((x, y) => y - x);
+    return (a + 0.05) / (b + 0.05);
+  };
+  const behind = (e) => {
+    for (; e; e = e.parentElement) {
+      const color = numbers(getComputedStyle(e).backgroundColor);
+      if (color[3] > 0) return color;
+    }
+    return [255, 255, 255, 1];
+  };
+  const isStrict = matchMedia("(prefers-contrast: more)").matches;
+  for (const e of all("body *")) {
+    const hasText = [...e.childNodes].some((n) => n.nodeType === 3 && n.data.trim());
+    if (!hasText || e.closest(".unseen")) continue;
+    const found = contrast(numbers(getComputedStyle(e).color), behind(e));
+    if (found < (isStrict ? 7 : 4.5)) faults.push(`${name(e)}: contrast ${found.toFixed(2)}`);
+  }
+  for (const e of all(".input input, button, .button")) {
+    const found = contrast(numbers(getComputedStyle(e).borderTopColor), behind(e.parentElement));
+    if (found < 3) faults.push(`${name(e)}: edge ${found.toFixed(2)}`);
+  }
+
+  // WCAG 1.4.10: nothing to scroll sideways.
+  if (document.documentElement.scrollWidth > innerWidth) faults.push(`${document.documentElement.scrollWidth} wide`);
+  return faults;
+})()"#;
+
+pub const LOOKS: [(&str, &[(&str, &str)]); 4] = [
+    (
+        "light",
+        &[
+            ("prefers-color-scheme", "light"),
+            ("prefers-contrast", "no-preference"),
+        ],
+    ),
+    (
+        "dark",
+        &[
+            ("prefers-color-scheme", "dark"),
+            ("prefers-contrast", "no-preference"),
+        ],
+    ),
+    (
+        "light-contrast",
+        &[
+            ("prefers-color-scheme", "light"),
+            ("prefers-contrast", "more"),
+        ],
+    ),
+    (
+        "dark-contrast",
+        &[
+            ("prefers-color-scheme", "dark"),
+            ("prefers-contrast", "more"),
+        ],
+    ),
+];
+
+/// Looks at the page as it is now in each scheme and at each width.
+#[track_caller]
+pub fn is_for_everyone(browser: &mut Browser, name: &str) {
+    for (look, media) in LOOKS {
+        // The narrowest that WCAG asks for, a phone, a tablet, and a desk.
+        for width in [320, 390, 768, 1280] {
+            browser.look_as(width, media);
+            let faults = browser.eval(FAULTS);
+            assert_eq!(faults, json!([]), "{name}, {look}, {width}");
+            if [320, 390, 1280].contains(&width) {
+                browser.picture(&format!("{name}-{look}-{width}"));
+            }
+        }
+    }
+    browser.look_as(1280, LOOKS[0].1);
 }

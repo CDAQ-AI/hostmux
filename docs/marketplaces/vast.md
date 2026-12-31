@@ -104,7 +104,7 @@ A key cannot be changed in place here: remove `/etc/hostmux/vast.key` and run `s
 - The same answer has your account's name, address and tax details. hostmux does not read them out of it, so they are neither kept nor shown nor logged.
 - An answer that is about another machine too, or whose days do not add up to what it says of this machine to within a cent for each day, is not used.
 - Vast's documents do not say whether its fee is taken off these figures, so `usage` says that it is not known. The balance is the whole account's, and not this machine's alone.
-- Payouts are only in Vast's console.
+- Payouts are only in Vast's console. Vast's page on [payment](https://docs.vast.ai/host/payment) says how it pays: it makes an invoice each Friday once your account has at least 20 USD, and pays it on the Friday after that through Wise, PayPal or Stripe. What is less waits for the next Friday.
 - This was built from Vast's documents and tested against a double of Vast. It has not yet asked Vast itself.
 
 ## What it can cost you

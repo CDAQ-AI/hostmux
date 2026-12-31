@@ -23,6 +23,12 @@ pub(super) struct Page {
     main: Html,
     /// The short plan beside the questions.
     rail: Option<Html>,
+    /// The ways between pages that belong together, over the headline.
+    #[cfg(feature = "usage")]
+    pub(super) above: Option<Html>,
+    /// The whole address that shows it again, if that has more than a path.
+    #[cfg(feature = "usage")]
+    pub(super) address: Option<String>,
     /// It asks for itself again, there and as often.
     pub(super) live: Option<Live>,
     /// Whoever sees it was not let in, so it says nothing of the machine.
@@ -71,9 +77,33 @@ impl Page {
             headline: headline.into(),
             main: main.into(),
             rail: None,
+            #[cfg(feature = "usage")]
+            above: None,
+            #[cfg(feature = "usage")]
+            address: None,
             live: None,
             is_outside: false,
         }
+    }
+
+    #[cfg(feature = "usage")]
+    pub(super) fn address(&self) -> Option<&str> {
+        self.address.as_deref()
+    }
+
+    #[cfg(not(feature = "usage"))]
+    #[allow(clippy::unused_self)]
+    pub(super) const fn address(&self) -> Option<&str> {
+        None
+    }
+
+    /// What stands over the headline.
+    fn over(&self) -> Html {
+        #[cfg(feature = "usage")]
+        if let Some(above) = &self.above {
+            return el("div", &[("class", "over")], above.clone());
+        }
+        Html::default()
     }
 
     pub(super) fn outside(self) -> Self {
@@ -171,7 +201,7 @@ impl<'a> Site<'a> {
         let main = el(
             "main",
             &[("id", "main")],
-            Html::from([headline, page.main.clone()]),
+            Html::from([page.over(), headline, page.main.clone()]),
         );
         let live = page.live.map(|live| {
             void(
@@ -217,7 +247,14 @@ impl<'a> Site<'a> {
             let path = "/files/htmx.js";
             let attributes = [("src", &*of(path)), ("integrity", integrity(path))];
             let config = void("meta", &[("name", "htmx-config"), ("content", HTMX)]);
-            Html::from([config, el("script", &attributes, "")])
+            let htmx = Html::from([config, el("script", &attributes, "")]);
+            #[cfg(feature = "usage")]
+            let htmx = {
+                let path = "/files/usage.js";
+                let about = [("src", &*of(path)), ("integrity", integrity(path))];
+                Html::from([htmx, el("script", &about, "")])
+            };
+            htmx
         });
         // Without scripts, the browser loads a page that goes on by itself again.
         let again = page.live.map(|live| {
@@ -251,6 +288,8 @@ impl<'a> Site<'a> {
                 style("/files/typefaces.css"),
                 style("/files/tokens.css"),
                 style("/files/page.css"),
+                #[cfg(feature = "usage")]
+                style("/files/usage.css"),
                 htmx.into(),
                 again.into(),
             ]),
@@ -537,7 +576,7 @@ pub(super) fn said(text: &str) -> Html {
 
 /// The same for a text that is wholly hostmux's own, as a recipe's or a risk's: each address in it
 /// leads there.
-fn told(text: &str) -> Html {
+pub(super) fn told(text: &str) -> Html {
     set(text, &|_| true)
 }
 

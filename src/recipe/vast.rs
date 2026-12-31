@@ -1272,6 +1272,9 @@ impl Recipe for VastRecipe {
                   everything else. To give it one, make a new key on Vast with machine_read, \
                   instance_read, instance_write, misc and billing_read, remove \
                   /etc/hostmux/vast.key, and run `hostmux setup` again.",
+            pays: "Vast makes an invoice each Friday once your account has at least 20 USD, and pays \
+                   it on the Friday after that through Wise, PayPal or Stripe. What is less waits \
+                   for the next Friday: https://docs.vast.ai/host/payment",
         })
     }
 

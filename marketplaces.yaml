@@ -1,4 +1,5 @@
-# The marketplaces that `hostmux setup` lists, in this order.
+# The marketplaces that `hostmux setup` lists, in this order. A new one goes to the end: by its
+# place here a marketplace has its colour in the charts of `hostmux ui`.
 #
 # A test holds docs/risks.md to the risks here, and hostmux reads the file when
 # it is built, so a mistake fails the tests. The fields:

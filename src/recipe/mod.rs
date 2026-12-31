@@ -169,6 +169,8 @@ pub struct ReadsEarnings {
     pub says: &'static str,
     /// What the key has to be able to do, and how one that can is put in place.
     pub key: &'static str,
+    /// How and when the marketplace pays, by its own page, which is named in it.
+    pub pays: &'static str,
 }
 
 /// What a recipe has at hand when it makes its steps.

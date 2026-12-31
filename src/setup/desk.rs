@@ -51,6 +51,12 @@ pub enum Action {
     Upgrade(Option<Version>),
     /// Undo what setup did.
     Uninstall,
+    /// Remove the rental record.
+    #[cfg(feature = "usage")]
+    UsageClear,
+    /// Whether a marketplace is asked what was earned there.
+    #[cfg(feature = "usage")]
+    Earnings(String, bool),
 }
 
 impl Action {
@@ -95,6 +101,12 @@ impl Action {
                 },
             },
             "uninstall" => Self::Uninstall,
+            #[cfg(feature = "usage")]
+            "usage-clear" => Self::UsageClear,
+            #[cfg(feature = "usage")]
+            "earnings-on" => Self::Earnings(named()?, true),
+            #[cfg(feature = "usage")]
+            "earnings-off" => Self::Earnings(named()?, false),
             _ => return Err(("what", "This is nothing that the page can do")),
         })
     }
@@ -117,6 +129,12 @@ impl Action {
             Self::Upgrade(None) => &["upgrade"],
             Self::Upgrade(Some(version)) => &["upgrade", "--to", &version.to_string()],
             Self::Uninstall => &["uninstall"],
+            #[cfg(feature = "usage")]
+            Self::UsageClear => &["usage", "clear"],
+            #[cfg(feature = "usage")]
+            Self::Earnings(name, true) => &["usage", "earnings", "on", name],
+            #[cfg(feature = "usage")]
+            Self::Earnings(name, false) => &["usage", "earnings", "off", name],
         };
         words.iter().map(|&word| word.to_owned()).collect()
     }
@@ -142,6 +160,8 @@ impl Action {
             Self::Verify | Self::Rehearse => super::verify(args, kit, session),
             Self::Upgrade(_) => super::upgrade(args, kit, session),
             Self::Uninstall => super::uninstall(args, kit, session),
+            #[cfg(feature = "usage")]
+            Self::UsageClear | Self::Earnings(..) => super::renters(args, kit, session),
         }
     }
 }

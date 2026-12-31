@@ -3,6 +3,12 @@
 
 #![cfg(feature = "usage")]
 
+#[path = "support/page.rs"]
+#[allow(dead_code)]
+mod page;
+#[path = "support/scene.rs"]
+#[allow(dead_code)]
+mod scene;
 #[path = "support/served.rs"]
 mod served;
 #[path = "support/setup.rs"]
@@ -25,137 +31,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hostmux::Exit;
-use hostmux::adapter::Scope;
 use hostmux::clock::Clock;
 use hostmux::coordinator::book::Kind;
-use hostmux::coordinator::{Alert, Caller, Coordinator, HoldRequest, TICK};
-use hostmux::engine::simulated::SimulatedHost;
-use hostmux::local::{self, Limits, Server, client};
+use hostmux::coordinator::{Alert, Caller, HoldRequest};
 use hostmux::names::{Class, Marketplace};
+use hostmux::usage::Day;
 use hostmux::usage::earnings::{Earned, Earnings, NoStatement, Source, Statement};
 use hostmux::usage::money::Amount;
-use hostmux::usage::{Day, Usage};
+use scene::Scene;
 use serde_json::{Value, json};
-use served::{kit, ready, serve};
-use support::{Run, Typist, assert_same, run_at};
-use temp::TempDir;
-use world::{World, cdaq, name, tick_later};
-
-/// A machine that is set up, with a coordinator that keeps a record.
-struct Scene {
-    host: SimulatedHost,
-    world: World,
-    directory: TempDir,
-    coordinator: Arc<Coordinator>,
-    usage: Arc<Usage>,
-    readers: Vec<Arc<dyn Earnings>>,
-}
-
-impl Scene {
-    fn new(gpus: u32) -> Self {
-        Self::with(gpus, Vec::new())
-    }
-
-    fn with(gpus: u32, readers: Vec<Arc<dyn Earnings>>) -> Self {
-        let world = World::new(gpus, &[Scope::Gpu]);
-        let directory = TempDir::new();
-        let (coordinator, usage) = start(&world, &directory, &readers);
-        let scene = Self {
-            host: ready(),
-            world,
-            directory,
-            coordinator,
-            usage,
-            readers,
-        };
-        scene.serve();
-        scene
-    }
-
-    /// Has the simulated machine ask the coordinator at a socket of its own.
-    fn serve(&self) {
-        serve(&self.host, &self.coordinator);
-        let socket = self.directory.path().join(format!("{:p}", self.usage));
-        let listener = local::bind(&socket).expect("a socket");
-        let me = nix::unistd::geteuid().as_raw();
-        let callers = BTreeMap::from([(me, Caller::Host)]);
-        let server = Server::new(self.coordinator.clone(), callers, Limits::default());
-        hostmux::threads::start("test", move || server.serve(&listener)).expect("a thread");
-        let text = self.host.text(served::SETTINGS).expect("the settings");
-        let digest = hostmux::digest::sha256(text.as_bytes());
-        self.host
-            .set_coordinator(Some(Arc::new(move |method, path, body| {
-                let (status, mut answer) = client::ask(&socket, method, path, body)?;
-                if path == "/v1/report" {
-                    answer["status"]["settings_digest"] = json!(digest);
-                }
-                Ok((status, answer))
-            })));
-    }
-
-    /// The coordinator ends, and another one starts after this time.
-    fn restart(&mut self, after: Duration) {
-        self.world.clock.advance(after);
-        (self.coordinator, self.usage) = start(&self.world, &self.directory, &self.readers);
-        self.serve();
-    }
-
-    /// Goes on for so long, with a look at each tick.
-    fn go(&self, seconds: u64) {
-        for _ in 0..seconds / TICK.as_secs() {
-            tick_later(&self.world, &self.coordinator);
-        }
-        self.world
-            .clock
-            .advance(Duration::from_secs(seconds % TICK.as_secs()));
-    }
-
-    fn take(&self, reference: &str, gpus: &[usize]) -> String {
-        let request = self.world.request(reference, gpus);
-        let hold = self.coordinator.create_hold(&cdaq(), &request);
-        hold.expect("a hold").id
-    }
-
-    fn release(&self, id: &str) {
-        let released = self.coordinator.release_hold(&Caller::Host, id, None);
-        released.expect("released");
-    }
-
-    fn run(&self, args: &[&str]) -> Run {
-        self.type_in(args, &[])
-    }
-
-    fn type_in(&self, args: &[&str], lines: &[&str]) -> Run {
-        let person = Typist {
-            is_there: !lines.is_empty(),
-            lines: lines.iter().map(|line| (*line).to_owned()).collect(),
-            ..Typist::default()
-        };
-        run_at(&self.world.clock, &self.host, &kit(), args, person, true)
-    }
-
-    fn json(&self, args: &[&str]) -> Value {
-        let run = self.run(&[&["usage", "--json"], args].concat());
-        assert_eq!(run.exit, Exit::Ok, "{}", run.text());
-        serde_json::from_str(&run.out).expect("one line of JSON")
-    }
-
-    fn record(&self) -> String {
-        let file = self.directory.path().join("usage/2026-01.jsonl");
-        fs::read_to_string(file).expect("the record")
-    }
-}
-
-fn start(
-    world: &World,
-    directory: &TempDir,
-    readers: &[Arc<dyn Earnings>],
-) -> (Arc<Coordinator>, Arc<Usage>) {
-    let usage = Usage::new(directory.path(), world.clock.clone(), readers.to_vec());
-    let (parts, book) = (world.parts(), world.disk.book());
-    let coordinator = Coordinator::start_recording(parts, book, usage.clone());
-    (Arc::new(coordinator), usage)
-}
+use served::kit;
+use support::assert_same;
+use world::{cdaq, name, tick_later};
 
 fn row<'a>(answer: &'a Value, marketplace: &str) -> &'a Value {
     let rows = answer["marketplaces"].as_array().expect("rows");
@@ -267,9 +154,9 @@ fn a_record_that_cannot_be_written_stops_no_hold() {
     let status = scene.run(&["status"]);
     assert_eq!(status.exit, Exit::Attention);
     status.says("the rental record cannot be written");
-    scene
-        .run(&["usage"])
-        .says("THE RECORD CANNOT BE WRITTEN NOW");
+    let run = scene.run(&["usage"]);
+    run.says("THE RECORD CANNOT BE WRITTEN NOW");
+    run.says("Not recorded: 20 min, from 2026-01-01T00:05:00Z to 2026-01-01T00:25:00Z.");
     // Once it can, what was seen is there with its true times.
     set(0o700, 0o600);
     scene.go(10);
@@ -455,7 +342,7 @@ fn every_table_says_the_same_in_every_form() {
         ("(tested)", "tested_s"),
         ("(idle)", "idle_s"),
     ] {
-        let row = format!("\n{what},{},{:?},,,,,,\n", total[field], share(field));
+        let row = format!("\n{what},{},{:?},,,,,,,0\n", total[field], share(field));
         assert!(table.contains(&row), "{row} in {table}");
     }
     let table = csv(&["--by-day"]);
@@ -660,6 +547,200 @@ fn a_spreadsheet_says_how_much_of_a_day_is_missing() {
     assert!(table.contains(&row), "{row} in {table}");
 }
 
+/// Five minutes of a record that then cannot be written any more, a renter, and thirty hours.
+fn unwritten() -> Option<Scene> {
+    let scene = Scene::new(1);
+    scene.go(300);
+    let usage = scene.directory.path().join("usage");
+    for entry in fs::read_dir(&usage).expect("the files").flatten() {
+        fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o400)).expect("a mode");
+    }
+    fs::set_permissions(&usage, fs::Permissions::from_mode(0o500)).expect("a mode");
+    if fs::write(usage.join("probe"), "").is_ok() {
+        // Root writes where it likes, and can test nothing here.
+        return None;
+    }
+    scene.take("one", &[0]);
+    scene.go(30 * 3600);
+    Some(scene)
+}
+
+/// So that the directory can be removed.
+fn free(scene: &Scene) {
+    let usage = scene.directory.path().join("usage");
+    fs::set_permissions(usage, fs::Permissions::from_mode(0o700)).expect("a mode");
+}
+
+const TWO_DAYS: [&str; 4] = ["--from", "2026-01-01", "--to", "2026-01-02"];
+
+/// Since the record cannot be written, nothing is known, and no table says that nobody was there.
+#[test]
+fn what_cannot_be_written_is_missing_in_the_table_by_day() {
+    let Some(scene) = unwritten() else { return };
+    let run = scene.run(&[&["usage", "--by-day"], &TWO_DAYS[..]].concat());
+    free(&scene);
+    let rows = run.out.lines().map(|line| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        words.join(" ")
+    });
+    let rows: Vec<String> = rows.filter(|it| it.starts_with("2026-01-0")).collect();
+    assert_eq!(
+        rows[1..],
+        [
+            "2026-01-01 0.0 0.0 0.0 0.0 0.1 23 h 55 min",
+            "2026-01-02 - - - - - 6 h 5 min",
+        ]
+    );
+    run.says("Not recorded: 1 d 6 h, from 2026-01-01T00:05:00Z to 2026-01-02T06:05:00Z.");
+}
+
+#[test]
+fn what_cannot_be_written_is_missing_in_the_spreadsheet() {
+    let Some(scene) = unwritten() else { return };
+    let csv = |more: &[&str]| scene.run(&[&["usage", "--csv"], &TWO_DAYS[..], more].concat());
+    let (days, all) = (csv(&["--by-day"]).out, csv(&[]).out);
+    free(&scene);
+    for row in [
+        "2026-01-01,cdaq,0,,,,86100",
+        "2026-01-01,(idle),300,,,,86100",
+        "2026-01-02,cdaq,,,,,21900",
+        "2026-01-02,(idle),,,,,21900",
+    ] {
+        assert!(days.lines().any(|it| it == row), "{row} in {days}");
+    }
+    assert!(all.contains("\n(idle),300,1.0,,,,,,,108000\n"), "{all}");
+}
+
+/// A day in a gap has a row, and so has one from before the record.
+#[test]
+fn each_day_that_was_asked_for_has_a_row() {
+    let mut scene = Scene::new(1);
+    scene.go(3600);
+    scene.restart(Duration::from_secs(3 * 86_400));
+    scene.go(3600);
+    let run = scene.run(&["usage", "--by-day", "--days", "5"]);
+    let table = scene
+        .run(&["usage", "--by-day", "--csv", "--days", "5"])
+        .out;
+    for (day, says) in [
+        ("2025-12-31", "before the record began"),
+        ("2026-01-02", "1 d 0 h"),
+        ("2026-01-03", "1 d 0 h"),
+    ] {
+        let row = run.out.lines().skip(1).find(|line| line.starts_with(day));
+        let row = row.unwrap_or_else(|| panic!("{day} in {}", run.out));
+        assert!(!row.contains("0.0") && row.ends_with(says), "{row}");
+        let row = format!("\n{day},(idle),,,,,86400\n");
+        assert!(table.contains(&row), "{row} in {table}");
+    }
+    // Nothing is said of a day that has not begun.
+    let ahead = [
+        "usage",
+        "--by-day",
+        "--from",
+        "2026-01-03",
+        "--to",
+        "2026-01-09",
+    ];
+    assert!(!scene.run(&ahead).out.contains("2026-01-05 "));
+}
+
+/// Of a day that has not come nobody can have a figure, and nobody can say who has the GPUs.
+#[test]
+fn days_to_come_are_neither_missing_nor_zero() {
+    let scene = Scene::with(1, two_tellers());
+    scene.go(60);
+    scene
+        .world
+        .clock
+        .advance(Duration::from_secs(5 * 86_400 + 7140));
+    scene.coordinator.tick();
+    scene.usage.look_at_earnings();
+    // The marketplace has a figure for each day that has come.
+    let run = scene.run(&["usage", "--from", "2026-01-01", "--to", "2026-01-31"]);
+    run.says("watched-1 says 60.00 USD as of");
+    assert!(!run.out.contains("have no"), "{}", run.out);
+    let ahead = ["--from", "2026-01-07", "--to", "2026-01-31"];
+    for rows in [&[][..], &["--by-day"], &["--rentals"]] {
+        let run = scene.run(&[&["usage"], &ahead[..], rows].concat());
+        assert_eq!(run.exit, Exit::Ok);
+        assert_eq!(
+            run.out,
+            "2026-01-07 to 2026-01-31, in days of UTC\nThis period has not begun yet.\n"
+        );
+    }
+    let table = scene.run(&[&["usage", "--csv"], &ahead[..]].concat()).out;
+    assert!(table.contains("\n(idle),,,,,,,,,\n"), "{table}");
+    assert!(!table.contains('0'), "{table}");
+    let days = scene.run(&[&["usage", "--csv", "--by-day"], &ahead[..]].concat());
+    assert_eq!(days.out.lines().count(), 1, "{}", days.out);
+}
+
+/// A period that is over, and of which nothing was recorded, has no hours and no count.
+#[test]
+fn a_spreadsheet_without_a_record_is_empty() {
+    let mut scene = Scene::new(1);
+    scene.go(3600);
+    scene.restart(Duration::from_secs(3 * 86_400));
+    scene.go(3600);
+    let over = [
+        "usage",
+        "--csv",
+        "--from",
+        "2026-01-02",
+        "--to",
+        "2026-01-03",
+    ];
+    let table = scene.run(&over).out;
+    for row in ["cdaq,,,,,,,,,172800", "(idle),,,,,,,,,172800"] {
+        assert!(table.lines().any(|it| it == row), "{row} in {table}");
+    }
+}
+
+/// A period that is over is not missing what came after it.
+#[test]
+fn a_past_period_that_was_recorded_lacks_nothing() {
+    let scene = Scene::new(1);
+    scene.go(60);
+    scene
+        .world
+        .clock
+        .advance(Duration::from_secs(3 * 86_400 - 60));
+    scene.coordinator.tick();
+    let past = ["usage", "--from", "2026-01-01", "--to", "2026-01-02"];
+    let run = scene.run(&past);
+    run.says("Recorded: 2 d 0 h");
+    assert!(!run.out.contains("Not recorded"), "{}", run.out);
+}
+
+/// In the minute after midnight there is no note yet of the new day.
+#[test]
+fn a_day_that_has_just_begun_has_no_hours_yet() {
+    let scene = Scene::new(1);
+    scene.go(60);
+    scene.world.clock.advance(Duration::from_secs(86_400 - 80));
+    scene.coordinator.tick();
+    scene.world.clock.advance(Duration::from_secs(30));
+    for from in ["2026-01-01", "2026-01-02"] {
+        let run = scene.run(&["usage", "--by-day", "--from", from]);
+        let row = run.out.lines().skip(1);
+        let row = row.filter(|it| it.starts_with("2026-01-02")).last();
+        if from == "2026-01-02" && row.is_none() {
+            run.says("Nothing was recorded in this period.");
+            continue;
+        }
+        let row = row.unwrap_or_else(|| panic!("{}", run.out));
+        assert!(
+            !row.contains("0.0") && row.ends_with("nothing yet"),
+            "{row}"
+        );
+    }
+    let table = scene
+        .run(&["usage", "--by-day", "--csv", "--days", "1"])
+        .out;
+    assert!(table.contains("\n2026-01-02,(idle),,,,,0\n"), "{table}");
+}
+
 /// What was set aside because of a clock was not damaged, and the host is told so.
 #[test]
 fn the_host_is_told_why_a_month_was_set_aside() {
@@ -738,15 +819,21 @@ fn a_kept_gpu_is_neither_rented_nor_idle() {
 /// What Vast says that the host earned, and the way to turn it on.
 #[cfg(feature = "vast")]
 mod vast {
+    use hostmux::adapter::Scope;
     use hostmux::adapter::vast::{CALLS, EARNINGS_CALLS, EarningsReader, Key, Pace};
     use hostmux::clock::ManualClock;
-    use hostmux::engine::simulated::Item;
+    use hostmux::engine::simulated::{Item, SimulatedHost};
     use hostmux::recipe::vast::{KEY_FILE, NUMBER_FILE, VastRecipe};
     use hostmux::recipe::{Kit, list};
 
     use super::*;
-    use crate::support::SETUP;
+    use crate::page::{Page, limits};
+    use crate::scene::start;
+    use crate::served::ready;
+    use crate::support::{Run, SETUP, Typist, run_at};
+    use crate::temp::TempDir;
     use crate::vastdouble::{self, KEY, MACHINE, OTHER_MACHINE};
+    use crate::world::World;
 
     /// Fields of the answer that no part of hostmux may keep, show or send on.
     const PLANTED: [&str; 9] = [
@@ -1059,12 +1146,17 @@ mod vast {
             it
         }
 
-        fn run(&self, args: &[&str]) -> Run {
+        fn kit(&self) -> Kit {
             let text = include_str!("../marketplaces.yaml");
             let recipe = VastRecipe::new(&self.vast.address(), self.clock.clone(), Pace::default());
             let list = list::read(text).expect("the list");
             let mut kit = Kit::new(list, |_| true, vec![Box::new(recipe)]);
             kit.can_displace = false;
+            kit
+        }
+
+        fn run(&self, args: &[&str]) -> Run {
+            let kit = self.kit();
             run_at(&self.clock, &self.host, &kit, args, Typist::default(), true)
         }
 
@@ -1129,6 +1221,49 @@ mod vast {
         it.runs(&[OFF, &["--yes"]].concat());
         assert_eq!(it.settings(), before);
         it.run(OFF).says("is not read already. Nothing to do");
+    }
+
+    /// The page turns earnings on and off as the command does, with its plan and its question.
+    #[test]
+    fn the_page_turns_earnings_on_as_the_command_does() {
+        let (by_page, by_hand) = (Connected::new(), Connected::new());
+        let clock = by_page.clock.clone();
+        let page = Page::start_at(clock, &by_page.host, by_page.kit(), true, limits());
+        page.open();
+        for (what, args) in [("earnings-on", ON), ("earnings-off", OFF)] {
+            let before = by_page.host.content();
+            let fields = [("what", what), ("name", "vast")];
+            let mut asks = page.goes_on("/do", &fields, "/doing");
+            while asks.value("question").is_none() {
+                assert!(!asks.headline().contains("ended"), "{}", asks.whole_text());
+                std::thread::sleep(Duration::from_millis(10));
+                asks = page.get("/doing");
+            }
+            if what == "earnings-on" {
+                asks.says("needs the permission billing_read");
+            }
+            assert_same(&by_page.host.content(), &before, "before the yes");
+            let question = asks.value("question").expect("a question");
+            let fields = [("question", question.as_str()), ("answer", "yes")];
+            let mut end = page.goes_on("/answer", &fields, "/doing");
+            while !end.headline().contains("ended") {
+                std::thread::sleep(Duration::from_millis(10));
+                end = page.get("/doing");
+            }
+            assert!(
+                end.headline().contains("ended well"),
+                "{}",
+                end.whole_text()
+            );
+            by_hand.runs(&[args, &["--yes"]].concat());
+            assert_eq!(by_page.settings(), by_hand.settings(), "{what}");
+        }
+        let by_hand = by_hand.host.content();
+        assert_same(&by_page.host.content(), &by_hand, "on and off again");
+        for name in ["nowhere", "--yes", ""] {
+            let fields = [("what", "earnings-on"), ("name", name)];
+            assert_eq!(page.form("/do", &fields).status, 422, "{name}");
+        }
     }
 
     fn entry_key(settings: &Value) -> &str {

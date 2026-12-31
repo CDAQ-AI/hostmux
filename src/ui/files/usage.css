@@ -1,0 +1,608 @@
+/* The page on usage. The colours of the charts are CDAQ's, by way of cdaq/tokens.css. A
+   marketplace has its own by its place in the list, whoever else is shown, and no text is set in
+   one. */
+
+[data-screen="usage"] main {
+  max-width: none;
+}
+
+[data-screen="usage"] h1 {
+  max-width: 32ch;
+}
+
+.over {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.switch {
+  gap: 0;
+  border: var(--line) solid var(--md-sys-color-outline);
+  border-radius: 1.5rem;
+  font-size: 0.875rem;
+}
+
+.switch a {
+  padding: 0 0.875rem;
+  text-decoration: none;
+}
+
+.switch a:first-child {
+  border-radius: 1.5rem 0 0 1.5rem;
+}
+
+.switch a:last-child {
+  border-radius: 0 1.5rem 1.5rem 0;
+}
+
+.switch a + a {
+  border-left: var(--line) solid var(--md-sys-color-outline);
+}
+
+.switch a:hover,
+.tabs a:hover {
+  text-decoration: underline;
+}
+
+.switch [aria-current] {
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+}
+
+/* The two totals, which choose what the charts measure */
+
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 0.75rem;
+  max-width: 44rem;
+  font-weight: 400;
+}
+
+.tiles .tile {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: start;
+  gap: 0.25rem 0.5rem;
+  padding: 1rem;
+  border: var(--line) solid var(--md-sys-color-outline);
+  border-radius: var(--radius);
+  text-decoration: none;
+}
+
+.tile .name {
+  flex: 1;
+  font-weight: 600;
+}
+
+.tile .chosen {
+  font-size: 0.75rem;
+}
+
+.tile strong {
+  flex-basis: 100%;
+  font: 500 1.5rem/1.25 var(--mono);
+}
+
+.tile .hint {
+  flex-basis: 100%;
+}
+
+.tile[aria-current] {
+  box-shadow: inset 0 -4px var(--md-sys-color-primary);
+  border-color: var(--md-sys-color-on-surface);
+}
+
+.tile:hover .name {
+  text-decoration: underline;
+}
+
+/* The six views */
+
+.views {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 1rem;
+  border-bottom: var(--line) solid var(--md-sys-color-outline-variant);
+}
+
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.tabs a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-height: 2.75rem;
+  padding: 0 0.625rem;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.tabs path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+}
+
+.tabs [aria-selected="true"] {
+  box-shadow: inset 0 -4px var(--md-sys-color-primary);
+  font-weight: 650;
+}
+
+.csv {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  font-size: 0.875rem;
+}
+
+#view {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+}
+
+#view > * {
+  min-width: 0;
+}
+
+/* Who is drawn how. What is estimated and what is not recorded are patterns as well. */
+
+.hue-0 {
+  --ink: var(--cdaq-dataviz-2);
+}
+
+.hue-1 {
+  --ink: var(--cdaq-dataviz-4);
+}
+
+.hue-none {
+  --ink: var(--md-sys-color-on-surface);
+}
+
+.kept,
+.gap {
+  --ink: var(--md-sys-color-outline);
+}
+
+.idle {
+  --ink: var(--md-sys-color-surface-container-highest);
+}
+
+:where(rect:not([fill])) {
+  fill: var(--ink);
+}
+
+.patterns {
+  position: absolute;
+}
+
+.hatch rect {
+  fill: var(--md-sys-color-surface);
+}
+
+.hatch path {
+  stroke: var(--ink);
+  stroke-width: 2.5;
+}
+
+.hatch.kept path {
+  stroke-width: 1.5;
+}
+
+.hatch.gap path {
+  stroke-width: 1;
+}
+
+.swatch {
+  flex: none;
+  overflow: visible;
+}
+
+/* An idle stretch is pale, so its edge is what is seen. */
+.swatch rect,
+.column.idle {
+  stroke: var(--ink);
+  stroke-width: 1;
+}
+
+.swatch .idle,
+.column.idle {
+  stroke: var(--md-sys-color-outline);
+}
+
+.cut {
+  stroke: var(--md-sys-color-surface);
+  stroke-width: 1;
+}
+
+.cut.thin {
+  stroke: var(--ink);
+}
+
+.bar {
+  display: block;
+  border-radius: 0.25rem;
+  background: var(--md-sys-color-surface-container);
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem 1.25rem;
+  padding: 0;
+  list-style: none;
+  font-size: 0.875rem;
+}
+
+.legend li,
+.figures th:has(.swatch),
+.facts dt:has(.swatch) {
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.legend li,
+.facts dt:has(.swatch) {
+  display: flex;
+}
+
+.figures .swatch {
+  margin-right: 0.5rem;
+  vertical-align: -0.125rem;
+}
+
+/* A drawing. usage.js puts the hint where the mark is. */
+
+.chart {
+  position: relative;
+  min-width: 0;
+}
+
+.chart svg {
+  display: block;
+  overflow: visible;
+}
+
+.with-axis {
+  display: grid;
+  grid-template-columns: 3rem minmax(0, 1fr);
+  gap: 0 0.5rem;
+}
+
+.with-axis .names {
+  grid-column: 2;
+}
+
+.with-axis .tip {
+  grid-column: 1 / -1;
+}
+
+.chart .ends,
+.chart .less {
+  display: none;
+}
+
+.chart text {
+  fill: var(--md-sys-color-on-surface-variant);
+  color: var(--md-sys-color-on-surface-variant);
+  font: 400 0.75rem var(--mono);
+}
+
+.tick {
+  stroke: var(--md-sys-color-outline-variant);
+}
+
+.zero {
+  stroke: var(--md-sys-color-on-surface-variant);
+}
+
+.limit {
+  stroke: var(--md-sys-color-on-surface-variant);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 4;
+}
+
+/* No wider than a column has to be, whatever the room. */
+.column {
+  x: calc(50% - min(31%, 0.75rem));
+  width: min(62%, 1.5rem);
+}
+
+.hit {
+  fill: transparent;
+  pointer-events: all;
+}
+
+.open {
+  opacity: 0.8;
+}
+
+/* It reaches from day to day, behind what is known. */
+.unknown {
+  pointer-events: none;
+}
+
+.on .hit {
+  fill: var(--md-sys-color-on-surface);
+  fill-opacity: 0.1;
+}
+
+.strips .on {
+  stroke: var(--md-sys-color-on-surface);
+  stroke-width: 2;
+}
+
+.line {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.line.about {
+  stroke-dasharray: 6 4;
+}
+
+.dot {
+  fill: var(--ink);
+  stroke: var(--md-sys-color-surface);
+  stroke-width: 2;
+}
+
+.moment .cross,
+.moment .dot {
+  visibility: hidden;
+}
+
+.cross {
+  stroke: var(--md-sys-color-on-surface-variant);
+}
+
+.moment.on .cross,
+.moment.on .dot {
+  visibility: visible;
+}
+
+.moment.on .hit {
+  fill: transparent;
+}
+
+.tip {
+  position: absolute;
+  z-index: 1;
+  width: max-content;
+  max-width: min(100%, 20rem);
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--radius-small);
+  background: var(--md-sys-color-inverse-surface);
+  color: var(--md-sys-color-inverse-on-surface);
+  font-size: 0.875rem;
+  white-space: pre-line;
+  pointer-events: none;
+}
+
+/* It stays in the page while it says nothing, so that a screen reader hears its first words. */
+.tip:empty {
+  clip-path: inset(50%);
+}
+
+.strips {
+  display: grid;
+  grid-template-columns: minmax(3.5rem, max-content) minmax(0, 1fr);
+  align-items: center;
+  gap: 0.375rem 0.5rem;
+}
+
+.strips .names {
+  grid-column: 2;
+}
+
+.strips .gpu {
+  max-width: 8rem;
+  overflow-wrap: anywhere;
+  font: 400 0.8125rem var(--mono);
+}
+
+/* A row for each marketplace */
+
+.market {
+  display: grid;
+  gap: 0.75rem;
+  padding: 1rem 0;
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.size {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-content: start;
+  align-items: baseline;
+  gap: 0.25rem 0.5rem;
+}
+
+.size strong {
+  font: 500 1.25rem var(--mono);
+}
+
+.size .bar {
+  grid-column: 1 / -1;
+}
+
+/* Tables */
+
+.figures th,
+.figures td {
+  min-width: 0;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.875rem;
+}
+
+.figures td {
+  min-width: 5.5rem;
+}
+
+.figures td,
+.figures thead th:not(:first-child) {
+  text-align: right;
+}
+
+.figures.words :is(th, td):not(:first-child) {
+  text-align: left;
+}
+
+.figures.words td,
+.figures.words tbody th {
+  white-space: nowrap;
+}
+
+.figures.words.long td {
+  min-width: 10rem;
+  white-space: normal;
+}
+
+.figures tbody th {
+  font-weight: 500;
+}
+
+.facts dt:has(.swatch) + dd {
+  font-family: var(--mono);
+}
+
+.facts dd.hint {
+  font-weight: 400;
+}
+
+/* A month, and the day that is open */
+
+.beside {
+  display: grid;
+  gap: 1.5rem;
+}
+
+.beside > * {
+  align-content: start;
+  min-width: 0;
+}
+
+.month {
+  width: 100%;
+  border-spacing: 2px;
+  table-layout: fixed;
+}
+
+.month th {
+  padding: 0.25rem 0;
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+.month td {
+  padding: 0;
+  vertical-align: top;
+}
+
+.month .out {
+  padding: 0.375rem;
+  background: var(--md-sys-color-surface-container);
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 0.875rem;
+}
+
+.day {
+  display: grid;
+  align-content: space-between;
+  gap: 0.25rem;
+  min-height: 3.5rem;
+  padding: 0.25rem;
+  border: var(--line) solid var(--md-sys-color-outline-variant);
+  border-radius: 0.25rem;
+  text-decoration: none;
+}
+
+.day:hover strong {
+  text-decoration: underline;
+}
+
+.day[aria-current] {
+  outline: 2px solid var(--md-sys-color-primary);
+}
+
+/* What a day has is also in the table below, and there is no room for it here. */
+.day .hint {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+@media (min-width: 52.5rem) {
+  .market {
+    grid-template-columns: 8rem minmax(8rem, 1fr) minmax(10rem, 1.2fr) 9rem minmax(0, 2.5fr);
+    gap: 1.5rem;
+  }
+
+  .market .chart {
+    grid-column: 5;
+  }
+
+  .with-ends {
+    grid-template-columns: 3rem minmax(0, 1fr) 8rem;
+  }
+
+  .chart .ends,
+  .chart .less {
+    display: block;
+  }
+
+  .beside {
+    grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  }
+
+  .month {
+    border-spacing: 0.375rem;
+  }
+
+  .day {
+    min-height: 5.5rem;
+    padding: 0.5rem;
+  }
+
+  .day .hint {
+    position: static;
+    width: auto;
+    height: auto;
+    clip-path: none;
+  }
+}
+
+/* The marks are told from the idle time around them there too. */
+@media (prefers-contrast: more) {
+  .idle {
+    --ink: var(--md-sys-color-surface-container);
+  }
+}
+
+/* Whoever has the system choose the colours gets its own for the marks as well. */
+@media (forced-colors: active) {
+  .chart,
+  .swatch,
+  .bar {
+    forced-color-adjust: none;
+  }
+
+  [aria-current],
+  .tabs [aria-selected="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -4px;
+  }
+}

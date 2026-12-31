@@ -941,3 +941,36 @@ fn a_command_looks_first_which_program_is_there() {
     assert_eq!(page.get("/doing").header("location"), Some("/status"));
     assert_same(&replaced, &host.content(), "an old program");
 }
+
+/// A build without `usage` has no page of it, no way to it and no command of it.
+#[cfg(not(feature = "usage"))]
+#[test]
+fn without_usage_there_is_no_trace_of_its_page() {
+    let page = Page::opened(&ready(), kit());
+    for path in [
+        "/usage",
+        "/usage.csv",
+        "/files/usage.css",
+        "/files/usage.js",
+    ] {
+        assert_eq!(page.get(path).status, 404, "{path}");
+    }
+    for path in ["/status", "/", "/licences"] {
+        let body = page.get(path).body.to_lowercase();
+        assert!(!body.contains("usage"), "{path}: {body}");
+    }
+    for what in ["usage-clear", "earnings-on", "earnings-off"] {
+        let reply = page.form("/do", &[("what", what), ("name", "alpha")]);
+        assert_eq!(reply.status, 422, "{what}");
+    }
+}
+
+/// With it, the status leads there, once there is something to have a record of.
+#[cfg(feature = "usage")]
+#[test]
+fn the_status_leads_to_the_usage() {
+    let page = Page::opened(&ready(), kit());
+    assert!(page.get("/status").body.contains("href=\"/usage\""));
+    let page = Page::opened(&support::host(), kit());
+    assert!(!page.get("/status").body.contains("href=\"/usage\""));
+}

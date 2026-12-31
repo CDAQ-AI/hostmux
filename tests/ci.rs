@@ -153,10 +153,13 @@ fn the_tests_in_a_browser_run_in_ci() {
     let last = steps.last().expect("a step");
     assert_eq!(last["run"].as_str(), Some("make browser"));
     assert!(MAKEFILE.contains("\n\tcargo test --locked --test browser -- --ignored\n"));
-    let tests = include_str!("browser.rs");
-    let count = tests.matches("\n#[test]\n").count();
-    let ignored = "\n#[test]\n#[ignore = \"needs a browser: make browser\"]\n";
-    assert_eq!(tests.matches(ignored).count(), count);
+    let usage = "\n\tcargo test --locked $(USAGE) --test usage_browser -- --ignored\n";
+    assert!(MAKEFILE.contains(usage));
+    for tests in [include_str!("browser.rs"), include_str!("usage_browser.rs")] {
+        let count = tests.matches("\n#[test]\n").count();
+        let ignored = "\n#[test]\n#[ignore = \"needs a browser: make browser\"]\n";
+        assert_eq!(tests.matches(ignored).count(), count);
+    }
 }
 
 #[test]

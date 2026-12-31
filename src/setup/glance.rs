@@ -52,6 +52,8 @@ pub struct Cell {
 /// One GPU.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GpuNow {
+    /// Its id.
+    pub id: String,
     /// What it is called.
     pub name: String,
     /// The model.
@@ -259,6 +261,7 @@ fn of(picture: &Picture, kit: &Kit, now: Timestamp) -> Glance {
         ways,
         gpus: gpus.as_ref().map(|gpus| {
             let gpus = gpus.iter().map(|gpu| GpuNow {
+                id: text(&gpu["id"]),
                 name: named(gpu),
                 model: match gpu["name"].is_string() {
                     true => text(&gpu["name"]),

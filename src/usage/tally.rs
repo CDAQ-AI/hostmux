@@ -71,6 +71,8 @@ pub struct Tally {
     pub since: Option<Timestamp>,
     /// Where the count ends.
     pub until: Option<Timestamp>,
+    /// Every GPU that counts in it, with when it did.
+    pub gpus: BTreeMap<GpuId, Vec<(Timestamp, Timestamp)>>,
     /// Everything together.
     pub total: Time,
     /// By day, for each day of which something was recorded.
@@ -111,6 +113,8 @@ struct Sweep {
     /// Where the last recorded stretch ended.
     left_at: Option<u64>,
     seats: BTreeMap<GpuId, Seat>,
+    /// Every GPU that was counted, with when.
+    gpus: BTreeMap<GpuId, Vec<(u64, u64)>>,
     /// Everybody so far, with where their marketplace is in `names`.
     had: Vec<(Had, usize)>,
     places: BTreeMap<String, usize>,
@@ -144,12 +148,19 @@ impl Sweep {
             return;
         }
         self.first.get_or_insert(from);
-        let kinds: Vec<As> = self
-            .seats
-            .values()
-            .filter(|seat| seat.is_there || !seat.on.is_empty())
-            .map(|seat| self.kind_of(seat))
-            .collect();
+        let mut kinds: Vec<As> = Vec::with_capacity(self.seats.len());
+        for (gpu, seat) in &self.seats {
+            if seat.is_there || !seat.on.is_empty() {
+                kinds.push(self.kind_of(seat));
+                match self.gpus.get_mut(gpu) {
+                    Some(there) => match there.last_mut() {
+                        Some(last) if last.1 == from => last.1 = to,
+                        _ => there.push((from, to)),
+                    },
+                    None => drop(self.gpus.insert(gpu.clone(), vec![(from, to)])),
+                }
+            }
+        }
         while from < to {
             let day = from / DAY;
             let end = to.min((day + 1) * DAY);
@@ -310,6 +321,15 @@ impl Sweep {
         Tally {
             since: since.map(moment),
             until: since.map(|_| moment(end)),
+            gpus: self
+                .gpus
+                .into_iter()
+                .map(|(gpu, there)| {
+                    let there = there.into_iter();
+                    let there = there.map(|(from, to)| (moment(from), moment(to)));
+                    (gpu, there.collect())
+                })
+                .collect(),
             total,
             days,
             gaps: gaps.collect(),
@@ -341,6 +361,7 @@ pub fn tally(directory: &Path, first: Day, last: Day, live: Option<Extent>) -> i
         at: None,
         left_at: None,
         seats: BTreeMap::new(),
+        gpus: BTreeMap::new(),
         had: Vec::new(),
         places: BTreeMap::new(),
         names: Vec::new(),
