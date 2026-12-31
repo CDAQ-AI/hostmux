@@ -56,8 +56,6 @@ impl Recorded {
     ) -> Self {
         let last = match until {
             Some(until) if !is_late(until, now) => until.max(Timestamp::from_unix(day.start())),
-            // A day that has just begun has its first note within a minute.
-            None if now.unix() < day.start() + LATE => Timestamp::from_unix(day.start()),
             _ => now,
         };
         let begun = |at: Timestamp| at.unix().saturating_sub(day.start()).min(DAY);
