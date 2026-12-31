@@ -15,6 +15,7 @@ const NEGLIGIBLE: u64 = 180;
 
 const NOT_RECORDED: &str = "Not recorded";
 const BEFORE: &str = "Before the record began";
+const NOT_YET: &str = "Nothing recorded yet";
 
 /// How much of a day, a week or a period was recorded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +56,8 @@ impl Recorded {
     ) -> Self {
         let last = match until {
             Some(until) if !is_late(until, now) => until.max(Timestamp::from_unix(day.start())),
+            // A day that has just begun has its first note within a minute.
+            None if now.unix() < day.start() + LATE => Timestamp::from_unix(day.start()),
             _ => now,
         };
         let begun = |at: Timestamp| at.unix().saturating_sub(day.start()).min(DAY);
@@ -90,6 +93,7 @@ impl Recorded {
                 missing_s: 1..,
                 ..
             } => Known::Nothing(NOT_RECORDED),
+            Self { recorded_s: 0, .. } => Known::Nothing(NOT_YET),
             Self {
                 missing_s,
                 before_s,
@@ -104,10 +108,17 @@ impl Recorded {
     /// What a table has under "Not recorded".
     #[must_use]
     pub fn missing(self) -> String {
-        match (self.is_before, self.missing_s) {
-            (true, _) => BEFORE.to_lowercase(),
-            (false, 0) => "-".to_owned(),
-            (false, missing) => long(missing),
+        match self {
+            Self {
+                is_before: true, ..
+            } => BEFORE.to_lowercase(),
+            Self {
+                recorded_s: 0,
+                missing_s: 0,
+                ..
+            } => "nothing yet".to_owned(),
+            Self { missing_s: 0, .. } => "-".to_owned(),
+            Self { missing_s, .. } => long(missing_s),
         }
     }
 }

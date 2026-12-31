@@ -645,6 +645,102 @@ fn each_day_that_was_asked_for_has_a_row() {
     assert!(!scene.run(&ahead).out.contains("2026-01-05 "));
 }
 
+/// Of a day that has not come nobody can have a figure, and nobody can say who has the GPUs.
+#[test]
+fn days_to_come_are_neither_missing_nor_zero() {
+    let scene = Scene::with(1, two_tellers());
+    scene.go(60);
+    scene
+        .world
+        .clock
+        .advance(Duration::from_secs(5 * 86_400 + 7140));
+    scene.coordinator.tick();
+    scene.usage.look_at_earnings();
+    // The marketplace has a figure for each day that has come.
+    let run = scene.run(&["usage", "--from", "2026-01-01", "--to", "2026-01-31"]);
+    run.says("watched-1 says 60.00 USD as of");
+    assert!(!run.out.contains("have no"), "{}", run.out);
+    let ahead = ["--from", "2026-01-07", "--to", "2026-01-31"];
+    for rows in [&[][..], &["--by-day"], &["--rentals"]] {
+        let run = scene.run(&[&["usage"], &ahead[..], rows].concat());
+        assert_eq!(run.exit, Exit::Ok);
+        assert_eq!(
+            run.out,
+            "2026-01-07 to 2026-01-31, in days of UTC\nThis period has not begun yet.\n"
+        );
+    }
+    let table = scene.run(&[&["usage", "--csv"], &ahead[..]].concat()).out;
+    assert!(table.contains("\n(idle),,,,,,,,,\n"), "{table}");
+    assert!(!table.contains('0'), "{table}");
+    let days = scene.run(&[&["usage", "--csv", "--by-day"], &ahead[..]].concat());
+    assert_eq!(days.out.lines().count(), 1, "{}", days.out);
+}
+
+/// A period that is over, and of which nothing was recorded, has no hours and no count.
+#[test]
+fn a_spreadsheet_without_a_record_is_empty() {
+    let mut scene = Scene::new(1);
+    scene.go(3600);
+    scene.restart(Duration::from_secs(3 * 86_400));
+    scene.go(3600);
+    let over = [
+        "usage",
+        "--csv",
+        "--from",
+        "2026-01-02",
+        "--to",
+        "2026-01-03",
+    ];
+    let table = scene.run(&over).out;
+    for row in ["cdaq,,,,,,,,,172800", "(idle),,,,,,,,,172800"] {
+        assert!(table.lines().any(|it| it == row), "{row} in {table}");
+    }
+}
+
+/// A period that is over is not missing what came after it.
+#[test]
+fn a_past_period_that_was_recorded_lacks_nothing() {
+    let scene = Scene::new(1);
+    scene.go(60);
+    scene
+        .world
+        .clock
+        .advance(Duration::from_secs(3 * 86_400 - 60));
+    scene.coordinator.tick();
+    let past = ["usage", "--from", "2026-01-01", "--to", "2026-01-02"];
+    let run = scene.run(&past);
+    run.says("Recorded: 2 d 0 h");
+    assert!(!run.out.contains("Not recorded"), "{}", run.out);
+}
+
+/// In the minute after midnight there is no note yet of the new day.
+#[test]
+fn a_day_that_has_just_begun_has_no_hours_yet() {
+    let scene = Scene::new(1);
+    scene.go(60);
+    scene.world.clock.advance(Duration::from_secs(86_400 - 80));
+    scene.coordinator.tick();
+    scene.world.clock.advance(Duration::from_secs(30));
+    for from in ["2026-01-01", "2026-01-02"] {
+        let run = scene.run(&["usage", "--by-day", "--from", from]);
+        let row = run.out.lines().skip(1);
+        let row = row.filter(|it| it.starts_with("2026-01-02")).last();
+        if from == "2026-01-02" && row.is_none() {
+            run.says("Nothing was recorded in this period.");
+            continue;
+        }
+        let row = row.unwrap_or_else(|| panic!("{}", run.out));
+        assert!(
+            !row.contains("0.0") && row.ends_with("nothing yet"),
+            "{row}"
+        );
+    }
+    let table = scene
+        .run(&["usage", "--by-day", "--csv", "--days", "1"])
+        .out;
+    assert!(table.contains("\n2026-01-02,(idle),,,,,0\n"), "{table}");
+}
+
 /// What was set aside because of a clock was not damaged, and the host is told so.
 #[test]
 fn the_host_is_told_why_a_month_was_set_aside() {

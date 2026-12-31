@@ -298,7 +298,7 @@ fn hatched(who: &Who) -> Ink {
     Ink::Estimate(who.place)
 }
 
-/// An amount as it stands in a table, or that there is none.
+/// A length of time as it stands in a table, or that there is none.
 fn length(seconds: Option<u64>) -> String {
     seconds.map_or_else(|| "-".to_owned(), long)
 }
@@ -1613,7 +1613,7 @@ impl Shown<'_> {
                 parts.push((Ink::Idle, real(column.idle_s) / all));
                 parts.push((Ink::NotRecorded, real(column.missing_gpu_s) / all));
                 let says = column.hours(column.taken_s());
-                if !says.is_there() {
+                if !says.is_there() && column.record.missing_s > 0 {
                     parts = vec![(Ink::NotRecorded, 1.0)];
                 }
                 says.alone()

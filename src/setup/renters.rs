@@ -398,12 +398,15 @@ fn write(
 ) -> io::Result<()> {
     let (from, to) = (text(&answer["from"]), text(&answer["to"]));
     writeln!(out, "{from} to {to}, in days of UTC")?;
+    if is_to_come(answer, now) {
+        return writeln!(out, "This period has not begun yet.");
+    }
     let Some(since) = time(&answer["since"]) else {
         writeln!(out, "Nothing was recorded in this period.")?;
         for says in set_aside(answer) {
             show::wrapped(out, "", &says)?;
         }
-        return write_earnings(out, kit, answer);
+        return write_earnings(out, kit, answer, now);
     };
     writeln!(out)?;
     match rows {
@@ -422,7 +425,7 @@ fn write(
     if let Some(says) = cannot_be_written(answer) {
         show::wrapped(out, "", &says)?;
     }
-    write_earnings(out, kit, answer)
+    write_earnings(out, kit, answer, now)
 }
 
 /// For how long and when nothing was recorded, if so.
@@ -555,6 +558,11 @@ fn period(answer: &Value) -> Option<(Day, Day)> {
     day("from").zip(day("to"))
 }
 
+/// Whether not one of the days that were asked for has begun.
+fn is_to_come(answer: &Value, now: Timestamp) -> bool {
+    period(answer).is_some_and(|(from, _)| from > Day::of(now))
+}
+
 /// Each day that was asked for and has begun, with what the record has of it, which can be nothing.
 fn days(answer: &Value, now: Timestamp) -> Vec<(Day, Value, Recorded)> {
     let Some((from, to)) = period(answer) else {
@@ -644,7 +652,12 @@ fn write_rentals(out: &mut dyn Write, kit: &Kit, answer: &Value) -> io::Result<(
     table(out, &head, &rows, 5)
 }
 
-fn write_earnings(out: &mut dyn Write, kit: &Kit, answer: &Value) -> io::Result<()> {
+fn write_earnings(
+    out: &mut dyn Write,
+    kit: &Kit,
+    answer: &Value,
+    now: Timestamp,
+) -> io::Result<()> {
     for row in list(&answer["marketplaces"]) {
         let name = text(&row["marketplace"]);
         if earnings_of(answer, &row["marketplace"]).is_some() {
@@ -660,7 +673,11 @@ fn write_earnings(out: &mut dyn Write, kit: &Kit, answer: &Value) -> io::Result<
         }
     }
     let all = list(&answer["earnings"]);
-    let days = period(answer).map_or(0, |(from, to)| to.number() + 1 - from.number());
+    // Of a day that has not come nobody can have a figure.
+    let days = period(answer).map_or(0, |(from, to)| {
+        let last = to.min(Day::of(now)).number();
+        (last + 1).saturating_sub(from.number())
+    });
     for said in &all {
         writeln!(out)?;
         show::wrapped(out, "", &in_words(kit, days, said))?;
@@ -830,7 +847,11 @@ pub(super) fn csv(
             ]))?;
             let all = days(answer, now).into_iter().map(|it| it.2);
             let record = all.reduce(Recorded::and).unwrap_or_default();
-            let missing = json!(record.missing_s);
+            // Of days to come there is nothing to say at all.
+            let missing = match is_to_come(answer, now) {
+                true => Value::Null,
+                false => json!(record.missing_s),
+            };
             // Without a record no hours are known.
             let seconds = |seconds: Value| match record.known() {
                 Known::Nothing(_) => Value::Null,
@@ -845,7 +866,11 @@ pub(super) fn csv(
                     seconds(row["rentals"].clone()),
                     row["median_s"].clone(),
                     said["amount"].clone(),
-                    said["estimated"].clone(),
+                    // Without an amount no part of it is an estimate.
+                    match said["amount"].is_null() {
+                        true => Value::Null,
+                        false => said["estimated"].clone(),
+                    },
                     said["unit"].clone(),
                     said["per_rented_hour"].clone(),
                     missing.clone(),

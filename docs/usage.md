@@ -31,10 +31,10 @@ Idle             372.7  25.9%
 | --- | --- |
 | `--days <number>` | The last days up to today, 400 at the most |
 | `--from <day>`, `--to <day>` | From and up to a day, both counted, as in `2026-01-31`, 400 days at the most |
-| `--by-day` | A row for each day of the period up to today. A day of which nothing was recorded has `-` for the hours, and "Not recorded" says how long it was, or that it was before the record began |
+| `--by-day` | A row for each day of the period up to today. A day of which nothing was recorded has `-` for the hours, and "Not recorded" says how long it was, that it was before the record began, or "nothing yet" in the first minute of a day |
 | `--rentals` | A row for each rental, with its GPUs and its times |
 | `--json` | All of it for a program, as `getUsage` in [the local interface's document](../api/local/openapi.yaml), with `format` and `hostmux` added |
-| `--csv` | The same table for a spreadsheet, with lengths in seconds. `(kept)`, `(tested)` and `(idle)` stand where a marketplace's name does. `not_recorded_s` says how much of the day, or of the period, is missing. If that is all of it, `gpu_s` is empty, not 0 |
+| `--csv` | The same table for a spreadsheet, with lengths in seconds. `(kept)`, `(tested)` and `(idle)` stand where a marketplace's name does. `not_recorded_s` says how much of the day, or of the period, is missing. If that is all of it, `gpu_s` is empty, not 0. For a period that has not begun `not_recorded_s` is empty too |
 | `--follow` | Stays open and shows each change as the coordinator records it. Only `--json` goes with it, for one JSON object on each line |
 
 | Exit status | Meaning |
@@ -84,7 +84,7 @@ Each mark says what it is if you point at it. With the keyboard, go to a chart w
 | **Tested by hostmux** | A [rehearsal](how-it-works.md#whether-sharing-works-here). |
 | **Idle** | Nobody had them. |
 | **Not recorded** | The coordinator did not run, could not write, or had a wrong clock. Who had the GPUs then is not known. That time is in no hour, in no share, and is not idle. While the record cannot be written, the time since then counts as this too, until it is written after all. A period can also begin before the record does. That time is missing in the tables, on the page and in `not_recorded_s` too, and the page says how much of it that is. |
-| **Earned** | What the marketplace says, or an estimate that is marked `~`. It has two decimals, or more if it would read as zero and is not. Below it stands how many days have no figure. |
+| **Earned** | What the marketplace says, or an estimate that is marked `~`. It has two decimals, or more if it would read as zero and is not. Below it stands how many days have no figure. A day that has not come is not one of them. |
 | **Per rented hour** | What was earned on the days that were recorded whole and have a figure, divided by the hours rented on the same days. |
 
 What to know about them:

@@ -1432,6 +1432,14 @@ fn no_record_is_not_zero_hours() {
         for measure in MEASURES {
             let shown = view(&page, name, measure, "7").whole_text();
             assert!(!shown.contains("0.0 h"), "{name} {measure}: {shown}");
+            assert!(shown.contains("No record Nothing was recorded."), "{shown}");
+            if (name, measure) == ("marketplaces", "hours") {
+                assert!(shown.contains("Beta - - 3.00 USD"), "{shown}");
+                assert!(shown.contains("Idle - -"), "{shown}");
+            }
+            if (name, measure) == ("marketplaces", "earned") {
+                assert!(shown.contains("Rented: no record"), "{shown}");
+            }
         }
     }
 }
@@ -1930,4 +1938,54 @@ fn a_day_the_coordinator_was_off_has_no_hours() {
             "{hint:?}"
         );
     }
+}
+
+/// A zero says that it is only of a part as soon as the part could change the figure.
+#[test]
+fn three_minutes_that_are_missing_can_change_a_zero() {
+    let missing = |missing_s| Known::AllBut {
+        missing_s,
+        before_s: 0,
+    };
+    let says = |seconds, missing_s| figures::Said::hours(seconds, missing(missing_s)).brief();
+    assert_eq!(says(0, 179), "0.0 h");
+    assert_eq!(says(0, 180), "0.0 h recorded");
+    assert_eq!(says(179, 3600), "0.0 h recorded");
+    assert_eq!(says(180, 3600), "0.1 h");
+}
+
+/// Dollars that add up to nothing are only what is known if a marketplace with renters has no
+/// figure.
+#[test]
+fn a_sum_of_nothing_lacks_who_has_no_figure() {
+    let all: Vec<String> = (1..=7).map(|day| format!("2026-01-0{day}")).collect();
+    let all: Vec<(&str, &str)> = all.iter().map(|day| (&**day, "0")).collect();
+    let beta = [paid("watched-1", "reported", &all)];
+    for (gamma, says) in [(3_600, "0.00 USD, partly known"), (0, "0.00 USD")] {
+        let rented = [("watched-1", 3_600), ("watched-2", gamma)];
+        let said = with_earnings(week_of(&rented), &beta);
+        assert_eq!(figures_of(&said).dollars().brief(), says);
+    }
+}
+
+/// In the minute after midnight nothing was missed of the new day, and nothing is known of it.
+#[test]
+fn a_day_that_has_just_begun_is_not_zero() {
+    let scene = Scene::new(1);
+    scene.go(60);
+    scene.world.clock.advance(Duration::from_secs(86_400 - 80));
+    scene.coordinator.tick();
+    scene.world.clock.advance(Duration::from_secs(30));
+    let page = page_of(&scene);
+    let shown = page.get("/usage?view=calendar&measure=hours&period=7&day=2026-01-02");
+    let (_, opened) = shown.body.split_once("id=\"opened\"").expect("the day");
+    let opened = page::words(&format!("<h2 {opened}"), true);
+    assert!(opened.contains("2026 Nothing recorded yet."), "{opened}");
+    assert_eq!(cell(&shown, "02"), "2, today no record");
+    // And it is not hatched as one that was missed.
+    let bar = shown.body.split_once("id=\"day-2026-01-02\"");
+    let bar = bar.and_then(|it| it.1.split("</a>").next()).expect("a day");
+    assert!(!bar.contains("gap"), "{bar}");
+    let shown = view(&page, "days", "hours", "7");
+    assert!(hints(&shown).contains(&"Friday 2 January 2026, so far\nNothing recorded yet"));
 }

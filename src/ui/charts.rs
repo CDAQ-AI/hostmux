@@ -625,10 +625,20 @@ pub(super) fn strips(name: &str, strips: &[(String, Vec<Block>)], times: &[(f64,
         let strip = drawing(gpu, 26.0, blocks.collect());
         Html::from([name, strip])
     });
-    let times = times.iter().enumerate().map(|(index, (at, name))| {
-        let anchor = if *at < 0.02 { "start" } else { "middle" };
-        // A narrow window has room for each other one.
-        let class = if index % 2 == 1 { "less" } else { "" };
+    let mut free = 0.0;
+    let times = times.iter().map(|(at, name)| {
+        // In a narrow window a letter takes this part of a strip. A time that would touch the one
+        // before it is left out there.
+        let wide = 0.06 * f64::from(u32::try_from(name.chars().count()).unwrap_or(0));
+        let (anchor, from) = match *at < 0.02 {
+            true => ("start", *at),
+            false => ("middle", *at - wide / 2.0),
+        };
+        let has_room = from >= free;
+        if has_room {
+            free = from + wide;
+        }
+        let class = if has_room { "" } else { "less" };
         text(class, &part(*at), 14.0, anchor, name)
     });
     let about = [

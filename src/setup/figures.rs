@@ -314,6 +314,8 @@ impl Column {
     pub fn unknown_part(&self, who: Option<usize>, measure: Measure) -> f64 {
         match (measure, who) {
             (Measure::Hours, _) => match self.record.known() {
+                // A day that has just begun is not one that was missed.
+                Known::Nothing(_) if self.record.missing_s == 0 => 0.0,
                 Known::Nothing(_) => 1.0,
                 Known::AllBut { missing_s, .. } => fraction(missing_s, self.days() * DAY),
             },
