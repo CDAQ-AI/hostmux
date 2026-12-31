@@ -104,6 +104,11 @@ pub(super) fn program(fetched: &Fetched, address: &str) -> Result<Vec<u8>, Strin
     Ok(program)
 }
 
+/// Has the next plan fetch it again.
+pub(super) fn forget(fetched: &Fetched) {
+    *fetched.lock().unwrap_or_else(PoisonError::into_inner) = None;
+}
+
 /// The step, and whether Vast's software is there without it.
 pub(super) fn install(
     fetched: &Fetched,

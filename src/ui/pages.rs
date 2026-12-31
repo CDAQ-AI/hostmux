@@ -1510,12 +1510,17 @@ fn review(it: &Review, asked: &Asked<'_>) -> Page {
     let installs = it.installs.iter().map(|it| {
         let name = format!("install:{}", it.step);
         let is_on = asked.is_ticked(&name, false);
+        let undone = it.cannot_be_undone.as_ref();
+        let undone = undone.map(|why| format!("This cannot be undone: {why}."));
         let words = format!("Do this step, which hostmux cannot undo ({})", it.step);
         el(
             "div",
             &[("class", "card risk")],
             Html::from([
                 el("p", &[], said(&format!("{}.", it.says))),
+                undone
+                    .map(|text| el("p", &[("class", "final")], said(&text)))
+                    .into(),
                 choice("checkbox", &name, "yes", is_on, "", words),
             ]),
         )

@@ -387,6 +387,10 @@ pub trait Recipe: Send + Sync {
         Err("this build knows no installer of it".to_owned())
     }
 
+    /// Forgets what it fetched for a plan, because another plan is made. Not while a run goes on:
+    /// what that runs is what its plan named.
+    fn plan_anew(&self) {}
+
     /// One of its keys, out of what the host typed or kept in a file.
     ///
     /// # Errors
@@ -888,6 +892,11 @@ impl Kit {
         connected
             .flat_map(|(entry, ..)| entry.risks.iter().filter(is_on))
             .collect()
+    }
+
+    /// Another plan is made. See [`Recipe::plan_anew`].
+    pub fn plan_anew(&self) {
+        self.recipes.iter().for_each(|it| it.plan_anew());
     }
 
     /// A marketplace's own installer. See [`Recipe::installer`].

@@ -277,8 +277,10 @@ pub struct Replaced {
 pub struct Installs {
     /// The step's name.
     pub step: String,
-    /// What it does, in its first sentence.
+    /// What it does, all of it: the yes is given beside this.
     pub says: String,
+    /// Why hostmux cannot take it back, and who can.
+    pub cannot_be_undone: Option<String>,
 }
 
 /// The whole plan.
@@ -1394,6 +1396,11 @@ impl<'a> Wizard<'a> {
         let look = &*self.look;
         let mut answers = locked(&self.answers);
         let choices = self.with_risks(&answers.choices);
+        let run = locked(&self.run);
+        if run.as_ref().is_none_or(|run| run.shown().end.is_some()) {
+            self.kit.plan_anew();
+        }
+        drop(run);
         let survey = survey(look, self.kit, &Task::Setup, choices, &answers.keys, true);
         // A key that only a change of the plan needs is asked for like the others.
         answers.needed.clear();
@@ -1517,7 +1524,8 @@ impl<'a> Wizard<'a> {
                 .filter(|it| needs_own_yes(it))
                 .map(|step| Installs {
                     step: step.id.clone(),
-                    says: brief(&step.says),
+                    says: step.says.clone(),
+                    cannot_be_undone: step.cannot_be_undone.clone(),
                 })
                 .collect(),
             has_work: survey.has_work(kit),
@@ -1567,7 +1575,7 @@ impl<'a> Wizard<'a> {
         for step in &agreed.installs {
             let field = format!("install:{step}");
             if !is_ticked(&field) {
-                let why = "This is installed only if you tick this";
+                let why = format!("The step {step} is done only if you tick this");
                 wrongs.push(wrong(field, why));
             }
         }

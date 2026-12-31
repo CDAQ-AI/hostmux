@@ -1264,6 +1264,10 @@ impl Recipe for VastRecipe {
         install::program(&self.fetched, &self.address)
     }
 
+    fn plan_anew(&self) {
+        install::forget(&self.fetched);
+    }
+
     fn key_from(&self, name: &str, text: &str) -> Result<Secret, String> {
         match name {
             install::COMMAND => install::key_of(text),
