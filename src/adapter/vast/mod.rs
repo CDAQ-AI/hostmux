@@ -39,6 +39,7 @@ mod answers;
 mod client;
 #[cfg(feature = "usage")]
 mod earnings;
+mod installer;
 mod key;
 #[cfg(feature = "vast-listing")]
 mod listing;
@@ -62,6 +63,7 @@ pub use client::{CALLS, EARNINGS_CALLS, LISTING_CALLS, Pace};
 use client::{Call, Client, LONGEST_PAUSE, Limit, Silence};
 #[cfg(feature = "usage")]
 pub use earnings::{EarningsReader, PERMISSION as EARNINGS_PERMISSION};
+pub use installer::fetch_installer;
 pub use key::{Key, Others};
 #[cfg(feature = "vast-listing")]
 pub use listing::Lister;

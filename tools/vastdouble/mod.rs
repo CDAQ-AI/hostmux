@@ -176,6 +176,10 @@ struct State {
     /// Those of them that a block paused before the next.
     paused_unseen: BTreeSet<u64>,
     lost: Vec<String>,
+    /// The pages that are no part of the API, each with its answer as it goes over the wire.
+    pages: BTreeMap<String, Vec<u8>>,
+    /// What was asked for of those.
+    pages_asked: Vec<String>,
 }
 
 /// What one answer shows wrong, and the next one of its kind does not.
@@ -478,6 +482,8 @@ impl Server {
                 looked: Duration::ZERO,
                 paused_unseen: BTreeSet::new(),
                 lost: Vec::new(),
+                pages: BTreeMap::new(),
+                pages_asked: Vec::new(),
             }),
         });
         double.set_key(KEY, hostmux::adapter::vast::PERMISSIONS);
@@ -797,6 +803,24 @@ impl Double {
         self.state().log.clone()
     }
 
+    /// A page beside the API, with its status, a header or none, and what it holds. If it is
+    /// cut, half of that comes and the connection ends.
+    pub fn put_page(&self, path: &str, status: u16, header: &str, body: &[u8], is_cut: bool) {
+        let mut answer = format!("HTTP/1.1 {status} Answer\r\n").into_bytes();
+        if !header.is_empty() {
+            answer.extend(format!("{header}\r\n").as_bytes());
+        }
+        answer.extend(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes());
+        let end = if is_cut { body.len() / 2 } else { body.len() };
+        answer.extend(&body[..end]);
+        self.state().pages.insert(path.to_owned(), answer);
+    }
+
+    /// Which of those were asked for.
+    pub fn pages_asked(&self) -> Vec<String> {
+        self.state().pages_asked.clone()
+    }
+
     /// Rents one GPU to a stranger, if it is on offer and idle.
     pub fn rent(&self, slot: u32, class: Class) -> Option<u64> {
         self.rent_all(&[slot], class)
@@ -1023,6 +1047,13 @@ impl Double {
         let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
         while self.state().faults.hangs {
             thread::sleep(Duration::from_millis(5));
+        }
+        let page = self.state().pages.get(&target).cloned();
+        if let Some(page) = page {
+            assert!(key.is_empty(), "a key went to {target}");
+            self.state().pages_asked.push(target);
+            reader.get_mut().write_all(&page)?;
+            return Ok(false);
         }
         let latency = self.state().faults.latency;
         self.clock.advance(latency);

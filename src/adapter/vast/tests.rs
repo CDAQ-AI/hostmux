@@ -1012,6 +1012,23 @@ fn no_call_is_made_but_those_in_the_table() {
             continue;
         }
         let text = fs::read_to_string(&file).expect("a source file");
+        if name == "installer.rs" {
+            // It has no key, and only asks for a file: at Vast's address and one more.
+            for (word, times) in [
+                (".call()", 1),
+                ("agent.get(", 1),
+                ("agent.", 1),
+                ("format!(\"{address}/install\")", 1),
+                ("://", 1),
+                ("Key", 0),
+                ("Secret", 0),
+                (".send", 0),
+                ("header(", 0),
+            ] {
+                assert_eq!(text.matches(word).count(), times, "{word} in {name}");
+            }
+            continue;
+        }
         assert_eq!(text.matches("api/").count(), text.matches("/api/").count());
         for (at, _) in text.match_indices("/api/") {
             let path = text[at..].split('"').next().expect("a first part");

@@ -75,6 +75,9 @@ const CLIENTS: &[(&str, &str)] = &[
     ("src/adapter/vast/client.rs", "ureq"),
     ("src/adapter/vast/client.rs", "://console.vast.ai"),
     ("src/adapter/mod.rs", "console.vast.ai"),
+    // Vast's own installer. The address in Vast's console sends whoever asks on to Vast's store.
+    ("src/adapter/vast/installer.rs", "ureq"),
+    ("src/adapter/vast/installer.rs", "://s3.amazonaws.com"),
     // The project's own releases, for `hostmux upgrade` and for `status` if the host allowed
     // it. The first is asked, and sends whoever asks on to one of the others.
     ("src/release/client.rs", "ureq"),
