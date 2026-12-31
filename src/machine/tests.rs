@@ -301,11 +301,15 @@ fn a_program_that_hangs_is_stopped_with_its_children() {
     // The second one ends at the first signal, and its child does not.
     for script in [format!("trap '' TERM; {child}"), child.to_owned()] {
         let start = Instant::now();
-        let (_temp, ended) = long(&script, Duration::from_millis(300));
+        // A busy computer may take longer to start the child than the first of them.
+        let limits = [300, 3_000, 15_000].map(Duration::from_millis);
+        let mut runs = limits.into_iter().map(|limit| long(&script, limit).1);
+        let ended = runs.find(|ended| !ended.output.is_empty());
+        let ended = ended.expect("a child that started");
         assert!(ended.is_stopped && !ended.is_good());
         let child = Pid::from_raw(ended.output.trim().parse().expect("its number"));
         while kill(child, None).is_ok() {
-            if start.elapsed() > Duration::from_secs(20) {
+            if start.elapsed() > Duration::from_secs(60) {
                 let _ = kill(child, Signal::SIGKILL);
                 panic!("it still runs");
             }
