@@ -25,7 +25,16 @@ mod temp;
 #[allow(dead_code)]
 mod world;
 
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
 use browser::{Browser, is_for_everyone};
+use hostmux::ui::Ended;
+use hostmux::usage::money::Amount;
 use page::{Page, limits};
 use scene::Scene;
 use serde_json::json;
@@ -181,6 +190,124 @@ fn a_file_that_is_not_there_is_told_as_that() {
     std::thread::sleep(limits().look + std::time::Duration::from_millis(50));
     browser.click(".csv");
     browser.wait("document.querySelector('#trouble').innerText.includes('no such file')");
+}
+
+/// hostmux has ended, and somebody else has its port and offers a file. The page does not keep it,
+/// says who answers there, and asks him for nothing more.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_file_of_a_strangers_is_not_kept() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(1);
+    scene.go(3600);
+    let kept = temp::TempDir::new();
+    let path = kept.path().display().to_string();
+    let to = json!({ "behavior": "allow", "downloadPath": path });
+    browser.call("Page.setDownloadBehavior", to);
+    let mut page = opened(&mut browser, &scene);
+    at(&mut browser, &address(&page, "days", "hours", "7"));
+    let ended = "fetch('/stop', { method: 'POST', body: new URLSearchParams(new \
+                 FormData(document.querySelector('header form'))) }).then((it) => it.status)";
+    browser.eval(ended);
+    let ended = page.thread.take().expect("the server").join();
+    assert_eq!(ended.expect("it ends"), Ended::Stopped);
+    let asked = stranger_with_a_file(&page.address);
+    browser.click(".csv");
+    browser.wait("document.querySelector('#trouble').innerText.includes('is not the hostmux')");
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "he was asked for it");
+    browser.click(".csv");
+    // Longer than a file that is taken needs.
+    thread::sleep(Duration::from_secs(1));
+    let files = std::fs::read_dir(kept.path()).expect("the downloads");
+    let files: Vec<_> = files.map(|it| it.expect("a file").file_name()).collect();
+    assert!(files.is_empty(), "{files:?}");
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "he is not asked again");
+}
+
+/// Answers on a port that is free now as hostmux would with a table, but for the proof. Counts who
+/// asks.
+fn stranger_with_a_file(address: &str) -> Arc<AtomicUsize> {
+    let limit = Instant::now() + Duration::from_secs(20);
+    let listener = loop {
+        match TcpListener::bind(address) {
+            Ok(listener) => break listener,
+            Err(error) => assert!(Instant::now() < limit, "{error}"),
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    let serve = move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+            let mut request = Vec::new();
+            let mut part = [0; 4096];
+            while let Ok(size @ 1..) = stream.read(&mut part) {
+                request.extend(&part[..size]);
+            }
+            // A browser also opens connections on which it asks for nothing.
+            if request.starts_with(b"GET /usage.csv") {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/csv\r\nHostmux-Proof: {}\r\n\
+                 Content-Disposition: attachment; filename=\"his.csv\"\r\nContent-Length: 3\r\n\
+                 Connection: close\r\n\r\nhis",
+                "0".repeat(64)
+            );
+        }
+    };
+    hostmux::threads::start("stranger", serve).expect("a thread");
+    asked
+}
+
+/// Amounts below zero and days without a figure, in every view that draws them.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn what_is_below_zero_or_not_known_is_for_everyone() {
+    let mut browser = Browser::start();
+    let scene = fixed::scene();
+    let of_days = |first: &str| scene.json(&["--from", first, "--to", "2026-01-20"]);
+    let (mut said, last) = (of_days("2026-01-07"), of_days("2026-01-20"));
+    let beta = said["earnings"].as_array_mut().expect("earnings");
+    let beta = beta.iter_mut().find(|it| it["marketplace"] == "watched-1");
+    let beta = beta.expect("Beta's");
+    let days = beta["days"].as_object_mut().expect("days");
+    for (day, amount) in [("2026-01-08", "-12.00"), ("2026-01-15", "-9.60")] {
+        days[day]["amount"] = json!(amount);
+    }
+    for day in ["2026-01-11", "2026-01-12", "2026-01-13"] {
+        days.remove(day);
+    }
+    let amounts = days.values().map(|it| it["amount"].as_str().expect("one"));
+    let dollars: Amount = amounts.map(fixed::amount).sum();
+    beta["amount"] = json!(dollars);
+    let all = said["earned"].as_array_mut().expect("sums");
+    let all = all.iter_mut().find(|it| it["unit"] == "USD");
+    let all = all.expect("the dollars");
+    // Gamma's are the estimate.
+    let gamma = fixed::amount(all["estimated"].as_str().expect("one"));
+    all["amount"] = json!(dollars + gamma);
+    let report = serde_json::to_value(scene.coordinator.report()).expect("JSON");
+    scene.host.set_coordinator(Some(Arc::new(move |_, path, _| {
+        let answer = match path {
+            "/v1/report" => &report,
+            _ if path.contains("from=2026-01-07") => &said,
+            _ => &last,
+        };
+        Ok((200, answer.clone()))
+    })));
+    let page = opened(&mut browser, &scene);
+    for view in ["marketplaces", "days", "trend", "calendar"] {
+        at(&mut browser, &address(&page, view, "earned", "14"));
+        let is_there = "document.querySelector('#view .zero') !== null && \
+                        document.querySelector('#view .gap') !== null";
+        assert_eq!(browser.eval(is_there), true, "{view}");
+        is_for_everyone(&mut browser, &format!("usage-below-{view}"));
+    }
+    assert_eq!(browser.complaints(), [""; 0]);
 }
 
 /// Each mark says what it is, to a pointer and to the arrow keys, and never outside of the window.
