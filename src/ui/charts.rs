@@ -147,21 +147,81 @@ pub(super) fn bar(parts: &[(Ink, f64)], height: u32) -> Html {
     el("svg", &about, rects)
 }
 
-/// One column: what is on it from below, what is said of it, and what stands under it.
+/// Amounts beside each other on a line that has zero in it, for a day of the calendar. Those above
+/// zero go to the right of it, and those below to the left. The whole width goes from `below` to
+/// `above`.
+pub(super) fn balance(parts: &[(Ink, f64)], (above, below): (f64, f64), height: u32) -> Html {
+    let height = height.to_string();
+    let whole = (above + below).max(f64::MIN_POSITIVE);
+    let zero = below / whole;
+    let (mut right, mut left) = (zero, zero);
+    let rects = parts.iter().filter(|it| it.1 != 0.0).map(|(ink, size)| {
+        let long = size.abs() / whole;
+        let x = if *size > 0.0 {
+            right += long;
+            right - long
+        } else {
+            left -= long;
+            left
+        };
+        rect("cut", *ink, [&part(x), "0", &part(long), &height], "2")
+    });
+    let rects: Html = rects.collect();
+    let zero = part(zero);
+    let zero = [
+        ("class", "zero"),
+        ("x1", zero.as_str()),
+        ("x2", zero.as_str()),
+        ("y1", "0"),
+        ("y2", height.as_str()),
+    ];
+    let zero = (below > 0.0).then(|| el("line", &zero, ""));
+    let about = [
+        ("class", "bar"),
+        ("aria-hidden", "true"),
+        ("width", "100%"),
+        ("height", height.as_str()),
+    ];
+    el("svg", &about, Html::from([rects, zero.into()]))
+}
+
+/// One column: what is on it from zero on, up or down, what is said of it, and what stands under
+/// it.
 pub(super) struct Column {
     pub(super) parts: Vec<(Ink, f64)>,
+    /// What part of it is not known, from 0 to 1. Its ground is hatched as high.
+    pub(super) unknown: f64,
     pub(super) says: String,
     pub(super) label: String,
     pub(super) under: String,
     pub(super) is_open: bool,
 }
 
-/// What a chart is measured by: its top, and the lines with their names.
+/// What a chart is measured by: its top, how far it goes below zero, and the lines with their
+/// names.
 pub(super) struct Scale {
     pub(super) top: f64,
+    pub(super) below: f64,
     pub(super) ticks: Vec<(f64, String)>,
     /// A line that is no tick, with its name.
     pub(super) limit: Option<(f64, String)>,
+}
+
+impl Scale {
+    /// One without lines.
+    pub(super) const fn plain(top: f64, below: f64) -> Self {
+        Self {
+            top,
+            below,
+            ticks: Vec::new(),
+            limit: None,
+        }
+    }
+
+    /// How far under the top this is, in a chart that is so high.
+    fn y(&self, at: f64, height: f64) -> f64 {
+        height * (self.top - at) / (self.top + self.below)
+    }
 }
 
 /// The box around a drawing. `usage.js` goes through its marks with the arrow keys.
@@ -218,7 +278,7 @@ const ABOVE: f64 = 20.0;
 /// The names of the ticks, at the left of a chart.
 fn axis(scale: &Scale, height: f64) -> Html {
     let names = scale.ticks.iter().map(|(at, name)| {
-        let y = ABOVE + height * (1.0 - at / scale.top) + 4.0;
+        let y = ABOVE + scale.y(*at, height) + 4.0;
         text("", "100%", y, "end", name)
     });
     let about = [
@@ -231,8 +291,11 @@ fn axis(scale: &Scale, height: f64) -> Html {
 }
 
 fn lines(scale: &Scale, height: f64) -> Html {
-    let y = |at: f64| ABOVE + height * (1.0 - at / scale.top);
-    let ticks = scale.ticks.iter().map(|(at, _)| line("tick", y(*at)));
+    let y = |at: f64| ABOVE + scale.y(at, height);
+    let ticks = scale.ticks.iter().map(|(at, _)| {
+        let is_zero = *at == 0.0 && scale.below > 0.0;
+        line(if is_zero { "zero" } else { "tick" }, y(*at))
+    });
     let limit = scale.limit.as_ref().map(|(at, name)| {
         let name = text("", "0", y(*at) - 6.0, "start", name);
         Html::from([line("limit", y(*at)), name])
@@ -286,28 +349,43 @@ fn slot(at: usize, count: usize, height: f64, class: &str, says: &str, inside: H
     )
 }
 
-/// What is stacked in a slot. Only the end of all of it is round.
-fn stack(parts: &[(Ink, f64)], top: f64, height: f64, above: f64) -> Html {
-    let parts: Vec<&(Ink, f64)> = parts.iter().filter(|it| it.1 > 0.0).collect();
-    let mut below = 0.0;
+/// The ground of a slot, hatched as high as the part of which nothing is known.
+fn unknown(size: f64, whole: f64, above: f64) -> Option<Html> {
+    let long = whole * size.clamp(0.0, 1.0);
+    (long > 0.0).then(|| {
+        let at = ["0", &pixels(above + whole - long), "100%", &pixels(long)];
+        rect("unknown", Ink::NotRecorded, at, "0")
+    })
+}
+
+/// What is stacked in a slot, from zero up and from zero down. Only the ends are round.
+fn stack(parts: &[(Ink, f64)], scale: &Scale, height: f64, above: f64) -> Html {
     let mut pieces = Vec::new();
-    for (at, (ink, size)) in parts.iter().enumerate() {
-        let is_top = at + 1 == parts.len();
-        let long = height * size / top;
-        let y = above + height - below - long;
-        below += long;
-        // The ground is seen between two of them.
-        let gap = if at == 0 { 0.0 } else { 2.0 };
-        let long = (long - gap).max(1.0);
-        let is_round = is_top && long > 6.0;
-        let piece = |y: f64, long: f64, round: &str| {
-            let at = ["19%", &pixels(y), "62%", &pixels(long)];
-            rect("column", *ink, at, round)
-        };
-        pieces.push(piece(y, long, if is_round { "4" } else { "0" }));
-        // The corners below are square again. A paler one has an edge, which this would cut.
-        if is_round && *ink != Ink::Idle {
-            pieces.push(piece(y + 4.0, long - 4.0, "0"));
+    for is_up in [true, false] {
+        let its = |it: &&(Ink, f64)| if is_up { it.1 > 0.0 } else { it.1 < 0.0 };
+        let parts: Vec<&(Ink, f64)> = parts.iter().filter(its).collect();
+        let mut sum = 0.0;
+        for (at, (ink, size)) in parts.iter().enumerate() {
+            let is_last = at + 1 == parts.len();
+            let near = above + scale.y(sum, height);
+            sum += size;
+            let far = above + scale.y(sum, height);
+            // The ground is seen between two of them.
+            let gap = if at == 0 { 0.0 } else { 2.0 };
+            let long = ((near - far).abs() - gap).max(1.0);
+            let y = if is_up { far } else { far - long };
+            let is_round = is_last && long > 6.0;
+            let piece = |y: f64, long: f64, round: &str| {
+                let at = ["19%", &pixels(y), "62%", &pixels(long)];
+                rect("column", *ink, at, round)
+            };
+            pieces.push(piece(y, long, if is_round { "4" } else { "0" }));
+            // The corners at the other end are square again. A paler one has an edge, which this
+            // would cut.
+            if is_round && *ink != Ink::Idle {
+                let y = if is_up { y + 4.0 } else { y };
+                pieces.push(piece(y, long - 4.0, "0"));
+            }
         }
     }
     pieces.into()
@@ -319,8 +397,10 @@ pub(super) fn columns(name: &str, columns: &[Column], scale: &Scale, height: f64
     let whole = height + ABOVE;
     let marks = columns.iter().enumerate().map(|(at, it)| {
         let class = if it.is_open { "spot open" } else { "spot" };
-        let stack = stack(&it.parts, scale.top, height, ABOVE);
-        slot(at, count, whole, class, &it.says, stack)
+        let ground = unknown(it.unknown, height, ABOVE).into();
+        let stack = stack(&it.parts, scale, height, ABOVE);
+        let inside = Html::from([ground, stack]);
+        slot(at, count, whole, class, &it.says, inside)
     });
     let marks = Html::from([lines(scale, height), marks.collect()]);
     let inside = [
@@ -332,27 +412,37 @@ pub(super) fn columns(name: &str, columns: &[Column], scale: &Scale, height: f64
 }
 
 /// The same without lines and names, for a row of its own.
-pub(super) fn small_columns(name: &str, columns: &[Column], top: f64) -> Html {
+pub(super) fn small_columns(name: &str, columns: &[Column], scale: &Scale) -> Html {
     let height = 44.0;
     let count = columns.len();
     let marks = columns.iter().enumerate().map(|(at, it)| {
         let class = if it.is_open { "spot open" } else { "spot" };
-        let stack = stack(&it.parts, top, height, 0.0);
-        slot(at, count, height, class, &it.says, stack)
+        let ground = unknown(it.unknown, height, 0.0).into();
+        let stack = stack(&it.parts, scale, height, 0.0);
+        slot(
+            at,
+            count,
+            height,
+            class,
+            &it.says,
+            Html::from([ground, stack]),
+        )
     });
-    let ground = line("tick", height + 0.5);
+    let zero = if scale.below > 0.0 { "zero" } else { "tick" };
+    let ground = line(zero, scale.y(0.0, height) + 0.5);
     let marks = Html::from([marks.collect(), ground]);
     chart("small", name, drawing(name, height + 1.0, marks))
 }
 
-/// A line of a running total: its ink, its name, and where it is at the end of each column.
+/// A line of a running total: its ink, its name, and where it is at the end of each column, from
+/// when something is known.
 pub(super) struct Running {
     pub(super) ink: Ink,
     pub(super) name: String,
-    pub(super) points: Vec<f64>,
+    pub(super) points: Vec<Option<f64>>,
 }
 
-/// Lines over the same columns. Of those, only what is said and the names are used.
+/// Lines over the same columns. Of those, what is said, what is not known and the names are used.
 pub(super) fn running(
     name: &str,
     all: &[Running],
@@ -361,12 +451,14 @@ pub(super) fn running(
     height: f64,
 ) -> Html {
     let count = columns.len();
-    let y = |size: f64| ABOVE + height * (1.0 - size / scale.top);
+    let y = |size: f64| ABOVE + scale.y(size, height);
     let paths = all.iter().map(|it| {
         let points = it.points.iter().enumerate();
-        let points = points.map(|(at, size)| {
-            let sign = if at == 0 { 'M' } else { 'L' };
-            format!("{sign}{:.1} {:.1}", middle(at, count) * 1000.0, y(*size))
+        let points = points.filter_map(|(at, size)| {
+            let is_first = at == 0 || it.points[at - 1].is_none();
+            let sign = if is_first { 'M' } else { 'L' };
+            let x = middle(at, count) * 1000.0;
+            Some(format!("{sign}{x:.1} {:.1}", y((*size)?)))
         });
         let class = match it.ink {
             Ink::Estimate(_) => format!("line about {}", it.ink.class()),
@@ -397,7 +489,7 @@ pub(super) fn running(
     let end = part(middle(count.saturating_sub(1), count));
     let ends = all
         .iter()
-        .filter_map(|it| Some(dot(it, &end, *it.points.last()?)));
+        .filter_map(|it| Some(dot(it, &end, (*it.points.last()?)?)));
     let marks = columns.iter().enumerate().map(|(at, it)| {
         let there = [
             ("class", "cross"),
@@ -406,15 +498,30 @@ pub(super) fn running(
             ("y1", &pixels(ABOVE)),
             ("y2", &whole),
         ];
-        let dots = all.iter().map(|line| dot(line, "50%", line.points[at]));
+        let dots = all
+            .iter()
+            .filter_map(|line| Some(dot(line, "50%", line.points[at]?)));
         let there = Html::from([el("line", &there, ""), dots.collect()]);
         slot(at, count, height + ABOVE, "spot moment", &it.says, there)
     });
-    let inside = Html::from([lines(scale, height), paths, ends.collect(), marks.collect()]);
+    let grounds = columns.iter().enumerate().map(|(at, it)| {
+        let half = middle(0, count);
+        let (x, width) = (part(middle(at, count) - half), part(half * 2.0));
+        let about = [("x", x.as_str()), ("width", width.as_str())];
+        unknown(it.unknown, height, ABOVE).map(|ground| el("svg", &about, ground))
+    });
+    let grounds: Html = grounds.flatten().collect();
+    let inside = Html::from([
+        grounds,
+        lines(scale, height),
+        paths,
+        ends.collect(),
+        marks.collect(),
+    ]);
     // Two names never stand on each other. Each keeps a line to its own end.
     let mut ends: Vec<(&Running, f64)> = all
         .iter()
-        .filter_map(|it| Some((it, y(*it.points.last()?))))
+        .filter_map(|it| Some((it, y((*it.points.last()?)?))))
         .collect();
     ends.sort_by(|one, other| one.1.total_cmp(&other.1));
     let mut places: Vec<f64> = Vec::new();
@@ -505,13 +612,20 @@ pub(super) fn strips(name: &str, strips: &[(String, Vec<Block>)], times: &[(f64,
     chart("strips", name, [rows.collect(), times])
 }
 
-/// Lines at round numbers up to a little more than the most.
-pub(super) fn round_scale(most: f64) -> Scale {
-    let most = if most > 0.0 { most } else { 1.0 };
-    let power = 10_f64.powf((most / 4.0).log10().floor());
-    let steps = [1.0, 2.0, 2.5, 5.0, 10.0].map(|it| it * power);
-    let step = steps.into_iter().find(|step| step * 4.0 >= most);
-    let step = step.unwrap_or(power * 10.0);
+/// Lines at round numbers from a little less than the least, if that is below zero, up to a little
+/// more than the most.
+pub(super) fn round_scale(least: f64, most: f64) -> Scale {
+    let (least, most) = (least.min(0.0), most.max(0.0));
+    let most = if most > least { most } else { 1.0 };
+    let power = 10_f64.powf(((most - least) / 4.0).log10().floor());
+    // How many lines there are above zero and below it. A hair more needs none.
+    let count = |size: f64, step: f64| (size / step - 1e-9).ceil().max(0.0);
+    let steps = [1.0, 2.0, 2.5, 5.0, 10.0, 20.0, 25.0, 50.0].map(|it| it * power);
+    let is_enough = |step: &f64| count(most, *step) + count(-least, *step) <= 4.0;
+    let step = steps.into_iter().find(is_enough);
+    let step = step.unwrap_or(power * 100.0);
+    let down = count(-least, step);
+    let up = if down > 0.0 { count(most, step) } else { 4.0 };
     // As many decimals as tell each line from the next.
     let is_whole = |decimals: &i32| {
         let step = step * 10_f64.powi(*decimals);
@@ -522,12 +636,14 @@ pub(super) fn round_scale(most: f64) -> Scale {
         0 => 0,
         more => usize::try_from(more).unwrap_or(0).max(2),
     };
-    let ticks = (0..=4).map(|at| {
-        let at = f64::from(at) * step;
+    let ticks = (-4_i32..=4).map(f64::from);
+    let ticks = ticks.filter(|at| (-down..=up).contains(at)).map(|at| {
+        let at = at * step;
         (at, format!("{at:.decimals$}"))
     });
     Scale {
-        top: step * 4.0,
+        top: up * step,
+        below: down * step,
         ticks: ticks.collect(),
         limit: None,
     }

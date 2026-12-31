@@ -300,6 +300,10 @@
   stroke: var(--md-sys-color-outline-variant);
 }
 
+.zero {
+  stroke: var(--md-sys-color-on-surface-variant);
+}
+
 .limit {
   stroke: var(--md-sys-color-on-surface-variant);
   stroke-width: 1.5;
@@ -319,6 +323,11 @@
 
 .open {
   opacity: 0.8;
+}
+
+/* It reaches from day to day, behind what is known. */
+.unknown {
+  pointer-events: none;
 }
 
 .on .hit {

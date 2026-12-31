@@ -11,8 +11,8 @@ use super::status::Desk;
 use crate::clock::Timestamp;
 use crate::setup::Rows;
 use crate::setup::figures::{
-    self, Block, CHARTED, Column, Figures, Measure, Money, On, Period, Read, Strip, Sum, Who, full,
-    hours, long, moment, percent, short, weekday,
+    self, Block, CHARTED, Column, Figures, Measure, Money, On, Period, Read, Size, Strip, Sum, Who,
+    full, hours, long, moment, percent, short, weekday,
 };
 use crate::setup::glance::GpuNow;
 use crate::usage::{Day, Month};
@@ -424,7 +424,10 @@ impl Shown<'_> {
             el("a", &about, Html::from(inside))
         };
         let of = |all: String| el("small", &[], format!(" of {all}"));
-        let rented = Html::from([Html::from(hours(it.taken_s())), of(hours(it.all_s()))]);
+        let rented = match it.has_record() {
+            true => Html::from([Html::from(hours(it.taken_s())), of(hours(it.all_s()))]),
+            false => Html::from("No record"),
+        };
         let mut says = Vec::new();
         if it.has_record() {
             let idle = hours(it.answer.total.idle_s);
@@ -605,6 +608,65 @@ impl Shown<'_> {
         }
     }
 
+    /// Hours of the period, unless nothing of it was recorded.
+    fn hours(&self, seconds: u64) -> String {
+        match self.it.has_record() {
+            true => hours(seconds),
+            false => "-".to_owned(),
+        }
+    }
+
+    /// What is not known of a column, in words, if there is something.
+    fn unknown_of(&self, column: &Column) -> Option<String> {
+        match self.asked.measure {
+            Measure::Hours if !column.is_known => Some(column.unknown.to_owned()),
+            Measure::Hours if column.missing_s > 0 => {
+                Some(format!("Not recorded for {}", long(column.missing_s)))
+            }
+            _ => None,
+        }
+    }
+
+    /// What the hatched ground of a chart means, if one of its columns has it.
+    fn ground(&self, columns: &[Column]) -> Option<Html> {
+        let measure = self.asked.measure;
+        let has = columns
+            .iter()
+            .any(|it| it.unknown_part(None, measure) > 0.0);
+        has.then(|| {
+            let says = match measure {
+                Measure::Hours => "Not recorded. The higher the hatching, the more of the time",
+                Measure::Earned => "No figure. The higher the hatching, the more of the days",
+            };
+            legend([(Ink::NotRecorded, says.to_owned())])
+        })
+    }
+
+    /// Where an amount below zero is, if there is one.
+    fn below_zero(&self, columns: &[Column], says: &str) -> Option<Html> {
+        let is_there = self.asked.measure == Measure::Earned
+            && columns.iter().any(|column| column.reach().1 > 0.0);
+        is_there.then(|| el("p", &[("class", "hint")], says))
+    }
+
+    /// Those that have no part of the whole because their sum is not above zero.
+    fn without_part(&self) -> Option<Html> {
+        if self.asked.measure == Measure::Hours {
+            return None;
+        }
+        let below = self.it.who.iter().filter_map(|who| {
+            let sum = who.charted().filter(|sum| sum.amount.size() < 0.0)?;
+            Some(Html::from(format!(
+                "{} is below zero with {}, so it has no part here. The parts are of what is above \
+                 zero.",
+                who.title,
+                sum.in_words()
+            )))
+        });
+        let below: Vec<Html> = below.collect();
+        (!below.is_empty()).then(|| list("notes hint", below))
+    }
+
     /// Those that are left out of a chart of earnings, and why.
     fn beside(&self) -> Option<Html> {
         if self.asked.measure == Measure::Hours {
@@ -658,8 +720,8 @@ impl Shown<'_> {
                         .filter_map(|it| it.size(place, Measure::Earned));
                     let (mut solid, mut estimated) = (false, false);
                     for size in sizes {
-                        solid |= size.solid > 0.0;
-                        estimated |= size.estimated > 0.0;
+                        solid |= size.solid != 0.0;
+                        estimated |= size.estimated != 0.0;
                     }
                     if solid {
                         all.push((ink(who), who.title.clone()));
@@ -667,6 +729,9 @@ impl Shown<'_> {
                     if estimated {
                         all.push((hatched(who), format!("{}, estimated", who.title)));
                     }
+                }
+                if columns.iter().any(Column::lacks_figures) {
+                    all.push((Ink::NotRecorded, "No figure".to_owned()));
                 }
             }
         }
@@ -687,8 +752,8 @@ impl Shown<'_> {
                     }
                 }
                 Measure::Earned => {
-                    if let Some(sum) = &column.earned[place] {
-                        lines.push(format!("{} {}", who.title, sum.in_words()));
+                    if who.charted().is_some() {
+                        lines.push(format!("{} {}", who.title, column.earned_in_words(place)));
                     }
                 }
             }
@@ -700,11 +765,12 @@ impl Shown<'_> {
                     lines.push(format!("Kept or tested {}", hours(column.kept_s)));
                 }
                 lines.push(format!("Idle {}", hours(column.idle_s)));
-                if column.missing_s > 0 {
-                    lines.push(format!("Not recorded for {}", long(column.missing_s)));
-                }
+                lines.extend(self.unknown_of(column));
             }
-            Measure::Earned if lines.len() == 1 => lines.push("No figure".to_owned()),
+            Measure::Earned if column.earned.iter().all(Option::is_none) => {
+                lines.truncate(1);
+                lines.push("No figure".to_owned());
+            }
             Measure::Earned => {}
         }
         lines.join("\n")
@@ -720,6 +786,7 @@ impl Shown<'_> {
             let year_and_month = month_name(it.first);
             charts::Column {
                 parts: Vec::new(),
+                unknown: 0.0,
                 says: self.says(it),
                 label,
                 under: if is_weeks {
@@ -743,19 +810,24 @@ impl Shown<'_> {
         let sizes = (0..self.it.who.len())
             .flat_map(|who| columns.iter().map(move |it| it.size(who, measure)))
             .flatten()
-            .map(|size| size.all());
+            .map(|size| size.reach());
         let idle = columns.iter().map(|it| match measure {
-            Measure::Hours => real(it.idle_s.max(it.kept_s)),
-            Measure::Earned => 0.0,
+            Measure::Hours => (real(it.idle_s.max(it.kept_s)), 0.0),
+            Measure::Earned => (0.0, 0.0),
         });
-        let top = sizes.chain(idle).fold(0.0, f64::max).max(f64::MIN_POSITIVE);
-        let small = |name: &str, parts: &dyn Fn(&Column) -> Drawn| {
+        let (top, below) = sizes.chain(idle).fold((0.0, 0.0), |all: (f64, f64), it| {
+            (all.0.max(it.0), all.1.max(it.1))
+        });
+        let top = if top + below > 0.0 { top } else { 1.0 };
+        let scale_of_all = Scale::plain(top, below);
+        let small = |name: &str, who: Option<usize>, parts: &dyn Fn(&Column) -> Drawn| {
             let bare = self.bare(&columns, is_weeks);
             let bare = bare.into_iter().zip(&columns).map(|(bare, column)| {
                 let (parts, says) = parts(column);
                 let so_far = if column.is_open { ", so far" } else { "" };
                 charts::Column {
                     parts,
+                    unknown: column.unknown_part(who, measure),
                     says: format!("{}{so_far}\n{says}", span(column)),
                     ..bare
                 }
@@ -764,7 +836,7 @@ impl Shown<'_> {
                 Measure::Hours => format!("{name}, hours {each}"),
                 Measure::Earned => format!("{name}, earned {each}"),
             };
-            charts::small_columns(&name, &bare.collect::<Vec<_>>(), top)
+            charts::small_columns(&name, &bare.collect::<Vec<_>>(), &scale_of_all)
         };
         let split = self.it.split(measure);
         let rows = self.it.who.iter().enumerate().map(|(place, who)| {
@@ -777,16 +849,14 @@ impl Shown<'_> {
                 }
             };
             // Without a figure there is nothing to draw.
-            let is_drawn = measure == Measure::Hours || part.is_some();
+            let is_drawn = measure == Measure::Hours || who.charted().is_some();
             let chart = is_drawn.then(|| {
-                small(&who.title, &|column| {
-                    let size = column.size(place, measure);
-                    let says = match (&size, column.is_known, measure) {
-                        (_, false, Measure::Hours) => column.unknown.to_owned(),
-                        (Some(size), ..) => size.text.clone(),
-                        (None, ..) => "No figure".to_owned(),
+                small(&who.title, Some(place), &|column| {
+                    let says = match measure {
+                        Measure::Hours => self.hours_of(column, column.rented_s[place]),
+                        Measure::Earned => super::sentence_case(&column.earned_in_words(place)),
                     };
-                    let size = size.unwrap_or_default();
+                    let size = column.size(place, measure).unwrap_or_default();
                     let parts = vec![(ink(who), size.solid), (hatched(who), size.estimated)];
                     (parts, says)
                 })
@@ -801,11 +871,8 @@ impl Shown<'_> {
             let all = self.it.nobodys().into_iter().map(|(on, name, seconds)| {
                 let ink = if on == On::Idle { Ink::Idle } else { Ink::Kept };
                 let chart = (on == On::Idle).then(|| {
-                    small(name, &|column| {
-                        let says = match column.is_known {
-                            true => hours(column.idle_s),
-                            false => column.unknown.to_owned(),
-                        };
+                    small(name, None, &|column| {
+                        let says = self.hours_of(column, column.idle_s);
                         (vec![(Ink::Idle, real(column.idle_s))], says)
                     })
                 });
@@ -841,7 +908,10 @@ impl Shown<'_> {
             rows,
             nobodys.into(),
             el("p", &[("class", "hint")], scale),
+            self.ground(&columns).into(),
             self.estimates().into(),
+            self.below_zero(&columns, BELOW).into(),
+            self.without_part().into(),
             self.beside().into(),
             more(
                 "The figures as a table",
@@ -853,14 +923,26 @@ impl Shown<'_> {
         ])
     }
 
-    /// What the hatching means, if there is any.
+    /// The hours that somebody had in a column, with what was not recorded of it.
+    fn hours_of(&self, column: &Column, seconds: u64) -> String {
+        let unknown = self.unknown_of(column);
+        match (unknown, column.is_known) {
+            (Some(unknown), false) => unknown,
+            // Nothing of it was seen.
+            (Some(unknown), true) if column.all_s() == 0 => unknown,
+            (Some(unknown), true) => format!("{}\n{unknown}", hours(seconds)),
+            (None, _) => hours(seconds),
+        }
+    }
+
+    /// What the hatching of an amount means, if there is any.
     fn estimates(&self) -> Option<Html> {
         let is_there = self.asked.measure == Measure::Earned;
         let has = self.it.who.iter().filter_map(Who::sum);
         let has = has.into_iter().any(Sum::has_estimate);
         (is_there && has).then(|| {
-            let says = "What is hatched is hostmux's estimate, because the marketplace gives no \
-                        figure.";
+            let says = "Hatching in a marketplace's colour is hostmux's estimate, because the \
+                        marketplace gives no figure.";
             el("p", &[("class", "hint")], says)
         })
     }
@@ -878,6 +960,9 @@ impl Shown<'_> {
         let share = el("span", &[("class", "hint")], says);
         let size = Html::from([el("strong", &[], big), share, bar]);
         let other = match (self.asked.measure, &who.money) {
+            (Measure::Earned, _) if !self.it.has_record() => {
+                el("p", &[("class", "hint")], "Nothing was recorded.")
+            }
             (Measure::Earned, _) => el("p", &[], format!("{} rented", hours(who.rented_s))),
             (_, Money::Read(read)) => {
                 el("p", &[], format!("Earned: {}", or_none(read.sum.as_ref())))
@@ -942,7 +1027,7 @@ impl Shown<'_> {
             };
             vec![
                 Html::from([charts::swatch(ink(who)), Html::from(&who.title)]),
-                hours(who.rented_s).into(),
+                self.hours(who.rented_s).into(),
                 it.share(who.rented_s).into(),
                 match who.money {
                     Money::Off => "not turned on".into(),
@@ -960,7 +1045,7 @@ impl Shown<'_> {
             let ink = if on == On::Idle { Ink::Idle } else { Ink::Kept };
             let mut row = vec![
                 Html::from([charts::swatch(ink), Html::from(name)]),
-                hours(seconds).into(),
+                self.hours(seconds).into(),
                 it.share(seconds).into(),
             ];
             row.resize_with(head.len(), nothing);
@@ -979,7 +1064,7 @@ impl Shown<'_> {
         let rentals: usize = it.who.iter().map(|who| who.rentals).sum();
         let mut all = vec![
             Html::from("All marketplaces"),
-            hours(it.taken_s()).into(),
+            self.hours(it.taken_s()).into(),
             it.share(it.taken_s()).into(),
             sums.into(),
             nothing(),
@@ -1007,19 +1092,20 @@ impl Shown<'_> {
                 (true, _) => format!("{} to {}", it.first, it.last),
             };
             let mut row = vec![Html::from(day)];
-            let or_dash = |seconds: u64| match it.is_known {
+            // Of a day of which nothing was recorded, nothing is known either.
+            let or_dash = |seconds: u64| match it.is_known && (it.all_s() > 0 || it.missing_s == 0)
+            {
                 true => Html::from(hours(seconds)),
                 false => Html::from("-"),
             };
             row.extend(it.rented_s.iter().map(|seconds| or_dash(*seconds)));
             row.push(or_dash(it.kept_s));
             row.push(or_dash(it.idle_s));
-            row.push(match (it.is_known, it.missing_s) {
-                (false, _) => it.unknown.to_lowercase().into(),
-                (true, 0) => "-".into(),
-                (true, missing) => long(missing).into(),
+            row.push(not_recorded(it).into());
+            let earned = earns.iter().map(|who| match it.earned[*who] {
+                Some(_) => it.earned_in_words(*who),
+                None => or_none(None),
             });
-            let earned = earns.iter().map(|who| or_none(it.earned[*who].as_ref()));
             row.extend(earned.map(Html::from));
             row
         });
@@ -1048,7 +1134,16 @@ impl Shown<'_> {
                 parts.push((Ink::Idle, real(column.idle_s)));
                 parts.push((Ink::NotRecorded, real(column.missing_gpu_s)));
             }
-            charts::Column { parts, ..bare }
+            // In hours what is not known is a part of the column.
+            let unknown = match measure {
+                Measure::Hours => 0.0,
+                Measure::Earned => column.unknown_part(None, measure),
+            };
+            charts::Column {
+                parts,
+                unknown,
+                ..bare
+            }
         });
         let drawn: Vec<charts::Column> = drawn.collect();
         let (name, scale) = match measure {
@@ -1058,9 +1153,8 @@ impl Shown<'_> {
                 (name, self.scale_of_hours(most, is_weeks))
             }
             Measure::Earned => {
-                let sizes = drawn.iter();
-                let sizes = sizes.map(|it| it.parts.iter().map(|part| part.1).sum::<f64>());
-                let scale = charts::round_scale(sizes.fold(0.0, f64::max));
+                let (above, below) = reach_of(&columns);
+                let scale = charts::round_scale(-below, above);
                 (format!("{CHARTED} earned each {each}"), scale)
             }
         };
@@ -1068,6 +1162,7 @@ impl Shown<'_> {
             title(&name),
             self.legend(&columns),
             charts::columns(&name, &drawn, &scale, 220.0),
+            self.below_zero(&columns, BELOW).into(),
             self.beside().into(),
             more(
                 &format!("Each {each} as a table"),
@@ -1090,6 +1185,7 @@ impl Shown<'_> {
         let long = if is_weeks { "all week" } else { "all day" };
         Scale {
             top: real(most_s.max(1)),
+            below: 0.0,
             ticks: ticks.collect(),
             limit: Some((real(most_s), format!("{gpus}, {long}"))),
         }
@@ -1106,17 +1202,21 @@ impl Shown<'_> {
             if has_estimate { hatched(who) } else { ink(who) }
         };
         let parts = split.iter().flat_map(|(place, part, size)| {
-            let all = size.all();
+            // If one of the two is below zero, there are no parts to tell, and all is an estimate.
+            let solid = match size.reach() {
+                (_, below) if below > 0.0 => 0.0,
+                _ => part * size.solid / size.all(),
+            };
             [
-                (ink_of(*place, false), part * size.solid / all),
-                (ink_of(*place, true), part * size.estimated / all),
+                (ink_of(*place, false), solid),
+                (ink_of(*place, true), part - solid),
             ]
         });
         let parts: Vec<(Ink, f64)> = parts.collect();
         let named = split.iter().map(|(place, part, size)| {
             let who = &self.it.who[*place];
             let words = format!("{} {:.1}%, {}", who.title, part * 100.0, size.text);
-            (ink_of(*place, size.estimated > 0.0), words)
+            (ink_of(*place, size.estimated != 0.0), words)
         });
         let (what, total) = match measure {
             Measure::Hours => ("Who had the rented hours", "Hours so far"),
@@ -1129,31 +1229,63 @@ impl Shown<'_> {
             .map(|line| Running {
                 ink: ink_of(
                     line.who,
-                    line.points.last().is_some_and(|it| it.estimated > 0.0),
+                    self.it.who[line.who]
+                        .charted()
+                        .is_some_and(Sum::has_estimate)
+                        && measure == Measure::Earned,
                 ),
                 name: self.it.who[line.who].title.clone(),
-                points: line.points.iter().map(figures::Size::all).collect(),
+                points: line
+                    .points
+                    .iter()
+                    .map(|it| it.as_ref().map(Size::all))
+                    .collect(),
             })
             .collect();
         let bare = self.bare(&columns, is_weeks).into_iter().zip(&columns);
+        let point = |line: &figures::Line, at: usize| {
+            let column = &columns[at];
+            let text = match (&line.points[at], measure) {
+                (Some(size), _) => size.text.clone(),
+                (None, Measure::Hours) => "-".to_owned(),
+                (None, Measure::Earned) => return "no figure yet".to_owned(),
+            };
+            // The line goes on flat there, which is not the same as nothing earned.
+            match (column.no_figure[line.who], measure) {
+                (Some(1), Measure::Earned) if is_weeks => format!("{text}, one day has no figure"),
+                (Some(1), Measure::Earned) => format!("{text}, no figure for this day"),
+                (Some(days @ 2..), Measure::Earned) => {
+                    format!("{text}, {days} days have no figure")
+                }
+                _ => text,
+            }
+        };
         let drawn = bare.enumerate().map(|(at, (bare, column))| {
             let mut says = vec![format!("Up to {}", full(column.last))];
-            says.extend(lines.iter().map(|line| {
+            let known = lines.iter().filter(|line| {
+                // Before the record there is one word for all of them.
+                measure == Measure::Earned || line.points[at].is_some()
+            });
+            says.extend(known.map(|line| {
                 let title = &self.it.who[line.who].title;
-                format!("{title} {}", line.points[at].text)
+                format!("{title} {}", point(line, at))
             }));
+            says.extend(self.unknown_of(column));
             charts::Column {
                 says: says.join("\n"),
+                unknown: column.unknown_part(None, measure),
                 ..bare
             }
         });
         let drawn: Vec<charts::Column> = drawn.collect();
-        let most = running.iter().filter_map(|it| it.points.last());
-        let most = most.fold(0.0, |most: f64, it| most.max(*it));
+        let points = running.iter().flat_map(|it| it.points.iter().flatten());
+        let (least, most) = points.fold((0.0, 0.0), |all: (f64, f64), it| {
+            (all.0.min(*it), all.1.max(*it))
+        });
         let scale = match measure {
-            Measure::Earned => charts::round_scale(most),
+            Measure::Earned => charts::round_scale(least, most),
             Measure::Hours => {
-                let mut scale = charts::round_scale(most / 3600.0);
+                let mut scale = charts::round_scale(0.0, most / 3600.0);
                 scale.top *= 3600.0;
                 for (at, name) in &mut scale.ticks {
                     *at *= 3600.0;
@@ -1164,10 +1296,16 @@ impl Shown<'_> {
         };
         let head = heads(&[if is_weeks { "Up to" } else { "Day" }]).into_iter();
         let head = head.chain(lines.iter().map(|it| self.it.who[it.who].title.clone()));
-        let head: Vec<String> = head.collect();
+        let mut head: Vec<String> = head.collect();
+        if measure == Measure::Hours {
+            head.push("Not recorded".to_owned());
+        }
         let rows = columns.iter().enumerate().map(|(at, column)| {
             let mut row = vec![Html::from(column.last.to_string())];
-            row.extend(lines.iter().map(|it| Html::from(&it.points[at].text)));
+            row.extend(lines.iter().map(|it| Html::from(point(it, at))));
+            if measure == Measure::Hours {
+                row.push(not_recorded(column).into());
+            }
             row
         });
         let short = self.it.in_short(measure).into_iter().map(|(what, says)| {
@@ -1175,18 +1313,26 @@ impl Shown<'_> {
             el("div", &[], Html::from(inside))
         });
         let lead = self.it.lead(measure);
-        // With nothing rented there is no part and no line.
         if running.is_empty() {
-            return sentence("Nobody rented a GPU in this period.");
+            return Html::from([
+                sentence("No rental was recorded in this period."),
+                self.ground(&columns).into(),
+            ]);
         }
+        // With nothing above zero there are lines and no parts.
+        let whole = match split.is_empty() {
+            true => sentence("No marketplace's sum is above zero, so there are no parts to show."),
+            false => Html::from([charts::bar(&parts, 28), legend(named)]),
+        };
         Html::from([
             title(what),
-            charts::bar(&parts, 28),
-            legend(named),
+            whole,
+            self.without_part().into(),
             self.estimates().into(),
             title(total),
             lead.map(|says| sentence(&says)).into(),
             charts::running(total, &running, &drawn, &scale, 220.0),
+            self.ground(&columns).into(),
             self.beside().into(),
             el("dl", &[("class", "facts")], short.collect::<Html>()),
             more("The running totals as a table", table(total, &head, rows)),
@@ -1217,10 +1363,15 @@ impl Shown<'_> {
                 let lasted = ended.unix().saturating_sub(block.since.unix());
                 says.push_str(&format!("\n{}", long(lasted)));
             }
-            match block.more {
-                0 => {}
-                1 => says.push_str("\n1 more right after it"),
-                more => says.push_str(&format!("\n{more} more right after it")),
+            if !block.more.is_empty() {
+                let count: usize = block.more.iter().map(|it| it.1).sum();
+                let whose = block.more.iter();
+                let whose = whose.map(|(on, count)| format!("{} {count}", it.name_of(*on)));
+                let whose: Vec<String> = whose.collect();
+                says.push_str(&format!(
+                    "\n{count} more too near to be told apart: {}",
+                    whose.join(", ")
+                ));
             }
             says
         });
@@ -1251,7 +1402,8 @@ impl Shown<'_> {
             all.push((Ink::Kept, "Kept or tested".to_owned()));
         }
         all.push((Ink::Idle, "Idle".to_owned()));
-        if !it.answer.not_recorded.is_empty() {
+        let is_missing = |it: &Column| it.missing_s > 0 || !it.is_known;
+        if !it.answer.not_recorded.is_empty() || it.days.iter().any(is_missing) {
             all.push((Ink::NotRecorded, "Not recorded".to_owned()));
         }
         legend(all)
@@ -1295,7 +1447,7 @@ impl Shown<'_> {
                 Html::from(&who.title),
             ]);
             let rentals = match who.rentals {
-                0 => "No rental.".to_owned(),
+                0 => "No rental was recorded.".to_owned(),
                 count => format!(
                     "Rentals: {count}. Median {}. Longest {}.",
                     length(who.median_s),
@@ -1355,7 +1507,7 @@ impl Shown<'_> {
             el("p", &[("class", "hint")], says)
         });
         match rows.is_empty() {
-            true => el("p", &[], "There was no rental."),
+            true => el("p", &[], "No rental was recorded."),
             false => Html::from([says.into(), table_of_words("Rentals", &head, rows)]),
         }
     }
@@ -1409,14 +1561,13 @@ impl Shown<'_> {
         let last = Day::of(Timestamp::from_unix(shown.end())).back(1);
         let from = first.back(weekday(first) as u64);
         let weeks = (last.number() - from.number()) / 7 + 1;
-        let most = it.days.iter().filter_map(Column::earned_together);
-        let most = most.map(|sum| sum.amount.size()).fold(0.0, f64::max);
+        let reach = reach_of(&it.days);
         let rows = (0..weeks).map(|week| {
             let days = (0..7).map(|at| Day::from_number(from.number() + week * 7 + at));
             let cells = days.map(|day| {
                 let column = it.days.iter().find(|it| it.first == day);
                 match column.filter(|_| (first..=last).contains(&day)) {
-                    Some(column) => el("td", &[], self.day_of_month(column, day == open, most)),
+                    Some(column) => el("td", &[], self.day_of_month(column, day == open, reach)),
                     None => {
                         let is_in_month = (first..=last).contains(&day);
                         let number = is_in_month.then(|| Html::from(figures::number(day)));
@@ -1451,6 +1602,11 @@ impl Shown<'_> {
                 legend,
                 month,
                 ways.into(),
+                self.below_zero(
+                    &it.days,
+                    "An amount below zero goes to the left of the line.",
+                )
+                .into(),
                 self.beside().into(),
                 more(
                     "Each day as a table",
@@ -1472,7 +1628,7 @@ impl Shown<'_> {
     }
 
     /// A day in the month, which leads to all of it.
-    fn day_of_month(&self, column: &Column, is_open: bool, most: f64) -> Html {
+    fn day_of_month(&self, column: &Column, is_open: bool, reach: (f64, f64)) -> Html {
         let day = column.first;
         let asked = Asked {
             month: None,
@@ -1500,20 +1656,29 @@ impl Shown<'_> {
             Measure::Earned => {
                 for (place, who) in self.it.who.iter().enumerate() {
                     if let Some(size) = column.size(place, Measure::Earned) {
-                        let most = most.max(f64::MIN_POSITIVE);
-                        parts.push((ink(who), size.solid / most));
-                        parts.push((hatched(who), size.estimated / most));
+                        parts.push((ink(who), size.solid));
+                        parts.push((hatched(who), size.estimated));
                     }
                 }
-                let sum = column.earned_together();
-                sum.map_or_else(
-                    || "no figure".to_owned(),
-                    |sum| match sum.has_estimate() {
-                        true => format!("about {}", sum.amount.rounded(2)),
-                        false => sum.amount.rounded(2),
-                    },
-                )
+                match column.earned_together() {
+                    None => "no figure".to_owned(),
+                    Some(sum) => {
+                        let about = if sum.has_estimate() { "about " } else { "" };
+                        let part = match column.lacks_figures() {
+                            true => ", partly known",
+                            false => "",
+                        };
+                        format!("{about}{}{part}", sum.amount.rounded(2))
+                    }
+                }
             }
+        };
+        let is_known = column.earned.iter().any(Option::is_some);
+        let bar = match self.asked.measure {
+            Measure::Hours => charts::bar(&parts, 8),
+            Measure::Earned if is_known => charts::balance(&parts, reach, 8),
+            Measure::Earned if column.lacks_figures() => charts::bar(&[(Ink::NotRecorded, 1.0)], 8),
+            Measure::Earned => charts::bar(&[], 8),
         };
         let id = format!("day-{day}");
         let path = asked.address();
@@ -1528,7 +1693,7 @@ impl Shown<'_> {
             el("strong", &[], figures::number(day)),
             today.into(),
             el("span", &[("class", "hint")], says),
-            charts::bar(&parts, 8),
+            bar,
         ];
         el("a", &about, Html::from(inside))
     }
@@ -1546,6 +1711,7 @@ impl Shown<'_> {
         };
         let earned = match it.earned() {
             Some(sum) => format!(" Earned {}.", sum.in_words()),
+            None if self.reads().next().is_some() => " No figure in dollars.".to_owned(),
             None => String::new(),
         };
         let marks = [0, 6, 12, 18].map(|hour| (real(hour) / 24.0, format!("{hour:02}:00")));
@@ -1616,7 +1782,19 @@ impl Shown<'_> {
                 } else {
                     together(&owed)
                 },
-                "For your whole account at each marketplace, which can be more than this machine.",
+                match self.reads().any(|(_, read)| {
+                    let balance = read.balance.as_ref();
+                    balance.is_some_and(|sum| sum.amount.size() < 0.0)
+                }) {
+                    true => {
+                        "For your whole account at each marketplace, which can be more than this \
+                         machine. An amount below zero is one that you owe."
+                    }
+                    false => {
+                        "For your whole account at each marketplace, which can be more than this \
+                         machine."
+                    }
+                },
             ),
             fact(
                 "Can be asked for now",
@@ -1627,7 +1805,7 @@ impl Shown<'_> {
                 "Payouts in this period",
                 match (states.is_empty(), lists) {
                     (false, _) => states.join("; "),
-                    (true, true) => "None".to_owned(),
+                    (true, true) => "None listed".to_owned(),
                     (true, false) => no_figure(),
                 },
                 "As each marketplace lists them, in its own words.",
@@ -1694,6 +1872,26 @@ impl Shown<'_> {
             off,
             listed.into(),
         ])
+    }
+}
+
+/// Where amounts below zero are in a chart with columns.
+const BELOW: &str = "An amount below zero is drawn under the line of zero.";
+
+/// How far one column goes above zero and another one below it, at the most.
+fn reach_of(columns: &[Column]) -> (f64, f64) {
+    let all = columns.iter().map(Column::reach);
+    all.fold((0.0, 0.0), |all: (f64, f64), it| {
+        (all.0.max(it.0), all.1.max(it.1))
+    })
+}
+
+/// How much of a column was not recorded, for a table.
+fn not_recorded(column: &Column) -> String {
+    match (column.is_known, column.missing_s) {
+        (false, _) => column.unknown.to_lowercase(),
+        (true, 0) => "-".to_owned(),
+        (true, missing) => long(missing),
     }
 }
 

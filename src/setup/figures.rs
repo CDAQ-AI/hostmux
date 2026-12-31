@@ -16,6 +16,7 @@ use crate::coordinator::book::Kind;
 use crate::engine::host::Look;
 use crate::names::GpuId;
 use crate::recipe::Kit;
+use crate::recipe::machine::NAME;
 use crate::text::printable;
 use crate::usage::answer::{Answer, DayRow, Rental, Seen};
 use crate::usage::earnings::{Earned, Payout, Source};
@@ -29,6 +30,9 @@ pub const CHARTED: &str = "USD";
 pub const MOST_COLUMNS: usize = 62;
 /// Into how many parts a strip is divided at the most.
 const GRAIN: u64 = 720;
+/// The coordinator writes once a minute that it runs. If the last time is longer ago than this, in
+/// seconds, nobody wrote since.
+const LATE: u64 = 600;
 
 /// The stretch of time that a page shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -203,7 +207,9 @@ impl Who {
         }
     }
 
-    fn charted(&self) -> Option<&Sum> {
+    /// The same if the charts have it.
+    #[must_use]
+    pub fn charted(&self) -> Option<&Sum> {
         self.sum().filter(|sum| sum.unit == CHARTED)
     }
 }
@@ -211,9 +217,9 @@ impl Who {
 /// One marketplace's part of a column: what is solid, what is an estimate, and both in words.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Size {
-    /// Seconds, or dollars.
+    /// Seconds, or dollars. Below zero if more was taken back than earned.
     pub solid: f64,
-    /// Dollars that are an estimate.
+    /// Dollars that are an estimate, which can be below zero too.
     pub estimated: f64,
     /// All of it.
     pub text: String,
@@ -226,11 +232,18 @@ impl Size {
         self.solid + self.estimated
     }
 
+    /// The parts that are above zero, and how far the others are below it.
+    #[must_use]
+    pub fn reach(&self) -> (f64, f64) {
+        let parts = [self.solid, self.estimated];
+        let above = parts.iter().map(|it| it.max(0.0)).sum();
+        (above, parts.iter().map(|it| (-it).max(0.0)).sum())
+    }
+
     fn of(sum: &Sum) -> Self {
-        let estimated = sum.estimated.size().max(0.0);
         Self {
-            solid: (sum.amount.size() - estimated).max(0.0),
-            estimated,
+            solid: (sum.amount - sum.estimated).size(),
+            estimated: sum.estimated.size(),
             text: sum.in_words(),
         }
     }
@@ -255,15 +268,69 @@ pub struct Column {
     pub kept_s: u64,
     /// Seconds in which nobody had them.
     pub idle_s: u64,
-    /// Seconds of the day of which nothing was recorded.
+    /// Seconds of its days of which nothing was recorded, also before the record began.
     pub missing_s: u64,
     /// The same for every GPU, by how many there were.
     pub missing_gpu_s: u64,
     /// What was earned, for each marketplace that says so in dollars.
     pub earned: Vec<Option<Sum>>,
+    /// Of how many of its days there is no figure, for each marketplace that has one in dollars
+    /// for another day.
+    pub no_figure: Vec<Option<u64>>,
 }
 
 impl Column {
+    /// How many days it is of.
+    #[must_use]
+    pub const fn days(&self) -> u64 {
+        self.last.number() - self.first.number() + 1
+    }
+
+    /// What part of it is not known, from 0 to 1: the time of which nothing was recorded, or the
+    /// days without a figure, of one marketplace or of all.
+    #[must_use]
+    pub fn unknown_part(&self, who: Option<usize>, measure: Measure) -> f64 {
+        match (measure, who) {
+            (Measure::Hours, _) if !self.is_known => 1.0,
+            (Measure::Hours, _) => fraction(self.missing_s, self.days() * DAY),
+            (Measure::Earned, Some(who)) => fraction(self.no_figure[who].unwrap_or(0), self.days()),
+            (Measure::Earned, None) => {
+                let all: Vec<u64> = self.no_figure.iter().flatten().copied().collect();
+                fraction(all.iter().sum(), self.days() * all.len() as u64)
+            }
+        }
+    }
+
+    /// Whether some marketplace has no figure for some of it.
+    #[must_use]
+    pub fn lacks_figures(&self) -> bool {
+        self.no_figure.iter().flatten().any(|days| *days > 0)
+    }
+
+    /// How far the amounts of it go above zero and below it, put on each other.
+    #[must_use]
+    pub fn reach(&self) -> (f64, f64) {
+        let all = self
+            .earned
+            .iter()
+            .flatten()
+            .map(|sum| Size::of(sum).reach());
+        all.fold((0.0, 0.0), |sum, it| (sum.0 + it.0, sum.1 + it.1))
+    }
+
+    /// What one marketplace says that it earned, in words.
+    #[must_use]
+    pub fn earned_in_words(&self, who: usize) -> String {
+        match (&self.earned[who], self.no_figure[who]) {
+            (None, _) => "no figure".to_owned(),
+            (Some(sum), Some(1)) => format!("{}, one day has no figure", sum.in_words()),
+            (Some(sum), Some(days @ 2..)) => {
+                format!("{}, {days} days have no figure", sum.in_words())
+            }
+            (Some(sum), _) => sum.in_words(),
+        }
+    }
+
     /// All seconds that renters had.
     #[must_use]
     pub fn taken_s(&self) -> u64 {
@@ -307,6 +374,9 @@ impl Column {
                 (Some(one), Some(other)) => Some(add(one, other)),
                 (one, other) => one.or(other),
             };
+        }
+        for (days, more) in self.no_figure.iter_mut().zip(other.no_figure) {
+            *days = days.zip(more).map(|(one, other)| one + other);
         }
     }
 }
@@ -354,8 +424,8 @@ pub struct Block {
     pub ended: Option<Timestamp>,
     /// Where it begins and ends on the strip, from 0 to 1.
     pub at: (f64, f64),
-    /// How many more are so short and so near that they are drawn as part of it.
-    pub more: usize,
+    /// Who else is so short and so near that they are drawn as part of it, and how often.
+    pub more: Vec<(On, usize)>,
 }
 
 /// One GPU along the time.
@@ -367,13 +437,29 @@ pub struct Strip {
     pub blocks: Vec<Block>,
 }
 
+impl Block {
+    /// Draws another one as part of this. The longest of them says whose it is.
+    fn join(&mut self, other: Self, is_longer: bool) {
+        self.at.1 = self.at.1.max(other.at.1);
+        let mut less = other.on;
+        if is_longer {
+            less = std::mem::replace(&mut self.on, other.on);
+            (self.since, self.ended) = (other.since, other.ended);
+        }
+        match self.more.iter_mut().find(|it| it.0 == less) {
+            Some((_, count)) => *count += 1,
+            None => self.more.push((less, 1)),
+        }
+    }
+}
+
 /// A marketplace's running total, a point for the end of each column.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
     /// The marketplace.
     pub who: usize,
-    /// The points.
-    pub points: Vec<Size>,
+    /// The points. There is none before something is known.
+    pub points: Vec<Option<Size>>,
 }
 
 /// All that the page shows of a period.
@@ -430,8 +516,10 @@ pub fn figures(
 ) -> Result<Figures, String> {
     let said = renters::ask(look, kit, first, last).map_err(|(_, why)| why)?;
     let answer: Answer = serde_json::from_value(said.clone()).map_err(|_| {
-        "the coordinator's answer cannot be read. It may be of another version of hostmux"
-            .to_owned()
+        format!(
+            "the coordinator's answer cannot be read. It may be of another version of hostmux: \
+             `systemctl restart {NAME}` starts the one that is installed, and keeps every hold"
+        )
     })?;
     Ok(Figures::new(kit, answer, said, now(clock)))
 }
@@ -532,8 +620,10 @@ impl Figures {
         all.sort_by(|one, other| other.1.total_cmp(&one.1));
         match (measure, &all[..]) {
             (Measure::Hours, []) if !self.has_record() => format!("Nothing was recorded {when}"),
-            (Measure::Hours, []) => format!("Nobody rented a GPU {when}"),
-            (Measure::Hours, [(one, _)]) => format!("{} sent all the work {when}", one.title),
+            (Measure::Hours, []) => format!("No rental was recorded {when}"),
+            (Measure::Hours, [(one, _)]) => {
+                format!("{} sent all the recorded work {when}", one.title)
+            }
             (Measure::Hours, [(one, most), (other, next), ..]) if most == next => {
                 format!(
                     "{} and {} sent the same work {when}",
@@ -543,52 +633,77 @@ impl Figures {
             (Measure::Hours, [(one, _), ..]) => {
                 format!("{} sent the most work {when}", one.title)
             }
-            (Measure::Earned, []) if self.earned().is_some() => {
-                format!("You earned nothing in dollars {when}")
-            }
-            (Measure::Earned, []) => format!("No earnings in dollars are known {when}"),
-            (Measure::Earned, [(one, most), rest @ ..]) => {
-                let sum = one.charted();
-                let is_estimate = sum.is_some_and(Sum::has_estimate);
-                // Who is first hangs on the second one's figure too.
-                let next = rest.first().and_then(|(next, _)| next.charted());
-                let by = match is_estimate || next.is_some_and(Sum::has_estimate) {
-                    true => ", by an estimate",
-                    false => "",
-                };
-                match rest.first() {
-                    None => {
-                        let sum = sum.map(Sum::text).unwrap_or_default();
-                        let about = if is_estimate { "about " } else { "" };
-                        format!("You earned {about}{sum} on {} {when}", one.title)
-                    }
-                    Some((other, next)) if most == next => format!(
-                        "You earned the same on {} and {} {when}{by}",
-                        one.title, other.title
-                    ),
-                    Some(_) if self.is_partly_known() => format!(
-                        "As far as is known, you earned the most dollars on {} {when}{by}",
-                        one.title
-                    ),
-                    Some(_) => format!("You earned the most on {} {when}{by}", one.title),
-                }
-            }
+            (Measure::Earned, _) => self.headline_of_earnings(when, &all),
         }
     }
 
-    /// Whether somebody had renters or earnings, and what they paid is not known in dollars.
+    /// `all` has whoever earned more than nothing, the most first.
+    fn headline_of_earnings(&self, when: &str, all: &[(&Who, f64)]) -> String {
+        let Some(together) = self.earned() else {
+            return format!("No earnings in dollars are known {when}");
+        };
+        // What is not known could be any amount.
+        let (as_far, you) = match self.is_partly_known() {
+            true => ("As far as is known, ", "you"),
+            false => ("", "You"),
+        };
+        let by = |is_estimate: bool| if is_estimate { ", by an estimate" } else { "" };
+        if together.amount < Amount::default() {
+            let by = by(together.has_estimate());
+            return format!(
+                "{as_far}{you} earned less than nothing in dollars {when}: {}{by}",
+                together.text()
+            );
+        }
+        let [(one, most), rest @ ..] = all else {
+            return format!("{as_far}{you} earned nothing in dollars {when}");
+        };
+        let sum = one.charted();
+        let is_estimate = sum.is_some_and(Sum::has_estimate);
+        let is_below = |it: &&Who| it.charted().is_some_and(|sum| sum.amount.size() < 0.0);
+        // Who is first hangs on the second one's figure too.
+        let next = rest.first().map(|it| it.0);
+        let next = next.or_else(|| self.who.iter().find(is_below));
+        let is_near = next.and_then(Who::charted).is_some_and(Sum::has_estimate);
+        let by = by(is_estimate || is_near);
+        match (next, rest.first()) {
+            (None, _) => {
+                let sum = sum.map(Sum::text).unwrap_or_default();
+                let about = if is_estimate { "about " } else { "" };
+                format!("{as_far}{you} earned {about}{sum} on {} {when}", one.title)
+            }
+            (_, Some((other, next))) if most == next => format!(
+                "{as_far}{you} earned the same on {} and {} {when}{by}",
+                one.title, other.title
+            ),
+            _ if self.is_partly_known() => format!(
+                "{as_far}{you} earned the most dollars on {} {when}{by}",
+                one.title
+            ),
+            _ => format!("You earned the most on {} {when}{by}", one.title),
+        }
+    }
+
+    /// Whether somebody had renters or earnings, and what they paid is not known in dollars, or
+    /// not for each day with a renter.
     fn is_partly_known(&self) -> bool {
-        let is_missing =
-            |it: &Who| it.charted().is_none() && (it.rented_s > 0 || it.sum().is_some());
-        self.who.iter().any(is_missing)
+        self.who.iter().enumerate().any(|(place, it)| {
+            let is_missing = |day: &Column| day.rented_s[place] > 0 && day.earned[place].is_none();
+            match it.charted() {
+                None => it.rented_s > 0 || it.sum().is_some(),
+                Some(_) => self.days.iter().any(is_missing),
+            }
+        })
     }
 
     /// Whether an amount of the period is of days from before the record.
     #[must_use]
     pub fn earned_before_record(&self) -> bool {
-        let mut days = self.days.iter();
-        self.has_record()
-            && days.any(|it| !it.is_known && it.earned.iter().flatten().next().is_some())
+        let Some(since) = self.answer.since.map(Day::of) else {
+            return false;
+        };
+        let mut before = self.days.iter().filter(|it| it.last < since);
+        before.any(|it| it.earned.iter().flatten().next().is_some())
     }
 
     /// What is said of a renter who had not left when the period ended.
@@ -629,7 +744,8 @@ impl Figures {
         all.max(days.max().unwrap_or(0) * gpus * DAY)
     }
 
-    /// Each marketplace's part of the whole, from 0 to 1, and in the charts' order.
+    /// Each marketplace's part of the whole, from 0 to 1, and in the charts' order. One whose sum
+    /// is not above zero has none.
     #[must_use]
     pub fn split(&self, measure: Measure) -> Vec<(usize, f64, Size)> {
         let sizes = self.who.iter().enumerate().filter_map(|(place, it)| {
@@ -652,11 +768,13 @@ impl Figures {
     pub fn running(&self, columns: &[Column], measure: Measure) -> Vec<Line> {
         let line = |who: usize| {
             let mut seconds = 0;
+            let mut has_begun = false;
             let mut sum: Option<Sum> = None;
             let points = columns.iter().map(|column| match measure {
                 Measure::Hours => {
                     seconds += column.rented_s[who];
-                    of_hours(seconds)
+                    has_begun |= column.is_known;
+                    has_begun.then(|| of_hours(seconds))
                 }
                 Measure::Earned => {
                     let more = column.earned[who].clone();
@@ -664,11 +782,7 @@ impl Figures {
                         (Some(one), Some(other)) => Some(add(one, other)),
                         (one, other) => one.or(other),
                     };
-                    let nothing = || Size {
-                        text: "no figure yet".to_owned(),
-                        ..Size::default()
-                    };
-                    sum.as_ref().map_or_else(nothing, Size::of)
+                    sum.as_ref().map(Size::of)
                 }
             });
             Line {
@@ -676,8 +790,11 @@ impl Figures {
                 points: points.collect(),
             }
         };
-        let is_there = |line: &Line| line.points.last().is_some_and(|it| it.all() > 0.0);
-        (0..self.who.len()).map(line).filter(is_there).collect()
+        let is_there = |who: &usize| match measure {
+            Measure::Hours => self.who[*who].rented_s > 0,
+            Measure::Earned => self.who[*who].charted().is_some(),
+        };
+        (0..self.who.len()).filter(is_there).map(line).collect()
     }
 
     /// How far the first is ahead of the second.
@@ -755,9 +872,10 @@ impl Figures {
                         estimated: sum.estimated.divided_by(days.len()),
                         unit: sum.unit,
                     };
-                    all.push(("A day with a figure", average.in_words()));
+                    all.push(("Average of the days with a figure", average.in_words()));
                 }
-                if let Some((day, sum)) = days.into_iter().max_by_key(|it| it.1.amount) {
+                let best = days.into_iter().max_by_key(|it| it.1.amount);
+                if let Some((day, sum)) = best.filter(|it| it.1.amount > Amount::default()) {
                     let says = format!("{}, {}", short(day), sum.in_words());
                     all.push(("Best day", says));
                 }
@@ -774,7 +892,8 @@ impl Figures {
     /// Each GPU along the time from the first day to the last.
     #[must_use]
     pub fn strips(&self) -> Vec<Strip> {
-        let (Some(until), [first, .., last] | [first @ last]) = (self.answer.until, &self.days[..])
+        let (Some(since), Some(until), [first, .., last] | [first @ last]) =
+            (self.answer.since, self.answer.until, &self.days[..])
         else {
             return Vec::new();
         };
@@ -782,15 +901,23 @@ impl Figures {
         let to = last.last.start() + DAY;
         let place = |at: Timestamp| fraction(at.unix().clamp(from, to) - from, to - from);
         let grain = (to - from).div_ceil(GRAIN);
-        let gaps = self.answer.not_recorded.iter();
-        let gaps = gaps.map(|gap| Block {
+        let gap = |from: Timestamp, until: Timestamp| Block {
             on: On::NotRecorded,
-            since: gap.from,
-            ended: Some(gap.until),
-            at: (place(gap.from), place(gap.until)),
-            more: 0,
-        });
-        let gaps: Vec<Block> = gaps.collect();
+            since: from,
+            ended: Some(until),
+            at: (place(from), place(until)),
+            more: Vec::new(),
+        };
+        let gaps = self.answer.not_recorded.iter();
+        let mut gaps: Vec<Block> = gaps.map(|it| gap(it.from, it.until)).collect();
+        // Before the record began, and since it was last written.
+        if since.unix() > from {
+            gaps.push(gap(Timestamp::from_unix(from), since));
+        }
+        let end = Timestamp::from_unix(self.at.unix().min(to));
+        if is_late(until, end) {
+            gaps.push(gap(until, end));
+        }
         let strip = |seen: &Seen| {
             let gpu = &seen.gpu;
             let its = self.answer.rentals.iter();
@@ -804,35 +931,36 @@ impl Figures {
                 since: it.from,
                 ended: Some(it.until),
                 at: (place(it.from), place(it.until)),
-                more: 0,
+                more: Vec::new(),
             });
             let mut blocks: Vec<Block> = there.collect();
-            // The one that is drawn last, with where it begins and how long it is.
-            let mut drawn: Option<(u64, u64)> = None;
+            // The one that is drawn last, with where it begins, how long it is, and whether it is a
+            // renter.
+            let mut drawn: Option<(u64, u64, bool)> = None;
             for it in its {
                 let end = it.ended.unwrap_or(until).min(until);
                 let (start, end) = (it.since.unix().max(from), end.unix().min(to));
                 let long = end.saturating_sub(start);
-                let on = self.on(it);
-                if let (Some((at, longest)), Some(last)) = (&mut drawn, blocks.last_mut()) {
-                    if start >= *at && end <= *at + grain {
-                        last.more += 1;
-                        last.at.1 = last.at.1.max(fraction(end - from, to - from));
-                        if long > *longest {
-                            (*longest, last.on) = (long, on);
-                            (last.since, last.ended) = (it.since, it.ended);
-                        }
-                        continue;
-                    }
-                }
-                drawn = Some((start, long));
-                blocks.push(Block {
-                    on,
+                let is_renter = it.kind == Kind::Renter;
+                let block = Block {
+                    on: self.on(it),
                     since: it.since,
                     ended: it.ended,
                     at: (place(it.since), place(Timestamp::from_unix(end))),
-                    more: 0,
-                });
+                    more: Vec::new(),
+                };
+                if let (Some((at, longest, of_renter)), Some(last)) =
+                    (&mut drawn, blocks.last_mut())
+                {
+                    // A renter is never a part of what was kept.
+                    if is_renter == *of_renter && start >= *at && end <= *at + grain {
+                        last.join(block, long > *longest);
+                        *longest = long.max(*longest);
+                        continue;
+                    }
+                }
+                drawn = Some((start, long, is_renter));
+                blocks.push(block);
             }
             blocks.extend(gaps.iter().cloned());
             Strip {
@@ -995,7 +1123,7 @@ fn days(answer: &Answer, who: &[Who], at: Timestamp) -> Vec<Column> {
         .map(|it| {
             let mut all = answer.earnings.iter();
             let said = all.find(|said| said.marketplace.as_str() == it.name)?;
-            (said.unit.as_deref() == Some(CHARTED)).then_some(&said.days)
+            it.charted().map(|_| &said.days)
         })
         .collect();
     let gpus = answer.gpus.len() as u64;
@@ -1012,9 +1140,16 @@ fn days(answer: &Answer, who: &[Who], at: Timestamp) -> Vec<Column> {
             (Some(since), Some(until)) => Day::of(since) <= day && day.start() < until.unix(),
             _ => false,
         };
+        // What of the day is over.
+        let over = at.unix().saturating_sub(day.start()).min(DAY);
         let missing_s = match answer.until {
-            Some(until) if is_known => renters::missing_of(day, recorded, until),
-            _ => 0,
+            Some(until) if is_known => {
+                let end = Timestamp::from_unix(day.start() + over);
+                let since = if is_late(until, end) { over } else { 0 };
+                let written = renters::missing_of(day, recorded, until);
+                written.max(since.saturating_sub(recorded))
+            }
+            _ => over,
         };
         let mut column = Column {
             first: day,
@@ -1047,10 +1182,12 @@ fn days(answer: &Answer, who: &[Who], at: Timestamp) -> Vec<Column> {
                     })
                 })
                 .collect(),
+            no_figure: earnings
+                .iter()
+                .map(|days| days.map(|days| u64::from(!days.contains_key(&day))))
+                .collect(),
         };
         column.missing_gpu_s = match recorded {
-            // What of the day is over.
-            _ if !is_known => at.unix().saturating_sub(day.start()).min(DAY) * gpus,
             0 => missing_s * gpus,
             recorded => missing_s * (column.all_s() / recorded),
         };
@@ -1059,6 +1196,11 @@ fn days(answer: &Answer, who: &[Who], at: Timestamp) -> Vec<Column> {
     (answer.from.number()..=answer.to.number())
         .map(day)
         .collect()
+}
+
+/// Whether nobody wrote into the record any more before `end`.
+fn is_late(until: Timestamp, end: Timestamp) -> bool {
+    end.unix() > until.unix() + LATE
 }
 
 #[allow(clippy::cast_precision_loss)]

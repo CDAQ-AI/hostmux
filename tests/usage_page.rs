@@ -38,9 +38,10 @@ use hostmux::setup::figures::{self, Figures, Measure, On, Period};
 use hostmux::ui::Limits;
 use hostmux::usage::Day;
 use hostmux::usage::earnings::Source;
+use hostmux::usage::money::Amount;
 use serde_json::{Value, json};
 
-use fixed::{Says, kit};
+use fixed::{Says, amount, kit};
 use page::{Page, Reply, limits};
 use scene::Scene;
 use world::name;
@@ -150,6 +151,11 @@ fn page_that_says(answer: Value) -> (SimulatedHost, Page) {
     let scene = Scene::new(1);
     let report = serde_json::to_value(scene.coordinator.report()).expect("JSON");
     let host = scene.host.clone();
+    // It is the end of the last day.
+    let last = day(answer["to"].as_str().expect("a day"));
+    let now = last.number() * 86_400 + 86_399;
+    let clock = &scene.world.clock;
+    clock.advance(Duration::from_secs(now.saturating_sub(clock.now().unix())));
     host.set_coordinator(Some(Arc::new(move |_, path, _| {
         let is_report = path == "/v1/report";
         Ok((200, if is_report { &report } else { &answer }.clone()))
@@ -667,7 +673,12 @@ fn everything_since_setup_is_there_at_once() {
             .blocks
             .iter()
             .filter(|it| matches!(it.on, On::Renter(_)));
-        let (blocks, all) = drawn.fold((0, 0), |sum, it| (sum.0 + 1, sum.1 + 1 + it.more));
+        let (blocks, all) = drawn.fold((0, 0), |sum, it| {
+            (
+                sum.0 + 1,
+                sum.1 + 1 + it.more.iter().map(|it| it.1).sum::<usize>(),
+            )
+        });
         assert_eq!(all, 625);
         assert!(blocks <= 320, "{blocks}");
     }
@@ -766,4 +777,644 @@ fn a_day_without_a_figure_is_not_zero() {
     );
     let days = view(&page, "days", "earned", "14").body;
     assert!(days.contains("31 December 2025\nNo figure"), "{days}");
+}
+
+/// What a marketplace did in the period, for an answer that a test makes up.
+fn did(name: &str, seconds: u64) -> Value {
+    json!({
+        "marketplace": name, "rented_s": seconds, "share": 0.1, "rentals": 1,
+        "median_s": 3600, "longest_s": 3600,
+    })
+}
+
+/// An answer about a week with one GPU, in which these had it for so long on the first day.
+fn week_of(rows: &[(&str, u64)]) -> Value {
+    let mut said = idle("2026-01-01", "2026-01-07", 1);
+    let rented: serde_json::Map<String, Value> = rows
+        .iter()
+        .map(|(name, seconds)| ((*name).to_owned(), json!(seconds)))
+        .collect();
+    let all: u64 = rows.iter().map(|it| it.1).sum();
+    said["marketplaces"] = rows.iter().map(|it| did(it.0, it.1)).collect();
+    said["days"][0]["idle_s"] = json!(86_400 - all);
+    said["days"][0]["rented_s"] = json!(rented);
+    said["total"]["idle_s"] = json!(7 * 86_400 - all);
+    said["total"]["rented_s"] = json!(rented);
+    said
+}
+
+/// What a marketplace says that it paid on each day, in dollars.
+fn paid(name: &str, source: &str, days: &[(&str, &str)]) -> Value {
+    let all: Amount = days.iter().map(|it| amount(it.1)).sum();
+    let day = |(day, amount): &(&str, &str)| {
+        let earned = json!({
+            "amount": amount, "source": source, "gpu": null, "storage": null, "bandwidth": null,
+        });
+        ((*day).to_owned(), earned)
+    };
+    json!({
+        "marketplace": name, "read_at": time(after(1)), "trouble": null, "unit": "USD",
+        "amount": all,
+        "estimated": if source == "estimated" { all } else { Amount::default() },
+        "per_rented_hour": null, "hour_is_of_days": 0, "net_of": null,
+        "days": days.iter().map(day).collect::<serde_json::Map<_, _>>(),
+        "balance": null, "payouts": null,
+    })
+}
+
+/// The same answer with these earnings and their sum.
+fn with_earnings(mut said: Value, all: &[Value]) -> Value {
+    let sum = |what: &str| -> Amount {
+        let all = all.iter().map(|it| it[what].as_str().expect("an amount"));
+        all.map(amount).sum()
+    };
+    said["earned"] =
+        json!([{ "unit": "USD", "amount": sum("amount"), "estimated": sum("estimated") }]);
+    said["earnings"] = json!(all);
+    said
+}
+
+/// The hints of the marks in a page.
+fn hints(reply: &Reply) -> Vec<&str> {
+    let all = reply.body.split("<title>").skip(1);
+    all.map(|it| it.split("</title>").next().expect("its end"))
+        .collect()
+}
+
+/// The value of an attribute in each tag that begins like this.
+fn each<'a>(body: &'a str, begins: &str, name: &str) -> Vec<&'a str> {
+    let tags = body.split(begins).skip(1);
+    let tags = tags.map(|it| it.split('>').next().expect("its end"));
+    let name = format!(" {name}=\"");
+    tags.filter_map(|tag| tag.split_once(&*name)?.1.split('"').next())
+        .collect()
+}
+
+fn numbers(all: &[&str]) -> Vec<f64> {
+    let all = all.iter().map(|it| it.parse().expect("a number"));
+    all.collect()
+}
+
+/// Nothing earned is not nobody there, and what is not known is not nothing.
+#[test]
+fn nothing_earned_is_told_as_that() {
+    let rented = [("cdaq", 36_000), ("watched-1", 36_000)];
+    let zero = paid(
+        "watched-1",
+        "reported",
+        &[("2026-01-01", "0"), ("2026-01-02", "0")],
+    );
+    let said = with_earnings(week_of(&rented), &[zero]);
+    let (_host, page) = page_that_says(said.clone());
+    let trend = view(&page, "trend", "earned", "7");
+    let text = trend.whole_text();
+    assert!(!text.contains("Nobody rented") && !text.contains("No rental"));
+    trend.says("No marketplace's sum is above zero");
+    trend.says("Alpha is not here: this build of hostmux reads no earnings there");
+    // Its line is there all the same, at zero.
+    trend.says("2026-01-07 0.00 USD, no figure for this day");
+    assert_eq!(
+        trend.headline(),
+        "As far as is known, you earned nothing in dollars in the last 7 days"
+    );
+    // With nobody else and a figure for each day with a renter, it is known.
+    let zero = said["earnings"][0].clone();
+    let alone = with_earnings(week_of(&rented[1..]), &[zero]);
+    let headline = |said: &Value| figures_of(said).headline(Period::Week, Measure::Earned);
+    assert_eq!(
+        headline(&alone),
+        "You earned nothing in dollars in the last 7 days"
+    );
+    // A day with a renter and without a figure could be any amount.
+    let later = paid("watched-1", "reported", &[("2026-01-02", "3")]);
+    assert_eq!(
+        headline(&with_earnings(week_of(&rented[1..]), &[later])),
+        "As far as is known, you earned 3.00 USD on Beta in the last 7 days"
+    );
+    // Without a rental the hours say that, of what was recorded.
+    let hours = view(
+        &page_that_says(idle("2026-01-01", "2026-01-07", 1)).1,
+        "trend",
+        "hours",
+        "7",
+    );
+    hours.says("No rental was recorded in this period");
+}
+
+#[test]
+fn a_sum_below_zero_is_told_as_that() {
+    let rented = [("watched-1", 36_000), ("watched-2", 36_000)];
+    let headline = |beta: &str, gamma: &str| {
+        let beta = paid("watched-1", "reported", &[("2026-01-01", beta)]);
+        let gamma = paid("watched-2", "estimated", &[("2026-01-01", gamma)]);
+        let said = with_earnings(week_of(&rented), &[beta, gamma]);
+        figures_of(&said).headline(Period::Week, Measure::Earned)
+    };
+    assert_eq!(
+        headline("-10", "0"),
+        "You earned less than nothing in dollars in the last 7 days: -10.00 USD"
+    );
+    assert_eq!(
+        headline("4", "-10"),
+        "You earned less than nothing in dollars in the last 7 days: -6.00 USD, by an estimate"
+    );
+    assert_eq!(
+        headline("10", "-4"),
+        "You earned the most on Beta in the last 7 days, by an estimate"
+    );
+    assert_eq!(
+        headline("10", "0"),
+        "You earned 10.00 USD on Beta in the last 7 days"
+    );
+    // Nor is one of them a part of the whole.
+    let beta = paid("watched-1", "reported", &[("2026-01-01", "10")]);
+    let gamma = paid("watched-2", "reported", &[("2026-01-01", "-4")]);
+    let said = with_earnings(week_of(&rented), &[beta, gamma]);
+    let (_host, page) = page_that_says(said);
+    let trend = view(&page, "trend", "earned", "7");
+    trend.says("Beta 100.0%, 10.00 USD");
+    trend.says("Gamma is below zero with -4.00 USD, so it has no part here");
+    trend.says("Beta is 14.00 USD ahead of Gamma.");
+    let rows = view(&page, "marketplaces", "earned", "7");
+    rows.says("Gamma is below zero with -4.00 USD, so it has no part here");
+}
+
+/// A day on which more was taken back than earned is drawn below zero, inside of every chart.
+#[test]
+fn an_amount_below_zero_is_drawn_below_zero() {
+    let days = [
+        ("2026-01-01", "10"),
+        ("2026-01-02", "-8"),
+        ("2026-01-03", "-6"),
+        ("2026-01-04", "5"),
+    ];
+    let said = with_earnings(
+        week_of(&[("watched-1", 36_000)]),
+        &[paid("watched-1", "reported", &days)],
+    );
+    let (_host, page) = page_that_says(said.clone());
+    let trend = view(&page, "trend", "earned", "7");
+    // From 10 at the top over 2 and -4 to 1. The chart has 20 above it and is 220 high.
+    let line = each(&trend.body, "<path class=\"line hue-1\"", "d")[0];
+    let points: Vec<f64> = line
+        .split(['M', 'L'])
+        .skip(1)
+        .map(|it| it.split_once(' ').expect("two").1.parse().expect("y"))
+        .collect();
+    let zero = numbers(&each(&trend.body, "<line class=\"zero\"", "y1"))[0];
+    assert_eq!(points.len(), 7);
+    assert!(
+        points.iter().all(|y| (20.0..=240.0).contains(y)),
+        "{points:?}"
+    );
+    let size = |y: f64| (zero - y) / (zero - points[0]) * 10.0;
+    for (y, amount) in points.iter().zip([10.0, 2.0, -4.0, 1.0, 1.0, 1.0, 1.0]) {
+        assert!((size(*y) - amount).abs() < 0.05, "{y}: {amount}");
+    }
+    // The columns begin at zero and go up or down, on one scale.
+    for (name, begins) in [
+        ("days", "<rect class=\"column hue-1\""),
+        ("marketplaces", "<rect class=\"column hue-1\""),
+    ] {
+        let shown = view(&page, name, "earned", "7");
+        shown.says("An amount below zero is drawn under the line of zero");
+        let zero = numbers(&each(&shown.body, "<line class=\"zero\"", "y1"))[0];
+        let tops = numbers(&each(&shown.body, begins, "y"));
+        let long = numbers(&each(&shown.body, begins, "height"));
+        // The first piece of each of the four days. The second makes its corners square.
+        let days: Vec<(f64, f64)> = tops.into_iter().zip(long).step_by(2).collect();
+        assert_eq!(days.len(), 4, "{name}: {days:?}");
+        let one = days[0].1 / 10.0;
+        for ((top, long), amount) in days.iter().zip([10.0, -8.0, -6.0, 5.0_f64]) {
+            assert!((long / one - amount.abs()).abs() < 0.1, "{name}: {amount}");
+            let begins = if amount > 0.0 { top + long } else { *top };
+            assert!((begins - zero).abs() < 0.7, "{name}: {amount} at {begins}");
+        }
+        assert!(hints(&shown).iter().any(|it| it.contains("-8.00 USD")));
+    }
+    // In the calendar it goes to the left of the line, and the number says it.
+    let month = view(&page, "calendar", "earned", "7");
+    month.says("-8.00").says("to the left of the line");
+    let cell = month.body.split("id=\"day-2026-01-02\"").nth(1);
+    let cell = cell.and_then(|it| it.split("</a>").next()).expect("a day");
+    assert_eq!(each(cell, "<rect class=\"cut hue-1\"", "x"), ["0.000%"]);
+    assert_eq!(
+        each(cell, "<rect class=\"cut hue-1\"", "width"),
+        ["44.444%"]
+    );
+    assert_eq!(each(cell, "<line class=\"zero\"", "x1"), ["44.444%"]);
+    // The best day is one above zero, or none.
+    let facts = figures_of(&said).in_short(Measure::Earned);
+    assert!(facts.contains(&("Best day", "1 Jan, 10.00 USD".to_owned())));
+    let all = paid("watched-1", "reported", &days[1..3]);
+    let said = with_earnings(week_of(&[("watched-1", 36_000)]), &[all]);
+    let facts = figures_of(&said).in_short(Measure::Earned);
+    assert!(!facts.iter().any(|it| it.0 == "Best day"), "{facts:?}");
+}
+
+/// The third and the fourth day have nothing recorded, and the fifth begins at six.
+fn with_a_gap() -> Value {
+    let mut said = week_of(&[("watched-1", 36_000)]);
+    let days = said["days"].as_array_mut().expect("days");
+    days.drain(2..4);
+    days[2]["recorded_s"] = json!(64_800);
+    days[2]["idle_s"] = json!(64_800);
+    said["not_recorded"] = json!([{ "from": time(after(2)), "until": time(after(4) + 21_600) }]);
+    said["total"]["recorded_s"] = json!(4 * 86_400 + 64_800);
+    said
+}
+
+/// Time that was not recorded is no hour of nobody, in no chart, hint or table.
+#[test]
+fn what_was_not_recorded_never_reads_as_nothing() {
+    let (_host, page) = page_that_says(with_a_gap());
+    for name in ["marketplaces", "trend"] {
+        let shown = view(&page, name, "hours", "7");
+        shown.says("Not recorded. The higher the hatching, the more of the time");
+        let long = numbers(&each(&shown.body, "<rect class=\"unknown gap\"", "height"));
+        let whole = if name == "trend" { 220.0 } else { 44.0 };
+        let one = [whole, whole, whole / 4.0];
+        // Beta and what was idle have a chart each.
+        let all = if name == "trend" { 1 } else { 2 };
+        assert_eq!(long, one.repeat(all), "{name}");
+        for day in ["Saturday 3 January", "Sunday 4 January"] {
+            let its = hints(&shown);
+            let its: Vec<_> = its.iter().filter(|it| it.contains(day)).collect();
+            assert_eq!(its.len(), all, "{name} {day}");
+            for says in its {
+                assert!(
+                    says.contains("Not recorded for") && !says.contains(" 0.0 h"),
+                    "{says}"
+                );
+            }
+        }
+    }
+    let table = view(&page, "days", "hours", "7");
+    table.says("2026-01-03 - - - 1 d 0 h");
+    let table = view(&page, "trend", "hours", "7");
+    table.says("2026-01-03 10.0 h 1 d 0 h 2026-01-04 10.0 h 1 d 0 h 2026-01-05 10.0 h 6 h 0 min");
+}
+
+/// Before the record began a line has not begun, and a strip is not empty.
+#[test]
+fn before_the_record_there_is_no_line_at_zero() {
+    let mut said = week_of(&[("watched-1", 36_000)]);
+    let days = said["days"].as_array_mut().expect("days");
+    let first = days[0].clone();
+    days.drain(..2);
+    days[0]["rented_s"] = first["rented_s"].clone();
+    days[0]["idle_s"] = first["idle_s"].clone();
+    said["since"] = time(after(2));
+    said["gpus"][0]["there"] = json!([{ "from": time(after(2)), "until": time(after(7)) }]);
+    let it = figures_of(&said);
+    let line = &it.running(&it.days, Measure::Hours)[0].points;
+    let known: Vec<bool> = line.iter().map(Option::is_some).collect();
+    assert_eq!(known, [false, false, true, true, true, true, true]);
+    let blocks = &it.strips()[0].blocks;
+    let gap = blocks.iter().find(|it| it.on == On::NotRecorded);
+    assert_eq!(gap.map(|it| it.at), Some((0.0, 2.0 / 7.0)));
+    let (_host, page) = page_that_says(said.clone());
+    let trend = view(&page, "trend", "hours", "7");
+    trend.says("2026-01-02 - before the record began 2026-01-03 10.0 h -");
+    assert!(
+        hints(&trend).contains(&"Up to Friday 2 January 2026\nBefore the record began"),
+        "{:?}",
+        hints(&trend)
+    );
+    // Nor is the time since the disk was full, which is at the end.
+    said["until"] = time(after(5));
+    said["days"].as_array_mut().expect("days").truncate(3);
+    let it = figures_of(&said);
+    let blocks = &it.strips()[0].blocks;
+    let mut gaps = blocks.iter().filter(|it| it.on == On::NotRecorded);
+    let last = gaps.next_back().expect("a gap").at;
+    assert!(last.0 == 5.0 / 7.0 && last.1 > 0.999, "{last:?}");
+    // In weeks the days before it count as well.
+    let mut said = idle("2026-03-01", "2026-06-30", 1);
+    said["since"] = time(day("2026-03-05").number() * 86_400);
+    said["days"].as_array_mut().expect("days").drain(..4);
+    let (weeks, _) = figures_of(&said).columns();
+    assert!(!weeks[0].is_known);
+    assert_eq!((weeks[1].is_known, weeks[1].missing_s), (true, 3 * 86_400));
+}
+
+/// A day without a figure is said and hatched in the charts of earnings.
+#[test]
+fn a_missing_figure_never_reads_as_nothing() {
+    let days = [("2026-01-02", "10"), ("2026-01-04", "5")];
+    let said = with_earnings(
+        week_of(&[("watched-1", 36_000)]),
+        &[paid("watched-1", "reported", &days)],
+    );
+    let (_host, page) = page_that_says(said);
+    for name in ["marketplaces", "days", "trend"] {
+        let shown = view(&page, name, "earned", "7");
+        shown.says("No figure");
+        let count = shown.body.matches("<rect class=\"unknown gap\"").count();
+        assert_eq!(count, 5, "{name}");
+    }
+    let trend = view(&page, "trend", "earned", "7");
+    trend.says("2026-01-01 no figure yet 2026-01-02 10.00 USD 2026-01-03 10.00 USD, no figure");
+    let month = view(&page, "calendar", "earned", "7");
+    let cell = month.body.split("id=\"day-2026-01-03\"").nth(1);
+    let cell = cell.and_then(|it| it.split("</a>").next()).expect("a day");
+    assert!(cell.contains("no figure") && cell.contains("cut gap"));
+    // A week with some of them says how many it lacks.
+    let mut said = idle("2026-03-02", "2026-06-30", 1);
+    said["marketplaces"] = json!([did("watched-1", 0)]);
+    let days = [("2026-03-02", "10"), ("2026-03-04", "5")];
+    let said = with_earnings(said, &[paid("watched-1", "reported", &days)]);
+    let (_host, page) = page_that_says(said);
+    view(&page, "days", "earned", "all").says("15.00 USD, 5 days have no figure");
+}
+
+/// What the page says of a period in short, in figures that anybody can work out.
+#[test]
+fn the_sentences_of_the_trend_are_right() {
+    let mut said = week_of(&[("cdaq", 36_000), ("watched-1", 18_000)]);
+    said["days"][3]["rented_s"] = json!({ "watched-1": 72_000 });
+    said["days"][3]["idle_s"] = json!(14_400);
+    said["marketplaces"][1]["rented_s"] = json!(90_000);
+    said["total"]["rented_s"] = json!({ "cdaq": 36_000, "watched-1": 90_000 });
+    let gamma = paid("watched-2", "estimated", &[("2026-01-01", "2")]);
+    let beta = [("2026-01-01", "3"), ("2026-01-04", "7")];
+    let said = with_earnings(said, &[paid("watched-1", "reported", &beta), gamma]);
+    let mut said = said;
+    said["marketplaces"]
+        .as_array_mut()
+        .expect("rows")
+        .push(did("watched-2", 0));
+    let it = figures_of(&said);
+    assert_eq!(
+        it.lead(Measure::Hours).as_deref(),
+        Some("Beta is 15.0 h ahead of Alpha.")
+    );
+    assert_eq!(
+        it.lead(Measure::Earned).as_deref(),
+        Some("Beta is 8.00 USD ahead of Gamma, by an estimate.")
+    );
+    let facts = |measure| it.in_short(measure);
+    // 35 hours in seven days.
+    assert_eq!(
+        facts(Measure::Hours)[..2],
+        [
+            ("Rented in 24 recorded hours", "5.0 h".to_owned()),
+            ("Busiest day", "4 Jan, 20.0 h".to_owned()),
+        ]
+    );
+    assert_eq!(
+        facts(Measure::Earned)[..2],
+        [
+            (
+                "Average of the days with a figure",
+                "about 6.00 USD, of which 1.00 is estimated".to_owned()
+            ),
+            ("Best day", "4 Jan, 7.00 USD".to_owned()),
+        ]
+    );
+    // What is an estimate stays one when it is added up.
+    let first = it.days[0].earned_together().expect("a sum");
+    assert_eq!(
+        first.in_words(),
+        "about 5.00 USD, of which 2.00 is estimated"
+    );
+}
+
+/// Kept time is not a renter's, and a renter is drawn over it and never as a part of it.
+#[test]
+fn a_renter_is_drawn_over_what_was_kept() {
+    let mut said = idle("2026-01-01", "2026-01-14", 1);
+    let gpu = said["gpus"][0]["gpu"].clone();
+    let rental = |id: &str, name: &str, kind: &str, from: u64, to: u64| {
+        json!({
+            "id": id, "marketplace": name, "gpus": [gpu], "class": "on_demand", "kind": kind,
+            "since": time(after(0) + from), "ended": time(after(0) + to),
+        })
+    };
+    said["marketplaces"] = json!([did("cdaq", 900), did("watched-1", 2_100)]);
+    said["rentals"] = json!([
+        rental("kept", "cdaq", "standing", 0, 400_000),
+        rental("short", "watched-1", "renter", 60, 1_500),
+        rental("one", "watched-1", "renter", 300_000, 300_300),
+        rental("two", "cdaq", "renter", 300_400, 301_000),
+        rental("three", "watched-1", "renter", 301_100, 301_200),
+        rental("four", "cdaq", "renter", 301_250, 301_300),
+    ]);
+    let it = figures_of(&said);
+    let drawn = |it: &Figures| {
+        let blocks = it.strips().remove(0).blocks.into_iter();
+        let blocks = blocks.map(|it| (it.on, it.more));
+        blocks.collect::<Vec<_>>()
+    };
+    let (alpha, beta) = (On::Renter(0), On::Renter(1));
+    assert_eq!(
+        drawn(&it),
+        [
+            (On::Idle, vec![]),
+            (On::Kept(0), vec![]),
+            (beta, vec![]),
+            (alpha, vec![(beta, 2), (alpha, 1)]),
+        ]
+    );
+    let (_host, page) = page_that_says(said);
+    let shown = view(&page, "timeline", "hours", "14");
+    let its = hints(&shown);
+    let short = its.iter().find(|it| it.contains("1 Jan 00:01"));
+    assert!(short.is_some_and(|it| it.starts_with("Beta\n")), "{its:?}");
+    let many = its.iter().find(|it| it.contains("more"));
+    let many = many.expect("the block of four");
+    assert!(
+        many.starts_with("Alpha\n")
+            && many.ends_with("3 more too near to be told apart: Beta 2, Alpha 1"),
+        "{many}"
+    );
+    assert!(its.iter().any(|it| it.starts_with("Alpha (kept)\n")));
+}
+
+/// The figure of a rented hour is an estimate if the days are.
+#[test]
+fn an_hour_of_an_estimate_is_one_too() {
+    let scene = fixed_scene();
+    let page = page_of(&scene);
+    for measure in MEASURES {
+        let rows = view(&page, "marketplaces", measure, "14");
+        rows.says("Per rented hour: about 0.48 USD, estimated");
+        rows.says("Per rented hour: 0.35 USD");
+    }
+    let trend = view(&page, "trend", "earned", "14");
+    trend.says("2026-01-20 57.60 USD about 26.40 USD, estimated");
+}
+
+/// Dollars and a token are two sums, also in what is owed and paid. The latest payout is first.
+#[test]
+fn what_is_owed_is_added_by_unit() {
+    let one = |name: &str, unit: &str, owed: &str, day: &str| {
+        let mut it = paid(name, "reported", &[("2026-01-01", "1")]);
+        it["unit"] = json!(unit);
+        it["balance"] = json!(owed);
+        it["payouts"] = json!([{ "day": day, "amount": owed, "state": "paid" }]);
+        it
+    };
+    let mut said = idle("2026-01-01", "2026-01-07", 1);
+    said["marketplaces"] = json!([
+        did("watched-1", 0),
+        did("watched-2", 0),
+        did("watched-3", 0)
+    ]);
+    said["earnings"] = json!([
+        one("watched-1", "USD", "10", "2026-01-02"),
+        one("watched-2", "USD", "-4", "2026-01-05"),
+        one("watched-3", "TOK", "7", "2026-01-03"),
+    ]);
+    let (_host, page) = page_that_says(said);
+    let shown = view(&page, "payouts", "hours", "7");
+    shown.says("Owed to you now 7.00 TOK; 6.00 USD");
+    shown.says("An amount below zero is one that you owe");
+    shown.says("7.00 TOK; 6.00 USD: paid");
+    shown.says("2026-01-05 Gamma -4.00 USD paid 2026-01-03 Delta 7.00 TOK paid 2026-01-02 Beta");
+}
+
+/// Figures that are old say so on each view, and so do those from before the record.
+#[test]
+fn what_is_to_know_of_the_earnings_is_said() {
+    let mut beta = paid(
+        "watched-1",
+        "reported",
+        &[("2026-01-01", "3"), ("2026-01-06", "3")],
+    );
+    beta["trouble"] = json!({
+        "at": time(after(6)), "why": { "kind": "failed", "message": "it was silent" },
+    });
+    let mut said = with_earnings(week_of(&[("watched-1", 36_000)]), &[beta]);
+    let days = said["days"].as_array_mut().expect("days");
+    days.drain(..3);
+    said["since"] = time(after(3));
+    let (_host, page) = page_that_says(said.clone());
+    for name in VIEWS {
+        let shown = view(&page, name, "earned", "7");
+        let note = shown.body.split("<div class=\"note\">").nth(1);
+        let note = note.and_then(|it| it.split("</div>").next()).unwrap_or("");
+        assert!(note.contains("it was silent"), "{name}: {note}");
+        shown.says("Some of it is of days before the record began");
+    }
+    // Days after the last thing that was written are not before the record.
+    said["since"] = time(after(0));
+    said["until"] = time(after(4));
+    assert!(!figures_of(&said).earned_before_record());
+}
+
+/// Of many rentals the table has the latest.
+#[test]
+fn the_table_has_the_latest_rentals() {
+    let mut said = idle("2026-01-01", "2026-01-14", 1);
+    let gpu = said["gpus"][0]["gpu"].clone();
+    let rentals = (0..201_u64).map(|at| {
+        let since = after(0) + at * 3600;
+        json!({
+            "id": format!("cdaq-{at}"), "marketplace": "cdaq", "gpus": [gpu],
+            "class": "on_demand", "kind": "renter", "since": time(since),
+            "ended": time(since + 1800),
+        })
+    });
+    said["rentals"] = rentals.collect();
+    said["marketplaces"] = json!([did("cdaq", 361_800)]);
+    let (_host, page) = page_that_says(said);
+    let shown = view(&page, "timeline", "hours", "14");
+    shown.says("These are the latest 200. The CSV has 201.");
+    // The last of them is of the ninth day, and the first one is left out.
+    shown.says("9 Jan 08:00").says("1 Jan 01:00");
+    let rows = shown.body.split("<tbody>").nth(1).expect("the table");
+    assert!(!rows.contains("1 Jan 00:00"), "the oldest");
+    assert_eq!(rows.matches("<tr>").count(), 200);
+}
+
+/// The parts of a column stand on each other, and every small chart has one scale.
+#[test]
+fn columns_are_as_high_as_what_they_show() {
+    let mut said = week_of(&[("cdaq", 21_600), ("watched-1", 43_200)]);
+    said["marketplaces"] = json!([did("cdaq", 21_600), did("watched-1", 43_200)]);
+    let (_host, page) = page_that_says(said);
+    let days = view(&page, "days", "hours", "7");
+    assert!(days.body.contains("The GPU, all day"));
+    let at = |hue: &str| {
+        let begins = format!("<rect class=\"column {hue}\"");
+        let one = |name| numbers(&each(&days.body, &begins, name))[0];
+        (one("y"), one("height"))
+    };
+    // A day is 220 high, and 20 is above it. Two are left free between two of them.
+    assert_eq!(at("hue-0"), (185.0, 55.0));
+    assert_eq!(at("hue-1"), (75.0, 108.0));
+    assert_eq!(at("idle"), (20.0, 53.0));
+    // A whole idle day is the most that a small chart has.
+    let rows = view(&page, "marketplaces", "hours", "7");
+    let long = |hue: &str| {
+        let begins = format!("<rect class=\"column {hue}\"");
+        numbers(&each(&rows.body, &begins, "height"))[0]
+    };
+    assert_eq!(
+        [long("hue-0"), long("hue-1"), long("idle")],
+        [11.0, 22.0, 11.0]
+    );
+    let two = page_that_says(idle("2026-01-01", "2026-01-07", 2)).1;
+    assert!(
+        view(&two, "days", "hours", "7")
+            .body
+            .contains("Both GPUs, all day")
+    );
+    let eight = page_that_says(idle("2026-01-01", "2026-01-07", 8)).1;
+    assert!(
+        view(&eight, "days", "hours", "7")
+            .body
+            .contains("All 8 GPUs, all day")
+    );
+}
+
+/// The ways out of a month lead to the one before and the one after.
+#[test]
+fn the_months_lead_to_each_other() {
+    let (_host, page) = page_that_says(idle("2026-01-15", "2026-03-15", 1));
+    let shown = page.get("/usage?view=calendar&measure=hours&period=all&month=2026-02");
+    shown.says("Before: January 2026").says("After: March 2026");
+    let way = |id: &str| {
+        each(
+            &shown.body,
+            &format!("<a class=\"button quiet\" id=\"{id}\""),
+            "href",
+        )
+    };
+    let [before, after] = ["month-before", "month-after"].map(|id| way(id)[0].to_owned());
+    assert!(before.contains("month=2026-01"), "{before}");
+    assert!(after.contains("month=2026-03"), "{after}");
+}
+
+/// A coordinator that still runs an older program is told as that, with the way on.
+#[test]
+fn an_older_coordinator_is_told_to_start_again() {
+    let mut said = idle("2026-01-01", "2026-01-07", 1);
+    said.as_object_mut().expect("an answer").remove("gpus");
+    let (_host, page) = page_that_says(said);
+    page.get("/usage")
+        .says("systemctl restart hostmux")
+        .says("keeps every hold");
+    assert_eq!(page.get("/usage.csv").status, 503);
+}
+
+/// Without a record there are no hours, not none.
+#[test]
+fn no_record_is_not_zero_hours() {
+    let mut said = with_earnings(
+        week_of(&[("watched-1", 0)]),
+        &[paid("watched-1", "reported", &[("2026-01-02", "3")])],
+    );
+    (said["since"], said["until"]) = (Value::Null, Value::Null);
+    (said["days"], said["gpus"]) = (json!([]), json!([]));
+    said["total"] =
+        json!({ "recorded_s": 0, "rented_s": {}, "kept_s": 0, "tested_s": 0, "idle_s": 0 });
+    let (_host, page) = page_that_says(said);
+    for name in VIEWS {
+        for measure in MEASURES {
+            let shown = view(&page, name, measure, "7").whole_text();
+            assert!(!shown.contains("0.0 h"), "{name} {measure}: {shown}");
+        }
+    }
 }

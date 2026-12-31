@@ -61,11 +61,13 @@ Idle             372.7  25.9%
 
 - **Every figure is one that `usage` has.** The page asks the coordinator as the command does, once in a few seconds at the most for each period and each day, however many pages are open. It asks no marketplace. The days are those of UTC here too.
 - **"Download as CSV"** gives the table of `--csv` for the period: with `--by-day` for Days, Trend and Calendar, and with `--rentals` for Timeline.
-- **An estimate is hatched** in every chart, and beside its amount the page says that it is one. A total with one in it says how much of it that is.
-- **What was not recorded has a pattern of its own** and is never shown as idle. Days before the record began are shown like that too. While the machine did not have a GPU, its strip is empty.
+- **An estimate is hatched in its marketplace's colour** in every chart, and beside its amount the page says that it is one. A total with one in it says how much of it that is.
+- **What was not recorded has a pattern of its own,** thin grey hatching, and is never shown as idle or as zero. In the small charts and in Trend the hatching is as high as the part of the day or week that was not recorded. A line of Trend goes on flat there, because nothing is known to add. Time before the record began is shown like that too, and there a line of hours has not begun. While the machine did not have a GPU, its strip is empty.
+- **A day without a figure is not a day without earnings.** The charts of earnings hatch it in the same grey, and the page says "no figure" there. For a week it says how many days have none. The average in Trend is that of the days with a figure. The sentence at the top begins with "As far as is known" if a marketplace or a day with a renter has no figure.
+- **An amount can be below zero,** if a marketplace takes something back. Columns then go down from the line of zero, a line of Trend runs under it, and in the Calendar the bar goes to the left. Every scale has room for it. A marketplace whose sum is below zero has no part of the whole, and the page says so. In Payouts, an amount below zero is one that you owe.
 - **Charts of earnings are in dollars.** What a marketplace pays in something else stands beside them in its own unit, in no chart and in no sum. A marketplace without a figure shows none, which is not the same as zero.
 - **No amount stands on a single rental or GPU,** because no marketplace says what one earned.
-- **Many short rentals are one block** in the Timeline if they are too close to be told apart, and it says how many it has. The table under it has the latest 200, and the CSV up to 5000.
+- **Many short rentals are one block** in the Timeline if they are too close to be told apart. It has the colour of the first, and says how many more there are and whose. A renter is never drawn as a part of a GPU that was kept. The table under it has the latest 200, and the CSV up to 5000.
 - **To clear the record, or to turn earnings on or off,** use the buttons under "Earnings and the record". Each begins the command of that name, with the same plan and the same question.
 
 Each mark says what it is if you point at it. With the keyboard, go to a chart with Tab, and from mark to mark with the arrow keys. Every chart's figures are also in a table.
