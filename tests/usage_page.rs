@@ -596,7 +596,13 @@ fn a_gap_is_drawn_as_a_gap() {
         panic!("four days");
     };
     assert_eq!(first.record.known(), BEFORE);
-    assert_eq!(second.record.known(), Known::AllBut(43_200));
+    assert_eq!(
+        second.record.known(),
+        Known::AllBut {
+            missing_s: 43_200,
+            before_s: 43_200
+        }
+    );
     assert_eq!((second.idle_s, second.record.missing_s), (86_400, 43_200));
     assert_eq!(
         (third.record.missing_s, third.missing_gpu_s),
@@ -1100,7 +1106,13 @@ fn before_the_record_there_is_no_line_at_zero() {
     said["days"].as_array_mut().expect("days").drain(..4);
     let (weeks, _) = figures_of(&said).columns();
     assert_eq!(weeks[0].record.known(), BEFORE);
-    assert_eq!(weeks[1].record.known(), Known::AllBut(3 * 86_400));
+    assert_eq!(
+        weeks[1].record.known(),
+        Known::AllBut {
+            missing_s: 3 * 86_400,
+            before_s: 3 * 86_400
+        }
+    );
 }
 
 /// A day without a figure is said and hatched in the charts of earnings.
@@ -1706,7 +1718,7 @@ fn no_place_says_zero_for_what_is_not_known() {
     }
     let rows = view(&page, "marketplaces", "hours", "14");
     rows.says("Alpha 0.0 h recorded")
-        .says("Not recorded for 3 d 6 h.");
+        .says("Not recorded for 3 d 6 h, 2 d 0 h of it before the record began.");
     view(&page, "payouts", "earned", "14").says("Owed to you now 0.00 USD, partly known");
 }
 

@@ -83,7 +83,7 @@ Each mark says what it is if you point at it. With the keyboard, go to a chart w
 | **Kept, no renter** | GPUs that you [keep for one marketplace](priority-and-reserve.md#gpus-that-you-keep-for-one-marketplace) while it had no renter on them. |
 | **Tested by hostmux** | A [rehearsal](how-it-works.md#whether-sharing-works-here). |
 | **Idle** | Nobody had them. |
-| **Not recorded** | The coordinator did not run, could not write, or had a wrong clock. Who had the GPUs then is not known. That time is in no hour, in no share, and is not idle. While the record cannot be written, the time since then counts as this too, until it is written after all. |
+| **Not recorded** | The coordinator did not run, could not write, or had a wrong clock. Who had the GPUs then is not known. That time is in no hour, in no share, and is not idle. While the record cannot be written, the time since then counts as this too, until it is written after all. A period can also begin before the record does. That time is missing in the tables, on the page and in `not_recorded_s` too, and the page says how much of it that is. |
 | **Earned** | What the marketplace says, or an estimate that is marked `~`. It has two decimals, or more if it would read as zero and is not. Below it stands how many days have no figure. |
 | **Per rented hour** | What was earned on the days that were recorded whole and have a figure, divided by the hours rented on the same days. |
 

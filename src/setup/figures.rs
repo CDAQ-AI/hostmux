@@ -315,7 +315,7 @@ impl Column {
         match (measure, who) {
             (Measure::Hours, _) => match self.record.known() {
                 Known::Nothing(_) => 1.0,
-                Known::AllBut(missing) => fraction(missing, self.days() * DAY),
+                Known::AllBut { missing_s, .. } => fraction(missing_s, self.days() * DAY),
             },
             (Measure::Earned, Some(who)) => fraction(self.no_figure[who].unwrap_or(0), self.days()),
             (Measure::Earned, None) => {
@@ -572,7 +572,7 @@ impl Figures {
     /// Whether something was recorded.
     #[must_use]
     pub fn has_record(&self) -> bool {
-        matches!(self.known(), Known::AllBut(_))
+        matches!(self.known(), Known::AllBut { .. })
     }
 
     /// How much of the period was recorded.
@@ -840,7 +840,7 @@ impl Figures {
                     let all = record.map_or(column.record, |it| it.and(column.record));
                     record = Some(all);
                     let known = all.known();
-                    matches!(known, Known::AllBut(_)).then(|| of_hours(seconds, known))
+                    matches!(known, Known::AllBut { .. }).then(|| of_hours(seconds, known))
                 }
                 Measure::Earned => {
                     let more = column.earned[who].clone();

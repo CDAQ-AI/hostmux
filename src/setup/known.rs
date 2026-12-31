@@ -22,7 +22,12 @@ pub enum Known {
     /// Nothing of it, in words.
     Nothing(&'static str),
     /// All of it but so many seconds, which can be none.
-    AllBut(u64),
+    AllBut {
+        /// How many.
+        missing_s: u64,
+        /// How many of them were before the record began.
+        before_s: u64,
+    },
 }
 
 /// What the record has of a stretch of whole days.
@@ -32,6 +37,8 @@ pub struct Recorded {
     pub recorded_s: u64,
     /// The seconds that were not, of what is over.
     pub missing_s: u64,
+    /// How many of those were before the record began.
+    pub before_s: u64,
     /// All of it was before the record began.
     pub is_before: bool,
 }
@@ -50,10 +57,12 @@ impl Recorded {
             Some(until) if !is_late(until, now) => until.max(Timestamp::from_unix(day.start())),
             _ => now,
         };
-        let over = last.unix().saturating_sub(day.start()).min(DAY);
+        let begun = |at: Timestamp| at.unix().saturating_sub(day.start()).min(DAY);
+        let missing_s = begun(last).saturating_sub(recorded_s);
         Self {
             recorded_s,
-            missing_s: over.saturating_sub(recorded_s),
+            missing_s,
+            before_s: since.map_or(0, begun).min(missing_s),
             is_before: since.is_some_and(|since| day < Day::of(since)),
         }
     }
@@ -64,6 +73,7 @@ impl Recorded {
         Self {
             recorded_s: self.recorded_s + other.recorded_s,
             missing_s: self.missing_s + other.missing_s,
+            before_s: self.before_s + other.before_s,
             is_before: self.is_before && other.is_before,
         }
     }
@@ -80,7 +90,14 @@ impl Recorded {
                 missing_s: 1..,
                 ..
             } => Known::Nothing(NOT_RECORDED),
-            Self { missing_s, .. } => Known::AllBut(missing_s),
+            Self {
+                missing_s,
+                before_s,
+                ..
+            } => Known::AllBut {
+                missing_s,
+                before_s,
+            },
         }
     }
 
@@ -128,10 +145,19 @@ impl Said {
     pub fn hours(seconds: u64, known: Known) -> Self {
         let (amount, lacks, is_partly_known) = match known {
             Known::Nothing(why) => (None, Some(why.to_owned()), false),
-            Known::AllBut(0) => (Some(seconds), None, false),
-            Known::AllBut(missing) => {
-                let lacks = format!("Not recorded for {}", long(missing));
-                (Some(seconds), Some(lacks), missing >= NEGLIGIBLE)
+            Known::AllBut { missing_s: 0, .. } => (Some(seconds), None, false),
+            Known::AllBut {
+                missing_s,
+                before_s,
+            } => {
+                // Beside it the page says how long the coordinator was off, without that time.
+                let before = match before_s {
+                    0 => String::new(),
+                    all if all == missing_s => ", all of it before the record began".to_owned(),
+                    part => format!(", {} of it before the record began", long(part)),
+                };
+                let lacks = format!("Not recorded for {}{before}", long(missing_s));
+                (Some(seconds), Some(lacks), missing_s >= NEGLIGIBLE)
             }
         };
         Self {

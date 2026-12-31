@@ -590,7 +590,7 @@ fn write_days(out: &mut dyn Write, kit: &Kit, answer: &Value, now: Timestamp) ->
         // Of a day of which nothing was recorded, no hours are known.
         let hours_of = |seconds: u64| match record.known() {
             Known::Nothing(_) => "-".to_owned(),
-            Known::AllBut(_) => hours_of(seconds),
+            Known::AllBut { .. } => hours_of(seconds),
         };
         let hours_there = names.iter().map(|name| {
             let seconds = name.as_str().and_then(|name| had.get(name));
@@ -834,7 +834,7 @@ pub(super) fn csv(
             // Without a record no hours are known.
             let seconds = |seconds: Value| match record.known() {
                 Known::Nothing(_) => Value::Null,
-                Known::AllBut(_) => seconds,
+                Known::AllBut { .. } => seconds,
             };
             for row in list(&answer["marketplaces"]) {
                 let said = earnings_of(answer, &row["marketplace"]).unwrap_or(&Value::Null);
@@ -881,7 +881,7 @@ pub(super) fn csv(
                 // Of a day of which nothing was recorded, no hours are known.
                 let seconds = |seconds: u64| match record.known() {
                     Known::Nothing(_) => Value::Null,
-                    Known::AllBut(_) => json!(seconds),
+                    Known::AllBut { .. } => json!(seconds),
                 };
                 for row in list(&answer["marketplaces"]) {
                     let name = text(&row["marketplace"]);
