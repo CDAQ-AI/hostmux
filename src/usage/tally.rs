@@ -188,7 +188,8 @@ impl Sweep {
         let known = known.filter(|place| self.had[*place].0.span.since == span.since);
         let place = match known {
             Some(place) => {
-                self.had[place].0.ended = None;
+                let had = &mut self.had[place].0;
+                (had.span, had.ended) = (span, None);
                 place
             }
             None => {
@@ -216,7 +217,11 @@ impl Sweep {
         match line {
             Line::Record { .. } => {}
             Line::State { at, gpus, open } => {
-                let now = at.unix();
+                // Nothing is counted twice, whatever a file says.
+                let now = match self.at {
+                    Some(_) => at.unix(),
+                    None => at.unix().max(self.left_at.unwrap_or(0)),
+                };
                 if self.at.is_some_and(|before| is_first && now > before) {
                     // Whatever was between the two files is not known.
                     self.left_at = self.at.take();
@@ -364,7 +369,7 @@ pub fn tally(directory: &Path, first: Day, last: Day, live: Option<Extent>) -> i
             bytes.truncate(usize::try_from(live.length).unwrap_or(usize::MAX));
         }
         let mut read = Vec::new();
-        if lines::read(&bytes, *month, |line| read.push(line)).is_err() {
+        if lines::read(&bytes, *month, |line, _| read.push(line)).is_err() {
             unreadable.push(*month);
             continue;
         }

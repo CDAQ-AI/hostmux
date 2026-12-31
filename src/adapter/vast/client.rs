@@ -184,12 +184,9 @@ impl Call {
     }
 
     /// Whether it only reads, so that it can be made again without a thought. What
-    /// writes rests on a look, and whoever asks for it looks again first.
+    /// writes rests on a look, and whoever asks for it looks again first. The earnings are not
+    /// asked for again either: that waits for hours, and nothing else waits for it.
     const fn is_read(&self) -> bool {
-        #[cfg(feature = "usage")]
-        if let Self::Earnings { .. } = self {
-            return true;
-        }
         self.kind() < 4
     }
 }

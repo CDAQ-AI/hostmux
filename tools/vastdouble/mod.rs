@@ -163,8 +163,8 @@ struct State {
     /// What is odd in the list of instances that is being read, page by page.
     odd_pages: Vec<Odd>,
     /// GPUs of this machine that someone has elsewhere, and what became of them.
-    /// What was earned: the answer as it is, and what each request asked for.
-    earned: Value,
+    /// What was earned: the status and the answer as they are, and what each request asked for.
+    earned: (u16, Value),
     earned_asked: Vec<String>,
     guarded: BTreeSet<u32>,
     /// Those of them that may be open until they are covered once.
@@ -470,7 +470,7 @@ impl Server {
                 after_instances: None,
                 after_offers: None,
                 odd_pages: Vec::new(),
-                earned: json!({ "per_machine": [], "per_day": [] }),
+                earned: (200, json!({ "per_machine": [], "per_day": [] })),
                 earned_asked: Vec::new(),
                 guarded: BTreeSet::new(),
                 exposed: BTreeSet::new(),
@@ -721,7 +721,12 @@ impl Double {
     /// Answers this to the next requests for what the host earned. It is as Vast documents it:
     /// nobody has seen a real one here.
     pub fn earn(&self, answer: Value) {
-        self.state().earned = answer;
+        self.earn_with(200, answer);
+    }
+
+    /// The same with another status.
+    pub fn earn_with(&self, status: u16, answer: Value) {
+        self.state().earned = (status, answer);
     }
 
     /// What each request for it asked, without the `?`.
@@ -1162,7 +1167,7 @@ impl Double {
             "earnings" => {
                 let mut state = self.state();
                 state.earned_asked.push(query.to_owned());
-                Some(Reply(200, state.earned.clone()))
+                Some(Reply(state.earned.0, state.earned.1.clone()))
             }
             "instances" => {
                 let reply = self.show_instances(key, query, now);

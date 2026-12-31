@@ -100,7 +100,8 @@ impl Line {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unreadable;
 
-/// Reads a month's file, and gives each line after the first in its order. What comes back is how
+/// Reads a month's file, and gives each line after the first in its order, with
+/// where it ends. What comes back is how
 /// many bytes of it are good.
 ///
 /// Only the last line can have been cut short, by a crash while it was being written. Nobody has
@@ -109,7 +110,11 @@ pub struct Unreadable;
 /// # Errors
 ///
 /// Another line cannot be read, or the file has another form. Some lines may have been given.
-pub fn read(bytes: &[u8], month: Month, mut each: impl FnMut(Line)) -> Result<usize, Unreadable> {
+pub fn read(
+    bytes: &[u8],
+    month: Month,
+    mut each: impl FnMut(Line, usize),
+) -> Result<usize, Unreadable> {
     let mut good = 0;
     let mut is_first = true;
     let mut rest = bytes;
@@ -132,7 +137,7 @@ pub fn read(bytes: &[u8], month: Month, mut each: impl FnMut(Line)) -> Result<us
         } else {
             match serde_json::from_slice(line) {
                 Ok(Line::Record { .. }) => return Err(Unreadable),
-                Ok(line) => each(line),
+                Ok(line) => each(line, good + end + 1),
                 Err(_) if after.is_empty() => break,
                 Err(_) => return Err(Unreadable),
             }

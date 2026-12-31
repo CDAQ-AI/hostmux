@@ -246,7 +246,7 @@ paths:
       parameters:
         - name: from
           in: query
-          description: The first day. The 30th up to `to` if it is not given.
+          description: The first day. The 30th up to `to` if it is not given. A period has 400 days at the most.
           schema: { $ref: "#/components/schemas/Day" }
         - name: to
           in: query
@@ -740,7 +740,7 @@ components:
               until: { $ref: "#/components/schemas/Time" }
         set_aside:
           type: array
-          description: The months whose record could not be read.
+          description: The months whose record could not be used.
           items:
             type: object
             required: [month, goes_on_at]

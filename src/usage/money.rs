@@ -50,12 +50,10 @@ impl Amount {
         }
     }
 
-    /// Whether the two are one sum but for the rounding of so many figures: a cent for each, and
-    /// one part in a hundred.
+    /// Whether the two are one sum but for the rounding of so many figures, a cent for each.
     #[must_use]
     pub fn is_near(self, other: Self, figures: usize) -> bool {
-        let cents = (figures as i128 + 1) * (PARTS / 100);
-        (self.0 - other.0).abs() <= cents + other.0.abs() / 100
+        (self.0 - other.0).abs() <= figures as i128 * (PARTS / 100)
     }
 
     /// The amount with so many decimals, for a person.

@@ -10,9 +10,9 @@ use super::answer::median;
 use super::earnings::{Earned, Earnings, HOUR, NoStatement, Source, Statement, Till};
 use super::lines::{Line, Span};
 use super::money::Amount;
-use super::record::{Keeper, RUNNING, Who};
+use super::record::{Keeper, MINUTE, RUNNING, Who};
 use super::tally::{Tally, tally};
-use super::{Day, KEPT_DAYS, Month};
+use super::{DAY, Day, KEPT_DAYS, Month};
 use crate::clock::{Clock, ManualClock, Timestamp};
 use crate::coordinator::book::Kind;
 use crate::names::{Class, GpuId, Marketplace};
@@ -70,7 +70,7 @@ impl Play {
             gpus: Some((0..self.gpus).map(gpu).collect::<BTreeSet<_>>()),
             open: self.open.clone(),
         };
-        self.keeper.follow(self.now, self.elapsed, who);
+        self.keeper.follow(self.now, self.elapsed, who, true);
     }
 
     /// Goes on for so many seconds, with a look every few.
@@ -241,23 +241,249 @@ fn a_machine_that_slept_recorded_nothing() {
 
 /// A clock that was wrong and is put right must not leave a record of the future.
 #[test]
-fn a_clock_that_is_set_back_sets_the_wrong_months_aside() {
+fn what_was_recorded_in_the_future_goes_once_the_clock_has_settled() {
     let directory = TempDir::new();
     let mut play = Play::new(directory.path(), "2031-05-05T00:00:00Z", 1);
     play.follow();
     play.go(2 * 3600);
     play.now = at("2026-01-10T00:00:00Z");
     play.follow();
-    play.go(60);
+    play.go(1800);
+    assert!(play.keeper.error().is_some());
+    assert_eq!(names(directory.path(), ".aside-"), [""; 0], "it waits");
+    play.go(1800 + 60);
+    assert_eq!(play.keeper.error(), None);
+    assert_eq!(names(directory.path(), "2031-05.jsonl.aside-").len(), 1);
     let tally = play.tally("2026-01-10", "2026-01-10");
-    assert_eq!(
-        (tally.total.idle, tally.since),
-        (60, Some(at("2026-01-10T00:00:00Z")))
-    );
-    assert_eq!(
-        names(directory.path(), ".aside-"),
-        ["2031-05.jsonl.aside-1768003200"]
-    );
+    assert!(tally.total.idle > 0 && tally.total.idle <= 60);
+}
+
+/// Many machines start with a clock that is wrong until it is set over the network. One look
+/// with it costs none of what is there.
+#[test]
+fn a_clock_that_is_wrong_for_a_moment_costs_nothing_else() {
+    // Behind by months, behind within the month, and ahead by hours and by a month. The last two
+    // have nothing but the record itself to know it by.
+    for (wrong, has_running) in [
+        ("2025-06-01T00:00:00Z", true),
+        ("2026-03-02T00:00:00Z", true),
+        ("2026-03-20T03:00:00Z", true),
+        ("2026-04-20T00:00:00Z", true),
+        ("2025-06-01T00:00:00Z", false),
+        ("2026-03-02T00:00:00Z", false),
+    ] {
+        let directory = TempDir::new();
+        let mut play = Play::new(directory.path(), "2026-02-27T00:00:00Z", 1);
+        play.begin("a", "vast", &[0], Kind::Renter);
+        for _ in 0..21 {
+            play.now = play.now.plus(Duration::from_secs(DAY));
+            play.elapsed += Duration::from_secs(DAY);
+            play.end("a");
+            play.begin("a", "vast", &[0], Kind::Renter);
+        }
+        if !has_running {
+            fs::remove_file(directory.path().join(RUNNING)).expect("it goes");
+        }
+        let before = rented(&play.tally("2026-02-27", "2026-03-31"), "vast");
+        assert_eq!(before, 21 * DAY);
+        let right = play.now.plus(Duration::from_secs(60));
+        play.now = at(wrong);
+        play.restart(0);
+        play.now = right;
+        play.elapsed += Duration::from_secs(30);
+        play.follow();
+        play.go(2 * 3600);
+        assert_eq!(play.keeper.error(), None, "{wrong}");
+        let tally = play.tally("2026-02-27", "2026-03-31");
+        assert!(rented(&tally, "vast") >= before + 3600, "{wrong}");
+        assert!(rented(&tally, "vast") <= before + 2 * 3600, "{wrong}");
+        assert!(tally.aside.is_empty(), "{wrong}");
+    }
+}
+
+/// If the clock was right all the same, nothing is claimed of the time that it went back over.
+#[test]
+fn a_clock_that_stays_behind_makes_up_no_time() {
+    let directory = TempDir::new();
+    let mut play = Play::new(directory.path(), "2026-01-10T00:00:00Z", 1);
+    play.begin("a", "vast", &[0], Kind::Renter);
+    play.go(10 * 3600);
+    play.now = at("2026-01-10T05:00:00Z");
+    play.restart(0);
+    play.go(2 * 3600);
+    let tally = play.tally("2026-01-10", "2026-01-10");
+    assert!(rented(&tally, "vast") <= 3600, "{:?}", tally.total);
+    assert_eq!(play.keeper.error(), None);
+}
+
+/// More changes than are kept while the disk takes none. What the end of the last run was is
+/// not lost over it.
+#[test]
+fn too_many_changes_for_a_full_disk_count_for_nobody() {
+    fn fails(_: &File) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::StorageFull))
+    }
+    for is_new_run in [true, false] {
+        let directory = TempDir::new();
+        let mut play = Play::new(directory.path(), "2026-01-10T00:00:00Z", 1);
+        play.begin("a", "vast", &[0], Kind::Renter);
+        play.go(3600);
+        if is_new_run {
+            play.keeper = keeper(directory.path());
+            play.now = play.now.plus(Duration::from_secs(DAY));
+        }
+        play.keeper.flush = fails;
+        play.follow();
+        for _ in 0..600 {
+            play.end("a");
+            play.go(1);
+            play.begin("a", "vast", &[0], Kind::Renter);
+        }
+        play.keeper.flush = |_| Ok(());
+        play.go(100);
+        let tally = play.tally("2026-01-10", "2026-01-12");
+        assert_eq!(tally.gaps.len(), 1, "{is_new_run}: {:?}", tally.gaps);
+        let most = 3600 + 600 + 100;
+        assert!(
+            rented(&tally, "vast") <= most,
+            "{is_new_run}: {}",
+            rented(&tally, "vast")
+        );
+    }
+}
+
+/// Nobody has to come or go for it to be noticed.
+#[test]
+fn files_that_go_away_are_missed_within_a_minute() {
+    let ways: [fn(&Path); 3] = [
+        |path| fs::remove_dir_all(path).expect("it goes"),
+        |path| fs::remove_file(path.join("2026-01.jsonl")).expect("it goes"),
+        |path| fs::write(path.join("2026-01.jsonl"), "").expect("it is emptied"),
+    ];
+    for (way, spoil) in ways.into_iter().enumerate() {
+        let directory = TempDir::new();
+        let mut play = Play::new(directory.path(), "2026-01-10T00:00:00Z", 1);
+        play.begin("a", "vast", &[0], Kind::Renter);
+        play.go(300);
+        spoil(directory.path());
+        play.go(300);
+        assert_eq!(play.keeper.error(), None, "{way}");
+        let tally = play.tally("2026-01-10", "2026-01-10");
+        assert!(rented(&tally, "vast") >= 200, "{way}");
+    }
+}
+
+/// While somebody waits for a hold, only the lines about it are written.
+#[test]
+fn a_grant_waits_for_one_write_alone() {
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    fn counts(_: &File) -> io::Result<()> {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+    let directory = TempDir::new();
+    let mut play = Play::new(directory.path(), "2026-01-10T00:00:00Z", 1);
+    play.begin("a", "vast", &[0], Kind::Renter);
+    play.keeper.flush = counts;
+    let grant = |play: &mut Play| {
+        play.open.clear();
+        let who = Who {
+            gpus: Some([gpu(0)].into()),
+            open: BTreeMap::new(),
+        };
+        play.keeper.follow(play.now, play.elapsed, who, false);
+        WRITES.swap(0, Ordering::SeqCst)
+    };
+    // The minute is over, so a look would write that it runs.
+    play.now = play.now.plus(MINUTE);
+    play.elapsed += MINUTE;
+    assert_eq!(grant(&mut play), 1);
+    // The clock jumped, so a look would read all of the month again.
+    play.now = play.now.plus(Duration::from_secs(7200));
+    assert_eq!(grant(&mut play), 0);
+}
+
+/// Another GPU, a GPU that is gone, a renter of another class, and a driver that says nothing.
+#[test]
+fn what_changes_beside_the_holders_is_recorded_too() {
+    let directory = TempDir::new();
+    let mut play = Play::new(directory.path(), "2026-01-10T00:00:00Z", 1);
+    play.begin("a", "vast", &[0], Kind::Renter);
+    play.go(300);
+    play.gpus = 3;
+    play.go(300);
+    // Unreadable: those of before count.
+    let who = Who {
+        gpus: None,
+        open: play.open.clone(),
+    };
+    play.now = play.now.plus(Duration::from_secs(30));
+    play.elapsed += Duration::from_secs(30);
+    play.keeper.follow(play.now, play.elapsed, who, true);
+    play.open.get_mut("a").expect("a renter").class = Class::Interruptible;
+    play.go(300);
+    let tally = play.tally("2026-01-10", "2026-01-10");
+    // The first look with three GPUs came 30 s after the last one with one.
+    assert_eq!(tally.total.idle, 2 * (270 + 30 + 300));
+    assert_eq!(rented(&tally, "vast"), 930);
+    assert_eq!(tally.had.len(), 1);
+    assert_eq!(tally.had[0].span.class, Class::Interruptible);
+}
+
+/// Whoever asks while lines are being written sees none of them, nor a month that began since.
+#[test]
+fn an_answer_ends_where_everything_is_on_the_disk() {
+    let directory = TempDir::new();
+    let mut play = Play::new(directory.path(), "2026-01-31T23:00:00Z", 1);
+    play.follow();
+    play.go(600);
+    let then = play.keeper.extent();
+    let before = play.tally("2026-01-31", "2026-02-01");
+    play.go(60);
+    play.begin("a", "vast", &[0], Kind::Renter);
+    play.go(2 * 3600);
+    let first = day("2026-01-31");
+    let tally = tally(directory.path(), first, day("2026-02-01"), then).expect("the record");
+    assert_eq!(tally, before);
+}
+
+/// Two who ask find the same damaged file, and the second must not take the new one away.
+#[test]
+fn a_new_record_is_not_set_aside_for_the_old_one() {
+    let directory = TempDir::new();
+    let mut play = Play::new(directory.path(), "2026-01-10T00:00:00Z", 1);
+    play.follow();
+    let file = directory.path().join("2026-01.jsonl");
+    fs::write(&file, "x\ny\n").expect("a damaged file");
+    let give_up = |play: &mut Play| {
+        let done = play.keeper.give_up(month("2026-01"), play.now);
+        done.expect("it is done");
+    };
+    give_up(&mut play);
+    give_up(&mut play);
+    play.go(60);
+    give_up(&mut play);
+    assert!(file.exists());
+    assert_eq!(names(directory.path(), "aside").len(), 1);
+}
+
+/// A file with times that go back can be read, and counts no second twice.
+#[test]
+fn a_day_has_no_more_than_its_seconds() {
+    let directory = TempDir::new();
+    let line = |what: &str, time: &str, more: &str| {
+        format!("{{\"{what}\":{{\"at\":\"2026-01-10T{time}:00Z\"{more}}}}}\n")
+    };
+    let state = ",\"gpus\":{\"GPU-0\":null},\"open\":[]";
+    let text = "{\"record\":{\"format\":1,\"month\":\"2026-01\"}}\n".to_owned()
+        + &line("state", "00:00", state)
+        + &line("stopped", "20:00", "")
+        + &line("state", "01:00", state)
+        + &line("stopped", "21:00", "");
+    fs::write(directory.path().join("2026-01.jsonl"), text).expect("a file");
+    let day = day("2026-01-10");
+    let tally = tally(directory.path(), day, day, None).expect("the record");
+    assert_eq!(tally.total.recorded, 21 * 3600);
 }
 
 fn names(directory: &Path, part: &str) -> Vec<String> {
@@ -576,8 +802,8 @@ fn amounts_are_added_without_rounding() {
     for wrong in [f64::NAN, f64::INFINITY, 1e16] {
         assert!(Amount::from_number(wrong).is_err());
     }
-    assert!(amount("100").is_near(amount("100.5"), 1));
-    assert!(!amount("100").is_near(amount("150"), 30));
+    assert!(amount("100").is_near(amount("100.01"), 1));
+    assert!(!amount("100").is_near(amount("100.02"), 1));
     assert_eq!(median(vec![5, 1, 9]), Some(5));
     assert_eq!(median(vec![4, 1, 9, 6]), Some(5));
     assert_eq!(median(Vec::new()), None);
@@ -588,6 +814,7 @@ type Said = Result<Statement, NoStatement>;
 /// A marketplace that says what the test gives it.
 struct Teller {
     marketplace: Marketplace,
+    about: &'static str,
     is_reported: bool,
     says: Mutex<Box<dyn FnMut(Day, Day) -> Said + Send>>,
 }
@@ -595,6 +822,10 @@ struct Teller {
 impl Earnings for Teller {
     fn marketplace(&self) -> &Marketplace {
         &self.marketplace
+    }
+
+    fn about(&self) -> String {
+        self.about.to_owned()
     }
 
     fn is_reported(&self) -> bool {
@@ -633,8 +864,19 @@ fn till(
     is_reported: bool,
     says: impl FnMut(Day, Day) -> Said + Send + 'static,
 ) -> Till {
+    till_about("one", directory, clock, is_reported, says)
+}
+
+fn till_about(
+    about: &'static str,
+    directory: &Path,
+    clock: &Arc<ManualClock>,
+    is_reported: bool,
+    says: impl FnMut(Day, Day) -> Said + Send + 'static,
+) -> Till {
     let teller = Teller {
         marketplace: name("vast"),
+        about,
         is_reported,
         says: Mutex::new(Box::new(says)),
     };
@@ -761,6 +1003,62 @@ fn kept_earnings_survive_a_cut_write() {
     let after = till(directory.path(), &clock, true, says);
     assert_eq!(after.kept()[0].statement, None);
     assert_eq!(names(directory.path(), "aside").len(), 1);
+}
+
+/// What was said of another machine is not this one's.
+#[test]
+fn what_was_said_about_something_else_is_not_shown() {
+    let directory = TempDir::new();
+    let clock = Arc::new(ManualClock::default());
+    let says = |_, last| Ok(statement(&[(last, "1")], Source::Reported));
+    let before = till(directory.path(), &clock, true, says);
+    before.look();
+    let other = till_about("another", directory.path(), &clock, true, says);
+    assert_eq!(other.kept()[0].statement, None);
+}
+
+/// Once nobody asks any more, the figures go when they are as old as the record can be. Those of
+/// a marketplace that refuses for that long go too.
+#[test]
+fn old_earnings_go_when_nobody_asks_any_more() {
+    let directory = TempDir::new();
+    let clock = Arc::new(ManualClock::default());
+    let mut is_first = true;
+    let till = till(
+        directory.path(),
+        &clock,
+        true,
+        move |_, last| match std::mem::take(&mut is_first) {
+            true => Ok(statement(&[(last, "1")], Source::Reported)),
+            false => Err(NoStatement::Failed {
+                message: "no".to_owned(),
+            }),
+        },
+    );
+    till.look();
+    let file = "earnings-vast";
+    let mut play = Play::new(directory.path(), "2026-01-01T00:00:00Z", 1);
+    play.go(7200);
+    let on = |play: &mut Play, days: u64| {
+        play.now = play.now.plus(Duration::from_secs(days * 86_400));
+        play.elapsed += Duration::from_secs(days * 86_400);
+        play.follow();
+    };
+    on(&mut play, 398);
+    assert_eq!(names(directory.path(), file).len(), 1);
+    on(&mut play, 3);
+    assert_eq!(names(directory.path(), file).len(), 0);
+
+    clock.advance(Duration::from_secs(401 * 86_400));
+    till.look();
+    let kept = &till.kept()[0];
+    assert!(
+        kept.statement
+            .as_ref()
+            .expect("a statement")
+            .days
+            .is_empty()
+    );
 }
 
 /// The answer to a question that was asked before the host cleared everything is not kept.

@@ -112,6 +112,12 @@ pub trait Earnings: Send + Sync {
     /// The marketplace.
     fn marketplace(&self) -> &Marketplace;
 
+    /// What the figures are about, if the settings can make that something else later, such as
+    /// the machine's number there. What was kept about another one is not used.
+    fn about(&self) -> String {
+        String::new()
+    }
+
     /// Whether the marketplace gives the figures itself. No estimate is taken from such a one.
     fn is_reported(&self) -> bool;
 
@@ -139,6 +145,7 @@ pub struct Trouble {
 pub struct Kept {
     format: u32,
     marketplace: Marketplace,
+    about: String,
     /// When it was last asked, whatever came of it. It is written before it is asked, so that a
     /// restart does not ask sooner.
     asked_at: Option<Timestamp>,
@@ -181,7 +188,7 @@ impl Till {
     pub fn new(directory: PathBuf, clock: Arc<dyn Clock>, readers: Vec<Arc<dyn Earnings>>) -> Self {
         let now = clock.now();
         let asked = readers.into_iter().map(|reader| {
-            let kept = take_up(&directory, reader.marketplace(), now);
+            let kept = take_up(&directory, &*reader, now);
             Asked {
                 reader,
                 kept,
@@ -291,6 +298,9 @@ impl Till {
                 it.failures += 1;
                 it.due = Some(self.clock.elapsed() + pause.min(LONGEST));
                 it.kept.trouble = Some(Trouble { at: now, why });
+                if let Some(said) = &mut it.kept.statement {
+                    said.days.retain(|day, _| *day >= today.back(KEPT_DAYS));
+                }
             }
         }
         // What cannot be written is still shown, and read again after a restart.
@@ -308,7 +318,7 @@ impl Till {
     pub(crate) fn clear_with<T>(&self, remove: impl FnOnce() -> T) -> T {
         let mut asked = self.asked();
         for it in asked.iter_mut() {
-            it.kept = nothing(it.reader.marketplace());
+            it.kept = nothing(&*it.reader);
         }
         remove()
     }
@@ -318,10 +328,11 @@ fn file_of(directory: &Path, marketplace: &Marketplace) -> PathBuf {
     directory.join(format!("{FILE}{marketplace}.json"))
 }
 
-fn nothing(marketplace: &Marketplace) -> Kept {
+fn nothing(reader: &dyn Earnings) -> Kept {
     Kept {
         format: FORMAT,
-        marketplace: marketplace.clone(),
+        marketplace: reader.marketplace().clone(),
+        about: reader.about(),
         asked_at: None,
         read_at: None,
         statement: None,
@@ -329,18 +340,28 @@ fn nothing(marketplace: &Marketplace) -> Kept {
     }
 }
 
-/// Reads what the last run kept. What cannot be understood is set aside.
-fn take_up(directory: &Path, marketplace: &Marketplace, now: Timestamp) -> Kept {
-    let file = file_of(directory, marketplace);
+/// The day on which the marketplace of this file was last asked, if the file says it.
+pub(super) fn last_asked(bytes: &[u8]) -> Option<Timestamp> {
+    serde_json::from_slice::<Kept>(bytes).ok()?.asked_at
+}
+
+/// Reads what the last run kept. What cannot be understood, or is about something else, is set
+/// aside.
+fn take_up(directory: &Path, reader: &dyn Earnings, now: Timestamp) -> Kept {
+    let file = file_of(directory, reader.marketplace());
     let Ok(bytes) = fs::read(&file) else {
-        return nothing(marketplace);
+        return nothing(reader);
     };
     let kept: Option<Kept> = serde_json::from_slice(&bytes).ok();
-    let kept = kept.filter(|kept| kept.format == FORMAT && kept.marketplace == *marketplace);
+    let kept = kept.filter(|kept| {
+        kept.format == FORMAT
+            && kept.marketplace == *reader.marketplace()
+            && kept.about == reader.about()
+    });
     kept.unwrap_or_else(|| {
         // If it cannot be renamed, the next statement replaces it.
         let _ = set_aside(&file, now);
-        nothing(marketplace)
+        nothing(reader)
     })
 }
 

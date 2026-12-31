@@ -73,6 +73,10 @@ impl Earnings for EarningsReader {
         &self.name
     }
 
+    fn about(&self) -> String {
+        format!("machine {}", self.client.machine())
+    }
+
     fn is_reported(&self) -> bool {
         true
     }
@@ -135,7 +139,8 @@ fn statement(
     for it in &said.per_machine {
         of_machine += parts(&it.earned)?.into_iter().sum();
     }
-    if !of_days.is_near(of_machine, days.len()) {
+    let is_there = !said.per_machine.is_empty() || of_days == Amount::default();
+    if !is_there || !of_days.is_near(of_machine, days.len().max(1)) {
         return Err(failed(
             "the days in Vast's answer do not add up to what it says of this machine",
         ));

@@ -102,7 +102,7 @@ A key cannot be changed in place here: remove `/etc/hostmux/vast.key` and run `s
 
 - hostmux asks [Vast's own report](https://docs.vast.ai/api-reference/billing/show-earnings) for this machine's days, at most once an hour. Nothing is estimated.
 - The same answer has your account's name, address and tax details. hostmux does not read them out of it, so they are neither kept nor shown nor logged.
-- An answer that is about another machine too, or whose days do not add up to what it says of this machine, is not used.
+- An answer that is about another machine too, or whose days do not add up to what it says of this machine to within a cent for each day, is not used.
 - Vast's documents do not say whether its fee is taken off these figures, so `usage` says that it is not known. The balance is the whole account's, and not this machine's alone.
 - Payouts are only in Vast's console.
 - This was built from Vast's documents and tested against a double of Vast. It has not yet asked Vast itself.

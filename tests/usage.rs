@@ -440,6 +440,7 @@ fn options_that_do_not_go_together_are_refused() {
         &["--days", "3", "--from", "2026-01-01"],
         &["--from", "2026-01-02", "--to", "2026-01-01"],
         &["--from", "yesterday"],
+        &["--from", "2020-01-01"],
         &["--json", "--csv"],
         &["--by-day", "--rentals"],
         &["--follow", "--csv"],
@@ -595,6 +596,41 @@ fn a_random_history_adds_up() {
     let total = &answer["total"];
     let all = sum + total["idle_s"].as_u64().expect("seconds");
     assert_eq!(all, 3 * total["recorded_s"].as_u64().expect("seconds"));
+}
+
+/// The record follows what a look finds: a renter whom one look misses is there again.
+#[test]
+fn a_renter_who_is_missed_once_never_left() {
+    let scene = Scene::new(1);
+    let gpu = scene.world.gpu(0);
+    scene.world.markets[0].rent(&gpu, Class::OnDemand);
+    scene.go(60);
+    scene.world.markets[0].finish(&gpu);
+    scene.go(5);
+    let answer = scene.json(&[]);
+    assert!(answer["rentals"][0]["ended"].is_string(), "{answer}");
+    scene.world.markets[0].rent(&gpu, Class::OnDemand);
+    scene.go(60);
+    let answer = scene.json(&[]);
+    assert_eq!(answer["rentals"].as_array().map(Vec::len), Some(1));
+    assert_eq!(answer["rentals"][0]["ended"], Value::Null);
+}
+
+/// hostmux's own tests are no marketplace's.
+#[test]
+fn a_rehearsal_is_no_marketplace() {
+    let scene = Scene::new(1);
+    let test = HoldRequest {
+        kind: Kind::Rehearsal,
+        ..scene.world.request("test", &[0])
+    };
+    let test = scene.coordinator.create_hold(&Caller::Host, &test);
+    test.expect("a hold");
+    scene.go(60);
+    let answer = scene.json(&[]);
+    assert_eq!(answer["total"]["tested_s"], 60);
+    let rows = answer["marketplaces"].as_array().expect("rows");
+    assert!(rows.iter().all(|row| row["marketplace"] != "hostmux"));
 }
 
 /// A hold that is only kept has no renter, and one inside it has.
@@ -777,7 +813,7 @@ mod vast {
 
         // Whatever goes wrong, the figures of before are there, with their time.
         type Fault = fn(&vastdouble::Server);
-        let faults: [(Fault, &str); 6] = [
+        let faults: [(Fault, &str); 9] = [
             (
                 |vast| vast.fault(|it| it.status = Some(500)),
                 "Vast answered 500",
@@ -801,13 +837,33 @@ mod vast {
                 "do not add up",
             ),
             (
+                |vast| {
+                    // Within a cent for each day, and still nothing of this machine.
+                    let days = [0, 1, 2, 3].map(|day| (FIRST + day, 0.005, 0.0, 0.0, 0.0));
+                    let mut other = answer(&days);
+                    other["per_machine"] = json!([]);
+                    vast.earn(other);
+                },
+                "do not add up",
+            ),
+            (
+                |vast| vast.fault(|it| it.status = Some(429)),
+                "Vast answered 429",
+            ),
+            (
+                |vast| vast.fault(|it| it.status = Some(503)),
+                "Vast answered 503",
+            ),
+            (
                 |vast| vast.earn(json!({ "email": "planted@example.com" })),
                 "failed",
             ),
         ];
         for (at, (fault, says)) in faults.into_iter().enumerate() {
             fault(&earning.vast);
+            let requests = earning.vast.log().len();
             let said = earning.ask_later(24);
+            assert_eq!(earning.vast.log().len(), requests + 1, "{at}: asked once");
             assert_eq!(said["amount"], "14.10", "{said}");
             assert_eq!(said["read_at"], "2026-01-02T02:00:00Z");
             assert!(said["trouble"].to_string().contains(says), "{at}: {said}");
@@ -833,11 +889,22 @@ mod vast {
         let earning = Earning::new();
         earning.vast.earn(answer(&[(FIRST, 4321.5, 0.0, 0.0, 0.0)]));
         earning.ask_later(1);
-        earning.vast.fault(|it| it.status = Some(401));
-        earning.ask_later(24);
+        // Refusals and answers that cannot be read hold it too.
+        let mut odd = answer(&[(FIRST, 1.0, 0.0, 0.0, 0.0)]);
+        odd["per_day"][0]["day"] = json!(PLANTED[2]);
+        let mut troubles = String::new();
+        for (status, said) in [(500, &odd), (401, &odd), (403, &odd), (200, &odd)] {
+            earning.vast.earn_with(status, said.clone());
+            troubles += &earning.ask_later(24)["trouble"].to_string();
+        }
+        assert_eq!(
+            troubles.matches("\"kind\":\"failed\"").count(),
+            4,
+            "{troubles}"
+        );
         let scene = &earning.scene;
         let from = &["--from", "2026-01-01"][..];
-        let mut all = String::new();
+        let mut all = troubles;
         for form in [
             &[][..],
             &["--json"],

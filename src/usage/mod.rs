@@ -89,11 +89,17 @@ impl Usage {
     }
 
     /// Writes down who has the GPUs now. When it returns, that is on the disk, or it is written
-    /// at the next call. Gives the reason if it could not be written and could before.
-    pub fn follow(&self, now: Timestamp, elapsed: Duration, who: Who) -> Option<String> {
+    /// at the next look. `is_look` says that nobody waits for it. Gives the reason if it could not be written and could before.
+    pub fn follow(
+        &self,
+        now: Timestamp,
+        elapsed: Duration,
+        who: Who,
+        is_look: bool,
+    ) -> Option<String> {
         let mut keeper = self.keeper();
         let was_well = keeper.error().is_none();
-        keeper.follow(now, elapsed, who);
+        keeper.follow(now, elapsed, who, is_look);
         let error = keeper.error().filter(|_| was_well);
         error.map(str::to_owned)
     }
@@ -294,6 +300,8 @@ struct Files {
     aside: Vec<(Month, String)>,
     /// What else was set aside, and when.
     others: Vec<(u64, String)>,
+    /// What marketplaces said of earnings.
+    earnings: Vec<String>,
 }
 
 impl Files {
@@ -314,6 +322,7 @@ impl Files {
                 Month::try_from(month.to_owned()).ok()
             };
             match name.split_once(ASIDE) {
+                None if earnings::is_kept(&name) => files.earnings.push(name),
                 None => files.months.extend(month(&name)),
                 Some((first, at)) => match (month(first), at.parse()) {
                     (Some(month), _) => files.aside.push((month, name)),

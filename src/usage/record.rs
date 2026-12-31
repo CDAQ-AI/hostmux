@@ -4,8 +4,9 @@
 //!   differs from what it wrote before. So a line that could not be written is written later,
 //!   with the time that it is about.
 //! - **Every line is on the disk before the coordinator goes on.** A release or a block waits for
-//!   that one write as it waits for the write of the holds, and for nothing else: a write that
-//!   fails is tried again at the next look, and nobody is refused anything for it.
+//!   that one write as it waits for the write of the holds, and for nothing else: all that takes
+//!   longer is left to the coordinator's own look. A write that fails is tried again there, and
+//!   nobody is refused anything for it.
 //! - **What it did not see is not recorded.** `running.json` says each minute that the coordinator
 //!   is at work. After a stop, the time from the last word of that to the next start is left open.
 
@@ -18,7 +19,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::lines::{self, Line, Span};
-use super::{DAY, Day, Files, KEPT_DAYS, Month, make, set_aside};
+use super::{DAY, Day, Files, KEPT_DAYS, Month, earnings, make, set_aside};
 use crate::clock::Timestamp;
 use crate::file::{flush, replace};
 use crate::names::GpuId;
@@ -26,16 +27,17 @@ use crate::names::GpuId;
 /// The file that says when the coordinator was last at work.
 pub(super) const RUNNING: &str = "running.json";
 /// How often it is written.
-const MINUTE: Duration = Duration::from_secs(60);
+pub(super) const MINUTE: Duration = Duration::from_secs(60);
 /// The two clocks may differ by so many seconds between two looks. Beyond it the machine slept,
 /// or its clock was set, and the time between is not recorded.
 const MOST_DRIFT: u64 = 60;
 /// A file with a time that lies further ahead than this was written while the clock was wrong.
 const MOST_AHEAD: u64 = 3600;
-/// The clock has gone evenly for this long before anything is deleted by what it says.
+/// The clock has gone evenly for this long before anything is removed by what it says. A machine
+/// that has just started can have a clock that is wrong for a while.
 const STEADY: Duration = Duration::from_secs(3600);
 /// The most lines that wait for a disk that takes none.
-const MOST_WAITING: usize = 10_000;
+const MOST_WAITING: usize = 1_000;
 
 /// Who has the GPUs at one moment.
 #[derive(Clone, Debug, Default)]
@@ -90,6 +92,10 @@ pub struct Keeper {
     /// The day on which what is too old was last deleted.
     trimmed: Option<Day>,
     error: Option<String>,
+    /// After an attempt to take up the record that failed, when the next one is due.
+    again: Duration,
+    /// The line that says where the last run ended, until it is on the disk.
+    end_of_last: Option<(Month, String)>,
 }
 
 /// What a file says at its end.
@@ -99,6 +105,8 @@ struct Tail {
     at: Timestamp,
     is_stopped: bool,
     gpus: BTreeSet<GpuId>,
+    /// What is good of it goes on to a time that has not come.
+    is_ahead: bool,
 }
 
 impl Keeper {
@@ -120,6 +128,8 @@ impl Keeper {
             said: None,
             trimmed: None,
             error: None,
+            again: Duration::ZERO,
+            end_of_last: None,
         }
     }
 
@@ -154,26 +164,49 @@ impl Keeper {
         })
     }
 
-    /// Writes down what has changed. `elapsed` is the clock that never jumps.
-    pub fn follow(&mut self, now: Timestamp, elapsed: Duration, who: Who) {
+    /// Writes down what has changed. `elapsed` is the clock that never jumps. `is_look` says that
+    /// it is the coordinator's own look, for which nobody waits.
+    pub fn follow(&mut self, now: Timestamp, elapsed: Duration, who: Who, is_look: bool) {
         let is_even = self.last.is_some_and(|(at, then)| {
             let due = at.plus(elapsed.saturating_sub(then));
             due.unix().abs_diff(now.unix()) <= MOST_DRIFT
         });
+        let goes_on = self.is_taken_up && is_even;
+        if !is_look {
+            if goes_on {
+                self.compare(now, who);
+                self.error = self.write().err().map(|error| error.to_string());
+                self.last = Some((now, elapsed));
+            }
+            // Otherwise the next look sees what is so then.
+            return;
+        }
         if !is_even {
             self.steady_since = elapsed;
+            self.again = elapsed;
         }
-        let done = match self.is_taken_up && is_even {
-            true => {
-                self.compare(now, who);
-                self.write()
-            }
-            false => self.take_up(now, who),
-        };
         self.last = Some((now, elapsed));
+        let done = if goes_on {
+            self.compare(now, who);
+            self.write()
+        } else if elapsed < self.again {
+            return;
+        } else {
+            self.again = elapsed + MINUTE;
+            let is_steady = elapsed >= self.steady_since + STEADY;
+            self.take_up(now, who, is_steady)
+        };
         let done = done.and_then(|()| {
             if self.is_taken_up && self.said.is_none_or(|said| elapsed >= said + MINUTE) {
-                self.say_running()?;
+                let said = self.is_there().and_then(|()| self.say_running());
+                if said
+                    .as_ref()
+                    .is_err_and(|it| it.kind() == io::ErrorKind::NotFound)
+                {
+                    // Somebody took it away. The record begins anew at the next look.
+                    self.begin_anew();
+                }
+                said?;
                 self.said = Some(elapsed);
             }
             Ok(())
@@ -189,23 +222,42 @@ impl Keeper {
 
     /// Goes on with what is there, or begins anew: at a start, after the clock jumped, and after
     /// the record was cleared or a file was set aside.
-    fn take_up(&mut self, now: Timestamp, who: Who) -> io::Result<()> {
+    ///
+    /// A record that goes further than the clock says that the clock is wrong, or that it was. It
+    /// is left alone until the clock has gone evenly for an hour. Then what lies ahead goes.
+    fn take_up(&mut self, now: Timestamp, who: Who, is_steady: bool) -> io::Result<()> {
         // What this run knows of its own end is better than what it said last.
         let known = self.sure.filter(|_| self.is_taken_up);
         self.is_taken_up = false;
         self.sure = None;
         self.waiting.clear();
         self.lengths.clear();
+        self.end_of_last = None;
         make(&self.directory)?;
         let month = Month::of(now);
         let mut tail = None;
         let mut is_followed = false;
+        let wait = || {
+            let why = "the record goes further than the machine's clock. If the clock is right, the \
+                       record goes on within the hour";
+            Err(io::Error::other(why))
+        };
+        let is_ahead = |at: &Timestamp| at.unix() > now.unix() + MOST_AHEAD;
+        let running = self.last_running();
+        if running.as_ref().is_some_and(is_ahead) && !is_steady {
+            return wait();
+        }
         for there in Files::of(&self.directory)?.months.into_iter().rev() {
             let path = self.directory.join(there.file());
+            if there > month && !is_steady {
+                return wait();
+            }
             if there <= month {
-                let found = tail_of(there, &fs::read(&path)?);
-                let is_ahead = |it: &Tail| it.at.unix() > now.unix() + MOST_AHEAD;
-                if let Some(found) = found.filter(|it| !is_ahead(it)) {
+                let found = tail_of(there, &fs::read(&path)?, now);
+                if found.as_ref().is_some_and(|it| it.is_ahead) && !is_steady {
+                    return wait();
+                }
+                if let Some(found) = found.and_then(Tail::usable) {
                     tail = Some(found);
                     break;
                 }
@@ -222,11 +274,14 @@ impl Keeper {
         if let Some(tail) = tail {
             self.lengths.insert(tail.month, tail.length);
             if !tail.is_stopped && !(is_followed && tail.month < month) {
-                let until = known.or_else(|| self.last_running()).unwrap_or(tail.at);
+                let until = known
+                    .or(running.filter(|at| !is_ahead(at)))
+                    .unwrap_or(tail.at);
                 let end = now.unix().min(tail.month.end());
                 let until = until.unix().min(end).max(tail.at.unix());
                 let at = Timestamp::from_unix(until);
-                self.waiting.push((tail.month, Line::Stopped { at }.text()));
+                self.end_of_last = Some((tail.month, Line::Stopped { at }.text()));
+                self.waiting.extend(self.end_of_last.clone());
             }
             self.at = now.max(tail.at);
         } else {
@@ -266,12 +321,15 @@ impl Keeper {
         new.sort_by_key(|(at, _)| *at);
         let new = new.into_iter().map(|(_, line)| (month, line.text()));
         self.waiting.extend(new);
+        // An interruptible renter can become an on-demand one.
+        let is_other = |(id, span)| self.open.get(id).is_some_and(|before| before != span);
+        let has_other = who.open.iter().any(is_other);
         self.open = who.open;
-        let has_changed = who
+        let has_new_gpus = who
             .gpus
             .as_ref()
             .is_some_and(|gpus| !gpus.iter().eq(self.gpus.keys()));
-        if let Some(gpus) = who.gpus.filter(|_| has_changed) {
+        if let Some(gpus) = who.gpus.filter(|_| has_new_gpus) {
             let idle = |gpu: &GpuId| self.gpus.get(gpu).copied().flatten();
             self.gpus = gpus
                 .into_iter()
@@ -279,7 +337,7 @@ impl Keeper {
                 .collect();
         }
         self.see_idle();
-        if has_changed {
+        if has_new_gpus || has_other {
             self.say_all();
         }
         if self.waiting.len() > MOST_WAITING {
@@ -288,6 +346,8 @@ impl Keeper {
             let (written, sure) = (self.lengths.keys().next_back(), self.sure);
             if let (Some(written), Some(at)) = (written, sure) {
                 self.waiting.push((*written, Line::Stopped { at }.text()));
+            } else {
+                self.waiting.extend(self.end_of_last.clone());
             }
             self.say_all();
         }
@@ -339,6 +399,7 @@ impl Keeper {
             self.waiting.drain(..count);
         }
         self.sure = Some(self.at);
+        self.end_of_last = None;
         Ok(())
     }
 
@@ -357,14 +418,25 @@ impl Keeper {
         let path = self.directory.join(month.file());
         let mut file = OpenOptions::new().write(true).open(path)?;
         if file.metadata()?.len() < length {
-            let why = "the rental record is shorter than it was written";
-            return Err(io::Error::new(io::ErrorKind::NotFound, why));
+            return Err(cut_short());
         }
         file.set_len(length)?;
         file.seek(SeekFrom::Start(length))?;
         file.write_all(text.as_bytes())?;
         (self.flush)(&file)?;
         Ok(length + text.len() as u64)
+    }
+
+    /// Whether the file that is written to is still what it was.
+    fn is_there(&self) -> io::Result<()> {
+        let Some((month, length)) = self.lengths.iter().next_back() else {
+            return Ok(());
+        };
+        let there = fs::metadata(self.directory.join(month.file()))?.len();
+        match there < *length {
+            true => Err(cut_short()),
+            false => Ok(()),
+        }
     }
 
     fn say_running(&self) -> io::Result<()> {
@@ -384,7 +456,8 @@ impl Keeper {
         (running.format == lines::FORMAT).then_some(running.at)
     }
 
-    /// Deletes the months that are older than what is kept, and what was set aside then.
+    /// Deletes the months that are older than what is kept, what was set aside then, and what a
+    /// marketplace said that nobody has asked since.
     fn trim(&self, now: Timestamp) -> io::Result<()> {
         let oldest = now.unix().saturating_sub(KEPT_DAYS * DAY);
         let files = Files::of(&self.directory)?;
@@ -395,6 +468,14 @@ impl Keeper {
         let names = old.map(|it| it.1).chain(others.map(|it| it.1));
         for name in names {
             fs::remove_file(self.directory.join(name))?;
+        }
+        // A marketplace that is still asked has been asked since.
+        for name in files.earnings {
+            let path = self.directory.join(name);
+            let asked = earnings::last_asked(&fs::read(&path)?);
+            if asked.is_some_and(|at| at.unix() <= oldest) {
+                fs::remove_file(path)?;
+            }
         }
         Ok(())
     }
@@ -410,16 +491,26 @@ impl Keeper {
         super::clear(&self.directory)
     }
 
-    /// Sets a month aside that turned out not to be readable.
+    /// Sets a month aside that turned out not to be readable. Two can find that at once, and a new
+    /// one may be there already: it is left alone.
     ///
     /// # Errors
     ///
     /// It is still where it was.
     pub fn give_up(&mut self, month: Month, now: Timestamp) -> io::Result<()> {
+        let path = self.directory.join(month.file());
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        if lines::read(&bytes, month, |_, _| ()).is_ok() {
+            return Ok(());
+        }
         if self.lengths.contains_key(&month) {
             self.begin_anew();
         }
-        set_aside(&self.directory.join(month.file()), now)
+        set_aside(&path, now)
     }
 
     fn begin_anew(&mut self) {
@@ -427,28 +518,60 @@ impl Keeper {
         self.sure = None;
         self.lengths.clear();
         self.waiting.clear();
+        self.end_of_last = None;
         self.said = None;
+        self.again = Duration::ZERO;
     }
 }
 
-/// What a month's file says at its end. `None` if it is of no use.
-fn tail_of(month: Month, bytes: &[u8]) -> Option<Tail> {
+fn cut_short() -> io::Error {
+    let why = "the rental record is shorter than it was written";
+    io::Error::new(io::ErrorKind::NotFound, why)
+}
+
+impl Tail {
+    /// It, if it says anything of a time that has come.
+    fn usable(self) -> Option<Self> {
+        (self.length > 0).then_some(self)
+    }
+}
+
+/// What a month's file says up to now, at its end. `None` if it is of no use. One whose lines all
+/// lie ahead has no length.
+fn tail_of(month: Month, bytes: &[u8], now: Timestamp) -> Option<Tail> {
+    // The end of what lies not ahead, when that was, and whether it is a stop.
     let mut last = None;
     let mut known = None;
-    let length = lines::read(bytes, month, |line| {
-        last = line
-            .at()
-            .map(|at| (at, matches!(line, Line::Stopped { .. })));
+    let mut is_ahead = false;
+    let read = lines::read(bytes, month, |line, end| {
+        let Some(at) = line.at() else { return };
+        is_ahead |= at.unix() > now.unix() + MOST_AHEAD;
+        if is_ahead {
+            return;
+        }
+        last = Some((end as u64, at, matches!(line, Line::Stopped { .. })));
         if let Line::State { gpus, .. } = line {
             known = Some(gpus.into_keys().collect());
         }
     });
-    let ((at, is_stopped), gpus) = (last?, known?);
-    Some(Tail {
-        month,
-        length: length.ok()? as u64,
-        at,
-        is_stopped,
-        gpus,
-    })
+    read.ok()?;
+    match (last, known) {
+        (Some((length, at, is_stopped)), Some(gpus)) => Some(Tail {
+            month,
+            length,
+            at,
+            is_stopped,
+            gpus,
+            is_ahead,
+        }),
+        _ if is_ahead => Some(Tail {
+            month,
+            length: 0,
+            at: now,
+            is_stopped: false,
+            gpus: BTreeSet::new(),
+            is_ahead,
+        }),
+        _ => None,
+    }
 }

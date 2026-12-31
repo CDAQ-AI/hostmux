@@ -1097,6 +1097,7 @@ fn what_is_said_of_the_record_is_as_the_document_says() {
         "from=today",
         "to=2026-02-30",
         "x=1",
+        "from=1990-01-01",
         "from=2026-02-01&to=2026-01-01",
         "from=2026-01-01&from=2026-01-01",
     ] {

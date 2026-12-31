@@ -721,7 +721,7 @@ impl Coordinator {
                 state.book.holds.retain(|hold| !hold.abandoned);
                 let _ = self.save(&mut state);
             }
-            self.write_usage(&state);
+            self.write_usage(&state, true);
             self.announce(&mut state);
         }
         self.settle(&mut desk);
@@ -1093,19 +1093,19 @@ impl Coordinator {
     /// or undone if the record cannot be written: the host is told once, and the next look
     /// writes what is missing.
     #[cfg(feature = "usage")]
-    fn write_usage(&self, state: &State) {
+    fn write_usage(&self, state: &State, is_look: bool) {
         let Some(usage) = &self.usage else {
             return;
         };
         let (now, elapsed) = (self.parts.clock.now(), self.parts.clock.elapsed());
-        if let Some(why) = usage.follow(now, elapsed, usage::who(state)) {
+        if let Some(why) = usage.follow(now, elapsed, usage::who(state), is_look) {
             self.parts.alerts.raise(&Alert::UsageNotRecorded(why));
         }
     }
 
     #[cfg(not(feature = "usage"))]
     #[allow(clippy::unused_self)]
-    const fn write_usage(&self, _: &State) {}
+    const fn write_usage(&self, _: &State, _: bool) {}
 
     /// The rental record, if one is kept, with every marketplace that is connected.
     #[cfg(feature = "usage")]
@@ -1585,7 +1585,7 @@ impl Coordinator {
                 trouble.unshown.clear();
             }
         }
-        self.write_usage(state);
+        self.write_usage(state, false);
         self.announce(state);
         Ok(state.show(&state.book.holds[at]))
     }
@@ -1709,7 +1709,7 @@ impl Coordinator {
             state.book.sharing = sharing;
             return Err(refusal);
         }
-        self.write_usage(state);
+        self.write_usage(state, false);
         self.announce(state);
         Ok(hold)
     }

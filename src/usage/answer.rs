@@ -207,7 +207,8 @@ impl Answer {
     ) -> Self {
         let mut names: Vec<&Marketplace> = everyone.iter().collect();
         names.extend(tally.total.rented.keys());
-        names.extend(tally.had.iter().map(|had| &had.span.marketplace));
+        let renters = tally.had.iter().filter(|it| it.span.kind == Kind::Renter);
+        names.extend(renters.map(|it| &it.span.marketplace));
         names.sort();
         names.dedup();
         let marketplaces = names.into_iter().map(|name| row(name, &tally)).collect();

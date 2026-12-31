@@ -30,7 +30,7 @@ Idle             372.7  25.9%
 | Option | What it does |
 | --- | --- |
 | `--days <number>` | The last days up to today, 400 at the most |
-| `--from <day>`, `--to <day>` | From and up to a day, both counted, as in `2026-01-31` |
+| `--from <day>`, `--to <day>` | From and up to a day, both counted, as in `2026-01-31`, 400 days at the most |
 | `--by-day` | A row for each day |
 | `--rentals` | A row for each rental, with its GPUs and its times |
 | `--json` | All of it for a program, as `getUsage` in [the local interface's document](../api/local/openapi.yaml), with `format` and `hostmux` added |
@@ -65,8 +65,9 @@ What to know about them:
 
 - **Days are in UTC,** as marketplaces count them. Earnings of a day that is not over still grow.
 - **On a watched marketplace, each GPU counts as one rental.** hostmux sees there which GPUs have a renter, and not which of them belong together. The hours are not affected.
-- **A renter on a watched marketplace counts from when hostmux saw them,** a few seconds after they came, until it was sure that they had gone.
+- **A renter on a watched marketplace counts from when hostmux saw them,** a few seconds after they came, until the first look that did not find them. If the next look finds them again, they never left.
 - **Up to a minute is missing at each start of the coordinator.** While nothing changes it writes once a minute that it still runs, so the time from the last such note to the next start is not recorded. Each change is written at once.
+- **While the machine's clock is behind the record, nothing is recorded,** and `status` says so. Usually the clock is wrong for a moment after a start. If it still is behind after an hour, hostmux takes it for right, and what was recorded ahead of it goes.
 - **If two marketplaces had a renter on one GPU,** which hostmux is there to prevent, the hours count for the one who came first.
 
 ## Earnings
@@ -85,7 +86,7 @@ It shows its plan first, with the permission that the key needs, and changes not
 
 hostmux cannot read what was earned on any other marketplace yet.
 
-- **The coordinator asks at most once an hour,** and less often while the marketplace refuses or fails. The question names this machine and the days, and nothing else. No figure ever leaves the machine.
+- **The coordinator asks at most once an hour,** with one request, and less often while the marketplace refuses or fails. The question names this machine and the days, and nothing else. No figure ever leaves the machine.
 - **If a marketplace fails,** `usage` shows the last figures with the time at which they were read, and says why there are no newer ones. The hours come from the record alone and do not change.
 - **If the key lacks the permission,** `usage` says that earnings are not turned on for it. Holds and blocks go on as before.
 - **An estimate is always marked `~`,** and `usage` says so in words. There is none for a marketplace that reports.
@@ -101,9 +102,9 @@ Everything is in `/var/lib/hostmux/usage`, which only the coordinator's own user
 | `2026-01.jsonl` | The changes of one month: which GPUs, which marketplace, the kind of renter, and when. One JSON object on each line. No name, address or key of a renter, because hostmux knows none |
 | `running.json` | Until when the coordinator last ran |
 | `earnings-vast.json` | What the marketplace last said, day by day, and when |
-| `….aside-<number>` | A file that could not be read. hostmux keeps it and goes on with a new one, and `usage` says from when |
+| `….aside-<number>` | A file that could not be used, because it is damaged or of a time that has not come. hostmux keeps it and goes on with a new one, and `usage` says from when |
 
-What is older than 400 days is removed. Nothing is sent anywhere. Only root is shown any of it: no marketplace's agent learns what another one had or earned.
+What is older than 400 days is removed. The figures of a marketplace that is not asked any more go 400 days after the last question. Nothing is sent anywhere. Only root is shown any of it: no marketplace's agent learns what another one had or earned.
 
 **The record decides nothing.** Who has a GPU is in `holds.json` and never here. If the record cannot be written, because the disk is full for example, holds are granted and released as before as long as `holds.json` can be. You get [an alert](status.md#a-command-of-your-own-that-is-told), `status` says so, and what happened meanwhile is written once that works again.
 
@@ -113,4 +114,4 @@ To remove all of it:
 sudo hostmux usage clear
 ```
 
-It asks for a typed `yes`, cannot be undone, and touches no hold. A new record begins at once. If earnings are on, the marketplace is asked for them again within the hour, so turn them off first if you do not want that. `hostmux uninstall` [leaves the directory](uninstall.md#what-it-leaves).
+It asks for a typed `yes`, cannot be undone, and touches no hold. A new record begins at once. If earnings are on, the marketplace is asked for them again within the hour, so turn them off first if you do not want that. A coordinator that starts again after a clear asks at once. `hostmux uninstall` [leaves the directory](uninstall.md#what-it-leaves).

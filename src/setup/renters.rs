@@ -77,7 +77,9 @@ fn wanted(args: &[&str], today: Day) -> Option<Wanted> {
     }
     let last = to.unwrap_or(today);
     let first = from.unwrap_or_else(|| last.back(days.unwrap_or(DAYS) - 1));
-    let is_clear = (from.is_none() || days.is_none()) && first <= last;
+    let is_clear = (from.is_none() || days.is_none())
+        && first <= last
+        && last.number() - first.number() < KEPT_DAYS;
     let has_period = days.is_some() || from.is_some() || to.is_some();
     let is_alone = !has_period && rows.is_none() && form != Some(Form::Csv);
     (is_clear && (!follow || is_alone)).then_some(Wanted {
@@ -175,7 +177,7 @@ fn clear(kit: &Kit, session: &mut Session<'_>) -> io::Result<Exit> {
     let look = act.as_look();
     let own = SystemClock::default();
     let today = Day::of(session.clock.unwrap_or(&own).now());
-    let answer = match ask(look, kit, today.back(KEPT_DAYS), today) {
+    let answer = match ask(look, kit, today.back(KEPT_DAYS - 1), today) {
         Ok(answer) => answer,
         Err((exit, why)) => return refuse(exit, &why, session),
     };
@@ -436,7 +438,7 @@ fn write_aside(out: &mut dyn Write, answer: &Value) -> io::Result<()> {
             None => "The record does not go on in this period.".to_owned(),
         };
         let says = format!(
-            "The record of {} could not be read, and its file was set aside. What was in it is not \
+            "The record of {} could not be used, and its file was set aside. What was in it is not \
              in any figure here. {again}",
             text(&aside["month"])
         );

@@ -3,7 +3,7 @@
 use super::{Reply, bad, ok, problem, refused};
 use crate::coordinator::{Caller, Coordinator, Refusal};
 use crate::http::Request;
-use crate::usage::Day;
+use crate::usage::{Day, KEPT_DAYS};
 
 /// How many days an answer is about if nobody says it.
 const DAYS: u64 = 30;
@@ -56,6 +56,9 @@ fn read(of: &Coordinator, query: &str) -> Reply {
     let from = from.unwrap_or_else(|| to.back(DAYS - 1));
     if from > to {
         return Err(bad("`from` is after `to`"));
+    }
+    if to.number() - from.number() >= KEPT_DAYS {
+        return Err(bad("a period has 400 days at the most"));
     }
     let answer = usage.answer(from, to, everyone);
     Ok(ok(200, &answer.map_err(|error| unreadable(&error))?))
