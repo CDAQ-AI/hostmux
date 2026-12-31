@@ -782,7 +782,7 @@ fn an_open_hint_is_not_said_again() {
     browser.wait(&format!("{CARD}.startsWith('Live.')"));
     browser.eval("document.querySelector('.chart').focus()");
     // Nothing was recorded on the first day, and that stays so. Today grows.
-    for (key, is_same) in [("Home", true), ("End", false)] {
+    for (key, is_same, hours) in [("Home", true, 2), ("End", false, 3)] {
         browser.press(key);
         let tip = "document.querySelector('.tip').innerText";
         let before = browser.eval(tip);
@@ -793,11 +793,12 @@ fn an_open_hint_is_not_said_again() {
              window.sees.observe(document.querySelector('.tip'), \
              { childList: true, characterData: true, subtree: true })",
         );
-        let from = browser.asked_for("/usage");
         scene.go(3600);
-        browser.wait("document.querySelector('.changed')");
-        assert!(browser.asked_for("/usage") > from);
-        browser.wait("!document.querySelector('.changed')");
+        // It was drawn again with the hours of now, and nothing is to come.
+        browser.wait(&format!(
+            "document.querySelector('#tile-hours strong').innerText.endsWith('of {hours}.0 h') \
+             && {CARD}.startsWith('Live. Updated 0{hours}:00:00 UTC.')"
+        ));
         assert_eq!(browser.eval(tip) == before, is_same);
         let said = browser.eval("window.said");
         let said = said.as_array().expect("a list");
