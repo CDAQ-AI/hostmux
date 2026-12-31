@@ -4,6 +4,7 @@
 //! would. Nothing here changes anything.
 
 mod exec;
+pub mod long;
 pub mod simulated;
 #[cfg(test)]
 mod tests;

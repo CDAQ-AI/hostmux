@@ -1,12 +1,14 @@
 //! Running a command of the machine, with a limit on its time and output.
 
 use std::io::{self, Read};
+use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::Duration;
 
 use super::MachineError;
+use super::long::{self, Ended, Long};
 use crate::threads;
 
 /// The most output that is read from a command.
@@ -31,6 +33,15 @@ pub trait Exec: Send + Sync {
     /// Fails if the command cannot start, does not succeed or does not end in
     /// time. It returns within the time limit whatever the command does.
     fn run(&self, program: &str, args: &[&str]) -> Result<String, MachineError>;
+
+    /// Runs a program that takes long, in a directory of its own.
+    ///
+    /// # Errors
+    ///
+    /// It did not start then, or cannot be ended.
+    fn run_long(&self, long: &Long<'_>, _directory: &Path) -> Result<Ended, MachineError> {
+        Err(MachineError(format!("{} cannot be run here", long.program)))
+    }
 }
 
 /// Runs commands on this machine.
@@ -78,6 +89,10 @@ impl<E: Exec + ?Sized> Exec for &E {
     fn run(&self, program: &str, args: &[&str]) -> Result<String, MachineError> {
         (**self).run(program, args)
     }
+
+    fn run_long(&self, long: &Long<'_>, directory: &Path) -> Result<Ended, MachineError> {
+        (**self).run_long(long, directory)
+    }
 }
 
 /// A run, as the caller who waits and the thread that works both see it.
@@ -94,6 +109,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Exec for SystemExec {
+    fn run_long(&self, long: &Long<'_>, directory: &Path) -> Result<Ended, MachineError> {
+        let ended = long::run(long, directory);
+        ended.map_err(|error| MachineError(format!("{} cannot be run: {error}", long.program)))
+    }
+
     fn run(&self, program: &str, args: &[&str]) -> Result<String, MachineError> {
         let failed = |why: String| MachineError(format!("{program} {why}"));
         if lock(&self.stuck).iter().any(|stuck| stuck == program) {

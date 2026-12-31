@@ -88,6 +88,31 @@ fn a_machine_under_a_directory_gets_no_command_of_the_real_one() {
     assert!(naming.len() > 3, "{naming:?}");
 }
 
+/// What runs an installer or a package manager is reached through the one place that changes a
+/// machine, and tests give it a shell of their own.
+#[test]
+fn what_runs_an_installer_is_reached_from_one_place() {
+    let code = all_code();
+    for (way, users) in [
+        (
+            format!("long::{}(", "run"),
+            ["src/machine/exec.rs"].as_slice(),
+        ),
+        (
+            format!("run_{}(", "with_grace"),
+            &["src/machine/long.rs", "src/machine/tests.rs"],
+        ),
+    ] {
+        let mut names: Vec<&str> = code
+            .iter()
+            .filter(|(_, text)| text.contains(&way))
+            .map(|(name, _)| name.as_str())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, users, "{way}");
+    }
+}
+
 /// A test's files go with it, also if it fails: each is in a directory that removes itself.
 #[test]
 fn tests_write_only_into_directories_that_remove_themselves() {

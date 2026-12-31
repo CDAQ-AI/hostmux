@@ -1,6 +1,12 @@
 use std::collections::BTreeSet;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
+use nix::sys::signal::{Signal, kill};
+use nix::unistd::Pid;
+
+use super::long::{Ended, Long, OUTPUT, RUNNING, began, run_with_grace};
 use super::{Exec, Machine, MachineError, RealMachine, SystemExec};
 use crate::names::GpuId;
 use crate::temp::TempDir;
@@ -244,4 +250,101 @@ fn a_bare_command_gets_nothing_of_the_callers_environment() {
     found.sort_unstable();
     let path = format!("PATH={}", super::PATH);
     assert_eq!(found, ["HOME=/nonexistent", "LC_ALL=C", &path]);
+}
+
+/// Runs a script as an installer is run, in a directory of its own.
+fn long(script: &str, limit: Duration) -> (TempDir, Ended) {
+    let temp = TempDir::new();
+    let args = ["-c".to_owned(), script.to_owned(), "a-key".to_owned()];
+    let long = Long {
+        program: "/bin/sh",
+        args: &args,
+        variables: &[("ASKS", "nobody")],
+        limit,
+    };
+    let ended = run_with_grace(&long, temp.path(), Duration::from_millis(200));
+    (temp, ended.expect("it ran"))
+}
+
+const LONG: Duration = Duration::from_secs(60);
+
+#[test]
+fn a_program_that_takes_long_gets_nothing_but_what_it_is_given() {
+    let (temp, ended) = long("pwd; echo $0; cat; env >&2; exit 3", LONG);
+    assert_eq!((ended.status, ended.is_stopped), (Some(3), false));
+    assert!(!ended.has_left && !ended.is_good());
+    let mut lines: Vec<&str> = ended.output.lines().collect();
+    let here = lines.remove(0);
+    let real = |path: &Path| std::fs::canonicalize(path).expect("a directory");
+    assert_eq!(real(Path::new(here)), real(temp.path()));
+    assert_eq!(lines.remove(0), "a-key");
+    // What a shell sets by itself.
+    lines.retain(|line| {
+        !["PWD=", "SHLVL=", "_=", "OLDPWD="]
+            .iter()
+            .any(|it| line.starts_with(it))
+    });
+    lines.sort_unstable();
+    let path = format!("PATH={}", super::PATH);
+    assert_eq!(lines, ["ASKS=nobody", "HOME=/root", "LC_ALL=C", &path]);
+    // Its output can hold a key, so nobody else reads it, and it is in no debug output.
+    let mode = std::fs::metadata(temp.path().join(OUTPUT)).expect("its output");
+    assert_eq!(mode.permissions().mode() & 0o777, 0o600);
+    assert!(!format!("{ended:?}").contains("a-key"));
+    assert!(!temp.path().join(RUNNING).exists());
+}
+
+/// It is ended with what it started, also if that does not listen.
+#[test]
+fn a_program_that_hangs_is_stopped_with_its_children() {
+    let child = "(trap '' TERM; while :; do sleep 0.01; done) & echo $!; wait; wait";
+    // The second one ends at the first signal, and its child does not.
+    for script in [format!("trap '' TERM; {child}"), child.to_owned()] {
+        let start = Instant::now();
+        let (_temp, ended) = long(&script, Duration::from_millis(300));
+        assert!(ended.is_stopped && !ended.is_good());
+        let child = Pid::from_raw(ended.output.trim().parse().expect("its number"));
+        while kill(child, None).is_ok() {
+            if start.elapsed() > Duration::from_secs(20) {
+                let _ = kill(child, Signal::SIGKILL);
+                panic!("it still runs");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+/// Nobody waits for what an installer leaves behind, and it is said that it is there.
+#[test]
+fn what_a_program_leaves_behind_is_seen_and_not_waited_for() {
+    let start = Instant::now();
+    let (_temp, ended) = long("sleep 60 & echo $!", LONG);
+    assert!(start.elapsed() < Duration::from_secs(30));
+    assert!(ended.is_good() && ended.has_left);
+    let left = ended.output.trim().parse().expect("its number");
+    kill(Pid::from_raw(left), Signal::SIGKILL).expect("it was there");
+}
+
+/// Only the end of a long output is kept, and it is there while the program runs, who it is.
+#[test]
+fn the_end_of_a_long_output_is_read_and_the_process_is_noted() {
+    let script = "until [ -s running ]; do sleep 0.01; done; read n at < running; \
+                  [ \"$n\" = $$ ] && echo same > ok; yes | head -n 20000; echo last";
+    let (temp, ended) = long(script, LONG);
+    assert!(temp.path().join("ok").exists());
+    assert!(ended.output.ends_with("y\nlast\n"));
+    assert_eq!(ended.output.len(), 16 * 1024);
+    let missing = Long {
+        program: "/nonexistent/hostmux-test",
+        args: &[],
+        variables: &[],
+        limit: LONG,
+    };
+    assert!(run_with_grace(&missing, TempDir::new().path(), LONG).is_err());
+    let stat = format!(
+        "7 (a) (b) {}",
+        (3..=30).map(|n| format!("{n} ")).collect::<String>()
+    );
+    assert_eq!(began(&stat), Some("22"));
+    assert_eq!(began("7 (a"), None);
 }
