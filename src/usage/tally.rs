@@ -10,7 +10,7 @@ use std::path::Path;
 
 use super::lines::{self, Line, Span};
 use super::record::Extent;
-use super::{DAY, Day, Files, Month};
+use super::{DAY, Day, Files, Month, Why};
 use crate::clock::Timestamp;
 use crate::coordinator::book::Kind;
 use crate::names::{GpuId, Marketplace};
@@ -79,8 +79,9 @@ pub struct Tally {
     pub gaps: Vec<(Timestamp, Timestamp)>,
     /// Everybody, in the order in which they began.
     pub had: Vec<Had>,
-    /// The months whose file was set aside, each with when the record goes on.
-    pub aside: Vec<(Month, Option<Timestamp>)>,
+    /// The months whose file was set aside, each with why, and when the record goes on after one
+    /// that was damaged.
+    pub aside: Vec<(Month, Why, Option<Timestamp>)>,
     /// The months whose file turned out not to be readable now.
     pub unreadable: Vec<Month>,
 }
@@ -352,7 +353,7 @@ pub fn tally(directory: &Path, first: Day, last: Day, live: Option<Extent>) -> i
     // If there is an older one, the record did not begin in this period.
     let is_older = |month: &Month| *month < *months.start();
     let has_older = files.months.iter().any(is_older);
-    let has_older = has_older || files.aside.iter().any(|(month, _)| is_older(month));
+    let has_older = has_older || files.aside.iter().any(|(month, ..)| is_older(month));
     if has_older {
         sweep.left_at = Some(months.start().start());
     }
@@ -393,13 +394,16 @@ pub fn tally(directory: &Path, first: Day, last: Day, live: Option<Extent>) -> i
     let end = known.unwrap_or(from).clamp(from, to);
     let begun = std::mem::take(&mut sweep.begun);
     let mut tally = sweep.tally(begins, end);
-    let aside = files.aside.iter().map(|(month, _)| *month);
-    let mut aside: Vec<Month> = aside.filter(|month| months.contains(month)).collect();
+    let aside = files.aside.iter().map(|(month, why, _)| (*month, *why));
+    let mut aside: Vec<(Month, Why)> = aside.filter(|(it, _)| months.contains(it)).collect();
     aside.dedup();
     let goes_on = |month: &Month| begun.iter().find(|at| **at >= month.start());
     tally.aside = aside
         .into_iter()
-        .map(|month| (month, goes_on(&month).map(|at| Timestamp::from_unix(*at))))
+        .map(|(month, why)| {
+            let again = goes_on(&month).filter(|_| why == Why::Damaged);
+            (month, why, again.map(|at| Timestamp::from_unix(*at)))
+        })
         .collect();
     tally.unreadable = unreadable;
     Ok(tally)

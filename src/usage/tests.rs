@@ -7,12 +7,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::answer::{Answer, MOST_RENTALS, median};
-use super::earnings::{Earned, Earnings, HOUR, NoStatement, Source, Statement, Till};
+use super::earnings::{Earned, Earnings, HOUR, NoStatement, Source, Statement, Till, last_used};
 use super::lines::{Line, Span};
 use super::money::Amount;
 use super::record::{Keeper, MINUTE, RUNNING, Who};
 use super::tally::{Tally, tally};
-use super::{DAY, Day, KEPT_DAYS, Month};
+use super::{DAY, Day, KEPT_DAYS, Month, Why};
 use crate::clock::{Clock, ManualClock, Timestamp};
 use crate::coordinator::book::Kind;
 use crate::names::{Class, GpuId, Marketplace};
@@ -297,11 +297,238 @@ fn a_clock_that_is_wrong_for_a_moment_costs_nothing_else() {
         let tally = play.tally("2026-02-27", "2026-03-31");
         assert!(rented(&tally, "vast") >= before + 3600, "{wrong}");
         assert!(rented(&tally, "vast") <= before + 2 * 3600, "{wrong}");
-        assert!(tally.aside.is_empty(), "{wrong}");
+        // Where the clock was hours ahead, one line said so.
+        let is_ahead = wrong == "2026-03-20T03:00:00Z";
+        assert_eq!(tally.aside.len(), usize::from(is_ahead), "{wrong}");
+        assert!(tally.aside.iter().all(|it| it.1 == Why::Clock), "{wrong}");
     }
 }
 
-/// If the clock was right all the same, nothing is claimed of the time that it went back over.
+/// A clock that is behind for longer is taken for right. What lies ahead of it is out of the
+/// record then, but not gone, and the reason is named. A full disk takes no part of it.
+#[test]
+fn what_lies_ahead_of_the_clock_is_cut_only_once_there_is_a_copy() {
+    fn fails(_: &File) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::StorageFull))
+    }
+    let directory = TempDir::new();
+    let mut play = Play::new(directory.path(), "2026-01-01T00:00:00Z", 1);
+    play.begin("a", "vast", &[0], Kind::Renter);
+    for _ in 0..19 {
+        play.now = play.now.plus(Duration::from_secs(DAY));
+        play.elapsed += Duration::from_secs(DAY);
+        play.end("a");
+        play.begin("a", "vast", &[0], Kind::Renter);
+    }
+    let file = directory.path().join("2026-01.jsonl");
+    let whole = fs::read_to_string(&file).expect("the record");
+    let right = play.now;
+    play.now = at("2026-01-02T00:00:00Z");
+    play.restart(0);
+    play.keeper.flush = fails;
+    play.go(3700);
+    assert_eq!(fs::read_to_string(&file).expect("the record"), whole);
+    let copies = || names(directory.path(), "aside");
+    assert_eq!(copies(), [""; 0]);
+    play.keeper.flush = |_| Ok(());
+    play.go(300);
+    play.now = right.plus(Duration::from_secs(4000));
+    play.go(7200);
+    let [copy] = &copies()[..] else {
+        panic!("{:?}", copies());
+    };
+    let copy = fs::read_to_string(directory.path().join(copy)).expect("the copy");
+    assert_eq!(copy, whole);
+    let tally = play.tally("2026-01-01", "2026-01-31");
+    assert_eq!(tally.aside, [(month("2026-01"), Why::Clock, None)]);
+    assert!(rented(&tally, "vast") > DAY + 7000);
+}
+
+/// While nothing changes, only the stamp of each minute knows that the record went on. That is
+/// not lost either.
+#[test]
+fn quiet_days_are_kept_from_a_wrong_clock_too() {
+    for wrong in ["2026-01-12T00:00:00Z", "2025-12-12T00:00:00Z"] {
+        let directory = TempDir::new();
+        let mut play = Play::new(directory.path(), "2026-01-10T00:00:00Z", 1);
+        play.begin("a", "vast", &[0], Kind::Renter);
+        play.now = play.now.plus(Duration::from_secs(10 * DAY));
+        play.elapsed += Duration::from_secs(10 * DAY);
+        play.follow();
+        play.now = at(wrong);
+        play.restart(0);
+        play.go(3700);
+        let copies = names(directory.path(), "aside");
+        assert_eq!(copies.len(), 1, "{wrong}");
+        let copy = fs::read_to_string(directory.path().join(&copies[0])).expect("the copy");
+        assert!(copy.ends_with("{\"stopped\":{\"at\":\"2026-01-20T00:00:00Z\"}}\n"));
+        // Up to the clock, it stays in the figures.
+        let sum = rented(&play.tally("2026-01-01", "2026-01-31"), "vast");
+        match wrong < "2026" {
+            true => assert_eq!(sum, 0),
+            false => assert!((2 * DAY..3 * DAY).contains(&sum), "{sum}"),
+        }
+    }
+}
+
+/// A file that lies ahead of the clock can be large, and a grant waits while it is read.
+#[test]
+fn a_record_that_lies_ahead_is_read_once() {
+    let directory = TempDir::new();
+    let mut play = Play::new(directory.path(), "2026-01-20T00:00:00Z", 1);
+    play.follow();
+    // Without the stamp, only the record itself can say it.
+    fs::remove_file(directory.path().join(RUNNING)).expect("it goes");
+    play.now = at("2026-01-02T00:00:00Z");
+    play.restart(0);
+    let file = directory.path().join("2026-01.jsonl");
+    let length = fs::metadata(&file).expect("the record").len();
+    // Whoever reads this sets it aside at once.
+    let other = "x\n".repeat(usize::try_from(length).expect("small"));
+    fs::write(
+        &file,
+        &other.as_bytes()[..usize::try_from(length).expect("small")],
+    )
+    .expect("a file");
+    play.go(1800);
+    assert_eq!(names(directory.path(), "aside"), [""; 0]);
+    assert!(play.keeper.error().is_some());
+}
+
+/// A clock that is wrong in another way at each start, and never right for long, removes nothing.
+#[test]
+fn three_wrong_months_remove_nothing() {
+    let directory = TempDir::new();
+    old_month(directory.path(), "2025-12");
+    let mut play = Play::new(directory.path(), "2026-01-10T00:00:00Z", 1);
+    play.follow();
+    for wrong in ["2028-01-10", "2030-06-10", "2032-03-10", "2033-01-10"] {
+        play.now = at(&format!("{wrong}T00:00:00Z"));
+        play.restart(0);
+        play.go(7200);
+    }
+    assert_eq!(names(directory.path(), ".jsonl").len(), 6);
+}
+
+/// Every line of the record with its month, wherever it is now.
+fn lines_there(directory: &Path) -> BTreeSet<(String, String)> {
+    let mut lines = BTreeSet::new();
+    // One that was not finished holds what was never on the record.
+    let is_done = |name: &String| !name.ends_with(".new");
+    for name in names(directory, ".jsonl").into_iter().filter(is_done) {
+        let text = fs::read_to_string(directory.join(&name)).expect("a file");
+        lines.extend(text.lines().map(|it| (name[..7].to_owned(), it.to_owned())));
+    }
+    lines
+}
+
+/// Random histories with a clock that jumps, by little and by years, both ways, with restarts and
+/// a disk that is full at times. No more is ever counted than there was, and no line that was
+/// written is gone, but those of months that are older than what is kept.
+#[test]
+fn a_clock_that_jumps_makes_no_time_and_loses_no_line() {
+    fn fails(_: &File) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::StorageFull))
+    }
+    let base = at("2026-01-29T00:00:00Z").unix();
+    for seed in 1..=40_u64 {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut next = move |most: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % most
+        };
+        let directory = TempDir::new();
+        let mut play = Play::new(directory.path(), "2026-01-29T00:00:00Z", 1);
+        play.follow();
+        // The time that it really is, and what really was.
+        let (mut real, mut idle, mut had) = (0, 0, 0);
+        // A step of the clock of up to a minute cannot be told from time that went by.
+        let mut unseen = 0;
+        let mut count = 0;
+        let mut written = BTreeSet::new();
+        for _ in 0..40 {
+            match next(10) {
+                0..=3 => {
+                    let long = 1 + next(6000);
+                    match play.open.is_empty() {
+                        true => idle += long,
+                        false => had += long,
+                    }
+                    real += long;
+                    let mut left = long;
+                    while left > 0 {
+                        let step = left.min(300);
+                        left -= step;
+                        play.now = play.now.plus(Duration::from_secs(step));
+                        play.elapsed += Duration::from_secs(step);
+                        play.follow();
+                    }
+                }
+                4 | 5 if play.open.is_empty() => {
+                    count += 1;
+                    play.begin(&format!("h{count}"), "vast", &[0], Kind::Renter);
+                }
+                4 | 5 => {
+                    play.open.clear();
+                    play.follow();
+                }
+                6 => {
+                    play.keeper.flush = match next(3) {
+                        0 => fails,
+                        _ => |_| Ok(()),
+                    };
+                }
+                7 => {
+                    let long = next(4000);
+                    real += long;
+                    play.restart(long);
+                }
+                _ => {
+                    let most = [0, 60, 1800, 5 * 3600, 5 * DAY, 40 * DAY, 800 * DAY];
+                    let most = most[usize::try_from(next(7)).expect("small")];
+                    let by = next(most + 1);
+                    let right = base + real;
+                    let before = play.now.unix();
+                    let now = match next(2) {
+                        0 => right + by,
+                        _ => right - by,
+                    };
+                    play.now = Timestamp::from_unix(now);
+                    unseen += now.checked_sub(before).filter(|by| *by <= 60).unwrap_or(0);
+                    match next(2) {
+                        0 => play.restart(0),
+                        _ => play.follow(),
+                    }
+                }
+            }
+            if play.keeper.error().is_none() {
+                written.extend(lines_there(directory.path()));
+            }
+        }
+        play.keeper.flush = |_| Ok(());
+        play.go(2 * 3600);
+        let there = lines_there(directory.path());
+        // 400 days before the month of the first line.
+        let lost = written.difference(&there);
+        let lost: Vec<_> = lost.filter(|(of, _)| of.as_str() >= "2024-11").collect();
+        assert!(lost.is_empty(), "{seed}: {lost:?}");
+        had += if play.open.is_empty() { 0 } else { 7200 };
+        idle += if play.open.is_empty() { 7200 } else { 0 };
+        let mut sums = (0, 0);
+        for year in 2023..=2029 {
+            let tally = play.tally(&format!("{year}-01-01"), &format!("{year}-12-31"));
+            assert_eq!(tally.unreadable, [], "{seed}");
+            sums.0 += rented(&tally, "vast");
+            sums.1 += tally.total.idle;
+        }
+        assert!(sums.0 <= had + unseen, "{seed}: {} of {had}", sums.0);
+        assert!(sums.1 <= idle + unseen, "{seed}: {} of {idle}", sums.1);
+    }
+}
+
+/// If the clock was right all the same, the time that it went back over counts once.
 #[test]
 fn a_clock_that_stays_behind_makes_up_no_time() {
     let directory = TempDir::new();
@@ -312,7 +539,7 @@ fn a_clock_that_stays_behind_makes_up_no_time() {
     play.restart(0);
     play.go(2 * 3600);
     let tally = play.tally("2026-01-10", "2026-01-10");
-    assert!(rented(&tally, "vast") <= 3600, "{:?}", tally.total);
+    assert!(rented(&tally, "vast") <= 7 * 3600, "{:?}", tally.total);
     assert_eq!(play.keeper.error(), None);
 }
 
@@ -607,7 +834,11 @@ fn what_cannot_be_read_is_set_aside_and_named() {
         play.go(60);
         let tally = play.tally("2026-01-01", "2026-01-31");
         let resumed = at("2026-01-31T23:31:00Z");
-        assert_eq!(tally.aside, [(month("2026-01"), Some(resumed))], "{from}");
+        assert_eq!(
+            tally.aside,
+            [(month("2026-01"), Why::Damaged, Some(resumed))],
+            "{from}"
+        );
         assert_eq!(rented(&tally, "vast"), 60, "{from}");
         let aside = names(directory.path(), "aside");
         let kept = fs::read_to_string(directory.path().join(&aside[0])).expect("it is kept");
@@ -624,7 +855,11 @@ fn what_cannot_be_read_is_set_aside_and_named() {
         assert_eq!(tally.unreadable, []);
         assert_eq!(
             tally.aside,
-            [(month("2026-01"), Some(at("2026-02-01T00:00:00Z")))]
+            [(
+                month("2026-01"),
+                Why::Damaged,
+                Some(at("2026-02-01T00:00:00Z"))
+            )]
         );
         assert_eq!(names(directory.path(), "aside").len(), 2);
     }
@@ -723,42 +958,41 @@ fn a_file_that_goes_away_begins_anew() {
     assert_eq!((rented(&tally, "vast"), tally.total.idle), (0, 30));
 }
 
+/// A month's file with nothing but its first lines.
+fn old_month(directory: &Path, month: &str) {
+    let text = format!(
+        "{{\"record\":{{\"format\":1,\"month\":\"{month}\"}}}}\n\
+         {{\"state\":{{\"at\":\"{month}-01T00:00:00Z\",\"gpus\":{{}},\"open\":[]}}}}\n"
+    );
+    fs::write(directory.join(format!("{month}.jsonl")), text).expect("a file");
+}
+
 #[test]
 fn what_is_older_than_it_is_kept_goes() {
     let directory = TempDir::new();
     let path = directory.path();
     let mut play = Play::new(path, "2027-03-10T00:00:00Z", 1);
     let write = |name: &str| fs::write(path.join(name), "x").expect("a file");
-    // 400 days before is 2026-02-03.
+    // 400 days before the first of the last three months is 2025-11-27.
     for name in [
-        "2026-01.jsonl.aside-5",
-        "2026-02.jsonl.aside-5",
+        "2025-10.jsonl.aside-5",
+        "2025-11.jsonl.aside-5",
         "earnings-vast.json.aside-1000",
         "earnings-vast.json.aside-1804636800",
         "notes.txt",
     ] {
         write(name);
     }
-    let old = |month: &str| {
-        let text = format!(
-            "{{\"record\":{{\"format\":1,\"month\":\"{month}\"}}}}\n\
-             {{\"state\":{{\"at\":\"{month}-01T00:00:00Z\",\"gpus\":{{}},\"open\":[]}}}}\n"
-        );
-        fs::write(path.join(format!("{month}.jsonl")), text).expect("a file");
-    };
-    old("2026-01");
-    old("2026-02");
+    for month in ["2025-10", "2025-11", "2027-01", "2027-02"] {
+        old_month(path, month);
+    }
     play.follow();
-    play.go(3500);
-    assert_eq!(
-        names(path, "2026-01").len(),
-        2,
-        "the clock may still be wrong"
-    );
-    play.go(200);
+    play.go(3700);
     let left = [
-        "2026-02.jsonl",
-        "2026-02.jsonl.aside-5",
+        "2025-11.jsonl",
+        "2025-11.jsonl.aside-5",
+        "2027-01.jsonl",
+        "2027-02.jsonl",
         "2027-03.jsonl",
         "earnings-vast.json.aside-1804636800",
         "notes.txt",
@@ -767,6 +1001,36 @@ fn what_is_older_than_it_is_kept_goes() {
     assert_eq!(names(path, ""), left);
     play.keeper.clear().expect("it is cleared");
     assert_eq!(names(path, ""), ["notes.txt"], "what is not ours stays");
+}
+
+/// A clock that is years ahead goes as evenly as a right one, also over the end of a month. A
+/// machine that really was off for so long trims again in its third month.
+#[test]
+fn nothing_is_too_old_because_the_clock_jumped() {
+    let directory = TempDir::new();
+    let path = directory.path();
+    for month in ["2025-11", "2025-12"] {
+        old_month(path, month);
+    }
+    let mut play = Play::new(path, "2026-01-10T00:00:00Z", 1);
+    play.follow();
+    play.go(7200);
+    play.now = at("2028-01-31T20:00:00Z");
+    play.restart(0);
+    play.go(8 * 3600);
+    let months = ["2025-11", "2025-12", "2026-01", "2028-01", "2028-02"];
+    let files = |months: &[&str]| -> Vec<String> {
+        months.iter().map(|it| format!("{it}.jsonl")).collect()
+    };
+    assert_eq!(names(path, ".jsonl"), files(&months));
+    play.now = at("2028-02-29T23:59:00Z");
+    play.elapsed += Duration::from_secs(28 * DAY);
+    play.follow();
+    play.go(7200);
+    assert_eq!(
+        names(path, ".jsonl"),
+        files(&["2028-01", "2028-02", "2028-03"])
+    );
 }
 
 /// 400 days of eight GPUs, each with several rentals a day.
@@ -1065,48 +1329,136 @@ fn what_was_said_about_something_else_is_not_shown() {
     assert_eq!(other.kept()[0].statement, None);
 }
 
-/// Once nobody asks any more, the figures go when they are as old as the record can be. Those of
-/// a marketplace that refuses for that long go too.
+/// Once nobody asks any more, the figures go when they are as old as the record can be.
 #[test]
 fn old_earnings_go_when_nobody_asks_any_more() {
     let directory = TempDir::new();
     let clock = Arc::new(ManualClock::default());
-    let mut is_first = true;
-    let till = till(
-        directory.path(),
-        &clock,
-        true,
-        move |_, last| match std::mem::take(&mut is_first) {
-            true => Ok(statement(&[(last, "1")], Source::Reported)),
-            false => Err(NoStatement::Failed {
-                message: "no".to_owned(),
-            }),
-        },
-    );
-    till.look();
-    let file = "earnings-vast";
-    let mut play = Play::new(directory.path(), "2026-01-01T00:00:00Z", 1);
-    play.go(7200);
-    let on = |play: &mut Play, days: u64| {
-        play.now = play.now.plus(Duration::from_secs(days * 86_400));
-        play.elapsed += Duration::from_secs(days * 86_400);
+    let says = |_, last| Ok(statement(&[(last, "1")], Source::Reported));
+    till(directory.path(), &clock, true, says).look();
+    let is_there = || !names(directory.path(), "earnings-vast").is_empty();
+    // 400 days and a bit after 2026-01-01.
+    for (first, last, is_kept) in [
+        ("2026-12", "2027-01", true),
+        ("2027-02", "2027-03", true),
+        ("2027-03", "2027-04", false),
+    ] {
+        for month in [first, last] {
+            old_month(directory.path(), month);
+        }
+        let now = Month::next(month(last));
+        let mut play = Play::new(directory.path(), &format!("{now}-02T00:00:00Z"), 1);
         play.follow();
-    };
-    on(&mut play, 398);
-    assert_eq!(names(directory.path(), file).len(), 1);
-    on(&mut play, 3);
-    assert_eq!(names(directory.path(), file).len(), 0);
+        play.go(3700);
+        assert_eq!(is_there(), is_kept, "{now}");
+    }
+}
 
-    clock.advance(Duration::from_secs(401 * 86_400));
-    till.look();
-    let kept = &till.kept()[0];
-    assert!(
-        kept.statement
-            .as_ref()
-            .expect("a statement")
-            .days
-            .is_empty()
-    );
+/// A clock that is wrong costs no figure, whether the marketplace answers meanwhile or not. What
+/// was not asked for is asked for in the one question that is due.
+#[test]
+fn earnings_outlast_a_wrong_clock() {
+    for is_well in [false, true] {
+        for wrong in [1100 * DAY, 0] {
+            let directory = TempDir::new();
+            let right = Arc::new(ManualClock::default());
+            right.advance(Duration::from_secs(365 * DAY));
+            let other = Arc::new(ManualClock::default());
+            other.advance(Duration::from_secs(wrong));
+            let asked = Arc::new(Mutex::new(Vec::new()));
+            let start = |clock: &Arc<ManualClock>, is_well: bool| {
+                let asked = asked.clone();
+                till(directory.path(), clock, true, move |first, last| {
+                    asked.lock().expect("a list").push(first);
+                    let days = first.number()..=last.number();
+                    let days: Vec<_> = days.map(|day| (Day::from_number(day), "1")).collect();
+                    match is_well {
+                        true => Ok(statement(&days, Source::Reported)),
+                        false => Err(NoStatement::Failed {
+                            message: "no".to_owned(),
+                        }),
+                    }
+                })
+            };
+            let days = |till: &Till| -> BTreeSet<Day> {
+                let kept = till.kept().remove(0);
+                kept.statement.expect("figures").days.into_keys().collect()
+            };
+            let first = start(&right, true);
+            first.look();
+            let before = days(&first);
+            assert_eq!(before.len() as u64, KEPT_DAYS + 1);
+            let second = start(&other, is_well);
+            // One whose clock is behind does not ask at once.
+            second.look();
+            other.advance(HOUR);
+            second.look();
+            assert!(days(&second).is_superset(&before), "{is_well} {wrong}");
+            // Its age does not go by the wrong clock alone.
+            let file = fs::read(directory.path().join("earnings-vast.json")).expect("a file");
+            assert!(last_used(&file) >= Some(Timestamp::from_unix(Day::of(right.now()).start())));
+            right.advance(Duration::from_secs(60 * DAY));
+            let third = start(&right, true);
+            asked.lock().expect("a list").clear();
+            third.look();
+            third.look();
+            right.advance(HOUR);
+            third.look();
+            let today = Day::of(right.now());
+            let all = (today.back(KEPT_DAYS).number()..=today.number()).map(Day::from_number);
+            assert!(
+                days(&third).is_superset(&all.collect()),
+                "{is_well} {wrong}"
+            );
+            assert!(asked.lock().expect("a list").len() <= 2);
+        }
+    }
+}
+
+/// Figures in another unit replace the old ones, so the whole time is asked for again.
+#[test]
+fn another_unit_is_asked_for_as_a_whole() {
+    let directory = TempDir::new();
+    let clock = Arc::new(ManualClock::default());
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    let till = till(directory.path(), &clock, true, move |first, last| {
+        let mut asked = seen.lock().expect("a list");
+        asked.push(first);
+        let mut said = statement(&[(last, "1")], Source::Reported);
+        if asked.len() > 1 {
+            said.unit = "EUR".to_owned();
+        }
+        Ok(said)
+    });
+    for _ in 0..4 {
+        till.look();
+        clock.advance(HOUR);
+    }
+    let today = Day::of(clock.now());
+    let (some, all) = (today.back(35), today.back(KEPT_DAYS));
+    assert_eq!(*asked.lock().expect("a list"), [all, some, all, some]);
+}
+
+/// A machine without a battery for its clock begins at the same moment each time.
+#[test]
+fn a_clock_that_begins_anew_at_each_start_does_not_ask_at_each() {
+    let directory = TempDir::new();
+    let asked = Arc::new(AtomicU64::new(0));
+    for start in 0..5 {
+        let clock = Arc::new(ManualClock::default());
+        clock.advance(Duration::from_secs(60 - start));
+        let seen = asked.clone();
+        let till = till(directory.path(), &clock, true, move |_, last| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            Ok(statement(&[(last, "1")], Source::Reported))
+        });
+        for _ in 0..30 {
+            till.look();
+            clock.advance(Duration::from_secs(60));
+        }
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
 }
 
 /// The answer to a question that was asked before the host cleared everything is not kept.

@@ -414,8 +414,8 @@ fn write(out: &mut dyn Write, kit: &Kit, answer: &Value, rows: Rows) -> io::Resu
             ),
         };
         let says = format!(
-            "Not recorded: {}, {which}. The coordinator did not run then, or could not write. Who had \
-             the GPUs is not known, so this is in no hour and no share above.",
+            "Not recorded: {}, {which}. The coordinator did not run then, could not write, or had a \
+             wrong clock. Who had the GPUs is not known, so this is in no hour and no share above.",
             long(sum)
         );
         show::wrapped(out, "", &says)?;
@@ -433,6 +433,16 @@ fn write(out: &mut dyn Write, kit: &Kit, answer: &Value, rows: Rows) -> io::Resu
 
 fn write_aside(out: &mut dyn Write, answer: &Value) -> io::Result<()> {
     for aside in list(&answer["set_aside"]) {
+        if aside["why"] == "clock" {
+            let says = format!(
+                "The record of {} went further than the machine's clock, which was wrong then or \
+                 before. What lay ahead of the clock is in no figure here. It was not deleted: a \
+                 file with all of it is set aside.",
+                text(&aside["month"])
+            );
+            show::wrapped(out, "", &says)?;
+            continue;
+        }
         let again = match aside["goes_on_at"].as_str() {
             Some(at) => format!("The record goes on at {}.", printable(at)),
             None => "The record does not go on in this period.".to_owned(),
@@ -509,6 +519,16 @@ fn rented(seconds: &Value) -> BTreeMap<String, u64> {
         .collect()
 }
 
+/// The seconds of a day of which nothing was recorded. One that is not over lacks only what was
+/// missed of it so far, up to `last`.
+fn missing(day: &Value, last: Option<Timestamp>) -> u64 {
+    let whole = Day::try_from(text(&day["day"])).ok().zip(last);
+    let whole = whole.map_or(0, |(day, last)| {
+        last.unix().saturating_sub(day.start()).min(86_400)
+    });
+    whole.saturating_sub(day["recorded_s"].as_u64().unwrap_or(0))
+}
+
 fn write_days(out: &mut dyn Write, kit: &Kit, answer: &Value) -> io::Result<()> {
     let names = list(&answer["marketplaces"]);
     let names: Vec<Value> = names.iter().map(|row| row["marketplace"].clone()).collect();
@@ -529,12 +549,7 @@ fn write_days(out: &mut dyn Write, kit: &Kit, answer: &Value) -> io::Result<()> 
             let seconds = name.as_str().and_then(|name| had.get(name));
             hours_of(seconds.copied().unwrap_or(0))
         });
-        // A day that is not over lacks only what was missed of it so far.
-        let whole = Day::try_from(text(&day["day"])).ok().zip(last);
-        let whole = whole.map_or(0, |(day, last)| {
-            last.unix().saturating_sub(day.start()).min(86_400)
-        });
-        let missing = whole.saturating_sub(day["recorded_s"].as_u64().unwrap_or(0));
+        let missing = missing(&day, last);
         let kept = day["kept_s"].as_u64().unwrap_or(0) + day["tested_s"].as_u64().unwrap_or(0);
         let mut cells = vec![text(&day["day"])];
         cells.extend(hours_there);
@@ -728,6 +743,13 @@ fn cell(value: &Value) -> String {
     }
 }
 
+/// What is no marketplace's, with its name in a table for another program.
+const NOBODYS: [(&str, &str); 3] = [
+    ("(kept)", "kept_s"),
+    ("(tested)", "tested_s"),
+    ("(idle)", "idle_s"),
+];
+
 /// One table for another program. Lengths are in seconds, so nothing is rounded.
 fn csv(out: &mut dyn Write, answer: &Value, rows: Rows) -> io::Result<()> {
     let mut line = |cells: &[Value]| {
@@ -738,8 +760,8 @@ fn csv(out: &mut dyn Write, answer: &Value, rows: Rows) -> io::Result<()> {
     match rows {
         Rows::Marketplaces => {
             line(&names(&[
-                "marketplace",
-                "rented_s",
+                "what",
+                "gpu_s",
                 "share",
                 "rentals",
                 "median_s",
@@ -762,13 +784,32 @@ fn csv(out: &mut dyn Write, answer: &Value, rows: Rows) -> io::Result<()> {
                     said["per_rented_hour"].clone(),
                 ])?;
             }
+            let total = &answer["total"];
+            let count = |field: &str| total[field].as_u64().unwrap_or(0);
+            let taken: u64 = rented(total).values().sum();
+            let all = taken + NOBODYS.iter().map(|(_, field)| count(field)).sum::<u64>();
+            for (what, field) in NOBODYS {
+                #[allow(clippy::cast_precision_loss)]
+                let share = (all > 0).then(|| count(field) as f64 / all as f64);
+                let mut cells = vec![json!(what), json!(count(field)), json!(share)];
+                cells.resize(9, Value::Null);
+                line(&cells)?;
+            }
         }
         Rows::Days => {
             line(&names(&[
-                "day", "what", "gpu_s", "earned", "source", "unit",
+                "day",
+                "what",
+                "gpu_s",
+                "earned",
+                "source",
+                "unit",
+                "not_recorded_s",
             ]))?;
+            let last = time(&answer["until"]);
             for day in list(&answer["days"]) {
                 let had = rented(&day);
+                let missing = json!(missing(&day, last));
                 for row in list(&answer["marketplaces"]) {
                     let name = text(&row["marketplace"]);
                     let said = earnings_of(answer, &row["marketplace"]).unwrap_or(&Value::Null);
@@ -780,13 +821,10 @@ fn csv(out: &mut dyn Write, answer: &Value, rows: Rows) -> io::Result<()> {
                         earned["amount"].clone(),
                         earned["source"].clone(),
                         said["unit"].clone(),
+                        missing.clone(),
                     ])?;
                 }
-                for (what, field) in [
-                    ("(kept)", "kept_s"),
-                    ("(tested)", "tested_s"),
-                    ("(idle)", "idle_s"),
-                ] {
+                for (what, field) in NOBODYS {
                     let nothing = Value::Null;
                     line(&[
                         day["day"].clone(),
@@ -795,6 +833,7 @@ fn csv(out: &mut dyn Write, answer: &Value, rows: Rows) -> io::Result<()> {
                         nothing.clone(),
                         nothing.clone(),
                         nothing,
+                        missing.clone(),
                     ])?;
                 }
             }

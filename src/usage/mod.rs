@@ -12,7 +12,8 @@
 //! - `earnings-<marketplace>.json`: what a marketplace said that the host earned.
 //!
 //! A file that cannot be understood is renamed, never read and never deleted at once: it goes
-//! after 400 days like the others, or when the host clears the record.
+//! after 400 days like the others, or when the host clears the record. The same becomes of what
+//! lies ahead of the clock, so nothing goes because of a clock that was wrong.
 
 pub mod answer;
 pub mod earnings;
@@ -46,6 +47,18 @@ pub const DIRECTORY: &str = "usage";
 pub const KEPT_DAYS: u64 = 400;
 /// What a file's name gets when the file is set aside. The time follows it.
 const ASIDE: &str = ".aside-";
+/// What follows the time if nothing is wrong with the file itself.
+const BY_CLOCK: &str = "-clock";
+
+/// Why a month's file was set aside.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Why {
+    /// It cannot be read.
+    Damaged,
+    /// Some of it was later than the machine's clock. What was not is still in the record.
+    Clock,
+}
 
 /// The record and what the marketplaces said of the host's earnings.
 ///
@@ -89,7 +102,8 @@ impl Usage {
     }
 
     /// Writes down who has the GPUs now. When it returns, that is on the disk, or it is written
-    /// at the next look. `is_look` says that nobody waits for it. Gives the reason if it could not be written and could before.
+    /// at the next look. `is_look` says that nobody waits for it. Gives the reason if it could
+    /// not be written and could before.
     pub fn follow(
         &self,
         now: Timestamp,
@@ -297,7 +311,7 @@ struct Files {
     /// The months that can be read, the oldest first.
     months: Vec<Month>,
     /// Those that were set aside, each with the name of its file.
-    aside: Vec<(Month, String)>,
+    aside: Vec<(Month, Why, String)>,
     /// What else was set aside, and when.
     others: Vec<(u64, String)>,
     /// What marketplaces said of earnings.
@@ -322,10 +336,18 @@ impl Files {
                 Month::try_from(month.to_owned()).ok()
             };
             match name.split_once(ASIDE) {
+                // A copy that was not finished.
+                Some((_, rest)) if rest.ends_with(".new") => {}
                 None if earnings::is_kept(&name) => files.earnings.push(name),
                 None => files.months.extend(month(&name)),
                 Some((first, at)) => match (month(first), at.parse()) {
-                    (Some(month), _) => files.aside.push((month, name)),
+                    (Some(month), _) => {
+                        let why = match at.ends_with(BY_CLOCK) {
+                            true => Why::Clock,
+                            false => Why::Damaged,
+                        };
+                        files.aside.push((month, why, name));
+                    }
                     (None, Ok(at)) => files.others.push((at, name)),
                     (None, Err(_)) => {}
                 },
@@ -334,6 +356,20 @@ impl Files {
         files.months.sort_unstable();
         files.aside.sort_unstable();
         Ok(files)
+    }
+
+    /// The moment before which things are too old to be kept, if anything is.
+    ///
+    /// The clock does not say it: one that is years ahead goes as evenly as a right one. The
+    /// record says it, once it has three months in a row, and by the first of them. A wrong clock
+    /// makes that only if it stays wrong for more than a month. A machine that was off for long
+    /// has it again in its third month.
+    fn too_old(&self) -> Option<u64> {
+        let [.., first, second, third] = self.months[..] else {
+            return None;
+        };
+        let is_a_row = first.next() == second && second.next() == third;
+        is_a_row.then(|| first.start().saturating_sub(KEPT_DAYS * DAY))
     }
 }
 
@@ -345,15 +381,23 @@ fn make(directory: &Path) -> io::Result<()> {
         .create(directory)
 }
 
-/// Renames a file so that it is not read again, and nothing of it is lost.
-fn set_aside(file: &Path, now: Timestamp) -> io::Result<()> {
+/// Under which name a file is set aside.
+fn aside_of(file: &Path, now: Timestamp, why: Why) -> PathBuf {
     let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let end = match why {
+        Why::Damaged => "",
+        Why::Clock => BY_CLOCK,
+    };
     // Two in one second keep a name each.
     let free = (now.unix()..)
-        .map(|at| file.with_file_name(format!("{name}{ASIDE}{at}")))
+        .map(|at| file.with_file_name(format!("{name}{ASIDE}{at}{end}")))
         .find(|path| fs::symlink_metadata(path).is_err());
-    let free: PathBuf = free.expect("there are more seconds than files");
-    fs::rename(file, free)?;
+    free.expect("there are more seconds than files")
+}
+
+/// Renames a file so that it is not read again, and nothing of it is lost.
+fn set_aside(file: &Path, now: Timestamp, why: Why) -> io::Result<()> {
+    fs::rename(file, aside_of(file, now, why))?;
     crate::file::flush(&File::open(file.parent().unwrap_or(Path::new("/")))?)
 }
 

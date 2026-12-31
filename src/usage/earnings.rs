@@ -18,7 +18,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::money::Amount;
-use super::{Day, KEPT_DAYS, make, set_aside};
+use super::{Day, Files, KEPT_DAYS, Why, make, set_aside};
 use crate::clock::{Clock, Timestamp};
 use crate::file::{flush, replace};
 use crate::names::Marketplace;
@@ -151,6 +151,8 @@ pub struct Kept {
     asked_at: Option<Timestamp>,
     /// When it last gave a statement.
     pub read_at: Option<Timestamp>,
+    /// The first day from which on every day was asked for, up to that one.
+    from: Option<Day>,
     /// Everything it said, the newest word on each day.
     pub statement: Option<Statement>,
     /// Why the last attempt brought nothing, if so.
@@ -235,9 +237,11 @@ impl Till {
             let mut asked = self.asked();
             let it = &mut asked[index];
             let due = *it.due.get_or_insert_with(|| {
-                // The last run may have asked just now. A time ahead of now says nothing.
-                let since = it.kept.asked_at.filter(|at| *at <= now);
-                let since = since.map(|at| Duration::from_secs(now.unix() - at.unix()));
+                // The last run may have asked just now. If its time lies ahead, nobody knows how
+                // long ago that was, and a clock that begins anew at each start would ask at each.
+                let since = it.kept.asked_at;
+                let since = since.map(|at| now.unix().saturating_sub(at.unix()));
+                let since = since.map(Duration::from_secs);
                 elapsed + since.map_or(Duration::ZERO, |since| HOUR.saturating_sub(since))
             });
             if elapsed < due {
@@ -250,13 +254,12 @@ impl Till {
                 // broken, which the record says already.
                 return;
             }
-            let days = match it.kept.statement {
-                Some(_) => AGAIN_DAYS,
-                None => KEPT_DAYS,
-            };
-            // After a long silence, everything since the last word is read again.
-            let last = it.kept.read_at.map_or(today, Day::of);
-            let first = last.min(today).back(days).max(today.back(KEPT_DAYS));
+            // After a long silence, everything since the last word is read again, and all that
+            // there is to read if some of it was never asked for.
+            let oldest = today.back(KEPT_DAYS);
+            let has_all = it.kept.from.is_some_and(|from| from <= oldest);
+            let last = it.kept.read_at.filter(|_| has_all).map(Day::of);
+            let first = last.map_or(oldest, |last| last.min(today).back(AGAIN_DAYS).max(oldest));
             (Arc::clone(&it.reader), first, now)
         };
         let said = reader.read(first, today).and_then(|said| {
@@ -279,14 +282,26 @@ impl Till {
         match said {
             Ok(said) => {
                 it.failures = 0;
+                let last = it.kept.read_at.map(Day::of);
                 it.kept.read_at = Some(now);
                 it.kept.trouble = None;
                 let mut before = match it.kept.statement.take() {
                     // Two units cannot stand beside each other.
                     Some(before) if before.unit == said.unit => before.days,
-                    _ => BTreeMap::new(),
+                    _ => {
+                        it.kept.from = None;
+                        BTreeMap::new()
+                    }
                 };
-                before.retain(|day, _| *day >= today.back(KEPT_DAYS) && *day < first);
+                let is_joined = last.is_some_and(|last| first <= last);
+                let from = it.kept.from.filter(|_| is_joined);
+                it.kept.from = Some(from.map_or(first, |from| from.min(first)));
+                // What the clock says is no reason to forget a day.
+                let too_old = Files::of(&self.directory).ok().and_then(|it| it.too_old());
+                before.retain(|day, _| {
+                    let is_old = too_old.is_some_and(|moment| day.start() < moment);
+                    !is_old && !(first..=today).contains(day)
+                });
                 before.extend(said.days);
                 it.kept.statement = Some(Statement {
                     days: before,
@@ -298,9 +313,6 @@ impl Till {
                 it.failures += 1;
                 it.due = Some(self.clock.elapsed() + pause.min(LONGEST));
                 it.kept.trouble = Some(Trouble { at: now, why });
-                if let Some(said) = &mut it.kept.statement {
-                    said.days.retain(|day, _| *day >= today.back(KEPT_DAYS));
-                }
             }
         }
         // What cannot be written is still shown, and read again after a restart.
@@ -335,14 +347,20 @@ fn nothing(reader: &dyn Earnings) -> Kept {
         about: reader.about(),
         asked_at: None,
         read_at: None,
+        from: None,
         statement: None,
         trouble: None,
     }
 }
 
-/// The day on which the marketplace of this file was last asked, if the file says it.
-pub(super) fn last_asked(bytes: &[u8]) -> Option<Timestamp> {
-    serde_json::from_slice::<Kept>(bytes).ok()?.asked_at
+/// The latest time in this file, if the file says any: when the marketplace was asked or answered,
+/// or the last day with a figure. A clock can have been wrong at one of them.
+pub(super) fn last_used(bytes: &[u8]) -> Option<Timestamp> {
+    let kept: Kept = serde_json::from_slice(bytes).ok()?;
+    let day = kept.statement.as_ref();
+    let day = day.and_then(|it| it.days.keys().next_back());
+    let day = day.map(|day| Timestamp::from_unix(day.start()));
+    kept.asked_at.max(kept.read_at).max(day)
 }
 
 /// Reads what the last run kept. What cannot be understood, or is about something else, is set
@@ -360,7 +378,7 @@ fn take_up(directory: &Path, reader: &dyn Earnings, now: Timestamp) -> Kept {
     });
     kept.unwrap_or_else(|| {
         // If it cannot be renamed, the next statement replaces it.
-        let _ = set_aside(&file, now);
+        let _ = set_aside(&file, now, Why::Damaged);
         nothing(reader)
     })
 }

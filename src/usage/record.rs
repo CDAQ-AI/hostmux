@@ -19,7 +19,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::lines::{self, Line, Span};
-use super::{DAY, Day, Files, KEPT_DAYS, Month, earnings, make, set_aside};
+use super::{Day, Files, Month, Why, aside_of, earnings, make, set_aside};
 use crate::clock::Timestamp;
 use crate::file::{flush, replace};
 use crate::names::GpuId;
@@ -33,7 +33,7 @@ pub(super) const MINUTE: Duration = Duration::from_secs(60);
 const MOST_DRIFT: u64 = 60;
 /// A file with a time that lies further ahead than this was written while the clock was wrong.
 const MOST_AHEAD: u64 = 3600;
-/// The clock has gone evenly for this long before anything is removed by what it says. A machine
+/// The clock has gone evenly for this long before what lies ahead of it is set aside. A machine
 /// that has just started can have a clock that is wrong for a while.
 const STEADY: Duration = Duration::from_secs(3600);
 /// The most lines that wait for a disk that takes none.
@@ -64,6 +64,10 @@ pub struct Extent {
 struct Running {
     format: u32,
     at: Timestamp,
+    /// The file that was written to, and how long it was. If a line followed, that line knows
+    /// better, and the clock can have been another one.
+    month: Month,
+    length: u64,
 }
 
 /// Keeps the record.
@@ -96,17 +100,23 @@ pub struct Keeper {
     again: Duration,
     /// The line that says where the last run ended, until it is on the disk.
     end_of_last: Option<(Month, String)>,
+    /// The month's file that lies ahead of the clock, how long it is, and when it begins to. It
+    /// need not be read again while that is so.
+    ahead: Option<(Month, u64, Timestamp)>,
 }
 
 /// What a file says at its end.
 struct Tail {
     month: Month,
+    /// How much of it is good and not ahead.
     length: u64,
+    /// How much of it is good.
+    whole: u64,
     at: Timestamp,
     is_stopped: bool,
     gpus: BTreeSet<GpuId>,
-    /// What is good of it goes on to a time that has not come.
-    is_ahead: bool,
+    /// The first moment in it that has not come, if it goes on to one.
+    ahead: Option<Timestamp>,
 }
 
 impl Keeper {
@@ -130,6 +140,7 @@ impl Keeper {
             error: None,
             again: Duration::ZERO,
             end_of_last: None,
+            ahead: None,
         }
     }
 
@@ -216,7 +227,7 @@ impl Keeper {
         if elapsed >= self.steady_since + STEADY && self.trimmed != Some(today) {
             self.trimmed = Some(today);
             // What cannot be deleted today is tried again tomorrow.
-            let _ = self.trim(now);
+            let _ = self.trim();
         }
     }
 
@@ -224,7 +235,8 @@ impl Keeper {
     /// the record was cleared or a file was set aside.
     ///
     /// A record that goes further than the clock says that the clock is wrong, or that it was. It
-    /// is left alone until the clock has gone evenly for an hour. Then what lies ahead goes.
+    /// is left alone until the clock has gone evenly for an hour. Then what lies ahead is set
+    /// aside.
     fn take_up(&mut self, now: Timestamp, who: Who, is_steady: bool) -> io::Result<()> {
         // What this run knows of its own end is better than what it said last.
         let known = self.sure.filter(|_| self.is_taken_up);
@@ -236,6 +248,7 @@ impl Keeper {
         make(&self.directory)?;
         let month = Month::of(now);
         let mut tail = None;
+        // What a file says at its end was so until the next one began, or `stopped` says when not.
         let mut is_followed = false;
         let wait = || {
             let why = "the record goes further than the machine's clock. If the clock is right, the \
@@ -244,27 +257,42 @@ impl Keeper {
         };
         let is_ahead = |at: &Timestamp| at.unix() > now.unix() + MOST_AHEAD;
         let running = self.last_running();
-        if running.as_ref().is_some_and(is_ahead) && !is_steady {
-            return wait();
+        if let Some(running) = running.as_ref().filter(|it| is_ahead(&it.at)) {
+            if !is_steady {
+                return wait();
+            }
+            self.keep_said(running, now)?;
         }
         for there in Files::of(&self.directory)?.months.into_iter().rev() {
             let path = self.directory.join(there.file());
-            if there > month && !is_steady {
-                return wait();
-            }
-            if there <= month {
-                let found = tail_of(there, &fs::read(&path)?, now);
-                if found.as_ref().is_some_and(|it| it.is_ahead) && !is_steady {
+            if there > month {
+                if !is_steady {
                     return wait();
                 }
-                if let Some(found) = found.and_then(Tail::usable) {
-                    tail = Some(found);
-                    break;
-                }
-                // The one before it was written to its end.
+                set_aside(&path, now, Why::Clock)?;
                 is_followed = true;
+                continue;
             }
-            set_aside(&path, now)?;
+            if !is_steady && self.is_still_ahead(there, &path, is_ahead)? {
+                return wait();
+            }
+            let bytes = fs::read(&path)?;
+            let found = tail_of(there, &bytes, now);
+            let ahead = found.as_ref().and_then(|it| it.ahead);
+            if let Some(at) = ahead.filter(|_| !is_steady) {
+                self.ahead = Some((there, bytes.len() as u64, at));
+                return wait();
+            }
+            if let Some(found) = found.and_then(Tail::usable) {
+                if ahead.is_some() {
+                    self.cut(&path, &bytes, found.length, now)?;
+                }
+                tail = Some(found);
+                break;
+            }
+            is_followed = true;
+            let why = ahead.map_or(Why::Damaged, |_| Why::Clock);
+            set_aside(&path, now, why)?;
         }
         let known_gpus = tail.as_ref().map(|tail| tail.gpus.clone());
         let Some(gpus) = who.gpus.or(known_gpus) else {
@@ -274,9 +302,11 @@ impl Keeper {
         if let Some(tail) = tail {
             self.lengths.insert(tail.month, tail.length);
             if !tail.is_stopped && !(is_followed && tail.month < month) {
-                let until = known
-                    .or(running.filter(|at| !is_ahead(at)))
-                    .unwrap_or(tail.at);
+                let running = running.filter(|it| it.is_of(&tail)).map(|it| it.at);
+                let until = match is_followed || tail.ahead.is_some() {
+                    true => now,
+                    false => known.or(running).unwrap_or(tail.at),
+                };
                 let end = now.unix().min(tail.month.end());
                 let until = until.unix().min(end).max(tail.at.unix());
                 let at = Timestamp::from_unix(until);
@@ -293,6 +323,59 @@ impl Keeper {
         self.say_all();
         self.is_taken_up = true;
         self.write()
+    }
+
+    /// Whether this file is known to lie ahead of the clock, without reading it.
+    fn is_still_ahead(
+        &self,
+        month: Month,
+        path: &Path,
+        is_ahead: impl Fn(&Timestamp) -> bool,
+    ) -> io::Result<bool> {
+        match &self.ahead {
+            Some((of, length, at)) if *of == month && is_ahead(at) => {
+                Ok(fs::metadata(path)?.len() == *length)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// Writes into the record until when it went on, if only `running.json` knows it. So that is in
+    /// what is set aside.
+    fn keep_said(&self, running: &Running, now: Timestamp) -> io::Result<()> {
+        let bytes = match fs::read(self.directory.join(running.month.file())) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            bytes => bytes?,
+        };
+        let Some(tail) = tail_of(running.month, &bytes, now) else {
+            return Ok(());
+        };
+        if running.is_of(&tail) {
+            let line = Line::Stopped { at: running.at }.text();
+            self.append(running.month, tail.whole, &line)?;
+        }
+        Ok(())
+    }
+
+    /// Takes what lies ahead of the clock out of a month's file, once a copy of the whole file is
+    /// on the disk.
+    fn cut(&self, path: &Path, bytes: &[u8], length: u64, now: Timestamp) -> io::Result<()> {
+        let aside = aside_of(path, now, Why::Clock);
+        let copied = replace(
+            &aside,
+            bytes.strip_suffix(b"\n").unwrap_or(bytes),
+            self.flush,
+        );
+        if let Err(error) = copied {
+            // It is tried again each minute, and what a full disk took of it must not add up.
+            let mut name = aside.into_os_string();
+            name.push(".new");
+            let _ = fs::remove_file(name);
+            return Err(error);
+        }
+        let file = OpenOptions::new().write(true).open(path)?;
+        file.set_len(length)?;
+        (self.flush)(&file)
     }
 
     /// Has what is new wait to be written.
@@ -440,9 +523,14 @@ impl Keeper {
     }
 
     fn say_running(&self) -> io::Result<()> {
+        let Some((month, length)) = self.lengths.iter().next_back() else {
+            return Ok(());
+        };
         let running = Running {
             format: lines::FORMAT,
             at: self.at,
+            month: *month,
+            length: *length,
         };
         let text = serde_json::to_vec(&running)?;
         replace(&self.directory.join(RUNNING), &text, self.flush)
@@ -450,19 +538,26 @@ impl Keeper {
 
     /// When the coordinator was last known to be at work. A file that says nothing of use is
     /// written again within the minute.
-    fn last_running(&self) -> Option<Timestamp> {
+    fn last_running(&self) -> Option<Running> {
         let bytes = fs::read(self.directory.join(RUNNING)).ok()?;
         let running: Running = serde_json::from_slice(&bytes).ok()?;
-        (running.format == lines::FORMAT).then_some(running.at)
+        (running.format == lines::FORMAT).then_some(running)
     }
 
     /// Deletes the months that are older than what is kept, what was set aside then, and what a
     /// marketplace said that nobody has asked since.
-    fn trim(&self, now: Timestamp) -> io::Result<()> {
-        let oldest = now.unix().saturating_sub(KEPT_DAYS * DAY);
+    fn trim(&self) -> io::Result<()> {
         let files = Files::of(&self.directory)?;
+        let Some(oldest) = files.too_old() else {
+            return Ok(());
+        };
         let months = files.months.into_iter().map(|month| (month, month.file()));
-        let months = months.chain(files.aside);
+        let months = months.chain(
+            files
+                .aside
+                .into_iter()
+                .map(|(month, _, name)| (month, name)),
+        );
         let old = months.filter(|(month, _)| month.end() <= oldest);
         let others = files.others.into_iter().filter(|(at, _)| *at <= oldest);
         let names = old.map(|it| it.1).chain(others.map(|it| it.1));
@@ -472,7 +567,7 @@ impl Keeper {
         // A marketplace that is still asked has been asked since.
         for name in files.earnings {
             let path = self.directory.join(name);
-            let asked = earnings::last_asked(&fs::read(&path)?);
+            let asked = earnings::last_used(&fs::read(&path)?);
             if asked.is_some_and(|at| at.unix() <= oldest) {
                 fs::remove_file(path)?;
             }
@@ -510,7 +605,7 @@ impl Keeper {
         if self.lengths.contains_key(&month) {
             self.begin_anew();
         }
-        set_aside(&path, now)
+        set_aside(&path, now, Why::Damaged)
     }
 
     fn begin_anew(&mut self) {
@@ -529,6 +624,13 @@ fn cut_short() -> io::Error {
     io::Error::new(io::ErrorKind::NotFound, why)
 }
 
+impl Running {
+    /// Whether it says until when this went on.
+    fn is_of(&self, tail: &Tail) -> bool {
+        (self.month, self.length) == (tail.month, tail.whole)
+    }
+}
+
 impl Tail {
     /// It, if it says anything of a time that has come.
     fn usable(self) -> Option<Self> {
@@ -542,11 +644,13 @@ fn tail_of(month: Month, bytes: &[u8], now: Timestamp) -> Option<Tail> {
     // The end of what lies not ahead, when that was, and whether it is a stop.
     let mut last = None;
     let mut known = None;
-    let mut is_ahead = false;
+    let mut ahead = None;
     let read = lines::read(bytes, month, |line, end| {
         let Some(at) = line.at() else { return };
-        is_ahead |= at.unix() > now.unix() + MOST_AHEAD;
-        if is_ahead {
+        if ahead.is_none() && at.unix() > now.unix() + MOST_AHEAD {
+            ahead = Some(at);
+        }
+        if ahead.is_some() {
             return;
         }
         last = Some((end as u64, at, matches!(line, Line::Stopped { .. })));
@@ -554,23 +658,25 @@ fn tail_of(month: Month, bytes: &[u8], now: Timestamp) -> Option<Tail> {
             known = Some(gpus.into_keys().collect());
         }
     });
-    read.ok()?;
+    let whole = read.ok()? as u64;
     match (last, known) {
         (Some((length, at, is_stopped)), Some(gpus)) => Some(Tail {
             month,
             length,
+            whole,
             at,
             is_stopped,
             gpus,
-            is_ahead,
+            ahead,
         }),
-        _ if is_ahead => Some(Tail {
+        _ if ahead.is_some() => Some(Tail {
             month,
             length: 0,
+            whole,
             at: now,
             is_stopped: false,
             gpus: BTreeSet::new(),
-            is_ahead,
+            ahead,
         }),
         _ => None,
     }

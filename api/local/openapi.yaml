@@ -740,14 +740,20 @@ components:
               until: { $ref: "#/components/schemas/Time" }
         set_aside:
           type: array
-          description: The months whose record could not be used.
+          description: The months whose file was set aside. Nothing of one is deleted for that.
           items:
             type: object
-            required: [month, goes_on_at]
+            required: [month, why, goes_on_at]
             properties:
               month: { $ref: "#/components/schemas/Month" }
+              why:
+                type: string
+                enum: [damaged, clock]
+                description: >-
+                  `damaged`: it could not be read, and nothing of it counts here. `clock`: some of
+                  it was later than the machine's clock, and that does not count here.
               goes_on_at:
-                description: When the record goes on after it, if it does in this period.
+                description: When the record goes on after a damaged one, if it does in this period.
                 oneOf:
                   - $ref: "#/components/schemas/Time"
                   - type: "null"

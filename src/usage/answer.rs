@@ -7,7 +7,7 @@ use serde::Serialize;
 use super::earnings::{Earned, Kept, Payout, Source, Trouble};
 use super::money::Amount;
 use super::tally::{Had, Tally, Time};
-use super::{DAY, Day, Month};
+use super::{DAY, Day, Month, Why};
 use crate::clock::Timestamp;
 use crate::coordinator::book::Kind;
 use crate::names::{Class, GpuId, Marketplace};
@@ -54,12 +54,14 @@ pub struct Stretch {
     pub until: Timestamp,
 }
 
-/// A month whose file could not be read and was set aside.
+/// A month whose file was set aside.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Aside {
     /// The month.
     pub month: Month,
-    /// When the record goes on after it, if it does in this period.
+    /// Why.
+    pub why: Why,
+    /// When the record goes on after one that was damaged, if it does in this period.
     pub goes_on_at: Option<Timestamp>,
 }
 
@@ -177,7 +179,7 @@ pub struct Answer {
     /// When nothing was recorded between the two, because the coordinator did not run or could
     /// not write.
     pub not_recorded: Vec<Stretch>,
-    /// The months that cannot be read.
+    /// The months whose file was set aside.
     pub set_aside: Vec<Aside>,
     /// Why the record cannot be written now, if so.
     pub record_error: Option<String>,
@@ -250,8 +252,9 @@ impl Answer {
                 })
                 .collect(),
             set_aside: aside
-                .map(|(month, goes_on_at)| Aside {
+                .map(|(month, why, goes_on_at)| Aside {
                     month: *month,
+                    why: *why,
                     goes_on_at: *goes_on_at,
                 })
                 .collect(),

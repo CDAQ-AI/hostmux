@@ -34,7 +34,7 @@ Idle             372.7  25.9%
 | `--by-day` | A row for each day |
 | `--rentals` | A row for each rental, with its GPUs and its times |
 | `--json` | All of it for a program, as `getUsage` in [the local interface's document](../api/local/openapi.yaml), with `format` and `hostmux` added |
-| `--csv` | The same table for a spreadsheet, with lengths in seconds |
+| `--csv` | The same table for a spreadsheet, with lengths in seconds. `(kept)`, `(tested)` and `(idle)` stand where a marketplace's name does. By day, `not_recorded_s` says how much of the day is missing |
 | `--follow` | Stays open and shows each change as the coordinator records it. Only `--json` goes with it, for one JSON object on each line |
 
 | Exit status | Meaning |
@@ -57,7 +57,7 @@ Idle             372.7  25.9%
 | **Kept, no renter** | GPUs that you [keep for one marketplace](priority-and-reserve.md#gpus-that-you-keep-for-one-marketplace) while it had no renter on them. |
 | **Tested by hostmux** | A [rehearsal](how-it-works.md#whether-sharing-works-here). |
 | **Idle** | Nobody had them. |
-| **Not recorded** | The coordinator did not run, or could not write. Who had the GPUs then is not known. That time is in no hour, in no share, and is not idle. |
+| **Not recorded** | The coordinator did not run, could not write, or had a wrong clock. Who had the GPUs then is not known. That time is in no hour, in no share, and is not idle. |
 | **Earned** | What the marketplace says, or an estimate that is marked `~`. |
 | **Per rented hour** | What was earned on the days that were recorded whole and have a figure, divided by the hours rented on the same days. |
 
@@ -67,7 +67,9 @@ What to know about them:
 - **On a watched marketplace, each GPU counts as one rental.** hostmux sees there which GPUs have a renter, and not which of them belong together. The hours are not affected.
 - **A renter on a watched marketplace counts from when hostmux saw them,** a few seconds after they came, until the first look that did not find them. If the next look finds them again, they never left.
 - **Up to a minute is missing at each start of the coordinator.** While nothing changes it writes once a minute that it still runs, so the time from the last such note to the next start is not recorded. Each change is written at once.
-- **While the machine's clock is behind the record, nothing is recorded,** and `status` says so. Usually the clock is wrong for a moment after a start. If it still is behind after an hour, hostmux takes it for right, and what was recorded ahead of it goes.
+- **Nothing is recorded before the coordinator's first look after a start.** A hold that begins and ends before it never appears.
+- **If the machine's clock is behind the record by up to an hour, time stands still** in the record until the clock has caught up. Who comes and goes is written, that time is in no hour, and `status` does not say so.
+- **If it is behind by more, nothing is recorded at first,** and `status` says so. Usually the clock is wrong for a moment after a start, and the record goes on once it is right. If it is still behind after an hour, hostmux takes it for right. What lies ahead of the clock is then in no figure any more, also if the clock turns out to have been wrong. It is not deleted: a file with all of it is set aside, and `usage` names the month and the reason.
 - **If two marketplaces had a renter on one GPU,** which hostmux is there to prevent, the hours count for the one who came first.
 
 ## Earnings
@@ -102,9 +104,10 @@ Everything is in `/var/lib/hostmux/usage`, which only the coordinator's own user
 | `2026-01.jsonl` | The changes of one month: which GPUs, which marketplace, the kind of renter, and when. One JSON object on each line. No name, address or key of a renter, because hostmux knows none |
 | `running.json` | Until when the coordinator last ran |
 | `earnings-vast.json` | What the marketplace last said, day by day, and when |
-| `….aside-<number>` | A file that could not be used, because it is damaged or of a time that has not come. hostmux keeps it and goes on with a new one, and `usage` says from when |
+| `….aside-<number>` | A file that could not be read. hostmux keeps it and goes on with a new one, and `usage` says from when |
+| `….aside-<number>-clock` | A month's file with times that were ahead of the machine's clock, as it was before they were taken out |
 
-What is older than 400 days is removed. The figures of a marketplace that is not asked any more go 400 days after the last question. Nothing is sent anywhere. Only root is shown any of it: no marketplace's agent learns what another one had or earned.
+What is older than 400 days is removed, some weeks later. A clock that is years ahead must not remove anything, so hostmux goes by the record: it counts the 400 days back from the first of the last three months, and only if something was recorded in all three. After a longer pause it removes nothing until the third month. The figures of a marketplace that is not asked any more go in the same way, 400 days after the last question. Nothing is sent anywhere. Only root is shown any of it: no marketplace's agent learns what another one had or earned.
 
 **The record decides nothing.** Who has a GPU is in `holds.json` and never here. If the record cannot be written, because the disk is full for example, holds are granted and released as before as long as `holds.json` can be. You get [an alert](status.md#a-command-of-your-own-that-is-told), `status` says so, and what happened meanwhile is written once that works again.
 

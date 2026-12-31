@@ -411,9 +411,24 @@ fn every_table_says_the_same_in_every_form() {
     let table = csv(&["--days", "3"]);
     assert!(table.contains("\ncdaq,172800,"), "{table}");
     assert!(table.contains(",30.00,30.00,USD,"), "{table}");
+    let total = &scene.json(&["--days", "3"])["total"];
+    let share = |field: &str| {
+        let count = |field: &str| total[field].as_f64().expect("a number");
+        let rented = total["rented_s"].as_object().expect("sums");
+        let rented: f64 = rented.values().filter_map(Value::as_f64).sum();
+        count(field) / (rented + count("kept_s") + count("tested_s") + count("idle_s"))
+    };
+    for (what, field) in [
+        ("(kept)", "kept_s"),
+        ("(tested)", "tested_s"),
+        ("(idle)", "idle_s"),
+    ] {
+        let row = format!("\n{what},{},{:?},,,,,,\n", total[field], share(field));
+        assert!(table.contains(&row), "{row} in {table}");
+    }
     let table = csv(&["--by-day"]);
     assert!(
-        table.contains("\n2026-01-02,watched-1,86400,10.00,reported,USD\n"),
+        table.contains("\n2026-01-02,watched-1,86400,10.00,reported,USD,0\n"),
         "{table}"
     );
     let table = csv(&["--rentals"]);
@@ -596,6 +611,40 @@ fn a_random_history_adds_up() {
     let total = &answer["total"];
     let all = sum + total["idle_s"].as_u64().expect("seconds");
     assert_eq!(all, 3 * total["recorded_s"].as_u64().expect("seconds"));
+}
+
+/// A day of which a part is missing does not look like a whole one in a spreadsheet either.
+#[test]
+fn a_spreadsheet_says_how_much_of_a_day_is_missing() {
+    let mut scene = Scene::new(1);
+    scene.go(3600);
+    scene.restart(Duration::from_secs(7200));
+    scene.go(3600);
+    let day = &scene.json(&[])["days"][0];
+    let missing = 4 * 3600 - day["recorded_s"].as_u64().expect("seconds");
+    assert!((7200..7300).contains(&missing), "{day}");
+    let table = scene.run(&["usage", "--by-day", "--csv"]).out;
+    let row = format!("\n2026-01-01,(idle),{},,,,{missing}\n", day["idle_s"]);
+    assert!(table.contains(&row), "{row} in {table}");
+}
+
+/// What was set aside because of a clock was not damaged, and the host is told so.
+#[test]
+fn the_host_is_told_why_a_month_was_set_aside() {
+    let scene = Scene::new(1);
+    let directory = scene.directory.path().join("usage");
+    for (name, says) in [
+        ("2026-01.jsonl.aside-5", "could not be used"),
+        (
+            "2026-01.jsonl.aside-5-clock",
+            "went further than the machine's clock",
+        ),
+    ] {
+        fs::write(directory.join(name), "x\n").expect("a file");
+        let run = scene.run(&["usage"]);
+        run.says(says);
+        fs::remove_file(directory.join(name)).expect("it goes");
+    }
 }
 
 /// The record follows what a look finds: a renter whom one look misses is there again.

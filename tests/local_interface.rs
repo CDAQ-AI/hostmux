@@ -1108,7 +1108,15 @@ fn what_is_said_of_the_record_is_as_the_document_says() {
     let text = fs::read_to_string(&file).expect("the record");
     fs::write(&file, text.replacen("began", "x", 1)).expect("a damaged file");
     let answer = ask(&host, "GET", "/v1/usage", 200);
-    assert_eq!(answer["set_aside"][0]["month"], "2026-01");
+    let aside = &answer["set_aside"][0];
+    assert_eq!(
+        (&aside["month"], &aside["why"]),
+        (&json!("2026-01"), &json!("damaged"))
+    );
+    let copy = directory.path().join("usage/2026-01.jsonl.aside-5-clock");
+    fs::write(copy, "").expect("a copy");
+    let answer = ask(&host, "GET", "/v1/usage", 200);
+    assert_eq!(answer["set_aside"][1]["why"], "clock");
     ask(&host, "POST", "/v1/usage/clear", 200);
     let answer = ask(&host, "GET", "/v1/usage", 200);
     assert_eq!(
