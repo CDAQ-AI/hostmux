@@ -131,7 +131,8 @@ fn the_views_work_with_keys_alone() {
     browser.wait("document.activeElement.id === 'tab-trend'");
     // One Tab leaves the tabs, and the next ones lead through the view.
     let stops = "[...document.querySelectorAll('[role=tab]')].filter((it) => it.tabIndex === 0)";
-    assert_eq!(browser.eval(&format!("{stops}.length")), 1);
+    // The focus is back a moment before they are set.
+    browser.wait(&format!("{stops}.length === 1"));
     browser.press("Tab");
     assert_eq!(browser.eval("document.activeElement.className"), "csv");
     browser.press("Tab");
