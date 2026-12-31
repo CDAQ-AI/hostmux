@@ -72,6 +72,9 @@ impl Browser {
                 "--disable-component-update",
                 "--disable-sync",
                 "--disable-extensions",
+                // Without this Chrome fetches models of its own from Google some ten seconds after
+                // its start, as `downloads.html`, and puts them where a test has its downloads go.
+                "--disable-features=OptimizationHints",
                 "--password-store=basic",
                 "--use-mock-keychain",
                 "--window-size=1280,900",
@@ -273,6 +276,9 @@ impl Browser {
         let Ok(directory) = std::env::var("SCREENSHOTS") else {
             return;
         };
+        // Its text is there before its style sheet, and until then it is drawn nowhere: Chrome then
+        // says that it has no width.
+        self.wait("document.readyState === 'complete'");
         let params = json!({ "captureBeyondViewport": true });
         let picture = self.call("Page.captureScreenshot", params);
         let picture = picture["data"].as_str().expect("a picture").to_owned();

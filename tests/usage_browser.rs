@@ -27,6 +27,7 @@ mod world;
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -202,8 +203,7 @@ fn a_file_that_is_not_there_is_told_as_that() {
     std::thread::sleep(limits().look + std::time::Duration::from_millis(50));
     browser.click(".csv");
     browser.wait("document.querySelector('#trouble').innerText.includes('no such file')");
-    let files = std::fs::read_dir(kept.path()).expect("the downloads");
-    assert_eq!(files.count(), 0);
+    assert_eq!(files_in(kept.path()), [""; 0]);
 }
 
 /// The coordinator was off for two whole days and a part of two others.
@@ -226,6 +226,22 @@ fn days_without_a_record_are_for_everyone() {
         at(&mut browser, &address);
         let is_there = "document.querySelector('#view .gap') !== null";
         assert_eq!(browser.eval(is_there), true, "{view}");
+        if view == "timeline" {
+            // The names of the days have room in the narrowest window too.
+            for width in [320, 390, 768] {
+                browser.look_as(width, &[]);
+                let rooms = browser.eval(
+                    "(() => { const all = [...document.querySelectorAll('#view .names text')]; \
+                     const seen = all.map((it) => it.getBoundingClientRect()) \
+                     .filter((it) => it.width > 0); \
+                     return seen.slice(1).map((it, at) => it.left - seen[at].right); })()",
+                );
+                let rooms = rooms.as_array().expect("rooms").iter();
+                let rooms: Vec<f64> = rooms.filter_map(serde_json::Value::as_f64).collect();
+                let is_apart = !rooms.is_empty() && rooms.iter().all(|it| *it >= 4.0);
+                assert!(is_apart, "{width}: {rooms:?}");
+            }
+        }
         is_for_everyone(&mut browser, &format!("usage-missing-{view}"));
     }
     assert_eq!(browser.complaints(), [""; 0]);
@@ -257,10 +273,21 @@ fn a_file_of_a_strangers_is_not_kept() {
     browser.click(".csv");
     // Longer than a file that is taken needs.
     thread::sleep(Duration::from_secs(1));
-    let files = std::fs::read_dir(kept.path()).expect("the downloads");
-    let files: Vec<_> = files.map(|it| it.expect("a file").file_name()).collect();
-    assert!(files.is_empty(), "{files:?}");
+    assert_eq!(files_in(kept.path()), [""; 0]);
     assert_eq!(asked.load(Ordering::SeqCst), 1, "he is not asked again");
+}
+
+/// The files in a directory, each with how it begins, so that a failure says whose they are.
+fn files_in(directory: &Path) -> Vec<String> {
+    let files = std::fs::read_dir(directory).expect("the downloads");
+    let files = files.map(|file| {
+        let path = file.expect("a file").path();
+        // The browser can take a file of its own away in the meantime.
+        let bytes = std::fs::read(&path).unwrap_or_default();
+        let begins = bytes[..bytes.len().min(60)].escape_ascii();
+        format!("{}, {} bytes: {begins}", path.display(), bytes.len())
+    });
+    files.collect()
 }
 
 /// Answers on a port that is free now as hostmux would with a table, but for the proof. Counts who
