@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 
-use super::long::{Ended, Long, OUTPUT, RUNNING, began, run_with_grace};
+use super::long::{self, Bounds, Ended, Long, OUTPUT, RUNNING, began, run_within};
 use super::{Exec, Machine, MachineError, RealMachine, SystemExec};
 use crate::names::GpuId;
 use crate::temp::TempDir;
@@ -261,12 +261,19 @@ fn long(script: &str, limit: Duration) -> (TempDir, Ended) {
         args: &args,
         variables: &[("ASKS", "nobody")],
         limit,
+        is_apart: false,
+        log: None,
     };
-    let ended = run_with_grace(&long, temp.path(), Duration::from_millis(200));
+    let ended = run_within(&long, temp.path(), SHORT);
     (temp, ended.expect("it ran"))
 }
 
 const LONG: Duration = Duration::from_secs(60);
+const SHORT: Bounds = Bounds {
+    grace: Duration::from_millis(200),
+    written: 64 * 1024 * 1024,
+    read: 16 * 1024,
+};
 
 #[test]
 fn a_program_that_takes_long_gets_nothing_but_what_it_is_given() {
@@ -337,18 +344,122 @@ fn the_end_of_a_long_output_is_read_and_the_process_is_noted() {
     let (temp, ended) = long(script, LONG);
     assert!(temp.path().join("ok").exists());
     assert!(ended.output.ends_with("y\nlast\n"));
-    assert_eq!(ended.output.len(), 16 * 1024);
+    // From the beginning of a line, and it is said that there was more.
+    assert!(ended.is_cut && ended.output.starts_with("y\n"));
+    assert!((16 * 1024 - 2..=16 * 1024).contains(&ended.output.len()));
     let missing = Long {
         program: "/nonexistent/hostmux-test",
         args: &[],
         variables: &[],
         limit: LONG,
+        is_apart: false,
+        log: None,
     };
-    assert!(run_with_grace(&missing, TempDir::new().path(), LONG).is_err());
+    assert!(run_within(&missing, TempDir::new().path(), SHORT).is_err());
     let stat = format!(
         "7 (a) (b) {}",
         (3..=30).map(|n| format!("{n} ")).collect::<String>()
     );
     assert_eq!(began(&stat), Some("22"));
     assert_eq!(began("7 (a"), None);
+}
+
+/// What is decided from an output is decided from all of it, and a warning is not in between.
+#[test]
+fn an_output_is_whole_or_says_that_it_is_not() {
+    let run = |script: &str, read: u64| {
+        let temp = TempDir::new();
+        let args = ["-c".to_owned(), script.to_owned()];
+        let long = Long {
+            program: "/bin/sh",
+            args: &args,
+            variables: &[],
+            limit: LONG,
+            is_apart: true,
+            log: Some("own.log"),
+        };
+        run_within(&long, temp.path(), Bounds { read, ..SHORT }).expect("it ran")
+    };
+    let script = "printf 'key=abc'; echo 'W: a warning' >&2; echo 'def'; echo 'one more'; \
+                  printf 'old\\nkey=abcdef\\nthe reason\\n' > own.log";
+    let whole = run(script, 1024);
+    assert!(!whole.is_cut);
+    assert_eq!(whole.output, "key=abcdef\none more\n");
+    assert_eq!(whole.errors, "W: a warning\n");
+    assert_eq!(whole.log, "old\nkey=abcdef\nthe reason\n");
+    // The rest of a key would not be known as a part of one.
+    let cut = run(script, 14);
+    assert!(cut.is_cut);
+    assert_eq!(
+        (cut.output.as_str(), cut.log.as_str()),
+        ("one more\n", "the reason\n")
+    );
+    assert_eq!(run("exit 0", 14).log, "");
+}
+
+/// A program that writes without an end is stopped.
+#[test]
+fn a_program_that_writes_without_an_end_is_stopped() {
+    let temp = TempDir::new();
+    let args = ["-c".to_owned(), "yes".to_owned()];
+    let long = Long {
+        program: "/bin/sh",
+        args: &args,
+        variables: &[],
+        limit: LONG,
+        is_apart: false,
+        log: None,
+    };
+    let written = 64 * 1024;
+    let start = Instant::now();
+    let ended = run_within(&long, temp.path(), Bounds { written, ..SHORT }).expect("it ran");
+    assert!(ended.is_stopped && !ended.is_good());
+    assert!(start.elapsed() < LONG / 2);
+}
+
+/// Whoever asks something gets no answer, also if somebody is at the terminal. This test runs
+/// itself once more, with something typed.
+#[test]
+fn a_program_that_asks_gets_no_answer() {
+    const INSIDE: &str = "HOSTMUX_TEST_IS_INSIDE";
+    if std::env::var_os(INSIDE).is_some() {
+        println!("<{}>", long("cat", LONG).1.output);
+        return;
+    }
+    let mut inside = std::process::Command::new(std::env::current_exe().expect("this test"))
+        .args([
+            "--exact",
+            "machine::tests::a_program_that_asks_gets_no_answer",
+        ])
+        .arg("--nocapture")
+        .env(INSIDE, "1")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("it runs");
+    let mut typed = inside.stdin.take().expect("a way in");
+    std::io::Write::write_all(&mut typed, b"typed\n").expect("it is typed");
+    drop(typed);
+    let said = inside.wait_with_output().expect("it ends").stdout;
+    let said = String::from_utf8_lossy(&said).into_owned();
+    assert!(said.contains("<>"), "{said}");
+}
+
+/// What apt lists for a few packages is longer than any end of it that would do to be shown.
+#[test]
+fn a_long_list_is_read_from_its_beginning() {
+    let temp = TempDir::new();
+    let script = "echo first; yes 'one more version' | head -n 200000; echo last";
+    let args = ["-c".to_owned(), script.to_owned()];
+    let list = Long {
+        program: "/bin/sh",
+        args: &args,
+        variables: &[],
+        limit: LONG,
+        is_apart: true,
+        log: None,
+    };
+    let ended = long::run(&list, temp.path()).expect("it ran");
+    assert!(!ended.is_cut && ended.output.starts_with("first\n"));
+    assert!(ended.output.ends_with("\nlast\n"));
 }

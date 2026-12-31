@@ -366,6 +366,29 @@ fn what_is_in_the_way_of_an_installation_is_said() {
             "others than root can change /etc/apt/apt.conf.d/99own",
         ),
         (
+            "a setting of apt's that is a link",
+            &|host| {
+                directory(host, "/etc/apt/apt.conf.d", 0o755);
+                host.change(|content| {
+                    let path = "/etc/apt/apt.conf.d/99own".to_owned();
+                    content.items.insert(path, Item::Link);
+                });
+            },
+            Exit::Attention,
+            "/etc/apt/apt.conf.d/99own is a link or another special file",
+        ),
+        (
+            "a list of sources that is a link",
+            &|host| {
+                host.change(|content| {
+                    let path = "/etc/apt/sources.list".to_owned();
+                    content.items.insert(path, Item::Link);
+                });
+            },
+            Exit::Attention,
+            "/etc/apt/sources.list is a link or another special file",
+        ),
+        (
             "another processor",
             &|host| host.set_processor("aarch64"),
             Exit::Attention,
@@ -471,6 +494,34 @@ fn an_apt_that_fails_leaves_what_the_record_says() {
     );
     let would = "Remv containerd [1.7]".to_owned();
     bad(Apt { would, ..of() }, "what is there: containerd", false);
+    bad(
+        Apt {
+            is_endless: true,
+            ..of()
+        },
+        "apt said more than hostmux reads when it was asked which versions there are",
+        false,
+    );
+    bad(
+        Apt { lies: true, ..of() },
+        "apt said that all went well, and dpkg does not show the packages",
+        false,
+    );
+    let (host, kit) = bad(
+        Apt {
+            stops_early: true,
+            ..of()
+        },
+        "Sub-process /usr/bin/dpkg returned an error code",
+        true,
+    );
+    // The driver is in use, and the package that was named is not there: it goes on.
+    host.set_apt(of());
+    host.reboot();
+    let rest = run(&host, &kit, SETUP);
+    assert_eq!(rest.exit, Exit::Attention, "{}", rest.text());
+    rest.says("START THIS MACHINE AGAIN");
+    assert_eq!(state_of(&host, "install-driver"), Some(State::Done));
     // The headers are there, and the driver only in part.
     let (host, kit) = bad(
         Apt {
@@ -588,7 +639,7 @@ fn an_installer_that_fails_is_told_and_offered_again() {
         ),
         (
             |_| ended(0, "done"),
-            "ended as if all had gone well, and /var/lib/beta/number is not there",
+            "did: /var/lib/beta/number is not there. So it does not count as done",
         ),
         (
             |_| Ends {
@@ -701,6 +752,50 @@ fn an_installer_that_still_runs_is_not_run_again() {
     let first = run(&host, &kit, SETUP);
     assert_eq!(first.exit, Exit::Attention, "{}", first.text());
     first.says("START THIS MACHINE AGAIN");
+}
+
+/// While an installer goes on that an earlier setup started, nothing is taken away under it.
+#[test]
+fn an_uninstall_waits_for_an_installer_that_still_runs() {
+    let (host, kit) = (fresh(), kit());
+    host.set_fault(9, Fault::EndsBefore);
+    run(&host, &kit, SETUP);
+    host.restart();
+    let before = record(&host);
+    assert!(!before.is_empty());
+    host.put(&format!("{WORK}/running"), "4242 777\n");
+    let mut stat = "4242 (apt-get) S".to_owned();
+    (4..=21).for_each(|field| stat.push_str(&format!(" {field}")));
+    host.put("/proc/4242/stat", &format!("{stat} 777 0 0\n"));
+    let refused = run(&host, &kit, UNINSTALL);
+    assert_eq!(refused.exit, Exit::Attention, "{}", refused.text());
+    refused.says("still runs, as process 4242");
+    assert!(record(&host) == before);
+    assert!(host.content().items.contains_key(WORK));
+}
+
+/// Most GPUs of a server are 3D controllers and no VGA ones.
+#[test]
+fn a_gpu_without_a_screen_is_a_gpu() {
+    let host = fresh();
+    host.put_gpu("0000:01:00.0", "0x2684", "0x030200");
+    host.put_gpu("0000:02:00.0", "0x2684", "0x030200");
+    let shown = run(&host, &kit(), &["check", "--answers", "/answers"]);
+    assert_eq!(shown.exit, Exit::Ok, "{}", shown.text());
+    shown.says("This machine: 2 of NVIDIA's GPUs on its PCI bus");
+    shown.says("Install NVIDIA's driver");
+}
+
+/// A key that another source names is that source's, also if it is a link of root's.
+#[test]
+fn a_link_among_the_keys_of_other_sources_is_in_nobodys_way() {
+    let host = fresh();
+    host.change(|content| {
+        let path = "/usr/share/keyrings/other.gpg".to_owned();
+        content.items.insert(path, Item::Link);
+    });
+    let done = run(&host, &kit(), SETUP);
+    done.says("START THIS MACHINE AGAIN");
 }
 
 /// At a terminal each step that installs has a question of its own, and a no ends it.

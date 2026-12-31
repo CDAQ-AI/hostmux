@@ -484,7 +484,7 @@ fn one(
             Change::Installer(installer) => {
                 let program = market.installer(&installer.marketplace, act.as_look());
                 let of = (installer.marketplace.clone(), installer.key.clone());
-                installer.make(act, program, hands.keys.get(&of))
+                installer.make(act, clock, program, hands.keys.get(&of))
             }
             _ => change.make(act, clock, hands.keys, starts_again),
         };

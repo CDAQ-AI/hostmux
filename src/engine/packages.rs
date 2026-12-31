@@ -342,16 +342,17 @@ impl Packages {
         })?;
         run(act, clock, "apt-get", &all_lists(), LISTS_LIMIT)?;
         let offered = run(act, clock, "apt-cache", &self.versions(), LISTS_LIMIT)?;
+        let offered = whole(&offered, "which versions there are")?;
         let mut wanted = Vec::new();
         for name in &self.names {
-            let version = newest(&offered, name, self.what.address()).ok_or_else(|| {
+            let version = newest(offered, name, self.what.address()).ok_or_else(|| {
                 HostError(format!("{} has no package {name}", self.what.address()))
             })?;
             wanted.push(format!("{name}={version}"));
         }
         let wanted = self.with_headers(wanted);
         let plan = run(act, clock, "apt-get", &install(&wanted, true), LISTS_LIMIT)?;
-        if let Some(why) = objection(&plan) {
+        if let Some(why) = objection(whole(&plan, "what it would do")?) {
             return Err(HostError(why));
         }
         run(
@@ -434,25 +435,28 @@ fn run(
     program: &str,
     args: &[String],
     limit: Duration,
-) -> Result<String, HostError> {
+) -> Result<Ended, HostError> {
     let long = Long {
         program,
         args,
         variables: VARIABLES,
         limit,
+        // What it says is read, and a warning can come in the middle of a line.
+        is_apart: true,
+        log: None,
     };
     let what = || shown(program, args);
     for tried in 1.. {
         let ended = act.run_long(&long)?;
         if ended.is_good() {
-            return Ok(ended.output);
+            return Ok(ended);
         }
-        let is_locked = ended.output.contains("Could not get lock");
+        let is_locked = ended.errors.contains("Could not get lock");
         if !is_locked {
             return Err(HostError(format!("`{}` {}", what(), how(&ended))));
         }
         if tried == TRIES {
-            let of = lines(&ended.output);
+            let of = lines(&ended.errors);
             return Err(HostError(format!(
                 "another package manager has been at work for {} minutes: {of}. Wait for its end",
                 (PAUSE * TRIES).as_secs() / 60
@@ -463,13 +467,23 @@ fn run(
     Err(HostError("apt was not run".to_owned()))
 }
 
+/// What apt said, if it is all of it. Nothing is decided from a part.
+fn whole<'a>(ended: &'a Ended, what: &str) -> Result<&'a str, HostError> {
+    match ended.is_cut {
+        false => Ok(&ended.output),
+        true => Err(HostError(format!(
+            "apt said more than hostmux reads when it was asked {what}, so nothing was installed"
+        ))),
+    }
+}
+
 fn how(ended: &Ended) -> String {
     let how = match (ended.is_stopped, ended.status) {
         (true, _) => "took too long and was stopped".to_owned(),
         (_, Some(status)) => format!("ended with status {status}"),
         (_, None) => "was ended by a signal".to_owned(),
     };
-    match lines(&ended.output) {
+    match lines(&ended.errors) {
         said if said.is_empty() => how,
         said => format!("{how}: {said}"),
     }

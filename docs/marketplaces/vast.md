@@ -67,7 +67,7 @@ A build with the feature `usage` can make one more, and does only once you have 
 | `GET /api/v0/users/me/machine-earnings` | What this machine earned on each day, and the account's balance |
 <!-- earnings-calls:end -->
 
-Setup, and `check` with answers, also fetch Vast's installer if Vast's software is missing. That is no call of the API, and no key goes with it:
+Setup, and `check` with answers, also fetch Vast's installer if Vast's software is missing, or its installer did not end well. That is no call of the API, and no key goes with it:
 
 <!-- installer:start -->
 | Address | What for |

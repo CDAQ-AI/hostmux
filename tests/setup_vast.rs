@@ -3,12 +3,18 @@
 
 #![cfg(feature = "vast")]
 
+#[path = "support/browser.rs"]
+#[allow(dead_code)]
+mod browser;
 #[path = "support/page.rs"]
 #[allow(dead_code)]
 mod page;
 #[path = "support/setup.rs"]
 #[allow(dead_code)]
 mod support;
+#[path = "support/temp.rs"]
+#[allow(dead_code)]
+mod temp;
 #[path = "../tools/vastdouble/mod.rs"]
 #[allow(dead_code)]
 mod vastdouble;
@@ -18,11 +24,13 @@ use std::time::Duration;
 
 use hostmux::Exit;
 use hostmux::adapter::vast::{CALLS, LISTING_CALLS, Pace};
-use hostmux::clock::ManualClock;
+use hostmux::clock::{Clock, ManualClock};
 use hostmux::coordinator::drift::Finding;
 use hostmux::engine::change::Change;
 use hostmux::engine::host::{Act, FileAt, Look};
+use hostmux::engine::record::State;
 use hostmux::engine::simulated::{Content, Fault, Item, SimulatedHost};
+use hostmux::machine::long::Ended;
 use hostmux::names::Class;
 use hostmux::recipe::vast::{KEY_FILE, NUMBER_FILE, VastRecipe};
 use hostmux::recipe::{Kit, list};
@@ -3484,6 +3492,130 @@ const INSTALLS: &str = "wget https://console.vast.ai/install -O install; sudo py
 const INSTALL_KEY: &str = "planted0installer0key01";
 const INSTALLER: &[u8] = b"#!/usr/bin/env python3\n# a double of Vast's installer\n";
 
+/// How the double of Vast's script ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ends {
+    Well,
+    /// Before it writes anything.
+    RefusesPasswords,
+    /// After it registered the machine, and before Docker.
+    WithoutDocker,
+    /// The same, with Docker's files moved aside.
+    WithFilesAside,
+    /// Its service was started and was not seen to work.
+    WaitingInVain,
+    /// With all of it there but the service.
+    WithoutService,
+    /// Well, and only the end of what it said can be read.
+    WellAndCut,
+}
+
+/// Has Vast's installer do what the text of the real one does, in its order: the number is there
+/// long before the end, nearly every failure ends with status 0, and the reason is in its log.
+fn plays(host: &SimulatedHost, ends: Ends) {
+    host.set_installer(Arc::new(move |content: &mut Content, args: &[String]| {
+        // What it can see of itself: nobody but root reads it or its directory.
+        let mode = |path: &str| content.items.get(path).map(|it| format!("{it:?}"));
+        let is_own = mode("/var/lib/hostmux-setup/work")
+            == Some(format!("{:?}", Item::Directory(0o700, 0, 0)))
+            && matches!(&content.items.get("/var/lib/hostmux-setup/work/install"),
+                Some(Item::File(it)) if (it.mode, it.uid) == (0o600, 0));
+        assert!(is_own, "others can read it");
+        play(content, &args[1], ends)
+    }));
+}
+
+fn play(content: &mut Content, key: &str, ends: Ends) -> Ended {
+    let begun = "\u{1b}[32m=> Begin vast host software install\n\u{1b}[m";
+    let failed = |said: &str, reason: &str| Ended {
+        log: format!(
+            "[2026-12-31 10:00:00+00:00 UTC] process_open():355: Popen(['x', '{key}'])\n\
+             E: apt's own words\n[2026-12-31 10:00:01+00:00 UTC] <module>():2036: Traceback \
+             (most recent call last):\n  File \"/var/lib/hostmux-setup/work/install\", line 1652, \
+             in <module>\n    docker_install(args.allow_partitioning)\n{reason}\n\n"
+        ),
+        ..hostmux::engine::simulated::ended(
+            0,
+            &format!(
+                "{begun}{said}\n\u{1b}[33;1m Install failed. Relevant logs have been put \
+                 into\n\u{1b}[33;1m the file \
+                 /var/lib/hostmux-setup/work/vastai_install_logs.tar.gz.\u{1b}[m"
+            ),
+        )
+    };
+    if ends == Ends::RefusesPasswords {
+        return failed(
+            "\u{1b}[31m=> SSH password login is enabled on this machine.\n   Vast.ai machines must \
+             accept SSH public keys only.\n\u{1b}[m",
+            "InstallFailed: SSH password login is enabled; refusing to install.",
+        );
+    }
+    let mut put = |path: &str, item: Item| drop(content.items.insert(path.to_owned(), item));
+    put("/var/lib/vastai_kaalia", Item::Directory(0o755, 0, 0));
+    let number = Item::File(FileAt {
+        bytes: format!("{MACHINE}").into_bytes(),
+        mode: 0o644,
+        uid: 0,
+        gid: 0,
+    });
+    put(NUMBER_FILE, number);
+    let mut service = SimulatedHost::ready().content().services["docker"];
+    service.is_active = false;
+    content.services.insert("vastai".to_owned(), service);
+    let mut log = |text: &str| {
+        let file = Item::File(FileAt {
+            bytes: text.as_bytes().to_vec(),
+            mode: 0o644,
+            uid: 0,
+            gid: 0,
+        });
+        let path = "/var/lib/vastai_kaalia/kaalia.log".to_owned();
+        content.items.insert(path, file);
+    };
+    match ends {
+        Ends::WaitingInVain => log("connecting\n"),
+        Ends::Well | Ends::WithoutService | Ends::WellAndCut => log("connecting\nsending 1\n"),
+        _ => {}
+    }
+    if ends == Ends::WithFilesAside {
+        put_aside(content);
+    }
+    if matches!(ends, Ends::WithoutDocker | Ends::WithFilesAside) {
+        return failed(
+            "=> Install docker",
+            "InstallFailed: Failed to mount /var/lib/docker/",
+        );
+    }
+    let ready = SimulatedHost::ready().content();
+    let runtime = "/usr/bin/nvidia-container-runtime";
+    let program = ready.items[runtime].clone();
+    content.items.insert(runtime.to_owned(), program);
+    content.commands.extend(ready.commands);
+    let docker = ready.services["docker"];
+    content.services.insert("docker".to_owned(), docker);
+    service.is_active = ends != Ends::WithoutService;
+    content.services.insert("vastai".to_owned(), service);
+    match ends {
+        Ends::WaitingInVain => failed("Waiting timed out", "InstallFailed"),
+        _ => Ended {
+            is_cut: ends == Ends::WellAndCut,
+            ..hostmux::engine::simulated::ended(
+                0,
+                &format!(
+                    "{begun}=> Done!\n\n    Now go to https://vast.ai/list to set your\nfinish"
+                ),
+            )
+        },
+    }
+}
+
+const ASIDE: &str = "/var/lib/docker-temporarily-renamed";
+
+fn put_aside(content: &mut Content) {
+    let directory = Item::Directory(0o755, 0, 0);
+    content.items.insert(ASIDE.to_owned(), directory);
+}
+
 /// A machine without Vast's software, Docker and the toolkit, and with a driver.
 fn without_vast() -> Scene {
     let scene = Scene::new();
@@ -3494,6 +3626,7 @@ fn without_vast() -> Scene {
     host.change(|content| {
         content.items.remove("/usr/bin/nvidia-container-runtime");
         content.commands.remove("docker");
+        content.services.remove("docker");
         content.commands.remove("nvidia-container-runtime");
         // What Vast's installer needs of Ubuntu, which a fresh machine has here.
         let fresh = SimulatedHost::fresh().content();
@@ -3507,29 +3640,7 @@ fn without_vast() -> Scene {
     let answers = format!("{answers}accept_installs: [install-vast]\n");
     host.put("/answers", &answers);
     host.set_variable("VAST_COMMAND", INSTALLS);
-    host.set_installer(Arc::new(|content, _| {
-        let file = |text: &str| {
-            Item::File(FileAt {
-                bytes: text.as_bytes().to_vec(),
-                mode: 0o644,
-                uid: 0,
-                gid: 0,
-            })
-        };
-        let ready = SimulatedHost::ready().content();
-        let software = Item::Directory(0o755, 0, 0);
-        let path = "/var/lib/vastai_kaalia".to_owned();
-        content.items.insert(path, software);
-        let number = file(&format!("{MACHINE}\n"));
-        content.items.insert(NUMBER_FILE.to_owned(), number);
-        let runtime = "/usr/bin/nvidia-container-runtime";
-        let program = ready.items[runtime].clone();
-        content.items.insert(runtime.to_owned(), program);
-        content.commands = ready.commands;
-        let service = ready.services["docker"];
-        content.services.insert("vastai".to_owned(), service);
-        hostmux::engine::simulated::ended(0, "installed")
-    }));
+    plays(host, Ends::Well);
     let location = format!("Location: {}/store/installer", scene.vast.address());
     scene.vast.put_page("/install", 301, &location, b"", false);
     scene
@@ -3656,23 +3767,153 @@ fn an_installer_that_did_not_come_from_vast_whole_is_not_run() {
     }
 }
 
+/// The step in the record, if it is there.
+fn installs(scene: &Scene) -> Option<State> {
+    let rows = record(&scene.host).changes;
+    let row = rows.iter().find(|row| row.step == "install-vast");
+    row.map(|row| row.state)
+}
+
+/// Vast's script ends with status 0 after most failures, and the machine's number is there by
+/// then. That is no success: the reason is said, and Vast's installer is offered again and not
+/// another Docker.
+#[test]
+fn an_installer_of_vasts_that_failed_is_never_taken_as_done() {
+    for (ends, reason) in [
+        (
+            Ends::RefusesPasswords,
+            "=> SSH password login is enabled on this machine.",
+        ),
+        (
+            Ends::WithoutDocker,
+            "InstallFailed: Failed to mount /var/lib/docker/",
+        ),
+        (Ends::WithFilesAside, "there is no `docker`"),
+        (Ends::WaitingInVain, "it did not say `finish`"),
+        (Ends::WithoutService, "the service `vastai` does not run"),
+        (Ends::WellAndCut, "it said more than hostmux reads"),
+    ] {
+        let scene = without_vast();
+        plays(&scene.host, ends);
+        // Also with a number that an earlier try left.
+        if ends == Ends::WithoutDocker {
+            let mut before = scene.host.content();
+            play(&mut before, "x", Ends::WithoutDocker);
+            scene.host.change(|content| *content = before);
+        }
+        let failed = scene.setup();
+        assert_eq!(failed.exit, Exit::Failed, "{ends:?}: {}", failed.text());
+        failed.says("hostmux cannot tell that it did");
+        failed.says(reason);
+        assert!(!failed.text().contains("part of setup is done"));
+        assert_eq!(installs(&scene), Some(State::Started), "{ends:?}");
+        // The cause is shown, and neither the key, a place in Python nor a file that is gone.
+        for hidden in [
+            INSTALL_KEY,
+            "vastai_install_logs",
+            "docker_install(",
+            "[33;1m",
+        ] {
+            assert!(
+                !failed.text().contains(hidden),
+                "{hidden}: {}",
+                failed.text()
+            );
+        }
+        if !matches!(ends, Ends::WithoutService | Ends::WellAndCut) {
+            failed.says("Popen(['x', '(hidden)'])");
+            failed.says("E: apt's own words");
+            failed.says("Install failed. / The end of its log:");
+        }
+
+        plays(&scene.host, Ends::Well);
+        let again = scene.setup();
+        assert!(!again.text().contains("Install Docker"), "{}", again.text());
+        // One that did all of its work and could not be seen to is not run again.
+        let is_offered = again
+            .text()
+            .contains("This is Vast's installer as it came from");
+        let is_due = !matches!(ends, Ends::WellAndCut | Ends::WithFilesAside);
+        assert_eq!(is_offered, is_due, "{ends:?}: {}", again.text());
+        match ends {
+            Ends::WithFilesAside => {
+                again.says("moved Docker's files to /var/lib/docker-temporarily-renamed");
+                assert_eq!(again.exit, Exit::Attention);
+                assert_eq!(installs(&scene), Some(State::Started));
+                scene
+                    .host
+                    .change(|content| drop(content.items.remove(ASIDE)));
+                scene.setup().says("This part of setup is done");
+            }
+            _ => {
+                assert_eq!(again.exit, Exit::Attention, "{}", again.text());
+                again.says("This part of setup is done");
+            }
+        }
+        assert_eq!(scene.setup().exit, Exit::Ok);
+        assert!(installs(&scene) != Some(State::Started), "{ends:?}");
+    }
+}
+
+/// Vast's service may take a moment.
+#[test]
+fn the_service_of_vast_is_waited_for() {
+    let scene = without_vast();
+    plays(&scene.host, Ends::WithoutService);
+    let before = scene.clock.elapsed();
+    assert_eq!(scene.setup().exit, Exit::Failed);
+    let waited = scene.clock.elapsed() - before;
+    assert!((60..90).contains(&waited.as_secs()), "{waited:?}");
+
+    let scene = without_vast();
+    plays(&scene.host, Ends::WithoutService);
+    let host = scene.host.clone();
+    scene.clock.during_sleep(move || {
+        host.change(|content| {
+            if let Some(service) = content.services.get_mut("vastai") {
+                service.is_active = true;
+            }
+        });
+    });
+    let part = scene.setup();
+    part.says("This part of setup is done");
+}
+
+/// Whoever ran Vast's command by hand, and it failed, has its directory and its number, and no
+/// Docker. Vast's installer is what is missing there.
+#[test]
+fn what_a_failed_run_by_hand_left_is_not_vasts_software() {
+    let scene = without_vast();
+    let mut left = scene.host.content();
+    play(&mut left, "x", Ends::WithoutDocker);
+    scene.host.change(|content| *content = left);
+    let shown = scene.run(&["check", "--answers", "/answers"]);
+    shown.says("Run Vast's own installer");
+    assert!(!shown.text().contains("Install Docker"), "{}", shown.text());
+}
+
+/// A link among apt's sources is not followed, so nobody can tell what is in it.
+#[test]
+fn a_source_that_is_a_link_stops_vasts_installer() {
+    let scene = without_vast();
+    scene.host.change(|content| {
+        let path = "/etc/apt/sources.list.d/docker.list".to_owned();
+        content.items.insert(path, Item::Link);
+    });
+    let stopped = scene.setup();
+    assert_eq!(stopped.exit, Exit::Attention, "{}", stopped.text());
+    stopped.says("/etc/apt/sources.list.d/docker.list is a link or another special file");
+    assert_eq!(scene.host.ran(), [""; 0]);
+}
+
 /// An installer that failed left its directory. At a terminal the host is asked for the ports and
 /// the command again, and it is run again.
 #[test]
 fn vasts_installer_is_asked_for_again_after_it_failed() {
     let scene = without_vast();
-    scene
-        .host
-        .set_installer(Arc::new(|content: &mut Content, _| {
-            let software = Item::Directory(0o755, 0, 0);
-            let path = "/var/lib/vastai_kaalia".to_owned();
-            content.items.insert(path, software);
-            hostmux::engine::simulated::ended(0, "Installation failed")
-        }));
+    plays(&scene.host, Ends::WithoutDocker);
     let failed = scene.setup();
     assert_eq!(failed.exit, Exit::Failed, "{}", failed.text());
-    failed.says("Installation failed");
-    failed.says("/var/lib/vastai_kaalia/machine_num_id is not there");
     let person = Typist {
         is_there: true,
         lines: ["vast", "40000-40200", "yes", "yes", "no"]
@@ -3687,6 +3928,124 @@ fn vasts_installer_is_asked_for_again_after_it_failed() {
     again.says("Which range, for example 40000-40200?");
     again.says("there was no yes to install-vast");
     assert!(!again.text().contains(INSTALL_KEY));
+}
+
+/// On the page the yes to Vast's installer is given beside all that it does, and each new plan
+/// has the installer that Vast gives then.
+#[test]
+fn the_page_says_beside_the_tick_what_vasts_installer_does() {
+    let scene = without_vast();
+    let page = scene.page();
+    page.goes_on("/marketplaces", &[("of:vast", "yes")], "/keys");
+    let given = [
+        ("key:vast:install_command", INSTALLS),
+        ("ports:vast", "40000-40200"),
+    ];
+    let review = page.goes_on("/keys", &given, "/review");
+    let html = &review.body;
+    let cards = html.split("<div class=\"card risk\">");
+    let cards: Vec<&str> = cards
+        .filter(|it| it.contains("install:install-vast"))
+        .collect();
+    let [card] = cards[..] else {
+        panic!("{html}");
+    };
+    let card = page::words(card, true);
+    for says in [
+        "It CHANGES DOCKER'S STORAGE AND YOUR DISKS",
+        "This cannot be undone: hostmux cannot undo what Vast's installer did",
+        "the self-test that it starts goes on after its end",
+    ] {
+        assert!(card.contains(says), "{says}: {card}");
+    }
+    let without = page::consent(&review).without("install:install-vast");
+    let reply = page.form("/review", &without.pairs());
+    reply.says("The step install-vast is done only if you tick this");
+
+    // Vast changes its installer: what was agreed to is not what is there now.
+    let old = page::consent(&page.get("/review"));
+    let newer = b"#!/usr/bin/env python3\n# a newer one\n";
+    scene
+        .vast
+        .put_page("/store/installer", 200, "", newer, false);
+    let review = page.get("/review");
+    review.says(&hostmux::digest::sha256(newer));
+    assert_eq!(page.form("/review", &old.pairs()).status, 422);
+    assert_eq!(scene.host.ran(), [""; 0]);
+    // While it runs, what runs is what the plan named, whatever Vast has by then.
+    let asked = scene.vast.pages_asked().len();
+    let end = page.does_it();
+    assert_eq!(end.headline(), "This part of setup is done");
+    assert_eq!(scene.host.ran().len(), 5);
+    // Once more for the plan that is agreed to, and never for the run.
+    assert_eq!(scene.vast.pages_asked().len(), asked + 2);
+}
+
+/// The same in a real browser: the yes stands right below all that it is a yes to.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn the_step_of_vasts_installer_is_for_everyone() {
+    let scene = without_vast();
+    let page = page::Page::start_at(
+        scene.clock.clone(),
+        &scene.host,
+        scene.kit(),
+        true,
+        page::limits(),
+    );
+    let mut browser = browser::Browser::start();
+    let at = |browser: &mut browser::Browser, path: &str| {
+        browser.wait(&format!(
+            "location.pathname === '{path}' && document.readyState === 'complete' && \
+             !document.querySelector('.next:disabled')"
+        ));
+    };
+    browser.go(&page.link);
+    browser.click("button");
+    at(&mut browser, "/");
+    browser.click("a.next");
+    at(&mut browser, "/marketplaces");
+    if browser.eval("document.querySelector('[name=\"of:vast\"]').checked") != true {
+        browser.click("[name='of:vast']");
+    }
+    browser.click(".next");
+    at(&mut browser, "/keys");
+    browser.type_into("[name='ports:vast']", "40000-40200");
+    browser.type_into("[name='key:vast:install_command']", INSTALLS);
+    browser.click(".next");
+    at(&mut browser, "/review");
+    browser.picture("v1-vast");
+    browser::is_for_everyone(&mut browser, "v1-vast");
+    browser.type_into("[name='yes']", "yes");
+    browser.click(".next");
+    browser.wait("document.activeElement.id === 'problem'");
+    let problem = browser.eval("document.activeElement.innerText").to_string();
+    assert!(problem.contains("The step install-vast"), "{problem}");
+    browser::is_for_everyone(&mut browser, "v2-without-the-yes");
+    // A failure has its reason on the page, and not the key.
+    plays(&scene.host, Ends::RefusesPasswords);
+    let boxes = [
+        "risk:vast-dedicated-machines",
+        "risk:vast-reliability",
+        "install:install-vast",
+    ];
+    for name in boxes {
+        browser.click(&format!("[name='{name}']"));
+    }
+    browser.eval("document.querySelector(\"[name='yes']\").value = ''");
+    browser.type_into("[name='yes']", "yes");
+    browser.click(".next");
+    at(&mut browser, "/run");
+    browser.wait("document.querySelector('#page').dataset.screen === 'ended'");
+    let text = browser.eval("document.body.innerText").to_string();
+    assert!(text.contains("SSH password login is enabled"), "{text}");
+    assert!(!text.contains(INSTALL_KEY));
+    browser::is_for_everyone(&mut browser, "v3-refused");
+    // How far a step is stays one word.
+    let lines = "(() => { const all = document.createRange(); \
+                 all.selectNodeContents(document.querySelector('.progress .state')); \
+                 return all.getClientRects().length; })()";
+    assert_eq!(browser.eval(lines), 1);
 }
 
 /// What is in the way of Vast's installer, before anything is fetched.
@@ -3718,6 +4077,8 @@ fn what_is_in_the_way_of_vasts_installer_is_said() {
             |host| {
                 host.change(|it| {
                     it.commands.insert("docker".to_owned());
+                    let docker = SimulatedHost::ready().content().services["docker"];
+                    it.services.insert("docker".to_owned(), docker);
                     it.containers.insert("web".to_owned(), "runc".to_owned());
                 });
             },

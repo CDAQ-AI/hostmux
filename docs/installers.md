@@ -10,6 +10,7 @@ On a machine that lacks NVIDIA's driver, Docker, NVIDIA's container toolkit or V
 - **You say yes to each by itself.** At a terminal you type `yes` for each step that installs, and then for the plan. With [an answers file](setup.md#answers-from-a-file) you name each step in `accept_installs`. Without that nothing is installed, and `--yes` alone does not say it.
 - **You see it first.** The plan has every command that hostmux runs, each file that it writes, each key by its fingerprint, and what becomes of the machine.
 - **What is there stays as it is.** hostmux never replaces, upgrades or removes a driver, a Docker or a toolkit that it finds. If only a part of one is there, or one in another form, it stops and says so.
+- **It decides nothing from half an answer.** If apt says more than hostmux reads, or something is a link that hostmux would have to follow, it stops and says so.
 - **It never starts the machine again.** After the driver it stops and tells you to.
 - **Nothing goes from the network into a shell.** Packages are checked by apt against their publisher's key, which is built into hostmux. A marketplace's installer is written to a file, its SHA-256 is in the plan, and any other file is not run.
 - **Only Ubuntu 22.04 and 24.04 on x86-64.** On anything else setup stops before it changes anything.
@@ -42,6 +43,8 @@ For each, hostmux does this as root, with `DEBIAN_FRONTEND=noninteractive NEEDRE
 5. `apt-get install --simulate`, which says what apt would do. If it would remove, replace or upgrade one package that is there, hostmux stops and takes both files away again.
 6. `apt-get install` with exactly those versions.
 
+**Links stop it.** hostmux follows no link among apt's settings, lists of sources and keys that count for every source: `/etc/apt` and the directories `apt.conf.d`, `preferences.d`, `sources.list.d` and `trusted.gpg.d` in it. It names the link, and you put a plain file in its place. An Ubuntu as it comes has none there. In `/etc/apt/keyrings` and `/usr/share/keyrings` a link that belongs to root is in nobody's way.
+
 If another program has apt's lock, as Ubuntu's own upgrades do, hostmux tries again for five minutes. The publishers' pages do not print the fingerprints. The keys are the files that the pages above tell you to fetch, as they were on 2026-12-31, and `gpg --show-keys <file>` shows the fingerprint of one.
 
 **After your yes, apt asks these servers and those of your own sources for their packages.** They see the machine's address, as with every `apt-get update`.
@@ -65,14 +68,15 @@ The step `install-vast` runs Vast's own installer. hostmux keeps no copy of it a
 - It adds Docker's package source and installs Docker, NVIDIA's toolkit and more, and it writes the settings of Docker, containerd and apt. It gives apt Docker's key for every source, and not for Docker's alone.
 - It makes the user `vastai_kaalia`, who may do everything that root can, and the service `vastai`, and it registers the machine with your account.
 - It fetches more programs from Vast and runs them. The SHA-256 in the plan covers only the first one.
-- It starts a test of the machine that goes on after it has ended.
+- It starts a test of the machine that goes on after it has ended, and that has your key as an argument.
+- It registers the machine first and does the rest after that. After most failures it ends as if all had gone well.
 - If it fails, it sends logs of the machine to Vast.
 
 **What you need for it:**
 
 1. **Its command, from [Vast's console](https://cloud.vast.ai/host/setup/).** Copy it with the button there. Vast: "The installation command contains your account identity and is valid for one hour only." After that hour, load the page again for a new one.
 2. **A range of ports** that are open to the internet for TCP and UDP, also in your router: at least five for each GPU, and Vast recommends 100. Vast: ["You can still list a machine without open ports, but it is unlikely to get rentals."](https://docs.vast.ai/host/hosting-overview)
-3. No containers on the machine, and password logins off in `sshd`, on which Vast's installer insists.
+3. No containers on the machine, and password logins off in `sshd`. Vast's installer looks at that before it changes anything, and stops if they are on. hostmux leaves that to it and shows you what it says.
 
 **What hostmux takes of that command is the key in it, and nothing else.** It accepts only the two forms that Vast's console gives for a new machine, the guided one and the standard one, word for word. The form with `--no-docker` it refuses, because that is for a machine whose Docker you set up by hand. It runs no text of yours. What it runs is always this, with your key and your ports:
 
@@ -80,11 +84,16 @@ The step `install-vast` runs Vast's own installer. hostmux keeps no copy of it a
 DEBIAN_FRONTEND=noninteractive python3 install <your install_command> --ports <first> <last>
 ```
 
-**The command is a secret.** Setup asks for it without showing it, or reads it from the file or the variable that the answers file names. It is no option of `hostmux`, and hostmux writes it nowhere: not into the plan, the record or a message. While Vast's installer runs, the key is in the machine's list of processes, as it is with Vast's own command, and whoever is logged in can see it there. If the installer fails, hostmux shows the last lines that it wrote, without the key and without any other long word that looks like one.
+**The command is a secret.** Setup asks for it without showing it, or reads it from the file or the variable that the answers file names. It is no option of `hostmux`, and hostmux writes it nowhere: not into the plan, the record or a message. While Vast's installer runs, the key is in the machine's list of processes, as it is with Vast's own command, and whoever is logged in can see it there. **It stays there after the installer's end,** for as long as the test that it starts goes on. If the installer fails, hostmux shows the last lines that it wrote and the end of its log, without the key and without any other long word that looks like one. Then it deletes both.
 
-hostmux fetches the installer from `console.vast.ai` when it makes the plan, so also for `check` and `--dry-run` with answers that choose Vast. Vast sends that on to its store at `s3.amazonaws.com/public.vast.ai`, and hostmux goes nowhere else. Your key is not sent with it. Vast does not sign the file. So hostmux can tell where it came from and that it is the one in the plan, and not that it is harmless.
+hostmux fetches the installer from `console.vast.ai` when it makes the plan, and on the page of `hostmux ui` again for each new plan, so also for `check` and `--dry-run` with answers that choose Vast. Vast sends that on to its store at `s3.amazonaws.com/public.vast.ai`, and hostmux goes nowhere else. Your key is not sent with it. Vast does not sign the file. So hostmux can tell where it came from and that it is the one in the plan, and not that it is harmless.
 
-It may take 90 minutes. Then hostmux ends it. Its status does not always say whether it worked, so hostmux looks whether Vast gave the machine a number.
+It may take 90 minutes. Then hostmux ends it.
+
+**Its status does not say whether it worked,** so hostmux says so only if all of this is true: it ended with status 0, it said `finish` as its last step, Vast gave the machine a number, `docker` is there, and the services `docker` and `vastai` run, for which hostmux waits up to a minute. If something of that is missing, hostmux says what, and the step counts as begun and not as done. Setup then offers Vast's installer again, with a new yes, unless the machine works by then: with the number, Docker, both services, and Vast's service saying in its log that it sends.
+
+- Vast's installer moves what Docker had to `/var/lib/docker-temporarily-renamed` for a while. If a run that failed left it there, setup stops and asks you to look at it first.
+- If you put the machine right by yourself after a failure and setup still offers the installer, `hostmux uninstall` forgets that it began. After that, setup goes on with Vast's software as it finds it.
 
 **You can always do it yourself.** Run Vast's command as its console says, and then `hostmux setup`: it finds Vast's software and goes on after it.
 

@@ -21,18 +21,30 @@ use super::PATH;
 
 /// The file in its directory that a program's output goes to.
 pub const OUTPUT: &str = "output";
+/// The one for what it writes of errors and warnings, if that is kept apart.
+pub const ERRORS: &str = "errors";
 /// The file in its directory that says which process it is, as long as it runs: its number, and
 /// when it began, as `/proc/<number>/stat` has it.
 pub const RUNNING: &str = "running";
 /// The home that such a program gets, the one that `sudo` gives it too.
 pub const ROOTS_HOME: &str = "/root";
 
-/// How much of the end of its output is read.
-const TAIL: u64 = 16 * 1024;
-/// More output than this is a program that has gone wrong.
-const LONGEST_OUTPUT: u64 = 256 * 1024 * 1024;
-/// How long a program has to end by itself once it was told to.
-const GRACE: Duration = Duration::from_secs(30);
+/// How far a program may go.
+#[derive(Clone, Copy)]
+pub(super) struct Bounds {
+    /// How long it has to end by itself once it was told to.
+    pub(super) grace: Duration,
+    /// More output than this is a program that has gone wrong.
+    pub(super) written: u64,
+    /// How much of the end of its output is read. All that apt says is far shorter.
+    pub(super) read: u64,
+}
+
+const BOUNDS: Bounds = Bounds {
+    grace: Duration::from_secs(30),
+    written: 256 * 1024 * 1024,
+    read: 16 * 1024 * 1024,
+};
 
 /// A program that takes long. One of its arguments may be a secret, so it is never printed.
 #[derive(Clone, Copy)]
@@ -45,6 +57,11 @@ pub struct Long<'a> {
     pub variables: &'a [(&'a str, &'a str)],
     /// How long it may take.
     pub limit: Duration,
+    /// Its errors and warnings go to a place of their own, so that its output can be read by a
+    /// program.
+    pub is_apart: bool,
+    /// The name of a log that it writes in its directory itself.
+    pub log: Option<&'a str>,
 }
 
 /// How such a program ended.
@@ -56,8 +73,14 @@ pub struct Ended {
     pub is_stopped: bool,
     /// Something that it started goes on.
     pub has_left: bool,
-    /// The end of what it wrote. It may hold a secret.
+    /// What it wrote, or the end of it, from the beginning of a line. It may hold a secret.
     pub output: String,
+    /// The output is only the end of what it wrote, so nothing can be decided from it.
+    pub is_cut: bool,
+    /// The same for its errors and warnings, if they were kept apart.
+    pub errors: String,
+    /// The same for its own log.
+    pub log: String,
 }
 
 impl std::fmt::Debug for Ended {
@@ -80,20 +103,20 @@ impl Ended {
 ///
 /// It did not start then, or it cannot be ended.
 pub fn run(long: &Long<'_>, directory: &Path) -> io::Result<Ended> {
-    run_with_grace(long, directory, GRACE)
+    run_within(long, directory, BOUNDS)
 }
 
-pub(super) fn run_with_grace(
-    long: &Long<'_>,
-    directory: &Path,
-    grace: Duration,
-) -> io::Result<Ended> {
-    let mut output = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(directory.join(OUTPUT))?;
+pub(super) fn run_within(long: &Long<'_>, directory: &Path, bounds: Bounds) -> io::Result<Ended> {
+    let new = |name| {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(directory.join(name))
+    };
+    let output = new(OUTPUT)?;
+    let errors = long.is_apart.then(|| new(ERRORS)).transpose()?;
     let mut command = Command::new(long.program);
     command
         .args(long.args)
@@ -105,22 +128,31 @@ pub(super) fn run_with_grace(
         .current_dir(directory)
         .stdin(Stdio::null())
         .stdout(output.try_clone()?)
-        .stderr(output.try_clone()?)
+        .stderr(errors.as_ref().unwrap_or(&output).try_clone()?)
         .process_group(0);
     let mut child = command.spawn()?;
     let group = Pid::from_raw(i32::try_from(child.id()).map_err(io::Error::other)?);
     // If it cannot be written, a later run does not see that this one goes on, and nothing else.
     let running = directory.join(RUNNING);
     let _ = note(&running, child.id());
-    let (status, is_stopped) = wait(&mut child, group, &output, long.limit, grace)?;
+    let (status, is_stopped) = wait(&mut child, group, &output, long.limit, bounds)?;
     // The number of a group stays taken as long as somebody is in it.
     let has_left = killpg(group, None).is_ok();
     let _ = fs::remove_file(&running);
+    let (output, is_cut) = tail(output, bounds.read)?;
+    let (errors, _) = errors.map_or(Ok(<_>::default()), |errors| tail(errors, bounds.read))?;
+    // That there is none says nothing of how the program ended.
+    let log = long.log.map(|name| directory.join(name));
+    let log = log.filter(|path| fs::symlink_metadata(path).is_ok_and(|it| it.is_file()));
+    let log = log.and_then(|path| tail(File::open(path).ok()?, bounds.read).ok());
     Ok(Ended {
         status: status.code().filter(|_| status.signal().is_none()),
         is_stopped,
         has_left,
-        output: tail(&mut output)?,
+        output,
+        is_cut,
+        errors,
+        log: log.unwrap_or_default().0,
     })
 }
 
@@ -150,17 +182,17 @@ fn wait(
     group: Pid,
     output: &File,
     limit: Duration,
-    grace: Duration,
+    bounds: Bounds,
 ) -> io::Result<(ExitStatus, bool)> {
     let until = Instant::now() + limit;
-    let too_long = |output: &File| output.metadata().is_ok_and(|it| it.len() > LONGEST_OUTPUT);
+    let too_long = |output: &File| output.metadata().is_ok_and(|it| it.len() > bounds.written);
     if let Some(status) = ended_by(child, until, || too_long(output))? {
         return Ok((status, false));
     }
     // Its number is its own until it was waited for, so nobody else is hit.
     for signal in [Signal::SIGTERM, Signal::SIGKILL] {
         let _ = killpg(group, signal);
-        if let Some(status) = ended_by(child, Instant::now() + grace, || false)? {
+        if let Some(status) = ended_by(child, Instant::now() + bounds.grace, || false)? {
             // Whoever of the group did not end with it.
             let _ = killpg(group, Signal::SIGKILL);
             return Ok((status, true));
@@ -190,10 +222,17 @@ fn ended_by(
     }
 }
 
-fn tail(output: &mut File) -> io::Result<String> {
-    let length = output.metadata()?.len();
-    output.seek(SeekFrom::Start(length.saturating_sub(TAIL)))?;
+/// The end of a file, and whether there is more before it. A line that is not whole is left out:
+/// the half of a key in it would not be known as one.
+fn tail(mut file: File, longest: u64) -> io::Result<(String, bool)> {
+    let length = file.metadata()?.len();
+    let is_cut = length > longest;
+    file.seek(SeekFrom::Start(length.saturating_sub(longest)))?;
     let mut bytes = Vec::new();
-    output.take(TAIL).read_to_end(&mut bytes)?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    file.take(longest).read_to_end(&mut bytes)?;
+    if is_cut {
+        let end = bytes.iter().position(|byte| *byte == b'\n');
+        bytes.drain(..end.map_or(bytes.len(), |end| end + 1));
+    }
+    Ok((String::from_utf8_lossy(&bytes).into_owned(), is_cut))
 }

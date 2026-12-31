@@ -119,6 +119,13 @@ pub struct Apt {
     pub fails_after: Option<usize>,
     /// An installation fails before the first package.
     pub refuses: bool,
+    /// dpkg stops once the packages that the named one needs are there, with their programs, and
+    /// before the named one is.
+    pub stops_early: bool,
+    /// It says that all went well, and nothing is installed.
+    pub lies: bool,
+    /// What it says is so long that only the end of it can be read.
+    pub is_endless: bool,
 }
 
 /// Plays a marketplace's installer: what it does to the machine with its arguments, and how it
@@ -1445,16 +1452,26 @@ impl Act for SimulatedHost {
                 );
             }
         };
-        self.call_in_two(name, half, |inner| {
+        let mut ended = self.call_in_two(name, half, |inner| {
             if !inner.content.items.contains_key(WORK) {
                 return Err("there is no directory for it".to_owned());
             }
             if is_apt {
-                if inner.apt.locked_for > 0 {
+                // It takes no lock only to look.
+                let locks = !long
+                    .args
+                    .iter()
+                    .any(|it| it == "madison" || it == "--simulate");
+                if locks && inner.apt.locked_for > 0 {
                     inner.apt.locked_for -= 1;
-                    let said = "E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by \
-                                process 77 (unattended-upgr)";
-                    return Ok(ended(100, said));
+                    return Ok(apt_ended(
+                        100,
+                        "Reading package lists...",
+                        "E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process \
+                         77 (unattended-upgr)\nN: Be aware that removing the lock file is not a \
+                         solution and may break your system.\nE: Unable to acquire the dpkg \
+                         frontend lock (/var/lib/dpkg/lock-frontend), is another process using it?",
+                    ));
                 }
                 let apt = inner.apt.clone();
                 return Ok(play_apt(&mut inner.content, long, &apt));
@@ -1462,7 +1479,15 @@ impl Act for SimulatedHost {
             inner.ran = long.args.to_vec();
             let plays = inner.installer.clone().ok_or("nobody plays it")?;
             Ok(plays(&mut inner.content, long.args))
-        })
+        })?;
+        // Only who asks for them has them by themselves.
+        if !long.is_apart {
+            ended.output.push_str(&std::mem::take(&mut ended.errors));
+        }
+        if long.log.is_none() {
+            ended.log.clear();
+        }
+        Ok(ended)
     }
 
     fn clear_work(&self) -> Result<(), HostError> {
@@ -1514,7 +1539,59 @@ pub fn ended(status: i32, output: &str) -> Ended {
         is_stopped: false,
         has_left: false,
         output: format!("{output}\n"),
+        is_cut: false,
+        errors: String::new(),
+        log: String::new(),
     }
+}
+
+/// How apt ended. It says what it does on its output, and what is wrong beside it, where a
+/// warning is also if nothing is wrong.
+fn apt_ended(status: i32, output: &str, errors: &str) -> Ended {
+    Ended {
+        errors: format!(
+            "W: Some index files failed to download. They have been ignored, or old ones used \
+             instead.\n{errors}\n"
+        ),
+        ..ended(status, output)
+    }
+}
+
+/// How many versions of each package a publisher's source has, and how many packages one that is
+/// installed needs. Both make apt say more than a real one does.
+const VERSIONS: usize = 200;
+const NEEDED: usize = 200;
+
+/// What `madison` says of a package: each version on a line, the newest first.
+fn versions(name: &str, from: &str) -> String {
+    let row = |version: &str| format!(" {name} | {version} | {from} jammy/stable amd64 Packages\n");
+    let older = (1..VERSIONS).rev();
+    let older = older.map(|n| row(&format!("5:9.0.{n}-1~ubuntu.22.04~jammy")));
+    [row("9.1")].into_iter().chain(older).collect()
+}
+
+/// What apt says that it would do, with what others need of it in the middle.
+fn simulation(names: &[&str], would: &str) -> String {
+    let needed: Vec<String> = (0..NEEDED).map(|n| format!("libneeded{n}")).collect();
+    let all: Vec<&str> = needed.iter().map(String::as_str).collect();
+    let row = |what: &str, name: &str| {
+        format!("{what} {name} (9.1 Publisher's own source:ubuntu22.04/stable [amd64])\n")
+    };
+    let mut said = format!(
+        "NOTE: This is only a simulation!\nReading package lists...\nBuilding dependency \
+         tree...\nReading state information...\nThe following additional packages will be \
+         installed:\n  {}\n0 upgraded, {NEEDED} newly installed, 0 to remove and 7 not \
+         upgraded.\n",
+        all.join(" ")
+    );
+    said.push_str(&row("Inst", all[0]));
+    if !would.is_empty() {
+        said.push_str(&format!("{would}\n"));
+    }
+    for what in ["Inst", "Conf"] {
+        said.extend(all.iter().chain(names).map(|name| row(what, name)));
+    }
+    said
 }
 
 /// apt, with the sources that are on the machine. It takes a publisher's packages from their own
@@ -1540,10 +1617,16 @@ fn play_apt(content: &mut Content, long: &Long<'_>, apt: &Apt) -> Ended {
         let is_own = args
             .iter()
             .any(|arg| arg.starts_with("Dir::Etc::sourcelist="));
+        let read =
+            "Hit 1 http://archive.ubuntu.com/ubuntu jammy InRelease\nReading package lists...";
         return match (is_own, apt.bad_lists, apt.bad_ubuntu) {
-            (true, true, _) => ended(100, "E: The repository is not signed."),
-            (false, _, true) => ended(100, "E: Failed to fetch http://archive.ubuntu.com/ubuntu"),
-            _ => ended(0, "Reading package lists..."),
+            (true, true, _) => apt_ended(100, read, "E: The repository is not signed."),
+            (false, _, true) => apt_ended(
+                100,
+                read,
+                "E: Failed to fetch http://archive.ubuntu.com/ubuntu",
+            ),
+            _ => apt_ended(0, read, ""),
         };
     }
     let all = [What::Driver, What::Docker, What::Toolkit];
@@ -1552,47 +1635,59 @@ fn play_apt(content: &mut Content, long: &Long<'_>, apt: &Apt) -> Ended {
             .into_iter()
             .filter(|what| has_source(content, *what) && !apt.is_empty);
         let rows = rows.flat_map(|what| {
-            let from = what.address();
-            what.names()
-                .iter()
-                .map(move |name| format!(" {name} | 9.1 | {from} amd64 Packages"))
+            let names = what.names().iter().filter(|name| has(name));
+            names.map(move |name| versions(name, what.address()))
         });
-        return ended(0, &rows.collect::<Vec<_>>().join("\n"));
+        return Ended {
+            is_cut: apt.is_endless,
+            ..apt_ended(0, &rows.collect::<String>(), "")
+        };
     }
+    let named = args.iter().filter(|arg| !arg.contains("::"));
+    let named: Vec<(&str, &str)> = named.filter_map(|arg| arg.split_once('=')).collect();
     if has("--simulate") {
-        return ended(0, &apt.would);
+        let names: Vec<&str> = named.iter().map(|(name, _)| *name).collect();
+        return apt_ended(0, &simulation(&names, &apt.would), "");
     }
     if apt.refuses {
-        return ended(
+        return apt_ended(
             100,
+            "Reading package lists...",
             "E: You don't have enough free space in /var/cache/apt/archives/.",
         );
     }
-    let named = args
-        .iter()
-        .filter(|arg| arg.contains('=') && !arg.contains("::"));
-    let named = named.filter_map(|arg| arg.split_once('='));
+    if apt.lies {
+        return apt_ended(0, "Processing triggers", "");
+    }
     let headers = args.iter().filter(|arg| arg.starts_with("linux-headers-"));
     let named = headers.map(|name| (*name, "6.8")).chain(named);
+    let broken = "E: Sub-process /usr/bin/dpkg returned an error code (1)";
     for (at, (name, version)) in named.enumerate() {
+        // The programs are in packages that the named one needs, which come first.
+        let of = all
+            .into_iter()
+            .find(|what| what.names().first() == Some(&name));
+        if let Some(what) = of {
+            let needed = match what {
+                What::Driver => "nvidia-utils-9",
+                What::Docker => "pigz",
+                What::Toolkit => "libcap2",
+            };
+            install(content, needed, version);
+            unpack(content, what);
+            if apt.stops_early {
+                return apt_ended(100, "Unpacking", broken);
+            }
+        }
         install(content, name, version);
         if apt.fails_after == Some(at) {
             if let Some(package) = content.packages.get_mut(name) {
                 package.is_whole = false;
             }
-            return ended(
-                100,
-                "E: Sub-process /usr/bin/dpkg returned an error code (1)",
-            );
-        }
-        for what in all
-            .into_iter()
-            .filter(|what| what.names().first() == Some(&name))
-        {
-            unpack(content, what);
+            return apt_ended(100, "Setting up", broken);
         }
     }
-    ended(0, "Processing triggers")
+    apt_ended(0, "Processing triggers", "")
 }
 
 /// What dpkg does with packages that it unpacked and did not finish.

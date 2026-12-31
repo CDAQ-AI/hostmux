@@ -12,7 +12,7 @@ use super::{MACHINES, NAME, NUMBER_FILE, SOFTWARE, TITLE};
 use crate::digest::sha256;
 use crate::engine::change::Change;
 use crate::engine::host::{Found, HostError, Look};
-use crate::engine::installer::Installer;
+use crate::engine::installer::{Installer, Proof};
 use crate::engine::{Phase, Probe, Step, work};
 use crate::recipe::base::{is_begun, needs_x86_64, signed_source_of};
 use crate::recipe::{Choice, Install};
@@ -24,6 +24,18 @@ pub(super) const STEP: &str = "install-vast";
 pub(super) const COMMAND: &str = "install_command";
 /// The service of Vast's software.
 const SERVICE: &str = "vastai";
+/// The program that Vast's installer brings, without which none of its containers can start.
+const DOCKER: &str = "docker";
+/// What it says last, and only if nothing went wrong. It registers the machine long before its
+/// end, and ends with status 0 after most failures.
+const LAST_WORD: &str = "finish";
+/// The log that it writes where it runs. The reason of a failure is only there.
+const LOG: &str = "vast_host_install.log";
+/// The log of Vast's service, and what is in it once the service has reached Vast.
+const SERVICES_LOG: &str = "/var/lib/vastai_kaalia/kaalia.log";
+const SENDS: &[u8] = b"sending";
+/// Where it puts what Docker had, until that is copied.
+const MOVED_ASIDE: &str = "/var/lib/docker-temporarily-renamed";
 /// How many ports Vast wants for each GPU at the least.
 const PORTS_FOR_A_GPU: usize = 5;
 /// How long it may take. Vast speaks of 15 minutes, and it fetches large images.
@@ -93,6 +105,37 @@ pub(super) fn key_of(text: &str) -> Result<Secret, String> {
     Secret::new(key).map_err(str::to_owned)
 }
 
+/// Whether Vast's software is there, as far as its steps are not to install it. Its directory is
+/// one of the first things that its installer makes, so an installer that failed, a host's own
+/// run of it too, leaves that without Docker.
+fn is_there(look: &dyn Look) -> bool {
+    // What cannot be told is for the steps that look at it.
+    !matches!(look.about(SOFTWARE), Ok(None)) && look.has_command(DOCKER)
+}
+
+/// Whether an installer that did not end well left a machine that works, or somebody finished
+/// it. Its own last test is that the service said that it sends, and it starts that only after
+/// Docker has passed all others. Without that it is run again.
+fn works(look: &dyn Look) -> Result<bool, HostError> {
+    let sends = match look.find(SERVICES_LOG) {
+        Ok(Found::File(file)) => file.bytes.windows(SENDS.len()).any(|it| it == SENDS),
+        _ => false,
+    };
+    Ok(sends
+        && matches!(look.find(NUMBER_FILE)?, Found::File(_))
+        && look.has_command(DOCKER)
+        && look.service(DOCKER)?.is_active
+        && look.service(SERVICE)?.is_active)
+}
+
+/// Whether the step has something to do.
+pub(super) fn is_due(look: &dyn Look, is_begun: bool) -> bool {
+    match is_begun {
+        true => !works(look).unwrap_or(false),
+        false => !is_there(look),
+    }
+}
+
 /// Fetches the installer, or gives what was fetched already.
 pub(super) fn program(fetched: &Fetched, address: &str) -> Result<Vec<u8>, String> {
     let mut fetched = fetched.lock().unwrap_or_else(PoisonError::into_inner);
@@ -132,8 +175,9 @@ pub(super) fn install(
                fallback.\" It writes /etc/fstab and the settings of Docker, containerd and apt, \
                makes the user vastai_kaalia, who may do everything that root can, and starts \
                Docker again. If it fails, it sends logs of this machine to Vast. While it runs, \
-               your key for it is in the machine's list of processes, as with Vast's own command \
-               (https://cloud.vast.ai/host/setup/)"
+               and while the self-test that it starts goes on after its end, your key for it is in \
+               the machine's list of processes, where whoever is logged in can see it, as with \
+               Vast's own command (https://cloud.vast.ai/host/setup/)"
                 .to_owned(),
         risks: Vec::new(),
         cannot_be_undone: Some(
@@ -152,8 +196,7 @@ pub(super) fn install(
     };
     Install {
         step,
-        // What cannot be told is for the steps that look at it.
-        is_there: !matches!(look.about(SOFTWARE), Ok(None)),
+        is_there: is_there(look),
         brings_docker: true,
     }
 }
@@ -175,15 +218,16 @@ fn probe(
     if let Some(number) = work::still_runs(look).map_err(unknown)? {
         return blocked(work::says_it_runs(&number));
     }
-    // Its directory is one of the first things that it makes, and says nothing after a run
-    // that was stopped.
-    let is_there = look.about(SOFTWARE).map_err(unknown)?.is_some();
-    let has_number = matches!(look.find(NUMBER_FILE).map_err(unknown)?, Found::File(_));
-    if is_there && !is_begun {
+    let is_software_there = look.about(SOFTWARE).map_err(unknown)?.is_some();
+    if (is_software_there && !is_begun && is_there(look)) || works(look).map_err(unknown)? {
         return Ok(Probe::Satisfied);
     }
-    if has_number && look.service(SERVICE).map_err(unknown)?.is_active {
-        return Ok(Probe::Satisfied);
+    if look.about(MOVED_ASIDE).map_err(unknown)?.is_some() {
+        return blocked(format!(
+            "an earlier run of Vast's installer moved Docker's files to {MOVED_ASIDE} and did not \
+             bring them back. Look at what is in it. Delete it if you need nothing of it, or move \
+             it to another place, and run setup again. Vast's installer would leave it there"
+        ));
     }
     needs_x86_64(look, "Vast's software")?;
     let mut missing = NEEDS.iter().filter(|name| !look.has_command(name));
@@ -208,7 +252,7 @@ fn probe(
              with `sudo rm {path}`, and run setup again. Docker stays installed"
         ));
     }
-    if look.has_command("docker") {
+    if look.has_command(DOCKER) {
         let containers = look.containers().map_err(unknown)?;
         if let Some(name) = containers.first() {
             return blocked(format!(
@@ -241,7 +285,13 @@ fn probe(
         interpreter: "python3".to_owned(),
         key: COMMAND.to_owned(),
         options: ["--ports".to_owned(), first.to_string(), last.to_string()].into(),
-        proof: NUMBER_FILE.to_owned(),
+        proof: Proof {
+            file: NUMBER_FILE.to_owned(),
+            program: Some(DOCKER.to_owned()),
+            services: [DOCKER, SERVICE].map(str::to_owned).into(),
+            last_word: Some(LAST_WORD.to_owned()),
+        },
+        log: Some(LOG.to_owned()),
         minutes: MINUTES,
     })]))
 }

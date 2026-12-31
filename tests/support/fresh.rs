@@ -6,7 +6,7 @@ use std::sync::Arc;
 use hostmux::digest::sha256;
 use hostmux::engine::change::Change;
 use hostmux::engine::host::{Found, Look};
-use hostmux::engine::installer::Installer;
+use hostmux::engine::installer::{Installer, Proof};
 use hostmux::engine::simulated::{Content, Item, SimulatedHost, ended};
 use hostmux::engine::{Phase, Probe, Step};
 use hostmux::recipe::{At, Choices, Install, Kit, Recipe, Setting, list};
@@ -60,7 +60,13 @@ impl Recipe for Beta {
                     interpreter: "sh".to_owned(),
                     key: "command".to_owned(),
                     options: vec!["--ports".to_owned(), format!("{first}-{last}")],
-                    proof: PROOF.to_owned(),
+                    proof: Proof {
+                        file: PROOF.to_owned(),
+                        program: None,
+                        services: Vec::new(),
+                        last_word: None,
+                    },
+                    log: None,
                     minutes: 5,
                 })]),
                 (Ok(_), None) => Probe::Blocked("no ports".to_owned()),

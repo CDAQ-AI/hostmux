@@ -9,15 +9,18 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::change::Miss;
-use super::host::{Act, FileAt, Found, HostError};
+use super::host::{Act, FileAt, Found, HostError, Look};
 use super::work::{self, WORK};
+use crate::clock::Clock;
 use crate::digest::sha256;
 use crate::machine::long::{Ended, Long};
 use crate::secret::Secret;
 use crate::text::printable;
 
 /// How many of the last lines of its output are shown if it fails.
-const SHOWN: usize = 8;
+const SHOWN: usize = 14;
+/// The same for its log, in which the reason is near the end.
+const SHOWN_OF_LOG: usize = 8;
 /// The longest line of those.
 const LONGEST: usize = 300;
 
@@ -41,14 +44,34 @@ pub struct Installer {
     pub key: String,
     /// Its other arguments.
     pub options: Vec<String>,
-    /// A file that is there once it has done its work. Its status does not always say so.
-    pub proof: String,
+    /// What says that it did its work. Its status does not always.
+    pub proof: Proof,
+    /// The log that it writes where it runs, and shows nothing of.
+    pub log: Option<String>,
     /// How many minutes it may take.
     pub minutes: u64,
 }
 
+/// What is there once an installer has done all of its work.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Proof {
+    /// A file.
+    pub file: String,
+    /// A program.
+    pub program: Option<String>,
+    /// Services that run.
+    pub services: Vec<String>,
+    /// What it says on a line of its own at its end, and never before.
+    pub last_word: Option<String>,
+}
+
 /// Nobody is there to answer a question of a package that it installs.
 const VARIABLES: &[(&str, &str)] = &[("DEBIAN_FRONTEND", "noninteractive")];
+
+/// How long the service of a marketplace may take to run, and how often is looked.
+const STARTS_WITHIN: Duration = Duration::from_secs(60);
+const LOOKS_EACH: Duration = Duration::from_secs(2);
 
 /// The name that it is run by.
 const FILE: &str = "install";
@@ -61,7 +84,7 @@ impl Installer {
              <your {}> {}`. This is {}'s \
              installer as it came from {}, with {} bytes and the SHA-256 {}. Any other file is not \
              run. {} does not sign it, so hostmux can tell where it came from and that it stays the \
-             same, and not what it does",
+             same, and not what it does. hostmux says that it worked only if {}",
             self.minutes,
             self.interpreter,
             self.key,
@@ -70,7 +93,8 @@ impl Installer {
             self.address,
             self.size,
             self.sha256,
-            self.title
+            self.title,
+            self.proof.says()
         )
     }
 
@@ -87,6 +111,7 @@ impl Installer {
     pub(super) fn make(
         &self,
         act: &dyn Act,
+        clock: &dyn Clock,
         program: Result<Vec<u8>, String>,
         key: Option<&Secret>,
     ) -> Result<(), Miss> {
@@ -106,6 +131,8 @@ impl Installer {
             args: &args,
             variables: VARIABLES,
             limit: Duration::from_secs(self.minutes * 60),
+            is_apart: false,
+            log: self.log.as_deref(),
         };
         let file = FileAt {
             bytes: program,
@@ -122,15 +149,22 @@ impl Installer {
         // Its log and its output can have the key in them.
         work::end(act);
         let ended = ended?;
-        let is_there = matches!(act.find(&self.proof)?, Found::File(_));
-        match ended.is_good() && is_there {
+        let lacks = match ended.is_good() {
+            true => self.proof.lacks(act.as_look(), clock, &ended)?,
+            false => Vec::new(),
+        };
+        match ended.is_good() && lacks.is_empty() {
             true => Ok(()),
-            false => Err(Miss::Failed(HostError(self.how(&ended, key.text())))),
+            false => Err(Miss::Failed(HostError(self.how(
+                &ended,
+                &lacks,
+                key.text(),
+            )))),
         }
     }
 
     /// How it failed, with the end of what it said.
-    fn how(&self, ended: &Ended, key: &str) -> String {
+    fn how(&self, ended: &Ended, lacks: &[String], key: &str) -> String {
         let title = &self.title;
         let how = match (ended.is_stopped, ended.status) {
             (true, _) => format!(
@@ -139,9 +173,9 @@ impl Installer {
                 self.minutes
             ),
             (_, Some(0)) => format!(
-                "{title}'s installer ended as if all had gone well, and {} is not there, so it did \
-                 not",
-                self.proof
+                "{title}'s installer ended as if all had gone well, and hostmux cannot tell that it \
+                 did: {}. So it does not count as done",
+                lacks.join(", and ")
             ),
             (_, Some(status)) => format!("{title}'s installer ended with status {status}"),
             (_, None) => format!("{title}'s installer was ended by a signal"),
@@ -150,17 +184,126 @@ impl Installer {
             true => ". Something that it started still runs",
             false => "",
         };
-        let lines = ended.output.lines().filter(|line| !line.trim().is_empty());
-        let mut lines: Vec<&str> = lines.collect();
-        lines.drain(..lines.len().saturating_sub(SHOWN));
-        let lines = lines.into_iter().map(|line| {
-            let line = printable(&work::without_secrets(line, Some(key)));
-            line.chars().take(LONGEST).collect::<String>()
-        });
-        let said = lines.collect::<Vec<_>>().join(" / ");
-        match said.is_empty() {
-            true => format!("{how}{left}. It said nothing"),
-            false => format!("{how}{left}. The last that it said: {said}"),
+        let shown = |text: &str, most: usize| {
+            let lines = lines_of(text);
+            let last = lines[lines.len().saturating_sub(most)..].iter();
+            let last = last.map(|line| {
+                let line = printable(&work::without_secrets(line, Some(key)));
+                line.chars().take(LONGEST).collect::<String>()
+            });
+            last.collect::<Vec<_>>().join(" / ")
+        };
+        // Whoever shows this ends the sentence.
+        let mut text = format!("{how}{left}. ");
+        match shown(&ended.output, SHOWN) {
+            said if said.is_empty() => text.push_str("It said nothing"),
+            said => text.push_str(&format!("The last that it said: {said}")),
+        }
+        match shown(&ended.log, SHOWN_OF_LOG) {
+            log if log.is_empty() => {}
+            log => text.push_str(&format!(" / The end of its log: {log}")),
+        }
+        text.truncate(text.trim_end_matches('.').len());
+        text
+    }
+}
+
+impl Proof {
+    fn says(&self) -> String {
+        let mut parts = vec![format!("{} is there", self.file)];
+        parts.extend(self.program.iter().map(|it| format!("`{it}` is there")));
+        parts.extend(
+            self.services
+                .iter()
+                .map(|it| format!("the service `{it}` runs")),
+        );
+        parts.extend(
+            self.last_word
+                .iter()
+                .map(|it| format!("it said `{it}` at its end")),
+        );
+        let last = parts.pop().unwrap_or_default();
+        match parts.is_empty() {
+            true => last,
+            false => format!("{} and {last}", parts.join(", ")),
         }
     }
+
+    /// What of it is not there. A service is waited for.
+    fn lacks(
+        &self,
+        look: &dyn Look,
+        clock: &dyn Clock,
+        ended: &Ended,
+    ) -> Result<Vec<String>, HostError> {
+        let mut lacks = Vec::new();
+        if !matches!(look.find(&self.file)?, Found::File(_)) {
+            lacks.push(format!("{} is not there", self.file));
+        }
+        if let Some(word) = &self.last_word {
+            // Nothing is decided from a part of it.
+            if ended.is_cut {
+                lacks.push("it said more than hostmux reads".to_owned());
+            } else if !lines_of(&ended.output).iter().any(|it| it.trim() == word) {
+                lacks.push(format!("it did not say `{word}`, as it does at its end"));
+            }
+        }
+        if let Some(program) = &self.program {
+            if !look.has_command(program) {
+                lacks.push(format!("there is no `{program}`"));
+            }
+        }
+        let until = clock.elapsed() + STARTS_WITHIN;
+        for service in &self.services {
+            // Nothing is waited for if it failed anyway.
+            while !look.service(service)?.is_active {
+                if !lacks.is_empty() || clock.elapsed() >= until {
+                    lacks.push(format!("the service `{service}` does not run"));
+                    break;
+                }
+                clock.sleep(LOOKS_EACH);
+            }
+        }
+        Ok(lacks)
+    }
+}
+
+/// The lines of what a program said, without colours, empty ones and where Python was as it
+/// failed. A sentence that names a file of the directory that is gone by then is left out.
+fn lines_of(text: &str) -> Vec<String> {
+    let text = without_colours(text);
+    let mut lines: Vec<String> = Vec::new();
+    let mut is_in_trace = false;
+    for line in text.split(['\n', '\r']) {
+        let is_trace = line.contains("Traceback (most recent call last)");
+        is_in_trace = is_trace || (is_in_trace && line.starts_with(' '));
+        if line.trim().is_empty() || is_in_trace {
+            continue;
+        }
+        if line.contains(WORK) {
+            // It can begin on the line before.
+            if let Some(last) = lines.last_mut() {
+                if !last.trim_end().ends_with('.') {
+                    match last.rfind(". ") {
+                        Some(end) => last.truncate(end + 1),
+                        None => drop(lines.pop()),
+                    }
+                }
+            }
+            continue;
+        }
+        lines.push(line.trim_end().to_owned());
+    }
+    lines
+}
+
+/// What a terminal would show of it.
+fn without_colours(text: &str) -> String {
+    let mut parts = text.split("\u{1b}[");
+    let mut plain = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let end = part.find(|c: char| ('@'..='~').contains(&c));
+        plain.push_str(end.map_or("", |end| &part[end + 1..]));
+    }
+    plain
 }

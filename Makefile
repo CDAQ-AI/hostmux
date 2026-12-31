@@ -74,6 +74,7 @@ $(SETS:%=test-%): test-%:
 browser: ## Test the page of `ui` in Chrome or Chromium (CHROME=<path>; SCREENSHOTS=<directory> keeps pictures)
 	cargo test --locked --test browser -- --ignored
 	cargo test --locked $(USAGE) --test usage_browser -- --ignored
+	cargo test --locked $(VAST) --test setup_vast -- --ignored
 
 model: ## Play many random histories (HISTORIES=<number>), or one again with all that happens (SEED=<number>)
 	HISTORIES=$(HISTORIES) SEED=$(SEED) cargo test --release --locked --test model -- --nocapture

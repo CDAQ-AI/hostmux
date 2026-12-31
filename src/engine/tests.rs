@@ -687,6 +687,8 @@ fn packages_are_read_and_the_work_is_cleared() {
         args: &args,
         variables: &[],
         limit: Duration::from_secs(1),
+        is_apart: false,
+        log: None,
     };
     for _ in 0..2 {
         // Neither the output of the one before is there, nor its process.

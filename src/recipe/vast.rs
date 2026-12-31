@@ -1248,11 +1248,9 @@ impl Recipe for VastRecipe {
     }
 
     fn asks_for_ports(&self, look: &dyn Look) -> Option<String> {
-        let is_missing = matches!(look.about(SOFTWARE), Ok(None));
-        // One that failed has left its directory, and is run again.
-        let is_cut = Record::read(look).is_ok_and(|record| is_begun(&record, install::STEP))
-            && !matches!(look.find(NUMBER_FILE), Ok(Found::File(_)));
-        (is_missing || is_cut)
+        // One that failed is run again.
+        let is_begun = Record::read(look).is_ok_and(|record| is_begun(&record, install::STEP));
+        install::is_due(look, is_begun)
             .then(|| install::asks_for_ports(look.gpus().map_or(1, |gpus| gpus.len())))
     }
 

@@ -99,7 +99,7 @@ fn what_runs_an_installer_is_reached_from_one_place() {
             ["src/machine/exec.rs"].as_slice(),
         ),
         (
-            format!("run_{}(", "with_grace"),
+            format!("run_{}(", "within"),
             &["src/machine/long.rs", "src/machine/tests.rs"],
         ),
     ] {

@@ -24,7 +24,7 @@ use super::work::WORK;
 use crate::digest::sha256;
 use crate::file::flush;
 use crate::local::client::{self, Silence};
-use crate::machine::long::{Ended, Long, OUTPUT, RUNNING};
+use crate::machine::long::{ERRORS, Ended, Long, OUTPUT, RUNNING};
 use crate::machine::{Container, Exec, Gpu, Machine, PATH, Reading, RealMachine, SystemExec};
 
 /// The longest program that is read for its digest. A build with everything for a debugger in it
@@ -726,7 +726,8 @@ impl<E: Exec> Act for Rooted<E> {
     fn run_long(&self, long: &Long<'_>) -> Result<Ended, HostError> {
         let work = self.at(WORK)?;
         // Of an earlier program in the same directory.
-        let cleared = remove(&work.join(OUTPUT)).and_then(|()| remove(&work.join(RUNNING)));
+        let mut old = [OUTPUT, ERRORS, RUNNING].iter();
+        let cleared = old.try_for_each(|name| remove(&work.join(name)));
         cleared.map_err(|error| HostError(format!("{WORK} cannot be used: {error}")))?;
         let ended = self.act.run_long(long, &work);
         ended.map_err(|error| HostError(error.0))
