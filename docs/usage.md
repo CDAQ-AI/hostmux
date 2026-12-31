@@ -113,7 +113,7 @@ It shows its plan first, with the permission that the key needs, and changes not
 | --- | --- | --- |
 | Vast | Vast reports it for each day, split into GPUs, storage and traffic, with what it owes your account. [Nothing is estimated.](marketplaces/vast.md#earnings) | `billing_read` |
 
-hostmux cannot read what was earned on any other marketplace yet.
+hostmux cannot read what was earned on any other marketplace yet. Its hours are counted all the same, and `usage` and the page say that no earnings are read there.
 
 - **The coordinator asks at most once an hour,** with one request, and less often while the marketplace refuses or fails. If it starts again after the machine's clock was put right, it can ask once more within the hour. The question names this machine and the days, and nothing else. No figure ever leaves the machine.
 - **If a marketplace fails,** `usage` shows the last figures with the time at which they were read, and says why there are no newer ones. The hours come from the record alone and do not change.

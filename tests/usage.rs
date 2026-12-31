@@ -3,6 +3,9 @@
 
 #![cfg(feature = "usage")]
 
+#[path = "support/fixed.rs"]
+#[allow(dead_code)]
+mod fixed;
 #[path = "support/page.rs"]
 #[allow(dead_code)]
 mod page;
@@ -41,7 +44,7 @@ use hostmux::usage::money::Amount;
 use scene::Scene;
 use serde_json::{Value, json};
 use served::kit;
-use support::assert_same;
+use support::{Typist, assert_same, run_at};
 use world::{cdaq, name, tick_later};
 
 fn row<'a>(answer: &'a Value, marketplace: &str) -> &'a Value {
@@ -258,6 +261,21 @@ fn two_tellers() -> Vec<Arc<dyn Earnings>> {
         Arc::new(Teller(name("watched-1"), Source::Reported)),
         Arc::new(Teller(name("cdaq"), Source::Estimated)),
     ]
+}
+
+/// A marketplace without a figure has a reason for it, and is never left with two dashes alone.
+#[test]
+fn a_marketplace_without_earnings_says_why() {
+    let scene = Scene::new(2);
+    scene.take("one", &[0]);
+    scene.world.markets[0].rent(&scene.world.gpu(1), Class::OnDemand);
+    scene.go(3600);
+    let (clock, kit, person) = (&scene.world.clock, fixed::kit(), Typist::default());
+    let run = run_at(clock, &scene.host, &kit, &["usage"], person, true);
+    assert_eq!(run.exit, Exit::Ok, "{}", run.text());
+    run.says("This build of hostmux reads no earnings on Alpha.");
+    run.says("What Beta earned is not read. `hostmux usage earnings on watched-1` turns that on.");
+    assert!(!run.out.contains("no earnings on Beta"), "{}", run.out);
 }
 
 #[test]
