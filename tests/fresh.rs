@@ -366,6 +366,12 @@ fn what_is_in_the_way_of_an_installation_is_said() {
             "others than root can change /etc/apt/apt.conf.d/99own",
         ),
         (
+            "another processor",
+            &|host| host.set_processor("aarch64"),
+            Exit::Attention,
+            "hostmux installs NVIDIA's driver on x86-64 only, and this machine is aarch64",
+        ),
+        (
             "a small disk",
             &|host| host.set_free_space(3 << 30),
             Exit::Attention,

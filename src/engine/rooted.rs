@@ -397,6 +397,10 @@ impl<E: Exec> Look for Rooted<E> {
         std::env::var(name).ok()
     }
 
+    fn processor(&self) -> &'static str {
+        std::env::consts::ARCH
+    }
+
     fn has_command(&self, name: &str) -> bool {
         PATH.split(':')
             .filter_map(|directory| self.at(&format!("{directory}/{name}")).ok())

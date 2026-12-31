@@ -14,7 +14,7 @@ use crate::engine::change::Change;
 use crate::engine::host::{Found, HostError, Look};
 use crate::engine::installer::Installer;
 use crate::engine::{Phase, Probe, Step, work};
-use crate::recipe::base::{is_begun, signed_source_of};
+use crate::recipe::base::{is_begun, needs_x86_64, signed_source_of};
 use crate::recipe::{Choice, Install};
 use crate::secret::Secret;
 
@@ -180,6 +180,7 @@ fn probe(
     if has_number && look.service(SERVICE).map_err(unknown)?.is_active {
         return Ok(Probe::Satisfied);
     }
+    needs_x86_64(look, "Vast's software")?;
     let mut missing = NEEDS.iter().filter(|name| !look.has_command(name));
     if let Some(name) = missing.next() {
         return blocked(format!(

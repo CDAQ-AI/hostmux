@@ -148,6 +148,8 @@ struct Inner {
     broken: BTreeSet<&'static str>,
     program: String,
     gpus: Vec<Gpu>,
+    /// Another processor than x86-64.
+    processor: Option<&'static str>,
     free: u64,
     is_user: bool,
     /// The coordinator ends soon after each start if its settings hold this text.
@@ -457,6 +459,11 @@ impl SimulatedHost {
     /// Takes a command away.
     pub fn uninstall_command(&self, name: &str) {
         self.inner().content.commands.remove(name);
+    }
+
+    /// The machine has another processor.
+    pub fn set_processor(&self, name: &'static str) {
+        self.inner().processor = Some(name);
     }
 
     /// The driver shows these GPUs.
@@ -1007,6 +1014,10 @@ impl Look for SimulatedHost {
 
     fn variable(&self, name: &str) -> Option<String> {
         self.inner().variables.get(name).cloned()
+    }
+
+    fn processor(&self) -> &'static str {
+        self.inner().processor.unwrap_or("x86_64")
     }
 
     fn has_command(&self, name: &str) -> bool {

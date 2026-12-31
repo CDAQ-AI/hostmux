@@ -188,6 +188,7 @@ fn probe(look: &dyn Look, what: What, is_begun: bool) -> Result<Probe, Probe> {
         ));
     }
     let release = release_of(look)?;
+    needs_x86_64(look, title)?;
     let found: Vec<&str> = there.keys().map(String::as_str).collect();
     match what {
         What::Driver => driver_fits(look, &found, is_begun)?,
@@ -211,6 +212,16 @@ fn probe(look: &dyn Look, what: What, is_begun: bool) -> Result<Probe, Probe> {
         }
     }
     Ok(Probe::Needed(vec![Change::Packages(packages)]))
+}
+
+/// The sources and the installers that hostmux knows are for this kind of processor.
+pub(super) fn needs_x86_64(look: &dyn Look, title: &str) -> Result<(), Probe> {
+    match look.processor() {
+        "x86_64" => Ok(()),
+        other => blocked(format!(
+            "hostmux installs {title} on x86-64 only, and this machine is {other}"
+        )),
+    }
 }
 
 /// The kernel that runs, whose headers the module is built with.

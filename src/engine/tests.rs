@@ -586,6 +586,10 @@ impl Look for AsRoots<'_> {
         None
     }
 
+    fn processor(&self) -> &'static str {
+        self.0.processor()
+    }
+
     fn has_command(&self, name: &str) -> bool {
         self.0.has_command(name)
     }

@@ -168,6 +168,10 @@ impl Look for Heard<'_> {
         self.look.variable(name)
     }
 
+    fn processor(&self) -> &'static str {
+        self.look.processor()
+    }
+
     fn has_command(&self, name: &str) -> bool {
         self.look.has_command(name)
     }

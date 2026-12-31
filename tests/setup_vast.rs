@@ -3695,6 +3695,10 @@ fn what_is_in_the_way_of_vasts_installer_is_said() {
     type Prepares = fn(&SimulatedHost);
     let cases: &[(Prepares, &str)] = &[
         (
+            |host| host.set_processor("aarch64"),
+            "hostmux installs Vast's software on x86-64 only",
+        ),
+        (
             |host| host.uninstall_command("wget"),
             "Vast's installer needs `wget`",
         ),

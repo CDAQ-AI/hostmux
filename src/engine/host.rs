@@ -199,6 +199,9 @@ pub trait Look: Send + Sync {
     /// A variable of this process's environment. It may be a key.
     fn variable(&self, name: &str) -> Option<String>;
 
+    /// The machine's kind of processor, as Rust names it. A program runs only on its own kind.
+    fn processor(&self) -> &'static str;
+
     /// Whether a command of this name is installed.
     fn has_command(&self, name: &str) -> bool;
 
