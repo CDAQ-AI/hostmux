@@ -261,6 +261,9 @@ fn a_file_of_a_strangers_is_not_kept() {
     browser.call("Page.setDownloadBehavior", to);
     let mut page = opened(&mut browser, &scene);
     at(&mut browser, &address(&page, "days", "hours", "7"));
+    // The page listens anew after a second, and would know him from that before the click.
+    let held = json!({ "patterns": [{ "urlPattern": "*/live*" }] });
+    browser.call("Fetch.enable", held);
     let ended = "fetch('/stop', { method: 'POST', body: new URLSearchParams(new \
                  FormData(document.querySelector('header form'))) }).then((it) => it.status)";
     browser.eval(ended);
@@ -642,15 +645,13 @@ fn the_usage_keeps_itself_current() {
     let before = browser.eval(tip);
     assert_ne!(before, "");
     assert_eq!(browser.asked_for("/usage"), 2);
+    notes_marks(&mut browser);
     scene.take("one", &[0]);
     browser.wait(&format!(
         "{CARD}.includes('GPU 0 Rented on Alpha 00:00:00')"
     ));
     // The other GPU is as it was, and has no mark.
-    browser.wait(
-        "[...document.querySelectorAll('.live .changed')].map((it) => it.innerText).join() \
-         === 'Rented on Alpha'",
-    );
+    browser.wait("window.marked === 'Rented on Alpha'");
     // Nothing moves that nobody chose.
     assert_eq!(
         browser.eval("document.documentElement.dataset.moves"),
@@ -690,14 +691,22 @@ fn the_card_counts_only_as_long_as_it_may() {
     let scene = Scene::new(1);
     scene.go(3600);
     let _page = usage_of(&mut browser, &scene, one_look());
-    browser.wait(&format!("{LASTS}[0] >= '01:00:02'"));
-    assert!(browser.eval(LASTS)[0].as_str() < Some("01:00:30"));
+    // The event says how long it was by then, and that is more if the page was slow to come.
+    browser.wait(&format!("{CARD}.startsWith('Live.')"));
+    let lasts = |browser: &mut Browser| {
+        let text = browser.eval(&format!("{LASTS}[0]"));
+        text.as_str().expect("a count").to_owned()
+    };
+    let first = lasts(&mut browser);
+    assert!(("01:00:00".."01:00:30").contains(&&*first), "{first}");
+    browser.wait(&format!("{LASTS}[0] > '{first}'"));
     browser.sleep(15);
-    browser.wait(&format!("{LASTS}[0] === '01:00:00'"));
     let old = "This is how it was at 2026-01-01T01:00:00Z. It is not kept current now.";
-    assert_eq!(browser.eval(&format!("{CARD}.startsWith('{old}')")), true);
+    browser.wait(&format!("{CARD}.startsWith('{old}')"));
+    let stands = lasts(&mut browser);
+    assert!(("01:00:00"..=&*first).contains(&&*stands), "{stands}");
     std::thread::sleep(Duration::from_millis(2500));
-    assert_eq!(browser.eval(&format!("{LASTS}[0]")), "01:00:00");
+    assert_eq!(lasts(&mut browser), stands);
     is_for_everyone(&mut browser, "usage-live-old");
 }
 
@@ -709,16 +718,52 @@ fn runs_faster(browser: &mut Browser, times: u32) {
     ));
 }
 
-/// Counts in `window.stood` each 50 ms in which the card is not live.
+/// Keeps in `window.marked` what was marked in the card. A mark is there for a moment only.
+fn notes_marks(browser: &mut Browser) {
+    browser.eval(
+        "new MutationObserver(() => { window.marked = \
+         [...document.querySelectorAll('.live .changed')].map((it) => it.innerText).join() \
+         || window.marked; }).observe(document.body, \
+         { subtree: true, attributes: true, childList: true })",
+    );
+}
+
+/// Counts in `window.stood` how often the page left the card as not live after a change, for
+/// however short. What a script puts right in the same go is never seen by anybody.
 fn counts_what_is_not_live(browser: &mut Browser) {
     browser.wait(&format!("{CARD}.startsWith('Live.')"));
     browser.eval(&format!(
-        "window.stood = 0; setInterval(() => {{ window.stood += !{CARD}.startsWith('Live.'); }}, 50)"
+        "(() => {{ window.stood = 0; const after = new MessageChannel(); \
+         after.port1.onmessage = () => {{ window.stood += !{CARD}.startsWith('Live.'); \
+         (window.counts ??= []).push({LASTS}[0]); }}; \
+         new MutationObserver(() => after.port2.postMessage(0)).observe(document.body, \
+         {{ subtree: true, childList: true, characterData: true }}); }})()"
     ));
 }
 
-/// The card goes on over a redrawing, and does not wait for the next event. That comes only after
-/// some seconds, as it does for a host.
+/// Another view goes on from the last event, and never shows the older count that it was drawn
+/// with. There is no second event here that could put it right.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn another_view_does_not_stop_the_card() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(1);
+    scene.go(3600);
+    let _page = usage_of(&mut browser, &scene, one_look());
+    counts_what_is_not_live(&mut browser);
+    browser.wait(&format!("{LASTS}[0] >= '01:00:01'"));
+    let before = browser.eval(&format!("{LASTS}[0]"));
+    browser.click("#tab-days");
+    shows(&mut browser, "days");
+    browser.wait(&format!("{LASTS}[0] > {before}"));
+    assert_eq!(browser.eval("window.stood"), 0);
+    let counts = browser.eval("window.counts");
+    let counts = counts.as_array().expect("a list").iter();
+    let counts: Vec<_> = counts.map(|it| it.as_str().expect("a count")).collect();
+    assert!(counts.is_sorted(), "{counts:?}");
+}
+
+/// The card goes on over each redrawing, and does not wait for the next event.
 #[test]
 #[ignore = "needs a browser: make browser"]
 fn a_redrawing_does_not_stop_the_card() {
@@ -726,34 +771,23 @@ fn a_redrawing_does_not_stop_the_card() {
     let scene = Scene::new(1);
     scene.go(3600);
     let slow = Limits {
-        look: Duration::from_secs(3),
+        look: Duration::from_secs(1),
         ..limits()
     };
-    let page = usage_of(&mut browser, &scene, slow);
+    let _page = usage_of(&mut browser, &scene, slow);
     counts_what_is_not_live(&mut browser);
     scene.take("one", &[0]);
     browser.wait(&format!("{CARD}.includes('Rented on Alpha')"));
-    browser.wait(&format!("{LASTS}[0] >= '00:00:02'"));
-    // To choose another view does not stop it either.
-    browser.click("#tab-days");
-    shows(&mut browser, "days");
-    let before = browser.eval(LASTS)[0].clone();
-    std::thread::sleep(Duration::from_millis(1500));
-    assert_ne!(browser.eval(LASTS)[0], before);
-    let stood = browser.eval("window.stood").as_u64().expect("a number");
-    // One such moment can fall between the drawing and what follows it.
-    assert!(stood <= 2, "it stood for {stood} times 50 ms");
-
     // Each look finds something else now, for longer than one drawing may take. Each is drawn in
     // time, so none of them is late.
     runs_faster(&mut browser, 2);
-    for _ in 0..45 {
+    for minute in 1..=8 {
         scene.world.clock.advance(Duration::from_secs(60));
-        std::thread::sleep(Duration::from_millis(200));
+        browser.wait(&format!(
+            "{CARD}.startsWith('Live. Updated 01:0{minute}:00 UTC.')"
+        ));
     }
-    let stood = browser.eval("window.stood").as_u64().expect("a number");
-    assert!(stood <= 5, "it stood for {stood} times 50 ms");
-    drop(page);
+    assert_eq!(browser.eval("window.stood"), 0);
 }
 
 /// What was taken back while its drawing hangs is no news. The page is right as it is.
@@ -773,8 +807,9 @@ fn a_change_that_was_undone_is_not_waited_for() {
     scene.release(&hold);
     // The page has heard of it once its count is that of the GPU since then.
     browser.wait(&format!("{LASTS}[0] < '00:01:00'"));
-    runs_faster(&mut browser, 5);
-    std::thread::sleep(Duration::from_secs(4));
+    // Longer than a drawing may take. Between two events there can be some seconds.
+    runs_faster(&mut browser, 2);
+    std::thread::sleep(Duration::from_millis(6500));
     assert_eq!(browser.eval("window.stood"), 0);
     browser.call("Fetch.continueRequest", json!({ "requestId": request }));
     browser.call("Fetch.disable", json!({}));
@@ -789,6 +824,9 @@ fn a_view_after_a_loss_waits_for_news() {
     scene.go(3600);
     let _page = usage_of(&mut browser, &scene, one_look());
     browser.wait(&format!("{CARD}.startsWith('Live.')"));
+    // However long this takes, the last event is not too old to go on from.
+    browser
+        .eval("[Date, performance].forEach((it) => { const at = it.now(); it.now = () => at; })");
     browser.cut_off(true);
     browser.click("#tab-days");
     browser.wait("document.querySelector('#trouble').innerText.includes('does not answer')");
@@ -1013,7 +1051,7 @@ fn a_switch_moves_once() {
     let mut browser = Browser::start();
     let scene = fixed::scene();
     let page = opened(&mut browser, &scene);
-    slowly(&mut browser, 0.05);
+    slowly(&mut browser, 0.01);
     at(&mut browser, &address(&page, "marketplaces", "hours", "14"));
     // To load a page is no switch.
     assert_eq!(browser.eval(MOVES), "");
@@ -1068,8 +1106,9 @@ fn without_motion_nothing_moves() {
         shows(&mut browser, to);
         assert_eq!(browser.eval("document.getAnimations().length"), 0, "{to}");
     }
+    notes_marks(&mut browser);
     scene.take("one", &[0]);
-    browser.wait("document.querySelector('.live .changed')");
+    browser.wait("window.marked");
     assert_eq!(browser.eval("document.getAnimations().length"), 0);
     browser.wait("!document.querySelector('.changed')");
     assert_eq!(browser.eval("window.began"), 0);
@@ -1082,7 +1121,7 @@ fn a_switch_can_be_interrupted() {
     let mut browser = Browser::start();
     let scene = fixed::scene();
     let page = opened(&mut browser, &scene);
-    slowly(&mut browser, 0.1);
+    slowly(&mut browser, 0.01);
     at(&mut browser, &address(&page, "marketplaces", "hours", "14"));
     browser.click("#tab-days");
     browser.wait(&format!("{MOVES} === 'appears,rises,slides'"));

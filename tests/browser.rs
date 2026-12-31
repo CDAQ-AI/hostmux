@@ -485,13 +485,18 @@ fn whoever_has_the_port_after_the_end_gets_no_key() {
         is_not_fooled(&mut browser, &got);
         browser.wait("document.querySelector('#trouble').innerText.includes('was cleared')");
         // He is not asked again, whatever is clicked.
-        let count = got.lock().expect("what he got").len();
+        // Chrome may open a connection ahead of a click, and sends nothing over it.
+        let asked = || {
+            let got = got.lock().expect("what he got");
+            got.iter().filter(|it| !it.is_empty()).count()
+        };
+        let count = asked();
         browser.type_into("[name='key:alpha:main']", KEY);
         for what in ["main .next", ".ways a", "header button"] {
             browser.click(what);
             is_not_fooled(&mut browser, &got);
         }
-        assert_eq!(got.lock().expect("what he got").len(), count);
+        assert_eq!(asked(), count);
     }
     is_for_everyone(&mut browser, "11-stranger");
 }
@@ -1117,10 +1122,15 @@ fn an_open_status_asks_only_for_what_changed() {
     assert_eq!(browser.asked_for("/now"), 0);
     assert_eq!(browser.asked_for("/live"), 1);
     let request = world.request("one", &[0]);
+    browser.eval(
+        "new MutationObserver(() => { window.isMarked ||= \
+         !!document.querySelector('td.changed .word'); }).observe(document.body, \
+         { subtree: true, attributes: true, childList: true })",
+    );
     coordinator.create_hold(&cdaq(), &request).expect("a hold");
     browser.wait(&format!("{HEADLINE} === 'GPU 0 is rented on cdaq'"));
     // What is new has a mark, and only for a moment.
-    browser.wait("document.querySelector('td.changed .word')");
+    browser.wait("window.isMarked");
     browser.wait("!document.querySelector('.changed')");
     assert_eq!(browser.asked_for("/now"), 1);
     assert_eq!(browser.asked_for("/live"), 1);
@@ -1195,8 +1205,8 @@ fn a_status_that_slept_is_not_called_current() {
     })));
     browser.sleep(15);
     browser.wait(&format!("{AS_OF}.includes('It is not kept current now')"));
-    browser.sleep(60);
     let before = browser.asked_for("/live");
+    browser.sleep(60);
     let limit = Instant::now() + Duration::from_secs(20);
     while browser.asked_for("/live") == before {
         assert!(Instant::now() < limit, "it does not listen anew");
@@ -1282,7 +1292,9 @@ fn a_line_that_breaks_off_is_no_stranger() {
         watch_for(&mut browser, "is not the hostmux that made");
         browser.eval(
             "new MutationObserver(() => { window.wasUsed ||= \
-             document.body.innerText.includes('It broke off.'); }).observe(document.body, \
+             document.body.innerText.includes('It broke off.'); window.wasLost ||= \
+             document.querySelector('#trouble').innerText.includes('not answer'); \
+             }).observe(document.body, \
              { subtree: true, childList: true, characterData: true })",
         );
         browser.call(
@@ -1291,7 +1303,8 @@ fn a_line_that_breaks_off_is_no_stranger() {
         );
         browser.call("Fetch.disable", json!({}));
         if is_proven {
-            browser.wait("document.querySelector('#trouble').innerText.includes('not answer')");
+            // It says so for a second only, until it listens anew.
+            browser.wait("window.wasLost");
             browser.wait(IS_CURRENT);
         } else {
             browser.wait("window.wasSaid");

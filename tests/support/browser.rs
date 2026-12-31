@@ -142,6 +142,14 @@ impl Browser {
 
     #[track_caller]
     pub fn call(&mut self, method: &str, params: Value) -> Value {
+        let answer = self.answer(method, params);
+        assert!(answer.get("error").is_none(), "{method}: {answer}");
+        answer["result"].clone()
+    }
+
+    /// What the browser answers, be it that it failed.
+    #[track_caller]
+    fn answer(&mut self, method: &str, params: Value) -> Value {
         self.next += 1;
         let mut message = json!({ "id": self.next, "method": method, "params": params });
         if !self.session.is_empty() {
@@ -155,8 +163,7 @@ impl Browser {
             let message = self.receive(until);
             let message = message.unwrap_or_else(|| panic!("{method}: the browser is silent"));
             if message["id"] == self.next {
-                assert!(message.get("error").is_none(), "{method}: {message}");
-                return message["result"].clone();
+                return message;
             }
         }
     }
@@ -164,13 +171,7 @@ impl Browser {
     /// What some script gives.
     #[track_caller]
     pub fn eval(&mut self, script: &str) -> Value {
-        let params = json!({
-            "expression": script,
-            "returnByValue": true,
-            "awaitPromise": true,
-            "userGesture": true,
-        });
-        let answer = self.call("Runtime.evaluate", params);
+        let answer = self.call("Runtime.evaluate", evaluated(script));
         let failure = answer.get("exceptionDetails");
         assert!(failure.is_none(), "{script}: {failure:?}");
         answer["result"]["value"].clone()
@@ -183,7 +184,10 @@ impl Browser {
         // While a page is loaded there may be none to ask.
         let guarded =
             format!("(() => {{ try {{ return !!({script}) }} catch {{ return false }} }})()");
-        while self.eval(&guarded) != true {
+        // The browser answers with an error if the page is left while it is asked.
+        while self.answer("Runtime.evaluate", evaluated(&guarded))["result"]["result"]["value"]
+            != true
+        {
             if Instant::now() > until {
                 let page = self.eval("location.href + ' ' + document.body.innerText");
                 panic!("{script} never came: {page}");
@@ -399,6 +403,15 @@ fn from_base64(text: &str) -> Vec<u8> {
         }
     }
     bytes
+}
+
+fn evaluated(script: &str) -> Value {
+    json!({
+        "expression": script,
+        "returnByValue": true,
+        "awaitPromise": true,
+        "userGesture": true,
+    })
 }
 
 /// Notes from here on in `window.wasSaid` whether the page ever said this.

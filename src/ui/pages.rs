@@ -140,10 +140,11 @@ impl Page {
     }
 }
 
-/// How htmx is set: a page that keeps itself current leaves open what was opened, no extension, no copy of its style, and an answer that is a failure of the
-/// server is not shown as a page. The rest is as it comes: requests go to this origin alone, and
-/// no page is kept.
-const HTMX: &str = r#"{"extensions":"none","includeIndicatorCSS":false,"defaultTimeout":180000,"noSwap":[204,304,"5xx"],"morphIgnore":["data-htmx-powered","open"]}"#;
+/// How htmx is set: a page that keeps itself current leaves open what was opened, no extension, no
+/// copy of its style, and an answer that is a failure of the server is not shown as a page. It does
+/// not wait between putting a page there and saying so, because the browser could show an older
+/// count in between. The rest is as it comes: requests go to this origin alone, and no page is kept.
+const HTMX: &str = r#"{"extensions":"none","includeIndicatorCSS":false,"defaultTimeout":180000,"defaultSettleDelay":0,"noSwap":[204,304,"5xx"],"morphIgnore":["data-htmx-powered","open"]}"#;
 
 pub(super) const TICK: &str = r##"<svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 13l4 4L19 7" fill="none" stroke="currentColor" stroke-width="2.5"/></svg>"##;
 pub(super) const DOT: &str = r##"<svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6" fill="currentColor"/></svg>"##;
