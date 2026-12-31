@@ -4267,6 +4267,13 @@ fn nobody_else_can_pass_for_vasts_self_test() {
             },
         ),
         (
+            "a shell that somebody made root's",
+            Process {
+                uid: "1000 0 0 0",
+                ..TESTS
+            },
+        ),
+        (
             "sudo that calls itself a shell",
             Process {
                 exe: "/usr/bin/sudo",
@@ -4341,6 +4348,12 @@ fn vasts_installer_does_not_run_during_its_self_test() {
         !calls.iter().any(|call| call.contains("an installer")),
         "{calls:?}"
     );
+
+    // What works is seen to work, also during its self-test.
+    let scene = works_after_all();
+    tests(&scene);
+    scene.setup().says("This part of setup is done");
+    assert_eq!(installs(&scene), Some(State::Done));
 
     // A good end counts, also if the self-test runs by then.
     let scene = without_vast();

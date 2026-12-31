@@ -1405,6 +1405,16 @@ const STATES: &[Row] = {
         (Docker, CORE, &[], true, None, &[], Takes, Takes),
         (Docker, CORE, &[], false, None, &[], AGAIN, AGAIN),
         // From an archive with its programs, from Ubuntu, and as a snap.
+        (
+            Docker,
+            &["containerd.io"],
+            &[],
+            true,
+            None,
+            &[],
+            Stops(NOT_OVER),
+            Takes,
+        ),
         (Docker, &[], &[], true, Some(""), &[], Takes, Takes),
         (
             Docker,

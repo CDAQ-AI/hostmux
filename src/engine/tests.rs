@@ -762,15 +762,15 @@ fn a_pipe_in_the_place_of_a_log_is_not_waited_for() {
         let reads = scope.spawn(|| {
             let notes = Notes::default();
             let real = Rooted::under(directory.path(), &notes, &notes).expect("a machine");
-            let _ = tell.send(real.both_ends("/log"));
+            let _ = tell.send((real.both_ends("/log"), real.find("/log")));
         });
         let ends = told.recv_timeout(Duration::from_secs(20));
-        if ends.is_err() {
-            // Lets a reader that does wait go, so that the test ends.
+        // Lets a reader that does wait go, so that the test ends.
+        while ends.is_err() && !reads.is_finished() {
             let _ = fs::OpenOptions::new().read(true).write(true).open(&pipe);
         }
         reads.join().expect("it ends");
-        assert_eq!(ends, Ok(Ok(Vec::new())));
+        assert_eq!(ends, Ok((Ok(Vec::new()), Ok(Found::Other))));
     });
 }
 
