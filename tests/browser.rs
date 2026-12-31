@@ -1207,6 +1207,38 @@ fn a_status_that_slept_is_not_called_current() {
     assert_eq!(browser.eval("window.wasSaid"), false);
 }
 
+/// A word that is not proven is somebody else's, however right it looks, and nothing of it is shown.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn news_without_a_proof_is_not_believed() {
+    let mut browser = Browser::start();
+    let (machine, world) = (served::ready(), World::new(1, &[]));
+    let page = status_of(&mut browser, &machine, &world, &world.start());
+    let held = json!({ "patterns": [{ "urlPattern": "*/live*" }] });
+    browser.call("Fetch.enable", held);
+    let from = browser.events.len();
+    browser.go(&format!("http://{}/status", page.address));
+    let request = browser.paused(from, "/live");
+    let seen = browser.eval("document.querySelector('#page').dataset.seen");
+    let event = json!({
+        "at": "2030-01-01T00:00:00Z", "says": "As he says.", "seen": seen, "lasts": [],
+        "again": false,
+    });
+    let body = to_base64(format!("{} {event}\n", "0".repeat(64)).as_bytes());
+    browser.call(
+        "Fetch.fulfillRequest",
+        json!({ "requestId": request, "responseCode": 200, "body": body }),
+    );
+    browser.wait(
+        "document.querySelector('#trouble').innerText.includes('is not the hostmux that made \
+         this page')",
+    );
+    assert_eq!(
+        browser.eval(AS_OF),
+        "This is how it was at 2026-01-01T00:00:00Z. It is not kept current now."
+    );
+}
+
 /// The next stream begins without a word.
 #[test]
 #[ignore = "needs a browser: make browser"]

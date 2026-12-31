@@ -34,6 +34,7 @@ use std::time::{Duration, Instant};
 use hostmux::adapter::Scope;
 use hostmux::clock::{Clock, ManualClock, Timestamp};
 use hostmux::engine::simulated::SimulatedHost;
+use hostmux::local::client::Silence;
 use hostmux::names::Class;
 use hostmux::setup::figures::{self, Figures, Known, Measure, On, Period};
 use hostmux::ui::Limits;
@@ -2159,6 +2160,31 @@ fn without_the_coordinator_the_usage_is_not_called_live() {
     scene.serve();
     let event = ear.hears_that(|event| !event["seen"].is_null());
     assert_eq!(event["seen"], json!(seen(&page.get("/usage"))));
+}
+
+/// Figures alone do not make it live: who has the GPUs has to be known too.
+#[test]
+fn without_a_report_the_usage_is_not_called_live() {
+    let scene = Scene::new(1);
+    let answer = scene.json(&["--days", "14"]);
+    scene
+        .host
+        .set_coordinator(Some(Arc::new(move |_, path, _| match path {
+            "/v1/report" => Err(Silence::Unclear("it took too long".to_owned())),
+            _ => Ok((200, answer.clone())),
+        })));
+    let page = page_of(&scene);
+    let shown = page.get("/usage");
+    assert_eq!(seen(&shown), "");
+    let card = card(&shown);
+    assert!(
+        card.ends_with("Who has the GPUs now cannot be told."),
+        "{card}"
+    );
+    let event = page.listen("usage").expect("a stream").hears();
+    let event = event.expect("an event");
+    assert!(event["seen"].is_null(), "{event}");
+    assert!(!event["says"].as_str().expect("words").contains("Live"));
 }
 
 /// The hours of a page are never older than the holds on it.
