@@ -4033,6 +4033,31 @@ fn vasts_installer_is_not_offered_over_what_works_or_has_worked() {
     }
 }
 
+/// Nobody is asked for what only the installer needs if it will not run.
+#[test]
+fn no_ports_are_asked_for_where_vasts_installer_is_not_offered() {
+    let scene = works_after_all();
+    scene.host.put(SERVICES_LOG, "sending 1\n");
+    scene.host.change(|content| {
+        content.services.get_mut("vastai").expect("it").is_active = false;
+    });
+    let person = Typist {
+        is_there: true,
+        lines: ["vast"].map(str::to_owned).into(),
+        ..Typist::default()
+    };
+    let ran = run_at(
+        &scene.clock,
+        &scene.host,
+        &scene.kit(),
+        &["setup"],
+        person,
+        true,
+    );
+    ran.says("`sudo systemctl start docker vastai` starts both");
+    assert!(!ran.text().contains("Which range"), "{}", ran.text());
+}
+
 /// A log that cannot be read says neither that the service has reached Vast nor that it has not.
 #[test]
 fn a_log_that_cannot_be_read_proves_nothing() {
@@ -4281,6 +4306,13 @@ fn nobody_else_can_pass_for_vasts_self_test() {
             },
         ),
         (
+            "a shell that gave up what root may",
+            Process {
+                uid: "0 1000 1000 1000",
+                ..TESTS
+            },
+        ),
+        (
             "a file named bash",
             Process {
                 exe: "/home/u/bash",
@@ -4354,6 +4386,28 @@ fn vasts_installer_does_not_run_during_its_self_test() {
     tests(&scene);
     scene.setup().says("This part of setup is done");
     assert_eq!(installs(&scene), Some(State::Done));
+
+    // Whatever else is said of Vast's software, the first thing is to wait. Its own command, which
+    // the other messages name, would run under the self-test.
+    for is_stopped in [false, true] {
+        let scene = works_after_all();
+        scene.host.put(SERVICES_LOG, "connecting\n");
+        if is_stopped {
+            scene.host.put(SERVICES_LOG, "sending 1\n");
+            scene.host.change(|content| {
+                content.services.get_mut("vastai").expect("it").is_active = false;
+            });
+        }
+        scene.setup().says("run Vast's command yourself");
+        tests(&scene);
+        let ran = scene.setup();
+        ran.says("Vast's self-test still runs, as process 4300");
+        assert!(
+            !ran.text().contains("run Vast's command yourself"),
+            "{}",
+            ran.text()
+        );
+    }
 
     // A good end counts, also if the self-test runs by then.
     let scene = without_vast();

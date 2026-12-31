@@ -69,7 +69,7 @@ const DRIVER: Published = Published {
     names: &["nvidia-open"],
     // What it needs in NVIDIA's lists of 2026-12-31. Ubuntu's own have the driver's branch in
     // their names, and so did NVIDIA's older ones. Those that Ubuntu has too are left out, such
-    // as `nvidia-settings`.
+    // as `nvidia-settings`, and a few that never come without one of these.
     brought: &[
         "nvidia-driver-open",
         "nvidia-dkms-open",

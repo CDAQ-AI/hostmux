@@ -73,3 +73,35 @@ fn a_key_that_somebody_else_can_change_is_not_used() {
         }
     }
 }
+
+/// A cut installation is told by these names. They are written here too, so that none is lost.
+#[test]
+fn an_installation_is_known_by_what_it_names_and_brings() {
+    let own = [
+        (
+            What::Driver,
+            "nvidia-open nvidia-driver-open nvidia-dkms-open nvidia-kernel-common nvidia-firmware \
+             libnvidia-cfg1 libnvidia-compute libnvidia-decode libnvidia-encode libnvidia-fbc1 \
+             libnvidia-gl libnvidia-gpucomp",
+        ),
+        (
+            What::Docker,
+            "docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin \
+             docker-ce-rootless-extras",
+        ),
+        (
+            What::Toolkit,
+            "nvidia-container-toolkit nvidia-container-toolkit-base libnvidia-container-tools \
+             libnvidia-container1",
+        ),
+    ];
+    for (what, names) in own {
+        for name in names.split_ascii_whitespace() {
+            for of in [What::Driver, What::Docker, What::Toolkit] {
+                assert_eq!(of.is_own(name), of == what, "{name}");
+            }
+        }
+    }
+    assert!(!What::Driver.is_own("nvidia-driver-570-open"));
+    assert!(!What::Docker.is_own("docker.io"));
+}
