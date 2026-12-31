@@ -165,7 +165,7 @@ impl Said {
             lacks,
             nothing: "No record",
             of_a_part: " recorded",
-            is_zero: hours_of(seconds) == "0.0",
+            is_zero: seconds < NEGLIGIBLE,
             is_partly_known,
         }
     }
