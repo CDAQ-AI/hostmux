@@ -1089,3 +1089,568 @@ fn apart_from_answers(host: &SimulatedHost, other: &SimulatedHost) -> Content {
     content.items.insert("/answers".to_owned(), answers);
     content
 }
+
+/// What a machine is given of one of the three.
+struct There {
+    /// Of its own packages: none, some, all, or some and one in part.
+    own: &'static [&'static str],
+    others: &'static [&'static str],
+    has_program: bool,
+    /// The driver in use, by its version, or whether Docker's service runs.
+    in_use: Option<&'static str>,
+    /// Commands and paths beside those.
+    marks: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Then {
+    /// The packages are installed.
+    Installs,
+    /// It counts as there, and nothing is installed.
+    Takes,
+    /// Nothing is changed, for this reason.
+    Stops(&'static str),
+}
+
+/// A machine that has all three, and where this one is as told. Its step is begun, or the record
+/// does not have it.
+fn with(kit: &Kit, what: What, there: &There, is_begun: bool) -> SimulatedHost {
+    let host = fresh();
+    assert_eq!(run(&host, kit, SETUP).exit, Exit::Attention);
+    host.reboot();
+    let step = step_of(what);
+    let mut kept = record(&host);
+    for row in kept.changes.iter_mut().filter(|row| row.step == step) {
+        row.state = State::Started;
+    }
+    kept.changes.retain(|row| is_begun || row.step != step);
+    let text = serde_json::to_value(&kept).expect("JSON").to_string();
+    host.put(FILE, &text);
+    let version = "/proc/driver/nvidia/version";
+    host.change(|content| {
+        let package = content.packages["wget"].clone();
+        content.packages.retain(|name, _| !what.is_own(name));
+        for name in there.own.iter().chain(there.others) {
+            let mut package = package.clone();
+            package.version = "9.1-1ubuntu1".to_owned();
+            package.is_whole = !name.ends_with('!');
+            let name = name.trim_end_matches('!').to_owned();
+            content.packages.insert(name, package);
+        }
+        for mark in there.marks {
+            match mark.starts_with('/') {
+                true => drop(
+                    content
+                        .items
+                        .insert((*mark).to_owned(), Item::Directory(0o755, 0, 0)),
+                ),
+                false => drop(content.commands.insert((*mark).to_owned())),
+            }
+        }
+        let runtime = "/usr/bin/nvidia-container-runtime";
+        match (what, there.has_program) {
+            (_, true) => {}
+            (What::Driver, _) => assert!(content.commands.remove("nvidia-smi")),
+            (What::Docker, _) => assert!(content.commands.remove("docker")),
+            (What::Toolkit, _) => {
+                content.items.remove(runtime);
+                if !there.marks.contains(&"nvidia-container-runtime") {
+                    content.commands.remove("nvidia-container-runtime");
+                }
+            }
+        }
+        match what {
+            What::Driver => drop(content.items.remove(version)),
+            What::Docker => {
+                let docker = content.services.get_mut("docker").expect("Docker");
+                docker.is_active = there.in_use.is_some();
+            }
+            What::Toolkit => {}
+        }
+    });
+    if let (What::Driver, Some(it)) = (what, there.in_use) {
+        host.put(
+            version,
+            &format!("NVRM version: NVIDIA Module  {it}  Release\n"),
+        );
+    }
+    host.restart();
+    host
+}
+
+const fn step_of(what: What) -> &'static str {
+    match what {
+        What::Driver => "install-driver",
+        What::Docker => "install-docker",
+        What::Toolkit => "install-toolkit",
+    }
+}
+
+const NOT_OVER: &str = "so it installs nothing over it";
+const CORE: &[&str] = &["docker-ce", "docker-ce-cli", "containerd.io"];
+const OF_TOOLKIT: &[&str] = &[
+    "nvidia-container-toolkit",
+    "nvidia-container-toolkit-base",
+    "libnvidia-container-tools",
+    "libnvidia-container1",
+];
+
+type Row = (
+    What,
+    &'static [&'static str],
+    &'static [&'static str],
+    bool,
+    Option<&'static str>,
+    &'static [&'static str],
+    Then,
+    Then,
+);
+
+/// Every state of the three: its own packages, others' packages, its program, whether it is in
+/// use, what else is there, and what follows if its step was begun and if it was not.
+const STATES: &[Row] = {
+    use Then::{Installs, Stops, Takes};
+    use What::{Docker, Driver, Toolkit};
+    const SOME: &[&str] = &["libnvidia-compute", "nvidia-kernel-common"];
+    const PART: Then = Stops("a part of a driver of NVIDIA's is installed");
+    const AGAIN: Then = Stops("install --reinstall");
+    const HALF: Then = Stops("`sudo dpkg --configure -a`");
+    const REPLACED: Then = Stops("packages that Docker's own would replace");
+    const RUNS: Then = Stops("a Docker runs here, or did");
+    const ELSEWHERE: Then = Stops("NVIDIA's container toolkit is here already");
+    &[
+        (Driver, &[], &[], false, None, &[], Installs, Installs),
+        (Driver, SOME, &[], false, None, &[], Installs, PART),
+        (Driver, SOME, &[], false, Some("9.1"), &[], Installs, PART),
+        (Driver, SOME, &[], true, None, &[], Installs, Takes),
+        (Driver, SOME, &[], true, Some("9.1"), &[], Installs, Takes),
+        (
+            Driver,
+            &["nvidia-open"],
+            &[],
+            true,
+            Some("9.1"),
+            &[],
+            Takes,
+            Takes,
+        ),
+        (Driver, &["nvidia-open"], &[], true, None, &[], Takes, Takes),
+        (
+            Driver,
+            &["nvidia-open"],
+            &[],
+            false,
+            None,
+            &[],
+            AGAIN,
+            AGAIN,
+        ),
+        (Driver, &["nvidia-open!"], &[], true, None, &[], HALF, Takes),
+        // From NVIDIA's `.run` file, before the machine starts again and after it.
+        (
+            Driver,
+            &[],
+            &[],
+            true,
+            None,
+            &["nvidia-uninstall"],
+            Takes,
+            Takes,
+        ),
+        (
+            Driver,
+            &[],
+            &[],
+            true,
+            Some("8.0"),
+            &["nvidia-uninstall"],
+            Takes,
+            Takes,
+        ),
+        (
+            Driver,
+            SOME,
+            &[],
+            true,
+            None,
+            &["nvidia-uninstall"],
+            Stops(NOT_OVER),
+            Takes,
+        ),
+        (
+            Driver,
+            SOME,
+            &[],
+            true,
+            Some("8.0"),
+            &[],
+            Stops(NOT_OVER),
+            Takes,
+        ),
+        (
+            Driver,
+            &["nvidia-open!"],
+            &[],
+            true,
+            None,
+            &["nvidia-uninstall"],
+            Stops(NOT_OVER),
+            Takes,
+        ),
+        (
+            Driver,
+            &["nvidia-open"],
+            &[],
+            true,
+            Some("8.0"),
+            &["nvidia-uninstall"],
+            Takes,
+            Takes,
+        ),
+        (
+            Driver,
+            &[],
+            &[],
+            false,
+            None,
+            &["nvidia-uninstall"],
+            Stops("`.run` installer"),
+            Stops("`.run` installer"),
+        ),
+        (
+            Driver,
+            &[],
+            &[],
+            false,
+            Some("8.0"),
+            &[],
+            Stops("is in use"),
+            Stops("is in use"),
+        ),
+        // From Ubuntu's packages, or from others of NVIDIA's.
+        (
+            Driver,
+            &[],
+            &["nvidia-driver-570-open"],
+            true,
+            Some("8.0"),
+            &[],
+            Takes,
+            Takes,
+        ),
+        (
+            Driver,
+            &[],
+            &["nvidia-dkms-570"],
+            false,
+            None,
+            &[],
+            PART,
+            PART,
+        ),
+        (
+            Driver,
+            SOME,
+            &["cuda-drivers"],
+            true,
+            Some("9.1"),
+            &[],
+            Stops(NOT_OVER),
+            Takes,
+        ),
+        (
+            Driver,
+            SOME,
+            &["libnvidia-gl-570"],
+            false,
+            None,
+            &[],
+            Stops(NOT_OVER),
+            PART,
+        ),
+        // What helps to choose a driver is none.
+        (
+            Driver,
+            SOME,
+            &["nvidia-driver-assistant"],
+            true,
+            None,
+            &[],
+            Installs,
+            Takes,
+        ),
+        (Docker, &[], &[], false, None, &[], Installs, Installs),
+        (
+            Docker,
+            &["containerd.io"],
+            &[],
+            false,
+            None,
+            &[],
+            Installs,
+            Installs,
+        ),
+        (
+            Docker,
+            &["docker-ce-cli", "containerd.io"],
+            &[],
+            true,
+            None,
+            &[],
+            Installs,
+            Takes,
+        ),
+        // Its plugins are no part that it needs, and containers can run by now.
+        (Docker, CORE, &[], true, Some(""), &[], Takes, Takes),
+        (Docker, CORE, &[], true, None, &[], Takes, Takes),
+        (Docker, CORE, &[], false, None, &[], AGAIN, AGAIN),
+        // From an archive with its programs, from Ubuntu, and as a snap.
+        (Docker, &[], &[], true, Some(""), &[], Takes, Takes),
+        (
+            Docker,
+            &["containerd.io"],
+            &[],
+            true,
+            Some(""),
+            &[],
+            Stops(NOT_OVER),
+            Takes,
+        ),
+        (
+            Docker,
+            &["docker-ce-cli"],
+            &[],
+            true,
+            Some(""),
+            &[],
+            Stops(NOT_OVER),
+            Takes,
+        ),
+        (
+            Docker,
+            &["docker-ce-cli"],
+            &[],
+            true,
+            None,
+            &["/usr/local/bin/dockerd"],
+            Stops(NOT_OVER),
+            Takes,
+        ),
+        (Docker, &[], &[], false, Some(""), &[], RUNS, RUNS),
+        (
+            Docker,
+            &[],
+            &[],
+            false,
+            None,
+            &["/run/docker.sock"],
+            RUNS,
+            RUNS,
+        ),
+        (
+            Docker,
+            &[],
+            &["docker.io"],
+            true,
+            Some(""),
+            &[],
+            Takes,
+            Takes,
+        ),
+        (
+            Docker,
+            &["docker-ce-cli"],
+            &["docker.io"],
+            true,
+            None,
+            &[],
+            Stops(NOT_OVER),
+            Takes,
+        ),
+        (
+            Docker,
+            &[],
+            &["docker.io"],
+            false,
+            None,
+            &[],
+            REPLACED,
+            REPLACED,
+        ),
+        (
+            Docker,
+            &[],
+            &[],
+            false,
+            None,
+            &["/snap/docker"],
+            Stops("as a snap"),
+            Stops("as a snap"),
+        ),
+        (
+            Docker,
+            &["docker-ce-cli"],
+            &[],
+            true,
+            None,
+            &["/snap/docker"],
+            Stops(NOT_OVER),
+            Takes,
+        ),
+        (Toolkit, &[], &[], false, None, &[], Installs, Installs),
+        (
+            Toolkit,
+            &["libnvidia-container1"],
+            &[],
+            false,
+            None,
+            &[],
+            Installs,
+            Installs,
+        ),
+        (
+            Toolkit,
+            &["nvidia-container-toolkit-base"],
+            &[],
+            true,
+            None,
+            &[],
+            Installs,
+            Takes,
+        ),
+        (Toolkit, OF_TOOLKIT, &[], true, None, &[], Takes, Takes),
+        (Toolkit, OF_TOOLKIT, &[], false, None, &[], AGAIN, AGAIN),
+        // Built by the host, or an older one.
+        (Toolkit, &[], &[], true, None, &[], Takes, Takes),
+        (
+            Toolkit,
+            &["libnvidia-container1"],
+            &[],
+            true,
+            None,
+            &[],
+            Stops(NOT_OVER),
+            Takes,
+        ),
+        (
+            Toolkit,
+            &["nvidia-container-toolkit-base"],
+            &["nvidia-docker2"],
+            true,
+            None,
+            &[],
+            Stops(NOT_OVER),
+            Takes,
+        ),
+        (
+            Toolkit,
+            &[],
+            &[],
+            false,
+            None,
+            &["nvidia-container-runtime"],
+            ELSEWHERE,
+            ELSEWHERE,
+        ),
+        (
+            Toolkit,
+            &["libnvidia-container1"],
+            &[],
+            false,
+            None,
+            &["nvidia-container-runtime"],
+            Stops(NOT_OVER),
+            ELSEWHERE,
+        ),
+    ]
+};
+
+/// What works on the machine now is the host's, whoever put it there. That a step was begun lets
+/// hostmux go on with its own installation alone.
+#[test]
+fn a_begun_step_is_no_licence_to_install_over_what_is_there() {
+    let kit = kit();
+    for (what, own, others, has_program, in_use, marks, begun, not_begun) in STATES {
+        for (is_begun, then) in [(true, begun), (false, not_begun)] {
+            let there = There {
+                own,
+                others,
+                has_program: *has_program,
+                in_use: *in_use,
+                marks,
+            };
+            let when = format!(
+                "{what:?} {own:?} {others:?} {has_program} {in_use:?} {marks:?}, begun: {is_begun}"
+            );
+            let host = with(&kit, *what, &there, is_begun);
+            let before = apart_from_record(&host);
+            let ran = run(&host, &kit, SETUP);
+            let name = what.names()[0];
+            let calls = host.calls();
+            let installs = |call: &&String| {
+                call.starts_with("apt-get install --yes") && call.contains(&format!(" {name}="))
+            };
+            let has_installed = calls.iter().any(|call| installs(&call));
+            let is_installed = matches!(then, Then::Installs);
+            assert_eq!(has_installed, is_installed, "{when}: {}", ran.text());
+            match then {
+                Then::Installs => {
+                    assert_eq!(ran.exit, Exit::Attention, "{when}: {}", ran.text());
+                    assert_eq!(state_of(&host, step_of(*what)), Some(State::Done), "{when}");
+                }
+                Then::Takes => {
+                    assert!(!ran.text().contains(NOT_OVER), "{when}: {}", ran.text());
+                    if is_begun {
+                        let state = state_of(&host, step_of(*what));
+                        assert_eq!(state, Some(State::Done), "{when}: {}", ran.text());
+                        assert_same(&apart_from_record(&host), &before, &when);
+                    }
+                }
+                Then::Stops(why) => {
+                    assert_eq!(ran.exit, Exit::Attention, "{when}: {}", ran.text());
+                    assert!(ran.text().contains(why), "{when}: {}", ran.text());
+                    assert_same(&apart_from_record(&host), &before, &when);
+                    if *why == NOT_OVER {
+                        // One of the ways on, to its end.
+                        ran.says(
+                            "run `sudo hostmux uninstall`, which forgets that this step began",
+                        );
+                        assert_eq!(run(&host, &kit, UNINSTALL).exit, Exit::Ok, "{when}");
+                        run(&host, &kit, SETUP);
+                        assert!(!host.calls().iter().any(|call| installs(&call)), "{when}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The host whose step failed is the one who does it by hand then, and starts setup again.
+#[test]
+fn a_driver_that_the_host_installed_after_a_failure_stays() {
+    let (host, kit) = (fresh(), kit());
+    host.set_apt(Apt {
+        fails_after: Some(1),
+        ..Apt::default()
+    });
+    assert_eq!(run(&host, &kit, SETUP).exit, Exit::Failed);
+    host.set_apt(Apt::default());
+    // They purge the packages and run NVIDIA's own `.run` file.
+    host.change(|content| {
+        content
+            .packages
+            .retain(|name, _| !What::Driver.is_own(name));
+        content.commands.insert("nvidia-smi".to_owned());
+        content.commands.insert("nvidia-uninstall".to_owned());
+    });
+    host.reboot();
+    let calls = host.calls().len();
+    let again = run(&host, &kit, SETUP);
+    assert_eq!(again.exit, Exit::Attention, "{}", again.text());
+    let calls = host.calls().split_off(calls);
+    assert!(
+        !calls.iter().any(|call| call.contains("nvidia-open")),
+        "{calls:?}"
+    );
+    assert_eq!(state_of(&host, "install-driver"), Some(State::Done));
+}

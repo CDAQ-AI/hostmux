@@ -2,9 +2,11 @@
 //! driver, Docker and NVIDIA's container toolkit. A step is there only if its software is not.
 //! Nothing that is there already is replaced or upgraded.
 
+use std::collections::BTreeMap;
+
 use super::machine::release_of;
 use crate::engine::change::{Change, RUNTIME_PROGRAM};
-use crate::engine::host::{About, Found, HostError, Kind, Look};
+use crate::engine::host::{About, Found, HostError, Kind, Look, Package};
 use crate::engine::packages::{Packages, What};
 use crate::engine::record::{Record, State};
 use crate::engine::{Phase, Probe, Step, work};
@@ -40,17 +42,45 @@ const OTHER_DOCKERS: &[&str] = &[
     "runc",
 ];
 /// How the packages of NVIDIA's driver begin, by whoever made them.
-const OTHER_DRIVERS: &[&str] = &[
-    "nvidia-driver-",
-    "nvidia-dkms-",
-    "nvidia-headless-",
+const DRIVERS: &[&str] = &[
+    "nvidia-driver",
+    "nvidia-dkms",
+    "nvidia-headless",
     "nvidia-kernel-",
     "nvidia-open",
     "nvidia-utils-",
-    "libnvidia-compute-",
+    "nvidia-compute-utils-",
+    "nvidia-firmware",
+    "libnvidia-cfg1",
+    "libnvidia-common",
+    "libnvidia-compute",
+    "libnvidia-decode",
+    "libnvidia-encode",
+    "libnvidia-extra",
+    "libnvidia-fbc1",
+    "libnvidia-gl",
+    "libnvidia-gpucomp",
     "linux-modules-nvidia-",
+    "linux-objects-nvidia-",
     "cuda-drivers",
 ];
+/// Those of them that are no driver, but help to choose one.
+const NO_DRIVERS: &[&str] = &["nvidia-driver-assistant", "nvidia-driver-pinning-"];
+/// What NVIDIA's own `.run` installer leaves for its end, and no package has.
+const RUN_FILES: &str = "nvidia-uninstall";
+/// The packages of others that are NVIDIA's container toolkit under an older name.
+const OTHER_TOOLKITS: &[&str] = &["nvidia-container-runtime", "nvidia-docker2"];
+/// Where a Docker is that no package of Docker's brought.
+const OTHER_PLACES: &[&str] = &[
+    "/snap/docker",
+    "/snap/bin/docker",
+    "/usr/local/bin/docker",
+    "/usr/local/bin/dockerd",
+    "/usr/local/sbin/docker",
+    "/usr/local/sbin/dockerd",
+];
+/// Where Docker answers.
+const DOCKERS_SOCKET: &str = "/run/docker.sock";
 
 /// The directories that apt takes its settings and keys from. Whoever can change one of them, or
 /// a file in it, says what root installs.
@@ -179,6 +209,25 @@ fn probe(look: &dyn Look, what: What, is_begun: bool) -> Result<Probe, Probe> {
         return blocked(work::says_it_runs(&number));
     }
     let there = look.packages().map_err(unknown("the packages"))?;
+    let is_program_there = is_there(look, what).map_err(unknown(title))?;
+    let is_own = |name: &&String| what.is_own(name);
+    let own: Vec<&str> = there.keys().filter(is_own).map(String::as_str).collect();
+    // A step that was begun is no licence. What is on the machine now is the host's, unless dpkg
+    // has a part of what this step installs, and nothing says that somebody else was here since.
+    let needed = match what {
+        // Docker works without the rest, which are its plugins.
+        What::Docker => &["docker-ce", "docker-ce-cli", "containerd.io"][..],
+        _ => what.names(),
+    };
+    let is_whole = |name: &&str| there.get(*name).is_some_and(|it| it.is_whole);
+    let is_done = is_program_there && needed.iter().all(is_whole);
+    let is_cut = is_begun && !own.is_empty();
+    if is_cut && !is_done {
+        let others = of_others(look, what, &there, is_program_there)?;
+        if !others.is_empty() {
+            return blocked(cannot_tell(title, &own, &others));
+        }
+    }
     let half = there.iter().find(|(_, it)| !it.is_whole);
     if let Some((name, _)) = half {
         return blocked(format!(
@@ -187,9 +236,8 @@ fn probe(look: &dyn Look, what: What, is_begun: bool) -> Result<Probe, Probe> {
              does not. Then run this again"
         ));
     }
-    let has_all = what.names().iter().all(|name| there.contains_key(*name));
-    // An installation of hostmux's own that was cut can have left some of the packages out.
-    if is_there(look, what).map_err(unknown(title))? && (has_all || !is_begun) {
+    let has_all = needed.iter().all(|name| there.contains_key(*name));
+    if is_program_there && (has_all || !is_cut) {
         return Ok(Probe::Satisfied);
     }
     if has_all {
@@ -203,9 +251,9 @@ fn probe(look: &dyn Look, what: What, is_begun: bool) -> Result<Probe, Probe> {
     needs_x86_64(look, title)?;
     let found: Vec<&str> = there.keys().map(String::as_str).collect();
     match what {
-        What::Driver => driver_fits(look, &found, is_begun)?,
-        What::Docker => docker_fits(look, &found)?,
-        What::Toolkit => {}
+        What::Driver => driver_fits(look, &found, is_cut)?,
+        What::Docker => docker_fits(look, &found, is_cut)?,
+        What::Toolkit => toolkit_fits(look, is_cut)?,
     }
     let kernel = match what {
         What::Driver => kernel(look)?,
@@ -224,6 +272,94 @@ fn probe(look: &dyn Look, what: What, is_begun: bool) -> Result<Probe, Probe> {
         }
     }
     Ok(Probe::Needed(vec![Change::Packages(packages)]))
+}
+
+/// Whether a package is a part of a driver of NVIDIA's that this step does not bring.
+fn is_another_driver(name: &str) -> bool {
+    let begins = |with: &[&str]| with.iter().any(|it| name.starts_with(it));
+    begins(DRIVERS) && !begins(NO_DRIVERS) && !What::Driver.is_own(name)
+}
+
+/// What says that one of the three, or a part of it, came from somebody else than this step.
+/// Asked only where dpkg has a part of what this step installs.
+fn of_others(
+    look: &dyn Look,
+    what: What,
+    there: &BTreeMap<String, Package>,
+    is_program_there: bool,
+) -> Result<Vec<String>, Probe> {
+    let is_another = |name: &&String| match what {
+        What::Driver => is_another_driver(name),
+        What::Docker => OTHER_DOCKERS.contains(&name.as_str()),
+        What::Toolkit => OTHER_TOOLKITS.contains(&name.as_str()),
+    };
+    let packages = there.keys().filter(is_another);
+    let mut others: Vec<String> = packages.map(|it| format!("the package {it}")).collect();
+    let has = |name: &str| there.contains_key(name);
+    match what {
+        What::Driver => {
+            if look.has_command(RUN_FILES) {
+                others.push(format!(
+                    "`{RUN_FILES}`, which NVIDIA's own `.run` installer leaves"
+                ));
+            }
+            let in_use = look.find(DRIVER_IN_USE).map_err(unknown(DRIVER_IN_USE))?;
+            if let Found::File(file) = in_use {
+                let text = String::from_utf8_lossy(&file.bytes);
+                let mut own = there.iter().filter(|(name, _)| what.is_own(name));
+                // Of `1:620.70.10-1ubuntu1` the driver itself says the middle.
+                let is_in_use = |(_, package): (&String, &Package)| {
+                    let version = package.version.rsplit(':').next().unwrap_or_default();
+                    let version = version.split('-').next().unwrap_or_default();
+                    text.split_ascii_whitespace().any(|word| word == version)
+                };
+                if !own.any(is_in_use) {
+                    others
+                        .push("a driver in use of another version than these packages".to_owned());
+                }
+            }
+        }
+        What::Docker => {
+            for path in OTHER_PLACES {
+                if look.about(path).map_err(unknown(path))?.is_some() {
+                    others.push((*path).to_owned());
+                }
+            }
+            if is_program_there && !has("docker-ce-cli") {
+                others.push("a `docker` that is not from Docker's package".to_owned());
+            }
+            let service = look.service("docker").map_err(unknown("Docker"))?;
+            if service.is_active && !has("docker-ce") {
+                others.push("a service `docker` that is not from Docker's package".to_owned());
+            }
+        }
+        What::Toolkit => {
+            if !is_program_there && look.has_command("nvidia-container-runtime") {
+                others.push("an `nvidia-container-runtime` in another place".to_owned());
+            }
+            if is_program_there && !has("nvidia-container-toolkit-base") {
+                others.push(format!(
+                    "a {RUNTIME_PROGRAM} that is not from NVIDIA's package"
+                ));
+            }
+        }
+    }
+    Ok(others)
+}
+
+/// Why nothing is installed where two were at work, and how the host goes on.
+fn cannot_tell(title: &str, own: &[&str], others: &[String]) -> String {
+    format!(
+        "an earlier run of this step was stopped, and somebody else installed {title} too, or a \
+         part of it. Of this step's packages there are {}. Not from this step is {}. hostmux \
+         cannot tell which of the two is in use, so it installs nothing over it. If {title} works \
+         and is to stay as it is, run `sudo hostmux uninstall`, which forgets that this step began \
+         and leaves {title} and every container, and then setup, which makes hostmux's own changes \
+         again. If this step is to go on, take the other one away as its maker says, once nothing \
+         and nobody uses it, and run setup again",
+        own.join(", "),
+        others.join(", ")
+    )
 }
 
 /// The sources and the installers that hostmux knows are for this kind of processor.
@@ -285,7 +421,7 @@ pub(crate) fn gpus(look: &dyn Look) -> Option<usize> {
 }
 
 /// Whether the driver that would be installed is one for this machine.
-fn driver_fits(look: &dyn Look, there: &[&str], is_begun: bool) -> Result<(), Probe> {
+fn driver_fits(look: &dyn Look, there: &[&str], is_cut: bool) -> Result<(), Probe> {
     let found = on_the_bus(look).map_err(unknown("the GPUs on the PCI bus"))?;
     let by_hand = "Install NVIDIA's driver yourself, and run setup again: \
                    https://docs.nvidia.com/datacenter/tesla/driver-installation-guide/";
@@ -308,11 +444,9 @@ fn driver_fits(look: &dyn Look, there: &[&str], is_begun: bool) -> Result<(), Pr
              with Turing. {by_hand}"
         ));
     }
-    let parts: Vec<&&str> = there
-        .iter()
-        .filter(|name| OTHER_DRIVERS.iter().any(|other| name.starts_with(other)))
-        .collect();
-    if let (Some(part), false) = (parts.first(), is_begun) {
+    let is_part = |name: &&&str| is_another_driver(name) || What::Driver.is_own(name);
+    let mut parts = there.iter().filter(is_part);
+    if let (Some(part), false) = (parts.next(), is_cut) {
         return blocked(format!(
             "a part of a driver of NVIDIA's is installed, the package {part}, and there is no \
              `nvidia-smi`. hostmux replaces no driver. {by_hand}"
@@ -320,10 +454,17 @@ fn driver_fits(look: &dyn Look, there: &[&str], is_begun: bool) -> Result<(), Pr
     }
     let in_use = look.find(DRIVER_IN_USE).map_err(unknown(DRIVER_IN_USE))?;
     // One of hostmux's own that was cut can be in use already, without all of its packages.
-    if in_use != Found::Nothing && !is_begun {
+    if in_use != Found::Nothing && !is_cut {
         return blocked(format!(
             "a driver of NVIDIA's is in use, and there is no `nvidia-smi`. hostmux replaces no \
              driver. {by_hand}"
+        ));
+    }
+    if look.has_command(RUN_FILES) {
+        return blocked(format!(
+            "NVIDIA's own `.run` installer has put a driver here, because `{RUN_FILES}` is there, \
+             and there is no `nvidia-smi`. hostmux replaces no driver. Take it away with `sudo \
+             {RUN_FILES}`, or run that installer again, and then setup"
         ));
     }
     match look.find(SECURE_BOOT).map_err(unknown("Secure Boot"))? {
@@ -337,7 +478,7 @@ fn driver_fits(look: &dyn Look, there: &[&str], is_begun: bool) -> Result<(), Pr
 }
 
 /// Whether no other Docker is there, or a part of one.
-fn docker_fits(look: &dyn Look, there: &[&str]) -> Result<(), Probe> {
+fn docker_fits(look: &dyn Look, there: &[&str], is_cut: bool) -> Result<(), Probe> {
     for path in ["/snap/docker", "/snap/bin/docker"] {
         if look.about(path).map_err(unknown(path))?.is_some() {
             return blocked(
@@ -351,14 +492,49 @@ fn docker_fits(look: &dyn Look, there: &[&str]) -> Result<(), Probe> {
         .filter(|name| OTHER_DOCKERS.contains(name))
         .copied()
         .collect();
-    match others.is_empty() {
-        true => Ok(()),
-        false => blocked(format!(
+    if !others.is_empty() {
+        return blocked(format!(
             "packages that Docker's own would replace are installed: {}. hostmux replaces nothing \
              that is there. Remove them yourself if nothing needs them, with `sudo apt-get remove \
              {}`, and run setup again",
             others.join(", "),
             others.join(" ")
+        ));
+    }
+    match is_cut {
+        true => Ok(()),
+        false => no_docker_unseen(look),
+    }
+}
+
+/// Whether no Docker runs whose `docker` is in none of the usual places. Asked where there is no
+/// such command, so nobody could tell which containers it has.
+pub(super) fn no_docker_unseen(look: &dyn Look) -> Result<(), Probe> {
+    let service = look.service("docker").map_err(unknown("Docker"))?;
+    let socket = look
+        .about(DOCKERS_SOCKET)
+        .map_err(unknown(DOCKERS_SOCKET))?;
+    if service.is_active || socket.is_some() {
+        return blocked(format!(
+            "a Docker runs here, or did since this machine started: its service or {DOCKERS_SOCKET} \
+             is there, and `docker` is in none of the usual places, such as /usr/bin. hostmux \
+             replaces no Docker. If it is yours and works, put its `docker` into /usr/local/bin. \
+             If you removed it, start the machine again, or delete {DOCKERS_SOCKET}. Then run setup \
+             again"
+        ));
+    }
+    Ok(())
+}
+
+/// Whether no other toolkit is there, in a place where hostmux does not use it.
+fn toolkit_fits(look: &dyn Look, is_cut: bool) -> Result<(), Probe> {
+    match look.has_command("nvidia-container-runtime") && !is_cut {
+        false => Ok(()),
+        true => blocked(format!(
+            "NVIDIA's container toolkit is here already, and its `nvidia-container-runtime` is not \
+             {RUNTIME_PROGRAM}, the one that hostmux has Docker use. hostmux installs no second one \
+             beside it. If nothing uses the one that is there, take it away and run setup again. Or \
+             install NVIDIA's packages yourself, and run setup then"
         )),
     }
 }

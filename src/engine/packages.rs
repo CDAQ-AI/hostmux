@@ -52,6 +52,8 @@ struct Published {
     title: &'static str,
     publisher: &'static str,
     names: &'static [&'static str],
+    /// The packages that come with those and that nobody else has under these names.
+    brought: &'static [&'static str],
     /// The public key, as the publisher has it.
     key: &'static [u8],
     fingerprint: &'static str,
@@ -65,6 +67,22 @@ const DRIVER: Published = Published {
     title: "NVIDIA's driver",
     publisher: "NVIDIA",
     names: &["nvidia-open"],
+    // What it needs in NVIDIA's lists of 2026-12-31. Ubuntu's own have the driver's branch in
+    // their names, and so did NVIDIA's older ones. Those that Ubuntu has too are left out, such
+    // as `nvidia-settings`.
+    brought: &[
+        "nvidia-driver-open",
+        "nvidia-dkms-open",
+        "nvidia-kernel-common",
+        "nvidia-firmware",
+        "libnvidia-cfg1",
+        "libnvidia-compute",
+        "libnvidia-decode",
+        "libnvidia-encode",
+        "libnvidia-fbc1",
+        "libnvidia-gl",
+        "libnvidia-gpucomp",
+    ],
     key: include_bytes!("../../packaging/apt-keys/nvidia-cuda.gpg"),
     fingerprint: "EB693B3035CD5710E231E123A4B469963BF863CC",
     key_file: "/usr/share/keyrings/cuda-archive-keyring.gpg",
@@ -82,6 +100,7 @@ const DOCKER: Published = Published {
         "docker-buildx-plugin",
         "docker-compose-plugin",
     ],
+    brought: &["docker-ce-rootless-extras"],
     key: include_bytes!("../../packaging/apt-keys/docker.asc"),
     fingerprint: "9DC858229FC7DD38854AE2D88D81803C0EBFCD88",
     key_file: "/etc/apt/keyrings/docker.asc",
@@ -98,6 +117,7 @@ const TOOLKIT: Published = Published {
         "libnvidia-container-tools",
         "libnvidia-container1",
     ],
+    brought: &[],
     key: include_bytes!("../../packaging/apt-keys/nvidia-container-toolkit.asc"),
     fingerprint: "C95B321B61E88C1809C4F759DDCAE044F796ECB0",
     key_file: "/usr/share/keyrings/nvidia-container-toolkit-keyring.asc",
@@ -124,6 +144,12 @@ impl What {
     #[must_use]
     pub const fn names(self) -> &'static [&'static str] {
         self.published().names
+    }
+
+    /// Whether a package is one that its installation names or brings.
+    #[must_use]
+    pub fn is_own(self, name: &str) -> bool {
+        self.names().contains(&name) || self.published().brought.contains(&name)
     }
 
     /// Where its publisher has them.
