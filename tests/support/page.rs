@@ -259,11 +259,16 @@ impl Page {
     /// Sends a request as it is.
     pub fn send(&self, request: &str) -> Reply {
         let mut stream = TcpStream::connect(&self.address).expect("the page answers");
-        let limit = Some(Duration::from_secs(60));
-        stream.set_read_timeout(limit).expect("a limit");
+        let limit = Duration::from_secs(60);
+        stream.set_read_timeout(Some(limit)).expect("a limit");
         stream.write_all(request.as_bytes()).expect("it is taken");
-        let mut answer = Vec::new();
-        stream.read_to_end(&mut answer).expect("an answer");
+        let (mut answer, mut part) = (Vec::new(), [0; 65536]);
+        let ends = Instant::now() + limit;
+        while let count @ 1.. = stream.read(&mut part).expect("an answer") {
+            answer.extend(&part[..count]);
+            // A stream would go on and on.
+            assert!(Instant::now() < ends, "the answer has no end: {request}");
+        }
         let answer = String::from_utf8_lossy(&answer).into_owned();
         self.answers.lock().expect("the answers").push_str(&answer);
         let (head, body) = answer.split_once("\r\n\r\n").unwrap_or((&answer, ""));
