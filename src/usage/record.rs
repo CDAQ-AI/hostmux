@@ -98,6 +98,8 @@ pub struct Keeper {
     error: Option<String>,
     /// After an attempt to take up the record that failed, when the next one is due.
     again: Duration,
+    /// How long after an attempt that is.
+    pause: Duration,
     /// The line that says where the last run ended, until it is on the disk.
     end_of_last: Option<(Month, String)>,
     /// The month's file that lies ahead of the clock, how long it is, and when it begins to. It
@@ -139,6 +141,7 @@ impl Keeper {
             trimmed: None,
             error: None,
             again: Duration::ZERO,
+            pause: MINUTE,
             end_of_last: None,
             ahead: None,
         }
@@ -195,6 +198,7 @@ impl Keeper {
         if !is_even {
             self.steady_since = elapsed;
             self.again = elapsed;
+            self.pause = MINUTE;
         }
         self.last = Some((now, elapsed));
         let done = if goes_on {
@@ -203,9 +207,15 @@ impl Keeper {
         } else if elapsed < self.again {
             return;
         } else {
-            self.again = elapsed + MINUTE;
             let is_steady = elapsed >= self.steady_since + STEADY;
-            self.take_up(now, who, is_steady)
+            let done = self.take_up(now, who, is_steady);
+            // Once the clock is taken for right, an attempt can read and copy a whole month.
+            self.pause = match is_steady && !self.is_taken_up && done.is_err() {
+                true => (self.pause * 2).min(STEADY),
+                false => MINUTE,
+            };
+            self.again = elapsed + self.pause;
+            done
         };
         let done = done.and_then(|()| {
             if self.is_taken_up && self.said.is_none_or(|said| elapsed >= said + MINUTE) {
@@ -359,22 +369,21 @@ impl Keeper {
 
     /// Takes what lies ahead of the clock out of a month's file, once a copy of the whole file is
     /// on the disk.
+    ///
+    /// It is tried again if it fails, so no copy may stay behind then: they would fill the disk
+    /// that the holds need. Once the file is shorter, the copy is the only one, and it stays.
     fn cut(&self, path: &Path, bytes: &[u8], length: u64, now: Timestamp) -> io::Result<()> {
+        let file = OpenOptions::new().write(true).open(path)?;
         let aside = aside_of(path, now, Why::Clock);
-        let copied = replace(
-            &aside,
-            bytes.strip_suffix(b"\n").unwrap_or(bytes),
-            self.flush,
-        );
-        if let Err(error) = copied {
-            // It is tried again each minute, and what a full disk took of it must not add up.
-            let mut name = aside.into_os_string();
-            name.push(".new");
-            let _ = fs::remove_file(name);
+        let copy = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+        let done = replace(&aside, copy, self.flush).and_then(|()| file.set_len(length));
+        if let Err(error) = done {
+            let mut new = aside.clone().into_os_string();
+            new.push(".new");
+            let _ = fs::remove_file(new);
+            let _ = fs::remove_file(aside);
             return Err(error);
         }
-        let file = OpenOptions::new().write(true).open(path)?;
-        file.set_len(length)?;
         (self.flush)(&file)
     }
 
@@ -616,6 +625,7 @@ impl Keeper {
         self.end_of_last = None;
         self.said = None;
         self.again = Duration::ZERO;
+        self.pause = MINUTE;
     }
 }
 

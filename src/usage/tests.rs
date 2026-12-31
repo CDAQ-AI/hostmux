@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -369,6 +370,58 @@ fn quiet_days_are_kept_from_a_wrong_clock_too() {
             false => assert!((2 * DAY..3 * DAY).contains(&sum), "{sum}"),
         }
     }
+}
+
+static ATTEMPTS: AtomicU64 = AtomicU64::new(0);
+
+/// What cannot be cut is tried again, for as long as it takes. The copies of it must not fill the
+/// disk that the holds need, and the attempts must not follow each other each minute.
+#[test]
+fn a_cut_that_fails_leaves_no_copies_behind() {
+    fn fails_for_the_directory(file: &File) -> io::Result<()> {
+        match file.metadata()?.is_dir() {
+            true => {
+                ATTEMPTS.fetch_add(1, Ordering::SeqCst);
+                Err(io::Error::other("the directory"))
+            }
+            false => Ok(()),
+        }
+    }
+    for is_file in [true, false] {
+        let directory = TempDir::new();
+        let mut play = Play::new(directory.path(), "2026-01-01T00:00:00Z", 1);
+        play.begin("a", "vast", &[0], Kind::Renter);
+        play.now = play.now.plus(Duration::from_secs(19 * DAY));
+        play.elapsed += Duration::from_secs(19 * DAY);
+        play.end("a");
+        let file = directory.path().join("2026-01.jsonl");
+        let whole = fs::read(&file).expect("the record");
+        fs::remove_file(directory.path().join(RUNNING)).expect("it goes");
+        play.now = at("2026-01-02T00:00:00Z");
+        play.restart(0);
+        let mode = |mode| fs::set_permissions(&file, fs::Permissions::from_mode(mode));
+        if is_file {
+            mode(0o400).expect("a mode");
+            if OpenOptions::new().write(true).open(&file).is_ok() {
+                // Root writes where it likes.
+                continue;
+            }
+        } else {
+            play.keeper.flush = fails_for_the_directory;
+        }
+        play.go(3 * 3600);
+        assert_eq!(names(directory.path(), "aside"), [""; 0], "{is_file}");
+        assert_eq!(fs::read(&file).expect("the record"), whole);
+        assert!(play.keeper.error().is_some());
+        // Once it works, it is done within the hour, with one copy.
+        mode(0o600).expect("a mode");
+        play.keeper.flush = |_| Ok(());
+        play.go(3700);
+        assert_eq!(play.keeper.error(), None);
+        assert_eq!(names(directory.path(), "aside").len(), 1);
+    }
+    let attempts = ATTEMPTS.load(Ordering::SeqCst);
+    assert!((3..10).contains(&attempts), "{attempts}");
 }
 
 /// A file that lies ahead of the clock can be large, and a grant waits while it is read.
@@ -1352,6 +1405,44 @@ fn old_earnings_go_when_nobody_asks_any_more() {
         play.go(3700);
         assert_eq!(is_there(), is_kept, "{now}");
     }
+}
+
+/// A marketplace that only fails does not keep its old figures for ever either.
+#[test]
+fn old_figures_go_while_every_read_fails() {
+    let directory = TempDir::new();
+    let clock = Arc::new(ManualClock::default());
+    let mut is_first = true;
+    let till = till(
+        directory.path(),
+        &clock,
+        true,
+        move |first, last| match std::mem::take(&mut is_first) {
+            true => Ok(statement(&[(first, "1"), (last, "1")], Source::Reported)),
+            false => Err(NoStatement::Failed {
+                message: "no".to_owned(),
+            }),
+        },
+    );
+    let left = |hours: u64| {
+        clock.advance(Duration::from_secs(hours * 3600));
+        till.look();
+        till.kept()[0]
+            .statement
+            .as_ref()
+            .expect("figures")
+            .days
+            .len()
+    };
+    assert_eq!(left(0), 2);
+    assert_eq!(left(1), 2, "no month says that anything is old");
+    // The first figure is of 2024-11-27, and the last one of 2026-01-01.
+    for month in ["2026-01", "2026-02", "2026-03"] {
+        old_month(directory.path(), month);
+    }
+    assert_eq!(left(2), 2);
+    old_month(directory.path(), "2026-04");
+    assert_eq!(left(4), 1);
 }
 
 /// A clock that is wrong costs no figure, whether the marketplace answers meanwhile or not. What

@@ -70,6 +70,7 @@ What to know about them:
 - **Nothing is recorded before the coordinator's first look after a start.** A hold that begins and ends before it never appears.
 - **If the machine's clock is behind the record by up to an hour, time stands still** in the record until the clock has caught up. Who comes and goes is written, that time is in no hour, and `status` does not say so.
 - **If it is behind by more, nothing is recorded at first,** and `status` says so. Usually the clock is wrong for a moment after a start, and the record goes on once it is right. If it is still behind after an hour, hostmux takes it for right. What lies ahead of the clock is then in no figure any more, also if the clock turns out to have been wrong. It is not deleted: a file with all of it is set aside, and `usage` names the month and the reason.
+- **A hold can wait for the record for a moment.** At a start of the coordinator, after a jump of the clock, and when a file is set aside, the coordinator reads the month's file, and may copy it. A hold that is asked for just then waits until that is done. Usually the file is small.
 - **If two marketplaces had a renter on one GPU,** which hostmux is there to prevent, the hours count for the one who came first.
 
 ## Earnings
@@ -88,7 +89,7 @@ It shows its plan first, with the permission that the key needs, and changes not
 
 hostmux cannot read what was earned on any other marketplace yet.
 
-- **The coordinator asks at most once an hour,** with one request, and less often while the marketplace refuses or fails. The question names this machine and the days, and nothing else. No figure ever leaves the machine.
+- **The coordinator asks at most once an hour,** with one request, and less often while the marketplace refuses or fails. If it starts again after the machine's clock was put right, it can ask once more within the hour. The question names this machine and the days, and nothing else. No figure ever leaves the machine.
 - **If a marketplace fails,** `usage` shows the last figures with the time at which they were read, and says why there are no newer ones. The hours come from the record alone and do not change.
 - **If the key lacks the permission,** `usage` says that earnings are not turned on for it. Holds and blocks go on as before.
 - **An estimate is always marked `~`,** and `usage` says so in words. There is none for a marketplace that reports.
@@ -107,7 +108,7 @@ Everything is in `/var/lib/hostmux/usage`, which only the coordinator's own user
 | `….aside-<number>` | A file that could not be read. hostmux keeps it and goes on with a new one, and `usage` says from when |
 | `….aside-<number>-clock` | A month's file with times that were ahead of the machine's clock, as it was before they were taken out |
 
-What is older than 400 days is removed, some weeks later. A clock that is years ahead must not remove anything, so hostmux goes by the record: it counts the 400 days back from the first of the last three months, and only if something was recorded in all three. After a longer pause it removes nothing until the third month. The figures of a marketplace that is not asked any more go in the same way, 400 days after the last question. Nothing is sent anywhere. Only root is shown any of it: no marketplace's agent learns what another one had or earned.
+What is older than 400 days is removed, two to four months later. hostmux does not go by the clock alone, because one that is years ahead for a while would remove everything. It counts the 400 days back from the first of the last three months, and only if something was recorded in all three. So after a longer pause nothing is removed until the third month, and **on a machine that is never on in three months in a row, nothing is ever removed.** A clock that is far ahead for about a month, or for several spells in three months in a row, can still remove what is not that old. `sudo hostmux usage clear` removes all of it at any time. The figures of a marketplace that is not asked any more go in the same way, 400 days after the last question. Nothing is sent anywhere. Only root is shown any of it: no marketplace's agent learns what another one had or earned.
 
 **The record decides nothing.** Who has a GPU is in `holds.json` and never here. If the record cannot be written, because the disk is full for example, holds are granted and released as before as long as `holds.json` can be. You get [an alert](status.md#a-command-of-your-own-that-is-told), `status` says so, and what happened meanwhile is written once that works again.
 

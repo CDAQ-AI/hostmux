@@ -279,6 +279,9 @@ impl Till {
             return;
         }
         let now = self.clock.now();
+        // What the clock says is no reason to forget a day.
+        let too_old = Files::of(&self.directory).ok().and_then(|it| it.too_old());
+        let is_old = |day: &Day| too_old.is_some_and(|moment| day.start() < moment);
         match said {
             Ok(said) => {
                 it.failures = 0;
@@ -296,12 +299,7 @@ impl Till {
                 let is_joined = last.is_some_and(|last| first <= last);
                 let from = it.kept.from.filter(|_| is_joined);
                 it.kept.from = Some(from.map_or(first, |from| from.min(first)));
-                // What the clock says is no reason to forget a day.
-                let too_old = Files::of(&self.directory).ok().and_then(|it| it.too_old());
-                before.retain(|day, _| {
-                    let is_old = too_old.is_some_and(|moment| day.start() < moment);
-                    !is_old && !(first..=today).contains(day)
-                });
+                before.retain(|day, _| !is_old(day) && !(first..=today).contains(day));
                 before.extend(said.days);
                 it.kept.statement = Some(Statement {
                     days: before,
@@ -313,6 +311,9 @@ impl Till {
                 it.failures += 1;
                 it.due = Some(self.clock.elapsed() + pause.min(LONGEST));
                 it.kept.trouble = Some(Trouble { at: now, why });
+                if let Some(said) = &mut it.kept.statement {
+                    said.days.retain(|day, _| !is_old(day));
+                }
             }
         }
         // What cannot be written is still shown, and read again after a restart.

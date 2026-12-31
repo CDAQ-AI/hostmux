@@ -361,9 +361,12 @@ impl Files {
     /// The moment before which things are too old to be kept, if anything is.
     ///
     /// The clock does not say it: one that is years ahead goes as evenly as a right one. The
-    /// record says it, once it has three months in a row, and by the first of them. A wrong clock
-    /// makes that only if it stays wrong for more than a month. A machine that was off for long
-    /// has it again in its third month.
+    /// record says it, once it has three months in a row, and by the first of them. A machine that
+    /// was off for long has that again in its third month.
+    ///
+    /// A clock that is far ahead can still make such a row, in one spell of about a month or in
+    /// several that touch three months one after the other. As long as the first of the three is a
+    /// true one, nothing goes too early.
     fn too_old(&self) -> Option<u64> {
         let [.., first, second, third] = self.months[..] else {
             return None;

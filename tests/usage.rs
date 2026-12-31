@@ -279,6 +279,38 @@ fn a_record_that_cannot_be_written_stops_no_hold() {
     assert_eq!(scene.world.alerts.take(), []);
 }
 
+/// A month that lies ahead of the clock and cannot be cut costs neither a hold nor the disk.
+#[test]
+fn a_month_that_cannot_be_cut_stops_no_hold() {
+    let mut scene = Scene::new(2);
+    scene.go(300);
+    let usage = scene.directory.path().join("usage");
+    let file = usage.join("2026-01.jsonl");
+    let text = fs::read_to_string(&file).expect("the record");
+    let state = text.lines().nth(1).expect("a state");
+    let ahead = state.replacen("2026-01-01T", "2026-01-20T", 1);
+    assert_ne!(ahead, state);
+    fs::write(&file, format!("{text}{ahead}\n")).expect("a file");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o400)).expect("a mode");
+    if fs::OpenOptions::new().append(true).open(&file).is_ok() {
+        // Root writes where it likes, and can test nothing here.
+        return;
+    }
+    scene.restart(Duration::from_secs(1));
+    for _ in 0..36 {
+        scene.world.clock.advance(Duration::from_secs(300));
+        tick_later(&scene.world, &scene.coordinator);
+    }
+    let names = fs::read_dir(&usage).expect("the files").flatten();
+    let copies = names.filter(|it| it.file_name().to_string_lossy().contains("aside"));
+    assert!(copies.count() <= 1);
+    let one = scene.take("one", &[0]);
+    // The holds are on a simulated disk of their own.
+    let book = scene.world.disk.book();
+    assert!(book.holds.iter().any(|hold| hold.id == one));
+    scene.release(&one);
+}
+
 #[test]
 fn status_says_since_when_a_gpu_is_idle() {
     let scene = Scene::new(2);
