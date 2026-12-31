@@ -310,6 +310,16 @@ impl<E: Exec> Look for Rooted<E> {
         Ok(ends)
     }
 
+    fn leads_to(&self, path: &str) -> Result<Option<String>, HostError> {
+        match fs::read_link(self.at(path)?) {
+            Ok(to) => Ok(Some(to.to_string_lossy().into_owned())),
+            // Something else than a link is there.
+            Err(error) if error.kind() == io::ErrorKind::InvalidInput => Ok(None),
+            Err(error) if is_missing(&error) => Ok(None),
+            Err(error) => Err(HostError(format!("{path} cannot be read: {error}"))),
+        }
+    }
+
     fn about(&self, path: &str) -> Result<Option<About>, HostError> {
         let at = match path {
             "/" => self.root.clone(),

@@ -765,7 +765,12 @@ fn what_is_in_the_way_is_said_and_nothing_is_changed() {
         ),
         (
             "no Docker",
-            |host| host.uninstall_command("docker"),
+            |host| {
+                host.uninstall_command("docker");
+                host.change(|content| {
+                    content.services.remove("docker");
+                });
+            },
             Exit::Attention,
             "add each name to `accept_installs`",
         ),

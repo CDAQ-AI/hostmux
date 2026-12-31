@@ -561,6 +561,10 @@ impl Look for AsRoots<'_> {
         self.0.both_ends(path)
     }
 
+    fn leads_to(&self, path: &str) -> Result<Option<String>, HostError> {
+        self.0.leads_to(path)
+    }
+
     fn about(&self, path: &str) -> Result<Option<About>, HostError> {
         let about = self.0.about(path)?;
         Ok(about.map(|about| About { uid: 0, ..about }))
@@ -653,7 +657,7 @@ fn lay_out(root: &Path) {
                 assert!(fs::metadata(&at).expect("a copy").len() > super::host::LONGEST);
                 *mode
             }
-            Item::Link | Item::LinkOf(_) => {
+            Item::Link | Item::LinkOf(_) | Item::LinkTo(_) => {
                 assert_eq!(path, "/etc/os-release");
                 symlink("../usr/lib/os-release", &at).expect("a link");
                 continue;
@@ -740,9 +744,55 @@ fn of_a_long_file_both_ends_are_read() {
     }
     symlink("log", directory.path().join("link")).expect("a link");
     assert!(real.both_ends("/link").is_err());
+    simulated.change(|content| drop(content.items.insert("/link".to_owned(), Item::Link)));
+    assert!(simulated.both_ends("/link").is_err());
     assert_eq!(real.both_ends("/gone"), Ok(Vec::new()));
     fs::create_dir(directory.path().join("d")).expect("a directory");
     assert_eq!(real.both_ends("/d"), Ok(Vec::new()));
+}
+
+/// Whoever owns a log's directory can put a pipe there, on which a reader would wait for ever.
+#[test]
+fn a_pipe_in_the_place_of_a_log_is_not_waited_for() {
+    let directory = TempDir::new();
+    let pipe = directory.path().join("log");
+    nix::unistd::mkfifo(&pipe, nix::sys::stat::Mode::S_IRWXU).expect("a pipe");
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let reads = scope.spawn(|| {
+            let notes = Notes::default();
+            let real = Rooted::under(directory.path(), &notes, &notes).expect("a machine");
+            let _ = tell.send(real.both_ends("/log"));
+        });
+        let ends = told.recv_timeout(Duration::from_secs(20));
+        if ends.is_err() {
+            // Lets a reader that does wait go, so that the test ends.
+            let _ = fs::OpenOptions::new().read(true).write(true).open(&pipe);
+        }
+        reads.join().expect("it ends");
+        assert_eq!(ends, Ok(Ok(Vec::new())));
+    });
+}
+
+#[test]
+fn a_link_is_read_and_not_followed() {
+    let directory = TempDir::new();
+    let notes = Notes::default();
+    let real = Rooted::under(directory.path(), &notes, &notes).expect("a machine");
+    let simulated = SimulatedHost::default();
+    symlink("/usr/bin/bash", directory.path().join("exe")).expect("a link");
+    simulated.change(|content| {
+        let link = Item::LinkTo("/usr/bin/bash".to_owned());
+        content.items.insert("/exe".to_owned(), link);
+    });
+    fs::write(directory.path().join("file"), "x").expect("a file");
+    simulated.put("/file", "x");
+    for look in [&real as &dyn Look, &simulated] {
+        let to = Ok(Some("/usr/bin/bash".to_owned()));
+        assert_eq!(look.leads_to("/exe"), to);
+        assert_eq!(look.leads_to("/file"), Ok(None));
+        assert_eq!(look.leads_to("/gone"), Ok(None));
+    }
 }
 
 /// The probes find the same on real files as on the simulated machine.

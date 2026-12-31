@@ -63,6 +63,8 @@ pub enum Item {
     Link,
     /// The same, made by another user than root.
     LinkOf(u32),
+    /// One of root's that leads there.
+    LinkTo(String),
 }
 
 impl Item {
@@ -71,7 +73,7 @@ impl Item {
             Self::File(file) => (Kind::File, file.mode, file.uid, file.gid),
             Self::Program { mode, uid, .. } => (Kind::File, *mode, *uid, 0),
             Self::Directory(mode, uid, gid) => (Kind::Directory, *mode, *uid, *gid),
-            Self::Link => (Kind::Other, 0o777, 0, 0),
+            Self::Link | Self::LinkTo(_) => (Kind::Other, 0o777, 0, 0),
             Self::LinkOf(uid) => (Kind::Other, 0o777, *uid, 0),
         };
         About {
@@ -393,7 +395,12 @@ impl SimulatedHost {
         self.restart();
         let has_driver = self.content().commands.contains("nvidia-smi");
         if has_driver {
-            self.put(DRIVER, "NVRM version: NVIDIA UNIX Open Kernel Module\n");
+            let content = self.content();
+            let own = content.packages.get("libnvidia-compute");
+            let version = own.map_or("550", |it| &it.version);
+            let text =
+                format!("NVRM version: NVIDIA UNIX Open Kernel Module  {version}  Release\n");
+            self.put(DRIVER, &text);
         }
     }
 
@@ -964,7 +971,7 @@ impl Look for SimulatedHost {
             }
             Ok(match item {
                 None => Found::Nothing,
-                Some(Item::Link | Item::LinkOf(_)) => Found::Other,
+                Some(Item::Link | Item::LinkOf(_) | Item::LinkTo(_)) => Found::Other,
                 Some(Item::Program { .. }) => return Err("it is too large".to_owned()),
                 Some(Item::File(file)) if file.bytes.len() as u64 > LONGEST => {
                     return Err("it is too large".to_owned());
@@ -978,6 +985,12 @@ impl Look for SimulatedHost {
     fn both_ends(&self, path: &str) -> Result<Vec<Vec<u8>>, HostError> {
         self.look(path, |inner| {
             may_reach(inner, path)?;
+            // Whoever opens a link without following it gets an error.
+            if let Some(Item::Link | Item::LinkOf(_) | Item::LinkTo(_)) =
+                inner.content.items.get(path)
+            {
+                return Err("it is a link".to_owned());
+            }
             let Some(Item::File(file)) = inner.content.items.get(path) else {
                 return Ok(Vec::new());
             };
@@ -985,6 +998,17 @@ impl Look for SimulatedHost {
             Ok(match bytes.len().checked_sub(longest) {
                 None | Some(0) => vec![bytes.clone()],
                 Some(from) => vec![bytes[..longest].to_vec(), bytes[from..].to_vec()],
+            })
+        })
+    }
+
+    fn leads_to(&self, path: &str) -> Result<Option<String>, HostError> {
+        self.look(path, |inner| {
+            may_reach(inner, path)?;
+            Ok(match inner.content.items.get(path) {
+                Some(Item::LinkTo(to)) => Some(to.clone()),
+                Some(Item::Link | Item::LinkOf(_)) => Some("elsewhere".to_owned()),
+                _ => None,
             })
         })
     }
@@ -1691,13 +1715,17 @@ fn play_apt(content: &mut Content, long: &Long<'_>, apt: &Apt) -> Ended {
             .find(|what| what.names().first() == Some(&name));
         if let Some(what) = of {
             let needed = match what {
-                What::Driver => "nvidia-utils-9",
-                What::Docker => "pigz",
-                What::Toolkit => "libcap2",
+                What::Driver => "libnvidia-compute",
+                What::Docker => "docker-ce-cli",
+                What::Toolkit => "nvidia-container-toolkit-base",
             };
             install(content, needed, version);
             unpack(content, what);
             if apt.stops_early {
+                // Docker's service is in the package that is named.
+                if what == What::Docker {
+                    content.services.remove("docker");
+                }
                 return apt_ended(100, "Unpacking", broken);
             }
         }

@@ -144,6 +144,10 @@ impl Look for Heard<'_> {
         self.look.both_ends(path)
     }
 
+    fn leads_to(&self, path: &str) -> Result<Option<String>, HostError> {
+        self.look.leads_to(path)
+    }
+
     fn about(&self, path: &str) -> Result<Option<About>, HostError> {
         self.look.about(path)
     }

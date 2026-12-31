@@ -159,6 +159,13 @@ pub trait Look: Send + Sync {
     /// Fails if it cannot be read.
     fn both_ends(&self, path: &str) -> Result<Vec<Vec<u8>>, HostError>;
 
+    /// Where a link leads, as it is written in it. `None` if no link is there.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it cannot be told, for want of a right for example.
+    fn leads_to(&self, path: &str) -> Result<Option<String>, HostError>;
+
     /// What is at a path, without reading it. `None` if nothing is.
     ///
     /// # Errors
