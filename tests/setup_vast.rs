@@ -3978,7 +3978,12 @@ fn a_part_of_vasts_software_is_not_all_of_it() {
         // The rest needs Docker to say what is there.
         if at == 0 || at == 3 {
             let scene = works_after_all();
-            scene.host.change(take);
+            scene.host.change(|content| {
+                // The host's own, which comes first by its name.
+                let own = ("A".to_owned(), "nvidia".to_owned());
+                content.containers.extend([own]);
+                take(content);
+            });
             let stopped = scene.run(DRY);
             stopped.says("one of them C.1234. It has the name of a renter's on Vast");
             stopped.says("NEVER REMOVE A RENTER'S CONTAINER");
@@ -4019,6 +4024,15 @@ fn setup_waits_for_the_end_of_vasts_self_test() {
         });
         assert_eq!(scene.setup().exit, Exit::Ok);
     }
+    // Nor is a listing made, which the self-test would end.
+    let scene = Scene::new();
+    scene.answer("later");
+    assert_eq!(scene.setup().exit, Exit::Ok);
+    scene.answer("create");
+    runs(&scene, &["/bin/bash", SCRIPT], 0);
+    let stopped = scene.run(&["list", "vast", "--answers", "/answers", "--dry-run"]);
+    assert_eq!(stopped.exit, Exit::Attention, "{}", stopped.text());
+    stopped.says("Vast's self-test still runs, as process 4300");
     // Who only reads it, and somebody else's program of that name, are not it.
     for (words, uid) in [
         (&["less", SCRIPT][..], 0),
