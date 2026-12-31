@@ -47,7 +47,7 @@ If something is missing that the rest needs, setup first does a part that only i
 
 Each needs a `yes` of its own. Such a part ends with the exit status `4`, because something is left: run the same command again, with the same answers, for the next part. It asks for a price, a listing and the marketplace's other keys only once the machine is that far.
 
-If you would rather install it yourself, do that, and run setup then, also after a step of its own that failed. It takes what it finds and changes none of it.
+If you would rather install it yourself, do that, and run setup then, also after a step of its own that failed. It takes a driver, a Docker or a toolkit of yours that works. If a step of its own was cut, it goes on with that only if nothing points to an installation of yours, and stops if both are there. If you finish by hand with the same packages as hostmux's, install all that its step names. [What setup installs](installers.md#the-rules-it-keeps) has the rules.
 
 ## What it changes
 

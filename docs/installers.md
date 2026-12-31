@@ -11,6 +11,7 @@ On a machine that lacks NVIDIA's driver, Docker, NVIDIA's container toolkit or V
 - **You see it first.** The plan has every command that hostmux runs, each file that it writes, each key by its fingerprint, and what becomes of the machine.
 - **What is there stays as it is.** hostmux never replaces, upgrades or removes a driver, a Docker or a toolkit that it finds. If only a part of one is there, or one in another form, it stops and says so.
 - **That a step was begun is no licence.** If a step fails and you install the driver, Docker, the toolkit or Vast's software yourself, setup takes what works, also from a `.run` file, from Ubuntu's packages or from an archive. It goes on with an installation of its own that was cut only if dpkg has some of its packages and nothing points to somebody else's. If it finds both, it cannot tell which one is in use, so it installs nothing and names your ways on.
+- **It looks at Docker's containers and at no others.** It does not see those of Kubernetes in containerd, of Podman, or of a Docker that a user runs without root. If a service `containerd` runs that is not from Docker's package, `install-docker` stops. It does not stop beside `containerd.io` without Docker, and does not look for containers in it.
 - **It decides nothing from half an answer.** If apt says more than hostmux reads, or something is a link that hostmux would have to follow, it stops and says so.
 - **It never starts the machine again.** After the driver it stops and tells you to.
 - **Nothing goes from the network into a shell.** Packages are checked by apt against their publisher's key, which is built into hostmux. A marketplace's installer is written to a file, its SHA-256 is in the plan, and any other file is not run.
@@ -26,6 +27,15 @@ What comes later needs what comes first, so setup goes in parts. Each part has i
 4. [Setup as it is on any machine](setup.md#what-it-changes).
 
 If a part is cut off, or a step fails, run setup again. It looks at what is there now, and goes on or takes what you installed since. A package that was left half installed is named, with the command that finishes it.
+
+**If a driver, a Docker or a toolkit of your own is beside such a package, do not finish the package,** also if apt or dpkg says so: that would put it over yours. This happens, for example, if the module of `install-driver` could not be built and you ran NVIDIA's `.run` file after that. Setup then names no such command and says what to do:
+
+1. Wait until no renter and nothing else that you need runs on the machine.
+2. Take all packages of the cut installation away with the one `sudo apt-get remove` that setup shows. If only some go, apt finishes the others.
+3. Look whether yours still works. Both can have put files in the same places, so NVIDIA's `.run` installer may have to run once more.
+4. Run setup again. It takes what works.
+
+If you take a driver of yours away instead, start the machine again after it. The driver stays in use until then.
 
 ## NVIDIA's driver, Docker and the toolkit
 
@@ -102,7 +112,7 @@ With all of it running:
 - If Vast's service says in the first or the last megabyte of its log that it sends, which is the installer's own last test, the step is done.
 - If not, hostmux says that it cannot tell, and names your ways on. Wait some minutes and run setup again. Or, if Vast's console shows the machine as one that works, run `sudo hostmux uninstall`, which forgets that the installer began, and then setup. Or, if nobody rents it, run Vast's command yourself.
 
-**Never remove a renter's container.** Vast names them `C.` and a number. Vast's installer is not run beside any container, and setup says so. That is no reason to take one away: wait until the renters have gone.
+**Never remove a renter's container.** Vast names them `C.` and a number. Vast's installer is not run beside any container of Docker's, running or not, and setup says so. [Other containers](#the-rules-it-keeps) hostmux does not see, and Vast's installer changes the settings of containerd too: do not choose Vast on a machine that has some. That is no reason to take one away: wait until the renters have gone.
 
 - Vast's installer moves what Docker had to `/var/lib/docker-temporarily-renamed` for a while. If a run that failed left it there, setup stops and asks you to look at it first.
 - If you go on without Vast after that, setup reminds you of those files. Images, containers and volumes in them are not in Docker any more.
