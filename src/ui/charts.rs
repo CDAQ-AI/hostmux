@@ -81,7 +81,7 @@ pub(super) fn patterns() -> Html {
         lines("hatch-1", "hatch hue-1", up),
         lines("hatch-none", "hatch hue-none", up),
         // A solid grey would be taken for the ink of the text where contrast is high.
-        lines("hatch-kept", "hatch kept", "M0 1.5H6M0 4.5H6"),
+        lines("hatch-kept", "hatch kept", "M0 1H6M0 4H6"),
         lines("hatch-gap", "hatch gap", down),
     ];
     let about = [

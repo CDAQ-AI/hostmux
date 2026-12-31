@@ -31,21 +31,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hostmux::Exit;
-use hostmux::adapter::Scope;
 use hostmux::clock::Clock;
 use hostmux::coordinator::book::Kind;
 use hostmux::coordinator::{Alert, Caller, HoldRequest};
-use hostmux::engine::simulated::SimulatedHost;
 use hostmux::names::{Class, Marketplace};
 use hostmux::usage::Day;
 use hostmux::usage::earnings::{Earned, Earnings, NoStatement, Source, Statement};
 use hostmux::usage::money::Amount;
-use scene::{Scene, start};
+use scene::Scene;
 use serde_json::{Value, json};
-use served::{kit, ready};
+use served::kit;
 use support::assert_same;
-use temp::TempDir;
-use world::{World, cdaq, name, tick_later};
+use world::{cdaq, name, tick_later};
 
 fn row<'a>(answer: &'a Value, marketplace: &str) -> &'a Value {
     let rows = answer["marketplaces"].as_array().expect("rows");
@@ -628,16 +625,21 @@ fn a_kept_gpu_is_neither_rented_nor_idle() {
 /// What Vast says that the host earned, and the way to turn it on.
 #[cfg(feature = "vast")]
 mod vast {
+    use hostmux::adapter::Scope;
     use hostmux::adapter::vast::{CALLS, EARNINGS_CALLS, EarningsReader, Key, Pace};
     use hostmux::clock::ManualClock;
-    use hostmux::engine::simulated::Item;
+    use hostmux::engine::simulated::{Item, SimulatedHost};
     use hostmux::recipe::vast::{KEY_FILE, NUMBER_FILE, VastRecipe};
     use hostmux::recipe::{Kit, list};
 
     use super::*;
     use crate::page::{Page, limits};
+    use crate::scene::start;
+    use crate::served::ready;
     use crate::support::{Run, SETUP, Typist, run_at};
+    use crate::temp::TempDir;
     use crate::vastdouble::{self, KEY, MACHINE, OTHER_MACHINE};
+    use crate::world::World;
 
     /// Fields of the answer that no part of hostmux may keep, show or send on.
     const PLANTED: [&str; 9] = [
