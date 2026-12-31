@@ -4,6 +4,10 @@
 //! names its digest, and only a file with that digest is run. What it does then is its
 //! publisher's to say, and hostmux cannot undo it.
 
+#[cfg(test)]
+mod tests;
+
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -21,6 +25,8 @@ use crate::text::printable;
 const SHOWN: usize = 14;
 /// The same for its log, in which the reason is near the end.
 const SHOWN_OF_LOG: usize = 8;
+/// What an installer says before the name of a file on the line after it, as Vast's does.
+const BEGINS: &str = "Relevant logs have been put into";
 /// The longest line of those.
 const LONGEST: usize = 300;
 
@@ -185,9 +191,8 @@ impl Installer {
             false => "",
         };
         let shown = |text: &str, most: usize| {
-            let lines = lines_of(text);
-            let last = lines[lines.len().saturating_sub(most)..].iter();
-            let last = last.map(|line| {
+            let last = last_lines(text, most);
+            let last = last.iter().map(|line| {
                 let line = printable(&work::without_secrets(line, Some(key)));
                 line.chars().take(LONGEST).collect::<String>()
             });
@@ -244,7 +249,7 @@ impl Proof {
             // Nothing is decided from a part of it.
             if ended.is_cut {
                 lacks.push("it said more than hostmux reads".to_owned());
-            } else if !lines_of(&ended.output).iter().any(|it| it.trim() == word) {
+            } else if !has_said(&ended.output, word) {
                 lacks.push(format!("it did not say `{word}`, as it does at its end"));
             }
         }
@@ -268,33 +273,42 @@ impl Proof {
     }
 }
 
-/// The lines of what a program said, without colours, empty ones and where Python was as it
-/// failed. A sentence that names a file of the directory that is gone by then is left out.
-fn lines_of(text: &str) -> Vec<String> {
-    let text = without_colours(text);
-    let mut lines: Vec<String> = Vec::new();
+/// The last lines of what a program said, without colours, empty ones and where Python was as it
+/// failed. A line that names a file of the directory that is gone by then is left out, with the
+/// beginning of its sentence. No more than what is shown is kept, however much there is.
+fn last_lines(text: &str, most: usize) -> VecDeque<String> {
+    let mut lines = VecDeque::new();
     let mut is_in_trace = false;
     for line in text.split(['\n', '\r']) {
         let is_trace = line.contains("Traceback (most recent call last)");
         is_in_trace = is_trace || (is_in_trace && line.starts_with(' '));
-        if line.trim().is_empty() || is_in_trace {
+        if is_in_trace {
             continue;
         }
+        let line = without_colours(line);
+        let line = line.trim_end();
         if line.contains(WORK) {
-            // It can begin on the line before.
-            if let Some(last) = lines.last_mut() {
-                if !last.trim_end().ends_with('.') {
-                    match last.rfind(". ") {
-                        Some(end) => last.truncate(end + 1),
-                        None => drop(lines.pop()),
-                    }
+            if let Some(last) = lines.back_mut() {
+                let begun: Option<&str> = String::as_str(last).strip_suffix(BEGINS);
+                if let Some(before) = begun.map(|it| it.trim_end().to_owned()) {
+                    *last = before;
                 }
             }
-            continue;
+        } else if !line.is_empty() {
+            lines.push_back(line.to_owned());
         }
-        lines.push(line.trim_end().to_owned());
+        lines.retain(|line| !line.is_empty());
+        if lines.len() > most {
+            lines.pop_front();
+        }
     }
     lines
+}
+
+/// Whether it said this on a line of its own.
+fn has_said(text: &str, word: &str) -> bool {
+    let mut lines = text.split(['\n', '\r']);
+    lines.any(|line| line.contains(word) && without_colours(line).trim() == word)
 }
 
 /// What a terminal would show of it.
