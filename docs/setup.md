@@ -47,7 +47,7 @@ If something is missing that the rest needs, setup first does a part that only i
 
 Each needs a `yes` of its own. Such a part ends with the exit status `4`, because something is left: run the same command again, with the same answers, for the next part. It asks for a price, a listing and the marketplace's other keys only once the machine is that far.
 
-If you would rather install it yourself, do that, and run setup then. It takes what it finds and changes none of it.
+If you would rather install it yourself, do that, and run setup then, also after a step of its own that failed. It takes what it finds and changes none of it.
 
 ## What it changes
 

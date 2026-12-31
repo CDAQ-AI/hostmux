@@ -10,6 +10,7 @@ On a machine that lacks NVIDIA's driver, Docker, NVIDIA's container toolkit or V
 - **You say yes to each by itself.** At a terminal you type `yes` for each step that installs, and then for the plan. With [an answers file](setup.md#answers-from-a-file) you name each step in `accept_installs`. Without that nothing is installed, and `--yes` alone does not say it.
 - **You see it first.** The plan has every command that hostmux runs, each file that it writes, each key by its fingerprint, and what becomes of the machine.
 - **What is there stays as it is.** hostmux never replaces, upgrades or removes a driver, a Docker or a toolkit that it finds. If only a part of one is there, or one in another form, it stops and says so.
+- **That a step was begun is no licence.** If a step fails and you install the driver, Docker, the toolkit or Vast's software yourself, setup takes what works, also from a `.run` file, from Ubuntu's packages or from an archive. It goes on with an installation of its own that was cut only if dpkg has some of its packages and nothing points to somebody else's. If it finds both, it cannot tell which one is in use, so it installs nothing and names your ways on.
 - **It decides nothing from half an answer.** If apt says more than hostmux reads, or something is a link that hostmux would have to follow, it stops and says so.
 - **It never starts the machine again.** After the driver it stops and tells you to.
 - **Nothing goes from the network into a shell.** Packages are checked by apt against their publisher's key, which is built into hostmux. A marketplace's installer is written to a file, its SHA-256 is in the plan, and any other file is not run.
@@ -24,7 +25,7 @@ What comes later needs what comes first, so setup goes in parts. Each part has i
 3. Vast's software, if you chose Vast.
 4. [Setup as it is on any machine](setup.md#what-it-changes).
 
-If a part is cut off, or a step fails, run setup again. It looks at what is there and goes on. A package that was left half installed is named, with the command that finishes it.
+If a part is cut off, or a step fails, run setup again. It looks at what is there now, and goes on or takes what you installed since. A package that was left half installed is named, with the command that finishes it.
 
 ## NVIDIA's driver, Docker and the toolkit
 
@@ -90,7 +91,13 @@ hostmux fetches the installer from `console.vast.ai` when it makes the plan, and
 
 It may take 90 minutes. Then hostmux ends it.
 
-**Its status does not say whether it worked,** so hostmux says so only if all of this is true: it ended with status 0, it said `finish` as its last step, Vast gave the machine a number, `docker` is there, and the services `docker` and `vastai` run, for which hostmux waits up to a minute. If something of that is missing, hostmux says what, and the step counts as begun and not as done. Setup then offers Vast's installer again, with a new yes. **It never does so on a machine where Vast's software runs,** with the number, Docker and both services:
+**Its status does not say whether it worked,** so hostmux says so only if all of this is true: it ended with status 0, it said `finish` as its last step, Vast gave the machine a number, `docker` is there, and the services `docker` and `vastai` run, for which hostmux waits up to a minute. If something of that is missing, hostmux says what, and the step counts as begun and not as done. Setup then offers Vast's installer again, with a new yes. **It never does so where Vast's software runs or has reached Vast before:**
+
+- If the machine has its number and Docker and both services run, but something was missing at the end, setup looks at the log of Vast's service, as below.
+- If Vast's service runs, or its log says that it has reached Vast, and something else is missing, setup names it and stops. `systemctl status vastai docker` says why a service does not run, and `sudo systemctl start docker vastai` starts both.
+- While [Vast's self-test](#vasts-self-test-lists-your-machine) runs, the installer is neither offered nor run.
+
+With all of it running:
 
 - If Vast's service says in the first or the last megabyte of its log that it sends, which is the installer's own last test, the step is done.
 - If not, hostmux says that it cannot tell, and names your ways on. Wait some minutes and run setup again. Or, if Vast's console shows the machine as one that works, run `sudo hostmux uninstall`, which forgets that the installer began, and then setup. Or, if nobody rents it, run Vast's command yourself.
@@ -109,7 +116,7 @@ What follows is what the text of Vast's `start_self_test.sh` does, as it was on 
 3. It runs Vast's test and tells Vast whether the machine has passed.
 4. **It ends the listing,** whether the machine has passed or not, and also if the listing is one that you made meanwhile.
 
-So do not list the machine before it has ended. Setup waits for it too: while that script runs, it stops with the number of its process and changes nothing. Run it again after that. Vast's log of it is `/var/lib/vastai_kaalia/self_test.log`. If the machine starts again meanwhile, nothing ends the listing before its three hours are over: look in Vast's console.
+So do not list the machine before it has ended. Setup and `hostmux list` wait for it too: while that script runs, they stop with the number of its process and change nothing. Only a shell that runs as root on the machine itself counts, so neither a renter in a container nor another user can hold you up. `hostmux check` without `sudo` cannot see it. Run it again after that. Vast's log of it is `/var/lib/vastai_kaalia/self_test.log`. If the machine starts again meanwhile, nothing ends the listing before its three hours are over: look in Vast's console.
 
 **You can always do it yourself.** Run Vast's command as its console says, and then `hostmux setup`: it finds Vast's software and goes on after it.
 
@@ -126,4 +133,4 @@ Setup does not install it. No build can connect CDAQ yet.
 | The driver | `sudo apt-get purge nvidia-open`, `sudo apt-get autoremove --purge` and `sudo rm /etc/apt/sources.list.d/nvidia-cuda.list /usr/share/keyrings/cuda-archive-keyring.gpg`, and start the machine again |
 | Docker | `sudo apt-get purge docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras` and `sudo rm /etc/apt/sources.list.d/docker.list /etc/apt/keyrings/docker.asc`. Images and containers stay until you delete `/var/lib/docker` and `/var/lib/containerd` |
 | The toolkit | `sudo apt-get purge nvidia-container-toolkit nvidia-container-toolkit-base libnvidia-container-tools libnvidia-container1` and `sudo rm /etc/apt/sources.list.d/nvidia-container-toolkit.list /usr/share/keyrings/nvidia-container-toolkit-keyring.asc` |
-| Vast's software | [Vast's own script](https://docs.vast.ai/host/hosting-overview), under "Uninstalling". What became of the disks and of `/etc/fstab` is yours to put back |
+| Vast's software | [Vast's own script](https://docs.vast.ai/host/hosting-overview), under "Uninstalling". **Never run it while a renter is on the machine:** wait until Vast's console shows that nobody rents it. What became of the disks and of `/etc/fstab` is yours to put back |

@@ -15,7 +15,7 @@ use crate::engine::change::Change;
 use crate::engine::host::{Found, HostError, Look};
 use crate::engine::installer::{Installer, Proof};
 use crate::engine::{Phase, Probe, Step, work};
-use crate::recipe::base::{is_begun, needs_x86_64, signed_source_of};
+use crate::recipe::base::{is_begun, needs_x86_64, no_docker_unseen, signed_source_of};
 use crate::recipe::{Choice, Install};
 use crate::secret::Secret;
 
@@ -117,52 +117,98 @@ fn is_there(look: &dyn Look) -> bool {
     !matches!(look.about(SOFTWARE), Ok(None)) && look.has_command(DOCKER)
 }
 
-/// Whether Vast's software runs here: the machine has its number, and Docker and both services
-/// are there. No installer is run then, whatever became of an earlier one.
-fn runs(look: &dyn Look) -> Result<bool, HostError> {
-    Ok(matches!(look.find(NUMBER_FILE)?, Found::File(_))
-        && look.has_command(DOCKER)
-        && look.service(DOCKER)?.is_active
-        && look.service(SERVICE)?.is_active)
+/// How far Vast's software is there, by what can be seen of it.
+enum Stands {
+    /// All of it runs, and its service has reached Vast.
+    Works,
+    /// All of it runs, and nothing says that its service has reached Vast.
+    Runs,
+    /// Its service runs, or has reached Vast before, and these are missing now.
+    Lacks(Vec<String>),
+    /// It never got that far.
+    Not,
+}
+
+/// Looks at the machine's number, Docker, both services and the log of Vast's. What works or has
+/// worked is the host's, whatever became of an installer: none is run over it.
+fn stands(look: &dyn Look) -> Result<Stands, HostError> {
+    let runs = |name| Ok::<_, HostError>(look.service(name)?.is_active);
+    let is_running = runs(SERVICE)?;
+    let mut missing = Vec::new();
+    if !matches!(look.find(NUMBER_FILE)?, Found::File(_)) {
+        missing.push(format!("{NUMBER_FILE} is not there"));
+    }
+    if !look.has_command(DOCKER) {
+        missing.push(format!("there is no `{DOCKER}`"));
+    }
+    if !runs(DOCKER)? {
+        missing.push(format!("the service `{DOCKER}` does not run"));
+    }
+    if !is_running {
+        missing.push(format!("the service `{SERVICE}` does not run"));
+    }
+    let has_sent = has_sent(look);
+    Ok(match (missing.is_empty(), has_sent) {
+        (true, Ok(true)) => Stands::Works,
+        // One that cannot be read says nothing.
+        (true, _) => Stands::Runs,
+        (false, _) if is_running => Stands::Lacks(missing),
+        (false, has_sent) => match has_sent? {
+            true => Stands::Lacks(missing),
+            false => Stands::Not,
+        },
+    })
 }
 
 /// Whether Vast's service said in its log that it sends, which is the installer's own last test.
 /// The log grows, and it says so soon and again and again.
-fn has_sent(look: &dyn Look) -> bool {
-    let ends = look.both_ends(SERVICES_LOG).unwrap_or_default();
+fn has_sent(look: &dyn Look) -> Result<bool, HostError> {
     let has = |end: &Vec<u8>| end.windows(SENDS.len()).any(|it| it == SENDS);
-    ends.iter().any(has)
+    Ok(look.both_ends(SERVICES_LOG)?.iter().any(has))
 }
 
 /// Whether the installer is to be run.
 pub(super) fn is_due(look: &dyn Look, is_begun: bool) -> bool {
-    match is_begun {
-        true => !runs(look).unwrap_or(false),
-        false => !is_there(look),
-    }
+    (is_begun || !is_there(look)) && matches!(stands(look), Ok(Stands::Not))
 }
 
 /// The process that Vast's self-test runs as, which its installer starts and leaves behind.
+///
+/// Whoever can start a program can give it any name and any words. So it counts only if it is a
+/// shell, runs as root in every respect, and is in no container, where a renter can be root.
 pub(super) fn self_test(look: &dyn Look) -> Result<Option<String>, HostError> {
     let is_number = |name: &String| name.bytes().all(|byte| byte.is_ascii_digit());
-    for number in look.entries("/proc")?.into_iter().filter(is_number) {
-        // One that ended meanwhile has none. Its arguments have a key among them.
-        let Ok(Found::File(file)) = look.find(&format!("/proc/{number}/cmdline")) else {
-            continue;
-        };
-        let mut words = file.bytes.split(|byte| *byte == 0);
-        let (program, script) = (words.next(), words.next());
-        let program = program.and_then(|it| it.rsplit(|byte| *byte == b'/').next());
-        if !matches!(program, Some(b"bash" | b"sudo")) || script != Some(SELF_TEST.as_bytes()) {
-            continue;
-        }
-        // Anybody can start something under this name. Vast's runs as root.
-        let about = look.about(&format!("/proc/{number}"));
-        if about.is_ok_and(|it| it.is_some_and(|it| it.uid == 0)) {
-            return Ok(Some(number));
-        }
+    let mut all = look.entries("/proc")?.into_iter().filter(is_number);
+    // One that ended meanwhile, or that cannot be read, is not it, and the next one can be.
+    Ok(all.find(|number| is_self_test(look, number)))
+}
+
+fn is_self_test(look: &dyn Look, number: &str) -> bool {
+    let read = |name: &str| match look.find(&format!("/proc/{number}/{name}")) {
+        Ok(Found::File(file)) => Some(file.bytes),
+        _ => None,
+    };
+    // Its arguments have a key among them.
+    let Some(line) = read("cmdline") else {
+        return false;
+    };
+    if line.split(|byte| *byte == 0).nth(1) != Some(SELF_TEST.as_bytes()) {
+        return false;
     }
-    Ok(None)
+    let status = read("status").unwrap_or_default();
+    let status = String::from_utf8_lossy(&status);
+    let numbers = |name: &str| -> Vec<&str> {
+        let line = status.lines().find_map(|line| line.strip_prefix(name));
+        line.unwrap_or_default().split_ascii_whitespace().collect()
+    };
+    // The real one, the effective one and two more. In a container it has a second number.
+    let is_roots = numbers("Uid:") == ["0"; 4] && numbers("NSpid:").len() == 1;
+    // `sudo` that waits for the password of an ordinary user is root's too, and is no shell. What
+    // a program calls itself says nothing, and its file does.
+    let program = look.leads_to(&format!("/proc/{number}/exe"));
+    let program = program.ok().flatten().unwrap_or_default();
+    let program = program.strip_suffix(" (deleted)").unwrap_or(&program);
+    is_roots && matches!(program, "/usr/bin/bash" | "/bin/bash")
 }
 
 /// What the host is told while it runs.
@@ -272,8 +318,9 @@ pub(super) fn install(
         risks: Vec::new(),
         cannot_be_undone: Some(
             "hostmux cannot undo what Vast's installer did. Vast has a script that removes its \
-             software (https://docs.vast.ai/host/hosting-overview), and what became of the disks \
-             is yours to put back"
+             software (https://docs.vast.ai/host/hosting-overview). NEVER RUN THAT WHILE A RENTER \
+             IS ON THIS MACHINE: wait until nobody rents it, which Vast's console shows. What \
+             became of the disks is yours to put back"
                 .to_owned(),
         ),
         listing: None,
@@ -312,21 +359,40 @@ fn probe(
     if is_software_there && !is_begun && is_there(look) {
         return Ok(Probe::Satisfied);
     }
-    if runs(look).map_err(unknown)? {
-        if !is_begun || has_sent(look) {
-            return Ok(Probe::Satisfied);
+    let stands = stands(look).map_err(unknown)?;
+    if matches!(stands, Stands::Works) {
+        return Ok(Probe::Satisfied);
+    }
+    if let Some(number) = self_test(look).map_err(unknown)? {
+        return blocked(says_it_tests(&number));
+    }
+    match stands {
+        Stands::Works | Stands::Not => {}
+        Stands::Runs if !is_begun => return Ok(Probe::Satisfied),
+        Stands::Runs => {
+            return blocked(format!(
+                "Vast's software runs here: this machine has its number, and Docker and Vast's service \
+                 run. hostmux did not see its installer finish, and {SERVICES_LOG} does not say yet \
+                 that the service has reached Vast. So hostmux cannot tell whether all of it is done. It \
+                 does not run the installer again, and the containers here stay as they are. If the \
+                 installer ended only now, wait some minutes and run setup again. If {MACHINES} shows \
+                 this machine as one that works, run `sudo hostmux uninstall`, which forgets that the \
+                 installer began and leaves Vast's software and every container, and then setup, which \
+                 makes hostmux's own changes again. If Vast does not show it so, and nobody rents it, \
+                 run Vast's command yourself, as its console says, and then setup"
+            ));
         }
-        return blocked(format!(
-            "Vast's software runs here: this machine has its number, and Docker and Vast's service \
-             run. hostmux did not see its installer finish, and {SERVICES_LOG} does not say yet \
-             that the service has reached Vast. So hostmux cannot tell whether all of it is done. It \
-             does not run the installer again, and the containers here stay as they are. If the \
-             installer ended only now, wait some minutes and run setup again. If {MACHINES} shows \
-             this machine as one that works, run `sudo hostmux uninstall`, which forgets that the \
-             installer began and leaves Vast's software and every container, and then setup, which \
-             makes hostmux's own changes again. If Vast does not show it so, and nobody rents it, \
-             run Vast's command yourself, as its console says, and then setup"
-        ));
+        Stands::Lacks(missing) => {
+            return blocked(format!(
+                "Vast's software is here and runs, or its log says that it has reached Vast, so \
+                 hostmux does not run Vast's installer over it. But {}. `systemctl status {SERVICE} \
+                 {DOCKER}` says why a service does not run, and `sudo systemctl start {DOCKER} \
+                 {SERVICE}` starts both. Then run setup again. If that does not help, look in \
+                 {MACHINES}. Once nobody rents this machine you can run Vast's command yourself, as \
+                 its console says, and then setup",
+                missing.join(", and ")
+            ));
+        }
     }
     if look.about(MOVED_ASIDE).map_err(unknown)?.is_some() {
         return blocked(format!(
@@ -363,6 +429,8 @@ fn probe(
         if let Some(why) = says_whose(&containers, is_begun) {
             return blocked(why);
         }
+    } else {
+        no_docker_unseen(look)?;
     }
     let gpus = look.gpus().map_err(unknown)?.len();
     let Some((first, last)) = ports else {
