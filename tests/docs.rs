@@ -261,6 +261,21 @@ fn the_page_on_the_web_page_says_what_the_server_does() {
     assert_eq!(ui.status, Status::Available);
     let help = ui.details.split_whitespace().collect::<Vec<_>>().join(" ");
     let places = format!("the {} connections", limits.connections);
+    let listeners = format!("At most {} pages are kept current", limits.listeners);
+    let stream = format!("up to {} minutes longer", limits.stream.as_secs() / 60);
+    // The page's own times.
+    let script = read("src/ui/files/page.js");
+    let seconds = |name: &str| {
+        let (_, rest) = script.split_once(&format!("const {name} = ")).expect(name);
+        let number = rest.split(';').next().expect("a number");
+        number.parse::<u64>().expect("a number") / 1000
+    };
+    let quiet = format!("comes from hostmux for {} seconds", seconds("QUIET"));
+    let waits = format!(
+        "after {} second at first and up to {} seconds later on",
+        seconds("FIRST_WAIT"),
+        seconds("LAST_WAIT")
+    );
     for what in [
         "`127.0.0.1` alone",
         "`--port <port>`",
@@ -269,12 +284,19 @@ fn the_page_on_the_web_page_says_what_the_server_does() {
         "close the page and end the `ssh` line",
         "sends the cookie of `127.0.0.1` to every port",
         &places,
+        &listeners,
+        &stream,
+        &quiet,
+        &waits,
         &link,
         &idle,
     ] {
         assert!(page.contains(what), "docs/web.md does not say {what}");
     }
     assert!(help.contains(&idle), "{help}");
+    for text in [&page, &help] {
+        assert!(text.contains("An open page that keeps itself current is a use"));
+    }
     assert!(help.contains(&link.replace("for", "within")), "{help}");
     // What a host sees if `sshd` refuses the `ssh` line, and the ways on from there, in their order.
     let (_, refused) = page
@@ -952,4 +974,21 @@ fn the_examples_for_many_machines_run_in_every_shell() {
 
 fn read_at(path: &Path) -> String {
     fs::read_to_string(path).expect("a file")
+}
+
+/// The page on the usage explains each thing that the live card can say.
+#[test]
+fn the_page_on_the_usage_explains_the_live_card() {
+    let page = read("docs/usage.md");
+    let says = [
+        ("Live. Updated", "src/ui/usage.rs"),
+        ("As of", "src/ui/usage.rs"),
+        ("Since when is not known", "src/ui/usage.rs"),
+        ("This is how it was at", "src/ui/files/page.js"),
+    ];
+    for (what, source) in says {
+        assert!(read(source).contains(what), "{source} does not say {what}");
+        assert!(page.contains(&format!("| \"{what}\" ")), "{what}");
+    }
+    assert!(page.contains("**Earnings are never live.**"));
 }

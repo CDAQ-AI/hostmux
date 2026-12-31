@@ -389,8 +389,8 @@ fn unknown(size: Unknown, whole: f64, above: f64) -> Option<Html> {
 
 /// What is stacked in a slot, from zero up and from zero down. Only the ends are round.
 fn stack(parts: &[(Ink, f64)], scale: &Scale, height: f64, above: f64) -> Html {
-    let mut pieces = Vec::new();
-    for is_up in [true, false] {
+    let both = [true, false].map(|is_up| {
+        let mut pieces = Vec::new();
         let its = |it: &&(Ink, f64)| if is_up { it.1 > 0.0 } else { it.1 < 0.0 };
         let parts: Vec<&(Ink, f64)> = parts.iter().filter(its).collect();
         let mut sum = 0.0;
@@ -416,8 +416,11 @@ fn stack(parts: &[(Ink, f64)], scale: &Scale, height: f64, above: f64) -> Html {
                 pieces.push(piece(y, long - 4.0, "0"));
             }
         }
-    }
-    pieces.into()
+        // As a whole it can grow from zero.
+        let class = if is_up { "stack" } else { "stack down" };
+        (!pieces.is_empty()).then(|| el("g", &[("class", class)], Html::from(pieces)))
+    });
+    both.into_iter().flatten().collect()
 }
 
 /// A column for each day or week.
@@ -499,6 +502,7 @@ pub(super) fn running(
     let whole = pixels(height + ABOVE);
     let room = format!("0 0 1000 {whole}");
     let about = [
+        ("class", "lines"),
         ("viewBox", room.as_str()),
         ("preserveAspectRatio", "none"),
         ("width", "100%"),

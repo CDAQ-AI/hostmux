@@ -98,7 +98,8 @@ Without root it changes nothing, and cannot show who has the GPUs: only root is 
 
 Leave the command running while you use the page. You can close the page while something
 runs, and not the command. It ends by itself 30 minutes after the last use, and never while
-something runs. A status that is only open does not count as use. After an upgrade, start it again.
+something runs. An open page that keeps itself current is a use. After an
+upgrade, start it again.
 
 Exit status:
   0  You stopped the page, or nobody used it any more

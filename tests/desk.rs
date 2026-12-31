@@ -291,7 +291,7 @@ fn many_pages_ask_the_coordinator_once() {
     assert!(count.load(Ordering::SeqCst) <= most, "{count:?}");
 }
 
-/// A page that only keeps itself current is not somebody who uses it.
+/// A page that only loads itself again without scripts is not somebody who uses it.
 #[test]
 fn an_open_status_does_not_keep_the_server_up() {
     let host = ready();
@@ -312,6 +312,234 @@ fn an_open_status_does_not_keep_the_server_up() {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| polled(&page)));
     };
     assert_eq!(ended, Ended::Unused);
+}
+
+/// What the page was drawn from.
+fn seen(reply: &Reply) -> String {
+    reply.tag_value("id=\"page\"", "data-seen")
+}
+
+/// Each event says what the page would be drawn from now, so the page is drawn again when it has to
+/// be and only then.
+#[test]
+fn a_page_that_listens_is_told_of_each_change() {
+    let world = World::new(2, &[Scope::Gpu]);
+    let coordinator = world.start();
+    tick_later(&world, &coordinator);
+    let page = page_of(&ready(), &world, &coordinator);
+    let mut ear = page.listen("status").expect("a stream");
+    for guard in ["Content-Security-Policy: ", "X-Content-Type-Options: "] {
+        assert!(ear.head.contains(guard), "{}", ear.head);
+    }
+    let mut before = String::new();
+    let mut is_drawn_from_it = |ear: &mut page::Ear| {
+        let event = ear.hears_that(|event| event["seen"] != json!(before));
+        let shown = page.get("/status");
+        assert_eq!(event["seen"], json!(seen(&shown)));
+        assert!(
+            event["says"]
+                .as_str()
+                .expect("words")
+                .starts_with("As of 2026-")
+        );
+        before = seen(&shown);
+    };
+    is_drawn_from_it(&mut ear);
+    let request = world.request("one", &[0]);
+    let hold = coordinator.create_hold(&cdaq(), &request).expect("a hold");
+    is_drawn_from_it(&mut ear);
+    // "for 2 min" is on the page too.
+    world.clock.advance(Duration::from_secs(120));
+    is_drawn_from_it(&mut ear);
+    let released = coordinator.release_hold(&cdaq(), &hold.id, None);
+    released.expect("a release");
+    is_drawn_from_it(&mut ear);
+    // Nothing happens but the time, which the event says by itself.
+    let one = ear.hears().expect("an event");
+    let other = ear.hears().expect("an event");
+    assert_eq!(one["seen"], other["seen"]);
+    assert_eq!(other["again"], false);
+}
+
+/// What stands beside the grid is told of too.
+#[test]
+fn a_change_outside_of_the_grid_is_told() {
+    let world = World::new(1, &[Scope::Gpu]);
+    let coordinator = world.start();
+    tick_later(&world, &coordinator);
+    let page = page_of(&ready(), &world, &coordinator);
+    let shown = page.get("/status");
+    let mut ear = page.listen("status").expect("a stream");
+    assert_eq!(ear.hears().expect("an event")["seen"], seen(&shown));
+    world.markets[0].notice("the host has mail");
+    coordinator.tick();
+    let event = ear.hears_that(|event| event["seen"] != seen(&shown));
+    let after = page.get("/status");
+    assert_eq!(event["seen"], seen(&after));
+    assert_eq!(grid(&shown), grid(&after));
+    after.says("the host has mail");
+}
+
+/// The stream passes the guards of every request, and one that is refused takes no place.
+#[test]
+fn nobody_else_is_told_of_changes() {
+    let page = Page::start(&ready(), kit(), true, limits());
+    page.open();
+    let own = "ab".repeat(32);
+    let own = ("Hostmux-Challenge", own.as_str());
+    let refused = |method: &str, path: &str, more: &[(&str, &str)], status: u16| {
+        let headers = [&[own][..], more].concat();
+        let reply = page.ask(method, path, &headers, "");
+        assert_eq!(reply.status, status, "{method} {path} {more:?}");
+        assert!(!reply.body.contains("\"seen\""), "{}", reply.body);
+        reply.header("hostmux-proof").is_some()
+    };
+    let path = "/live?of=status";
+    for _ in 0..3 {
+        assert!(!refused("GET", path, &[("Cookie", "")], 403));
+        assert!(!refused("GET", path, &[("Host", "localhost:1")], 403));
+        for other in ["http://other.example", "null"] {
+            assert!(!refused("GET", path, &[("Origin", other)], 403));
+        }
+        for from in ["cross-site", "same-site"] {
+            assert!(!refused("GET", path, &[("Sec-Fetch-Site", from)], 403));
+        }
+        refused("POST", path, &[], 403);
+        refused("GET", "/live", &[], 400);
+        refused("GET", "/live?of=other", &[], 400);
+    }
+    // Without the question there is nothing by which the page could believe it.
+    for challenge in ["", "ab", &"xy".repeat(32)] {
+        let reply = page.ask("GET", path, &[("Hostmux-Challenge", challenge)], "");
+        assert_eq!(reply.status, 400, "{challenge:?}");
+    }
+    let all: Vec<_> = (0..limits().listeners)
+        .map(|_| page.listen("status").expect("a place"))
+        .collect();
+    drop(all);
+}
+
+/// So many pages can listen that the browser still has a connection left for what they ask, and
+/// whoever goes away leaves the place at once.
+#[test]
+fn only_so_many_pages_listen_at_a_time() {
+    let long = Limits {
+        look: Duration::from_secs(60),
+        ..limits()
+    };
+    let page = Page::start(&ready(), kit(), true, long);
+    page.open();
+    assert!(long.listeners < 6, "a browser opens six connections");
+    let mut all: Vec<_> = (0..long.listeners)
+        .map(|_| page.listen("status").expect("a place"))
+        .collect();
+    let refused = page.listen("status").err().expect("no place");
+    assert_eq!(refused.status, 503);
+    // The page is to know that it is hostmux that says so.
+    assert!(refused.header("hostmux-proof").is_some());
+    assert_eq!(page.get("/status").status, 200);
+    drop(all.pop());
+    let limit = Instant::now() + Duration::from_secs(10);
+    while page.listen("status").is_err() {
+        assert!(Instant::now() < limit, "the place is not free");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// However many pages listen, the coordinator is asked once for all of them.
+#[test]
+fn pages_that_listen_share_a_look() {
+    let world = World::new(1, &[]);
+    let coordinator = world.start();
+    let host = ready();
+    serve(&host, &coordinator);
+    let count = Arc::new(AtomicUsize::new(0));
+    let (counted, report) = (count.clone(), serde_json::to_value(coordinator.report()));
+    let report = report.expect("JSON");
+    host.set_coordinator(Some(Arc::new(move |_, _, _| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        Ok((200, report.clone()))
+    })));
+    let short = Limits {
+        look: Duration::from_millis(100),
+        ..limits()
+    };
+    let page = Page::start(&host, kit(), true, short);
+    page.open();
+    let (before, began) = (count.load(Ordering::SeqCst), Instant::now());
+    let mut all: Vec<_> = (0..4)
+        .map(|_| page.listen("status").expect("a place"))
+        .collect();
+    for _ in 0..5 {
+        for ear in &mut all {
+            ear.hears().expect("an event");
+        }
+    }
+    let most = 1 + began.elapsed().as_millis() / 100;
+    let asked = count.load(Ordering::SeqCst) - before;
+    assert!(asked as u128 <= most, "{asked} in {most}");
+}
+
+/// A page that listens is somebody who uses it. How long nobody does is counted from the last one.
+#[test]
+fn the_server_stays_while_a_page_listens() {
+    let short = Limits {
+        idle: Duration::from_millis(500),
+        ..limits()
+    };
+    let mut page = Page::start(&ready(), kit(), true, short);
+    page.open();
+    let mut ear = page.listen("status").expect("a stream");
+    let thread = page.thread.take().expect("it runs");
+    let until = Instant::now() + 3 * short.idle;
+    while Instant::now() < until {
+        ear.hears().expect("the server is there");
+    }
+    let left = Instant::now();
+    drop(ear);
+    let ended = thread.ends_within(Duration::from_secs(20));
+    assert_eq!(ended, Some(Ended::Unused));
+    assert!(left.elapsed() >= short.idle, "{:?}", left.elapsed());
+}
+
+/// Whoever is gone without a word would hold the server for ever. So a stream ends after a while,
+/// and says that the page is to begin the next one.
+#[test]
+fn a_stream_ends_after_a_while_and_says_so() {
+    let short = Limits {
+        stream: Duration::from_millis(300),
+        ..limits()
+    };
+    let page = Page::start(&ready(), kit(), true, short);
+    page.open();
+    let mut ear = page.listen("status").expect("a stream");
+    let last = ear.hears_that(|event| event["again"] == true);
+    assert!(last["seen"].is_string());
+    assert_eq!(ear.hears(), None);
+    assert!(page.listen("status").is_ok());
+}
+
+/// Pages that listen, and wait long for the next event, do not keep the server.
+#[test]
+fn the_server_ends_at_once_with_pages_that_listen() {
+    let long = Limits {
+        look: Duration::from_secs(60),
+        ..limits()
+    };
+    let mut page = Page::start(&ready(), kit(), true, long);
+    page.open();
+    let mut all: Vec<_> = (0..long.listeners)
+        .map(|_| page.listen("status").expect("a place"))
+        .collect();
+    for ear in &mut all {
+        ear.hears().expect("the first event");
+    }
+    let began = Instant::now();
+    assert_eq!(page.stop(), Ended::Stopped);
+    assert!(began.elapsed() < Duration::from_secs(10), "{began:?}");
+    for ear in &mut all {
+        assert_eq!(ear.hears(), None);
+    }
 }
 
 /// The page says what `status` says, and is never better than it.

@@ -571,6 +571,15 @@ impl Figures {
         }
     }
 
+    /// When each marketplace's earnings were read last, and why not since. It is the same for every
+    /// period.
+    #[must_use]
+    pub fn last_reads(&self) -> String {
+        let all = self.answer.earnings.iter();
+        let all = all.map(|it| (&it.marketplace, it.read_at, &it.trouble));
+        format!("{:?}", all.collect::<Vec<_>>())
+    }
+
     /// Whether something was recorded.
     #[must_use]
     pub fn has_record(&self) -> bool {

@@ -1,5 +1,6 @@
-// The keys and the hints of the page on usage. Without it, each tab is a link and each mark has
-// the hint that the browser itself shows, and all figures are in tables. `page.js` has what goes
+// The keys, the hints, the count and the motion of the page on usage. Without it, each tab is a
+// link and each mark has the hint that the browser itself shows, all figures are in tables, and the
+// card says how long each GPU had been as it was when the page was loaded. `page.js` has what goes
 // out and what is believed. Nothing here asks for anything or makes a piece of a page.
 (() => {
   "use strict";
@@ -93,6 +94,94 @@
   document.addEventListener("pointerout", (event) => {
     const chart = event.target.closest?.(".chart");
     if (chart && !chart.contains(event.relatedTarget)) hide(chart);
+  });
+
+  // How long each GPU has been as it is. hostmux says it with each event, and between two of them
+  // the page counts on. The clock of the day has no part in it, because it can be set.
+
+  let told = null;
+  let heard = 0;
+  const two = (count) => String(count).padStart(2, "0");
+  // As `counted` in `src/ui/usage.rs` writes it.
+  const counted = (all) => {
+    const [days, hours] = [Math.floor(all / 86400), Math.floor(all / 3600) % 24];
+    const time = [hours, Math.floor(all / 60) % 60, all % 60].map(two).join(":");
+    return days ? `${days} d ${time}` : time;
+  };
+  const count = (gone) => {
+    // An event about other holds than those on the page is not of its rows.
+    if (!told || document.getElementById("page").dataset.seen !== told.seen) return;
+    document.querySelectorAll(".live .lasts").forEach((it, i) => {
+      const from = told.lasts[i] ?? null;
+      if (from !== null) it.textContent = counted(from + gone);
+    });
+  };
+  const countOn = () => count(Math.floor((performance.now() - heard) / 1000));
+
+  document.addEventListener("hostmux:told", (event) => {
+    // What is not current any more goes back to what it was at the time that stands above it.
+    if (!event.detail) count(0);
+    told = event.detail;
+    // It can be of a while ago, if the page was drawn since.
+    heard = told ? told.heard[0] : 0;
+    countOn();
+  });
+  setInterval(countOn, 1000);
+
+  // Motion, once for each switch. The styles say what moves, and that nothing does for whoever
+  // wants none. A switch before the last one has ended puts its own page there, and moves that.
+
+  const root = document.documentElement;
+  const choice = (query) => ["view", "measure", "period"].map((name) => query.get(name));
+  const chosen = () => choice(new URLSearchParams(poll()?.getAttribute("hx-get").split("?")[1]));
+  const poll = () => document.getElementById("poll");
+  const isRedrawn = (event) => event.detail.ctx.sourceElement?.id === "poll";
+  let moves = 0;
+
+  document.addEventListener("htmx:before:swap", (event) => {
+    if (isRedrawn(event) || !document.getElementById("view")) return;
+    const from = chosen();
+    const to = choice(new URL(event.detail.ctx.request.action, location.href).searchParams);
+    moves += 1;
+    delete root.dataset.moves;
+    if (from.join() === to.join() || !to[0]) return;
+    root.dataset.moves = from[0] === to[0] ? "measure" : "view";
+    // The mark under the tabs goes from the one to the other.
+    const [one, other] = [from[0], to[0]].map((name) =>
+      document.getElementById(`tab-${name}`).getBoundingClientRect(),
+    );
+    root.style.setProperty("--from-x", `${one.left - other.left}px`);
+    root.style.setProperty("--from-y", `${one.bottom - other.bottom}px`);
+    root.style.setProperty("--from-size", one.width / other.width);
+  });
+
+  document.addEventListener("htmx:after:swap", async () => {
+    const own = moves;
+    const all = document.getAnimations().map((it) => it.finished);
+    await Promise.allSettled(all);
+    if (own === moves) delete root.dataset.moves;
+  });
+
+  // A hint that is open stays open while the page keeps itself current.
+  let hint = null;
+  const charts = () => [...document.querySelectorAll(".chart")];
+  document.addEventListener("htmx:before:swap", (event) => {
+    const mark = isRedrawn(event) && document.querySelector(".spot.on");
+    const chart = mark && mark.closest(".chart");
+    hint = chart ? [charts().indexOf(chart), marks(chart).indexOf(mark)] : null;
+    if (!hint) return;
+    // The new page has the words of the hint from the start. A screen reader hears them only if they
+    // are other ones than before.
+    const drawn = event.detail.tasks.find((it) => it.type === "main")?.fragment;
+    const next = drawn?.querySelectorAll(".chart")[hint[0]];
+    const same = next && marks(next)[hint[1]];
+    if (same) next.querySelector(".tip").textContent = words(same);
+  });
+  document.addEventListener("htmx:after:swap", () => {
+    const chart = hint && charts()[hint[0]];
+    const mark = chart && marks(chart)[hint[1]];
+    if (mark) show(chart, mark);
+    countOn();
   });
 
   // htmx leaves the focus on what has the same id in the new page. If nothing has, such as the way

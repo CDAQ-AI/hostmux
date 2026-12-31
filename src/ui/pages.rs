@@ -36,35 +36,61 @@ pub(super) struct Page {
 }
 
 /// How a page keeps itself current.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Live {
-    pub(super) path: &'static str,
-    /// When, for htmx. The script asks with `again` once an answer did not come.
+    pub(super) path: Cow<'static, str>,
+    /// When, for htmx. The script asks with `again` once an answer did not come, or once it was
+    /// told that there is something else to show.
     trigger: &'static str,
-    /// The same without scripts, for the browser.
-    refresh: &'static str,
+    /// The same without scripts, for the browser. Nothing if it has to be loaded again by hand.
+    refresh: Option<&'static str>,
+    /// What it was drawn from, for a page that is told of changes. It is empty if there was nothing
+    /// to draw.
+    pub(super) seen: Option<String>,
 }
 
 /// A run, which goes on without the page.
 const RUN: Live = Live {
-    path: "/run",
+    path: Cow::Borrowed("/run"),
     trigger: "every 1s, again",
-    refresh: "3",
+    refresh: Some("3"),
+    seen: None,
 };
 
 /// A command that is at work.
 pub(super) const DOING: Live = Live {
-    path: "/doing",
+    path: Cow::Borrowed("/doing"),
     trigger: "every 1s, again",
-    refresh: "3",
+    refresh: Some("3"),
+    seen: None,
 };
 
-/// How the machine stands. To ask there does not count as somebody who uses the page.
-pub(super) const NOW: Live = Live {
-    path: "/now",
-    trigger: "every 4s, again",
-    refresh: "10; url=/now",
-};
+/// Where the status asks for itself again. To ask there does not count as somebody who uses the
+/// page.
+pub(super) const NOW: &str = "/now";
+
+impl Live {
+    /// How the machine stands, drawn from this.
+    pub(super) const fn status(seen: String) -> Self {
+        Self {
+            path: Cow::Borrowed(NOW),
+            trigger: "again",
+            refresh: Some("10; url=/now"),
+            seen: Some(seen),
+        }
+    }
+
+    /// What the machine was used for. It has no part in what is loaded without scripts.
+    #[cfg(feature = "usage")]
+    pub(super) const fn usage(address: String, seen: String) -> Self {
+        Self {
+            path: Cow::Owned(address),
+            trigger: "again",
+            refresh: None,
+            seen: Some(seen),
+        }
+    }
+}
 
 impl Page {
     pub(super) fn new(
@@ -114,10 +140,11 @@ impl Page {
     }
 }
 
-/// How htmx is set: a page that keeps itself current leaves open what was opened, no extension, no copy of its style, and an answer that is a failure of the
-/// server is not shown as a page. The rest is as it comes: requests go to this origin alone, and
-/// no page is kept.
-const HTMX: &str = r#"{"extensions":"none","includeIndicatorCSS":false,"defaultTimeout":180000,"noSwap":[204,304,"5xx"],"morphIgnore":["data-htmx-powered","open"]}"#;
+/// How htmx is set: a page that keeps itself current leaves open what was opened, no extension, no
+/// copy of its style, and an answer that is a failure of the server is not shown as a page. It does
+/// not wait between putting a page there and saying so, because the browser could show an older
+/// count in between. The rest is as it comes: requests go to this origin alone, and no page is kept.
+const HTMX: &str = r#"{"extensions":"none","includeIndicatorCSS":false,"defaultTimeout":180000,"defaultSettleDelay":0,"noSwap":[204,304,"5xx"],"morphIgnore":["data-htmx-powered","open"]}"#;
 
 pub(super) const TICK: &str = r##"<svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 13l4 4L19 7" fill="none" stroke="currentColor" stroke-width="2.5"/></svg>"##;
 pub(super) const DOT: &str = r##"<svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6" fill="currentColor"/></svg>"##;
@@ -185,9 +212,11 @@ impl<'a> Site<'a> {
     }
 
     fn changing(&self, page: &Page) -> Html {
+        let seen = page.live.as_ref().and_then(|live| live.seen.as_deref());
         let attributes = [
             ("id", "page"),
             ("data-screen", &*page.name),
+            seen.map_or(("", ""), |seen| ("data-seen", seen)),
             match page.rail {
                 Some(_) => ("class", "with-rail"),
                 None => when("", false),
@@ -203,13 +232,13 @@ impl<'a> Site<'a> {
             &[("id", "main")],
             Html::from([page.over(), headline, page.main.clone()]),
         );
-        let live = page.live.map(|live| {
+        let live = page.live.as_ref().map(|live| {
             void(
                 "input",
                 &[
                     ("id", "poll"),
                     ("type", "hidden"),
-                    ("hx-get", live.path),
+                    ("hx-get", &*live.path),
                     ("hx-trigger", live.trigger),
                     ("hx-target", "#page"),
                     ("hx-swap", "outerMorph"),
@@ -257,8 +286,9 @@ impl<'a> Site<'a> {
             htmx
         });
         // Without scripts, the browser loads a page that goes on by itself again.
-        let again = page.live.map(|live| {
-            let attributes = [("http-equiv", "refresh"), ("content", live.refresh)];
+        let refresh = page.live.as_ref().and_then(|live| live.refresh);
+        let again = refresh.map(|refresh| {
+            let attributes = [("http-equiv", "refresh"), ("content", refresh)];
             let refresh = void("meta", &attributes);
             el("noscript", &[], refresh)
         });

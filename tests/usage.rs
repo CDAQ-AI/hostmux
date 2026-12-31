@@ -3,6 +3,9 @@
 
 #![cfg(feature = "usage")]
 
+#[path = "support/fixed.rs"]
+#[allow(dead_code)]
+mod fixed;
 #[path = "support/page.rs"]
 #[allow(dead_code)]
 mod page;
@@ -41,7 +44,7 @@ use hostmux::usage::money::Amount;
 use scene::Scene;
 use serde_json::{Value, json};
 use served::kit;
-use support::assert_same;
+use support::{Typist, assert_same, run_at};
 use world::{cdaq, name, tick_later};
 
 fn row<'a>(answer: &'a Value, marketplace: &str) -> &'a Value {
@@ -258,6 +261,21 @@ fn two_tellers() -> Vec<Arc<dyn Earnings>> {
         Arc::new(Teller(name("watched-1"), Source::Reported)),
         Arc::new(Teller(name("cdaq"), Source::Estimated)),
     ]
+}
+
+/// A marketplace without a figure has a reason for it, and is never left with two dashes alone.
+#[test]
+fn a_marketplace_without_earnings_says_why() {
+    let scene = Scene::new(2);
+    scene.take("one", &[0]);
+    scene.world.markets[0].rent(&scene.world.gpu(1), Class::OnDemand);
+    scene.go(3600);
+    let (clock, kit, person) = (&scene.world.clock, fixed::kit(), Typist::default());
+    let run = run_at(clock, &scene.host, &kit, &["usage"], person, true);
+    assert_eq!(run.exit, Exit::Ok, "{}", run.text());
+    run.says("This build of hostmux reads no earnings on Alpha.");
+    run.says("What Beta earned is not read. `hostmux usage earnings on watched-1` turns that on.");
+    assert!(!run.out.contains("no earnings on Beta"), "{}", run.out);
 }
 
 #[test]
@@ -674,6 +692,45 @@ fn days_to_come_are_neither_missing_nor_zero() {
     assert!(!table.contains('0'), "{table}");
     let days = scene.run(&[&["usage", "--csv", "--by-day"], &ahead[..]].concat());
     assert_eq!(days.out.lines().count(), 1, "{}", days.out);
+    // One that began today and is still there can be there then, but nobody knows that.
+    scene.take("one", &[0]);
+    let rentals = scene.run(&[&["usage", "--csv", "--rentals"], &ahead[..]].concat());
+    assert_eq!(rentals.out, "since,ended,marketplace,kind,class,gpus,id\n");
+}
+
+/// A marketplace that has no figure for three of its days.
+struct Forgets(Teller);
+
+impl Earnings for Forgets {
+    fn marketplace(&self) -> &Marketplace {
+        self.0.marketplace()
+    }
+
+    fn is_reported(&self) -> bool {
+        self.0.is_reported()
+    }
+
+    fn read(&self, first: Day, last: Day) -> Result<Statement, NoStatement> {
+        let mut said = self.0.read(first, last)?;
+        let forgotten = ["2026-01-02", "2026-01-04", "2026-01-05"];
+        said.days
+            .retain(|day, _| !forgotten.contains(&day.to_string().as_str()));
+        Ok(said)
+    }
+}
+
+/// The days without a figure are counted up to today, and none that is still to come.
+#[test]
+fn a_period_that_is_partly_ahead_lacks_only_days_that_have_come() {
+    let teller = Forgets(Teller(name("watched-1"), Source::Reported));
+    let scene = Scene::with(1, vec![Arc::new(teller)]);
+    scene.go(60);
+    scene.world.clock.advance(Duration::from_secs(9 * 86_400));
+    scene.coordinator.tick();
+    scene.usage.look_at_earnings();
+    let run = scene.run(&["usage", "--from", "2026-01-01", "--to", "2026-01-31"]);
+    run.says("watched-1 says 70.00 USD as of");
+    run.says(". 3 days have no figure.");
 }
 
 /// A period that is over, and of which nothing was recorded, has no hours and no count.

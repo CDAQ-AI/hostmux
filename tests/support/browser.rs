@@ -142,6 +142,14 @@ impl Browser {
 
     #[track_caller]
     pub fn call(&mut self, method: &str, params: Value) -> Value {
+        let answer = self.answer(method, params);
+        assert!(answer.get("error").is_none(), "{method}: {answer}");
+        answer["result"].clone()
+    }
+
+    /// What the browser answers, be it that it failed.
+    #[track_caller]
+    fn answer(&mut self, method: &str, params: Value) -> Value {
         self.next += 1;
         let mut message = json!({ "id": self.next, "method": method, "params": params });
         if !self.session.is_empty() {
@@ -155,8 +163,7 @@ impl Browser {
             let message = self.receive(until);
             let message = message.unwrap_or_else(|| panic!("{method}: the browser is silent"));
             if message["id"] == self.next {
-                assert!(message.get("error").is_none(), "{method}: {message}");
-                return message["result"].clone();
+                return message;
             }
         }
     }
@@ -164,13 +171,7 @@ impl Browser {
     /// What some script gives.
     #[track_caller]
     pub fn eval(&mut self, script: &str) -> Value {
-        let params = json!({
-            "expression": script,
-            "returnByValue": true,
-            "awaitPromise": true,
-            "userGesture": true,
-        });
-        let answer = self.call("Runtime.evaluate", params);
+        let answer = self.call("Runtime.evaluate", evaluated(script));
         let failure = answer.get("exceptionDetails");
         assert!(failure.is_none(), "{script}: {failure:?}");
         answer["result"]["value"].clone()
@@ -183,7 +184,10 @@ impl Browser {
         // While a page is loaded there may be none to ask.
         let guarded =
             format!("(() => {{ try {{ return !!({script}) }} catch {{ return false }} }})()");
-        while self.eval(&guarded) != true {
+        // The browser answers with an error if the page is left while it is asked.
+        while self.answer("Runtime.evaluate", evaluated(&guarded))["result"]["result"]["value"]
+            != true
+        {
             if Instant::now() > until {
                 let page = self.eval("location.href + ' ' + document.body.innerText");
                 panic!("{script} never came: {page}");
@@ -256,6 +260,31 @@ impl Browser {
             });
             self.call("Input.dispatchKeyEvent", params);
         }
+    }
+
+    /// Takes the network from the page, or gives it back. A stream that is open goes on.
+    pub fn cut_off(&mut self, is_offline: bool) {
+        let params = json!({
+            "offline": is_offline, "latency": 0, "downloadThroughput": -1, "uploadThroughput": -1,
+        });
+        self.call("Network.emulateNetworkConditions", params);
+    }
+
+    /// Has the clock of the day jump ahead, as after the computer slept. The other clock can stand
+    /// still then.
+    pub fn sleep(&mut self, seconds: u32) {
+        self.eval(&format!(
+            "(() => {{ const real = Date.now.bind(Date); \
+             Date.now = () => real() + {seconds} * 1000; }})()"
+        ));
+    }
+
+    /// How often this path was asked for.
+    pub fn asked_for(&mut self, path: &str) -> usize {
+        self.eval("1");
+        let all = self.requests().into_iter();
+        all.filter(|it| it.split('?').next().unwrap_or_default().ends_with(path))
+            .count()
     }
 
     /// Sets the width of the window, and what the person asked for of their system.
@@ -374,6 +403,25 @@ fn from_base64(text: &str) -> Vec<u8> {
         }
     }
     bytes
+}
+
+fn evaluated(script: &str) -> Value {
+    json!({
+        "expression": script,
+        "returnByValue": true,
+        "awaitPromise": true,
+        "userGesture": true,
+    })
+}
+
+/// Notes from here on in `window.wasSaid` whether the page ever said this.
+pub fn watch_for(browser: &mut Browser, text: &str) {
+    let text = json!(text);
+    browser.eval(&format!(
+        "window.wasSaid = false; new MutationObserver(() => {{ window.wasSaid ||= \
+         document.body.innerText.includes({text}); }}).observe(document.body, \
+         {{ subtree: true, childList: true, characterData: true }})"
+    ));
 }
 
 /// What a person who cannot see the page, or not well, needs of it. It gives what is wrong.

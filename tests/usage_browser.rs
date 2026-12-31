@@ -34,7 +34,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use browser::{Browser, is_for_everyone};
-use hostmux::ui::Ended;
+use hostmux::ui::{Ended, Limits};
 use hostmux::usage::money::Amount;
 use page::{Page, limits};
 use scene::Scene;
@@ -261,6 +261,9 @@ fn a_file_of_a_strangers_is_not_kept() {
     browser.call("Page.setDownloadBehavior", to);
     let mut page = opened(&mut browser, &scene);
     at(&mut browser, &address(&page, "days", "hours", "7"));
+    // The page listens anew after a second, and would know him from that before the click.
+    let held = json!({ "patterns": [{ "urlPattern": "*/live*" }] });
+    browser.call("Fetch.enable", held);
     let ended = "fetch('/stop', { method: 'POST', body: new URLSearchParams(new \
                  FormData(document.querySelector('header form'))) }).then((it) => it.status)";
     browser.eval(ended);
@@ -595,4 +598,547 @@ fn without_the_session_the_page_is_refused() {
         browser.eval("document.body.innerText.includes('Beta')"),
         false
     );
+}
+
+const LASTS: &str = "[...document.querySelectorAll('.live .lasts')].map((it) => it.innerText)";
+const CARD: &str = "document.querySelector('.live').innerText.replace(/\\s+/g, ' ').trim()";
+
+/// The page before this scene with these limits, at the usage.
+fn usage_of(browser: &mut Browser, scene: &Scene, limits: Limits) -> Page {
+    let clock = scene.world.clock.clone();
+    let page = Page::start_at(clock, &scene.host, fixed::kit(), true, limits);
+    browser.go(&page.link);
+    browser.click("button");
+    browser.wait("document.querySelector('#page')?.dataset.screen === 'status'");
+    at(browser, &address(&page, "marketplaces", "hours", "14"));
+    page
+}
+
+/// A look that is good for longer than a test takes, so that there is one event and no other.
+fn one_look() -> Limits {
+    Limits {
+        look: Duration::from_secs(600),
+        ..limits()
+    }
+}
+
+/// A hold is in the card and in the figures of today without a new page, and what the person has
+/// open stays so.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn the_usage_keeps_itself_current() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(2);
+    scene.go(3600);
+    let page = usage_of(&mut browser, &scene, limits());
+    let live = |time: &str| format!("{CARD}.startsWith('Live. Updated {time} UTC.')");
+    browser.wait(&live("01:00:00"));
+    is_for_everyone(&mut browser, "usage-live");
+    at(&mut browser, &address(&page, "days", "hours", "14"));
+    browser.wait(&live("01:00:00"));
+    browser.eval(
+        "window.isSame = true; document.querySelector('main summary').click(); \
+         document.querySelector('.chart').focus()",
+    );
+    browser.press("End");
+    let tip = "document.querySelector('.tip').innerText";
+    let before = browser.eval(tip);
+    assert_ne!(before, "");
+    assert_eq!(browser.asked_for("/usage"), 2);
+    notes_marks(&mut browser);
+    scene.take("one", &[0]);
+    browser.wait(&format!(
+        "{CARD}.includes('GPU 0 Rented on Alpha 00:00:00')"
+    ));
+    // The other GPU is as it was, and has no mark.
+    browser.wait("window.marked === 'Rented on Alpha'");
+    // Nothing moves that nobody chose.
+    assert_eq!(
+        browser.eval("document.documentElement.dataset.moves"),
+        json!(null)
+    );
+    // The hours grow with the time, and the count is the machine's.
+    browser.eval(
+        "new MutationObserver(() => { window.isMarked ||= !!document.querySelector(\
+         '#tile-hours strong.changed'); }).observe(document.body, { subtree: true, \
+         attributes: true, childList: true })",
+    );
+    scene.go(1800);
+    browser.wait(&format!("{LASTS}.join() === '00:30:00,01:30:00'"));
+    browser.wait("document.querySelector('#tile-hours strong').innerText === '0.5 h of 3.0 h'");
+    browser.wait("window.isMarked");
+    browser.wait(&format!("{tip} && {tip} !== {before}"));
+    for what in [
+        "window.isSame",
+        "document.querySelector('main details').open",
+        "document.activeElement.matches('.chart')",
+        "!!document.querySelector('.chart .spot.on')",
+    ] {
+        assert_eq!(browser.eval(what), true, "{what}");
+    }
+    browser.wait("!document.querySelector('.changed')");
+    scene.world.clock.advance(Duration::from_secs(86_400));
+    browser.wait(&format!("{LASTS}.join() === '1 d 00:30:00,1 d 01:30:00'"));
+    assert_eq!(browser.complaints(), [""; 0]);
+}
+
+/// Between two events the page counts by itself. Without one for a while it stops, and shows what
+/// was so when the machine was seen last.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn the_card_counts_only_as_long_as_it_may() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(1);
+    scene.go(3600);
+    let _page = usage_of(&mut browser, &scene, one_look());
+    // The event says how long it was by then, and that is more if the page was slow to come.
+    browser.wait(&format!("{CARD}.startsWith('Live.')"));
+    let lasts = |browser: &mut Browser| {
+        let text = browser.eval(&format!("{LASTS}[0]"));
+        text.as_str().expect("a count").to_owned()
+    };
+    let first = lasts(&mut browser);
+    assert!(("01:00:00".."01:00:30").contains(&&*first), "{first}");
+    browser.wait(&format!("{LASTS}[0] > '{first}'"));
+    browser.sleep(15);
+    let old = "This is how it was at 2026-01-01T01:00:00Z. It is not kept current now.";
+    browser.wait(&format!("{CARD}.startsWith('{old}')"));
+    let stands = lasts(&mut browser);
+    assert!(("01:00:00"..=&*first).contains(&&*stands), "{stands}");
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(lasts(&mut browser), stands);
+    is_for_everyone(&mut browser, "usage-live-old");
+}
+
+/// From here on the page's clock of the day runs so many times faster.
+fn runs_faster(browser: &mut Browser, times: u32) {
+    browser.eval(&format!(
+        "(() => {{ const real = Date.now.bind(Date); const from = real(); \
+         Date.now = () => from + (real() - from) * {times}; }})()"
+    ));
+}
+
+/// Keeps in `window.marked` what was marked in the card. A mark is there for a moment only.
+fn notes_marks(browser: &mut Browser) {
+    browser.eval(
+        "new MutationObserver(() => { window.marked = \
+         [...document.querySelectorAll('.live .changed')].map((it) => it.innerText).join() \
+         || window.marked; }).observe(document.body, \
+         { subtree: true, attributes: true, childList: true })",
+    );
+}
+
+/// Counts in `window.stood` how often the page left the card as not live after a change, for
+/// however short. What a script puts right in the same go is never seen by anybody.
+fn counts_what_is_not_live(browser: &mut Browser) {
+    browser.wait(&format!("{CARD}.startsWith('Live.')"));
+    browser.eval(&format!(
+        "(() => {{ window.stood = 0; const after = new MessageChannel(); \
+         after.port1.onmessage = () => {{ window.stood += !{CARD}.startsWith('Live.'); \
+         (window.counts ??= []).push({LASTS}[0]); }}; \
+         new MutationObserver(() => after.port2.postMessage(0)).observe(document.body, \
+         {{ subtree: true, childList: true, characterData: true }}); }})()"
+    ));
+}
+
+/// Another view goes on from the last event, and never shows the older count that it was drawn
+/// with. There is no second event here that could put it right.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn another_view_does_not_stop_the_card() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(1);
+    scene.go(3600);
+    let _page = usage_of(&mut browser, &scene, one_look());
+    counts_what_is_not_live(&mut browser);
+    browser.wait(&format!("{LASTS}[0] >= '01:00:01'"));
+    let before = browser.eval(&format!("{LASTS}[0]"));
+    browser.click("#tab-days");
+    shows(&mut browser, "days");
+    browser.wait(&format!("{LASTS}[0] > {before}"));
+    assert_eq!(browser.eval("window.stood"), 0);
+    let counts = browser.eval("window.counts");
+    let counts = counts.as_array().expect("a list").iter();
+    let counts: Vec<_> = counts.map(|it| it.as_str().expect("a count")).collect();
+    assert!(counts.is_sorted(), "{counts:?}");
+}
+
+/// The card goes on over each redrawing, and does not wait for the next event.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_redrawing_does_not_stop_the_card() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(1);
+    scene.go(3600);
+    let slow = Limits {
+        look: Duration::from_secs(1),
+        ..limits()
+    };
+    let _page = usage_of(&mut browser, &scene, slow);
+    counts_what_is_not_live(&mut browser);
+    scene.take("one", &[0]);
+    browser.wait(&format!("{CARD}.includes('Rented on Alpha')"));
+    // Each look finds something else now, for longer than one drawing may take. Each is drawn in
+    // time, so none of them is late.
+    runs_faster(&mut browser, 2);
+    for minute in 1..=8 {
+        scene.world.clock.advance(Duration::from_secs(60));
+        browser.wait(&format!(
+            "{CARD}.startsWith('Live. Updated 01:0{minute}:00 UTC.')"
+        ));
+    }
+    assert_eq!(browser.eval("window.stood"), 0);
+}
+
+/// What was taken back while its drawing hangs is no news. The page is right as it is.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_change_that_was_undone_is_not_waited_for() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(1);
+    scene.go(3600);
+    let _page = usage_of(&mut browser, &scene, limits());
+    counts_what_is_not_live(&mut browser);
+    let held = json!({ "patterns": [{ "urlPattern": "*/usage?*" }] });
+    browser.call("Fetch.enable", held);
+    let from = browser.events.len();
+    let hold = scene.take("one", &[0]);
+    let request = browser.paused(from, "/usage");
+    scene.release(&hold);
+    // The page has heard of it once its count is that of the GPU since then.
+    browser.wait(&format!("{LASTS}[0] < '00:01:00'"));
+    // Longer than a drawing may take. Between two events there can be some seconds.
+    runs_faster(&mut browser, 2);
+    std::thread::sleep(Duration::from_millis(6500));
+    assert_eq!(browser.eval("window.stood"), 0);
+    browser.call("Fetch.continueRequest", json!({ "requestId": request }));
+    browser.call("Fetch.disable", json!({}));
+}
+
+/// After something was lost, a view that is opened is not live before hostmux says something new.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_view_after_a_loss_waits_for_news() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(1);
+    scene.go(3600);
+    let _page = usage_of(&mut browser, &scene, one_look());
+    browser.wait(&format!("{CARD}.startsWith('Live.')"));
+    // However long this takes, the last event is not too old to go on from.
+    browser
+        .eval("[Date, performance].forEach((it) => { const at = it.now(); it.now = () => at; })");
+    browser.cut_off(true);
+    browser.click("#tab-days");
+    browser.wait("document.querySelector('#trouble').innerText.includes('does not answer')");
+    browser.cut_off(false);
+    browser.click("#tab-days");
+    shows(&mut browser, "days");
+    assert_eq!(browser.eval(&format!("{CARD}.startsWith('As of')")), true);
+}
+
+/// Once the page knows of something else, the old card is live no longer than a drawing may take.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_drawing_that_does_not_come_ends_live() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(1);
+    scene.go(3600);
+    let _page = usage_of(&mut browser, &scene, limits());
+    browser.wait(&format!("{CARD}.startsWith('Live.')"));
+    let held = json!({ "patterns": [{ "urlPattern": "*/usage?*" }] });
+    browser.call("Fetch.enable", held);
+    let from = browser.events.len();
+    scene.take("one", &[0]);
+    let request = browser.paused(from, "/usage");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(browser.eval(&format!("{CARD}.startsWith('Live.')")), true);
+    // Events go on to come, so it is not their silence that ends it.
+    runs_faster(&mut browser, 5);
+    browser.wait(&format!(
+        "{CARD} === 'This is how it was at 2026-01-01T01:00:00Z. It is not kept current now. \
+         GPU 0 Idle 01:00:00'"
+    ));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(
+        browser.eval(&format!("{CARD}.startsWith('This is how')")),
+        true
+    );
+    browser.call("Fetch.continueRequest", json!({ "requestId": request }));
+    browser.call("Fetch.disable", json!({}));
+    browser.wait(&format!("{CARD}.startsWith('Live.')"));
+    browser.wait(&format!("{CARD}.includes('Rented on Alpha')"));
+}
+
+/// Whoever hears the page is told of a hint again only if its words are other ones.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn an_open_hint_is_not_said_again() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(1);
+    scene.go(3600);
+    let page = usage_of(&mut browser, &scene, limits());
+    at(&mut browser, &address(&page, "days", "hours", "14"));
+    browser.wait(&format!("{CARD}.startsWith('Live.')"));
+    browser.eval("document.querySelector('.chart').focus()");
+    // Nothing was recorded on the first day, and that stays so. Today grows.
+    for (key, is_same, hours) in [("Home", true, 2), ("End", false, 3)] {
+        browser.press(key);
+        let tip = "document.querySelector('.tip').innerText";
+        let before = browser.eval(tip);
+        assert_ne!(before, "");
+        browser.eval(
+            "window.said = []; window.sees?.disconnect(); window.sees = new MutationObserver(() \
+             => window.said.push(document.querySelector('.tip').textContent)); \
+             window.sees.observe(document.querySelector('.tip'), \
+             { childList: true, characterData: true, subtree: true })",
+        );
+        scene.go(3600);
+        // It was drawn again with the hours of now, and nothing is to come.
+        browser.wait(&format!(
+            "document.querySelector('#tile-hours strong').innerText.endsWith('of {hours}.0 h') \
+             && {CARD}.startsWith('Live. Updated 0{hours}:00:00 UTC.')"
+        ));
+        assert_eq!(browser.eval(tip) == before, is_same);
+        let said = browser.eval("window.said");
+        let said = said.as_array().expect("a list");
+        assert_eq!(said.is_empty(), is_same, "{said:?}");
+        assert!(said.iter().all(|it| it != ""), "{said:?}");
+    }
+}
+
+/// A count belongs to the holds that it was told of.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn no_count_is_put_on_other_holds() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(1);
+    scene.go(3600);
+    let _page = usage_of(&mut browser, &scene, one_look());
+    browser.wait(&format!("{LASTS}[0] >= '01:00:02'"));
+    browser.eval(
+        "document.querySelector('#page').dataset.seen = 'other'; \
+         document.querySelector('.live .lasts').textContent = '00:00:07'",
+    );
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(browser.eval(&format!("{LASTS}[0]")), "00:00:07");
+}
+
+/// Before the first event the card says of when it is, and counts nothing.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn before_the_first_event_nothing_is_live() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(1);
+    scene.go(3600);
+    let page = usage_of(&mut browser, &scene, limits());
+    let held = json!({ "patterns": [{ "urlPattern": "*/live*" }] });
+    browser.call("Fetch.enable", held);
+    let from = browser.events.len();
+    at(&mut browser, &address(&page, "days", "hours", "14"));
+    let request = browser.paused(from, "/live");
+    std::thread::sleep(Duration::from_millis(2500));
+    let card = "As of 01:00:00 UTC. GPU 0 Idle 01:00:00";
+    assert_eq!(browser.eval(CARD), card);
+    browser.sleep(15);
+    browser.wait(&format!("{CARD}.includes('It is not kept current now')"));
+    browser.call("Fetch.continueRequest", json!({ "requestId": request }));
+    browser.wait(&format!("{CARD}.startsWith('Live.')"));
+}
+
+/// Without the coordinator the figures stay, and the card says since when nobody knows and why.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn without_the_coordinator_the_card_stands_still() {
+    let mut browser = Browser::start();
+    let mut scene = Scene::new(1);
+    scene.take("one", &[0]);
+    scene.go(3600);
+    let _page = usage_of(&mut browser, &scene, limits());
+    browser.wait(&format!("{CARD}.startsWith('Live.')"));
+    let hours = "document.querySelector('#tile-hours strong').innerText";
+    let before = browser.eval(hours);
+    scene.host.set_coordinator(None);
+    browser.wait(&format!(
+        "{CARD}.startsWith('This is how it was at 2026-01-01T01:00:00Z. ')"
+    ));
+    scene.world.clock.advance(Duration::from_secs(600));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(browser.eval(&format!("{LASTS}[0]")), "01:00:00");
+    assert_eq!(browser.eval(hours), before);
+    assert_eq!(browser.eval(&format!("{CARD}.includes('Live')")), false);
+    is_for_everyone(&mut browser, "usage-live-down");
+    scene.restart(Duration::from_secs(600));
+    browser.wait(&format!(
+        "{CARD} === 'Live. Updated 01:20:00 UTC. GPU 0 Rented on Alpha 01:20:00'"
+    ));
+}
+
+/// A page that found no coordinator is drawn as soon as there is one.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_usage_that_was_silent_comes_by_itself() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(1);
+    scene.go(3600);
+    scene.host.set_coordinator(None);
+    let _page = usage_of(&mut browser, &scene, limits());
+    browser.wait("document.querySelector('h1').innerText === 'The usage cannot be shown'");
+    scene.serve();
+    browser.wait(&format!("{CARD}.startsWith('Live.')"));
+}
+
+/// A stream that is cut off stops the card, and the page is drawn again once it is back.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_usage_that_was_cut_off_comes_back() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(1);
+    scene.go(3600);
+    let short = Limits {
+        stream: Duration::from_millis(500),
+        ..limits()
+    };
+    let _page = usage_of(&mut browser, &scene, short);
+    browser.wait(&format!("{CARD}.startsWith('Live.')"));
+    browser.cut_off(true);
+    browser.wait(&format!(
+        "{CARD}.startsWith('This is how it was at 2026-01-01T01:00:00Z. It is not kept')"
+    ));
+    scene.take("one", &[0]);
+    scene.go(60);
+    browser.cut_off(false);
+    browser.wait(&format!(
+        "{CARD} === 'Live. Updated 01:01:00 UTC. GPU 0 Rented on Alpha 00:01:00'"
+    ));
+    assert_eq!(
+        browser.eval("document.querySelector('#trouble').innerText"),
+        ""
+    );
+}
+
+/// What the page says of something that the person did is not wiped away by an event.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_message_stays_while_the_page_keeps_itself_current() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(1);
+    scene.go(3600);
+    let _page = usage_of(&mut browser, &scene, limits());
+    browser.wait(&format!("{CARD}.startsWith('Live.')"));
+    browser.eval("document.querySelector('.csv').setAttribute('href', '/usage/none.csv')");
+    browser.click(".csv");
+    let says = "document.querySelector('#trouble').innerText.includes('no such file')";
+    browser.wait(says);
+    scene.take("one", &[0]);
+    browser.wait(&format!("{CARD}.includes('Rented on Alpha')"));
+    assert_eq!(browser.eval(says), true);
+}
+
+/// The names of what moves now, without what only marks a figure.
+const MOVES: &str = "[...new Set(document.getAnimations().map((it) => it.animationName))]\
+                     .filter((it) => it !== 'changed').sort().join()";
+
+/// Goes to another view or measure with everything so slow that it can be seen.
+fn slowly(browser: &mut Browser, rate: f64) {
+    browser.call("Animation.enable", json!({}));
+    browser.call("Animation.setPlaybackRate", json!({ "playbackRate": rate }));
+}
+
+/// Each switch of view and of measure moves what it brings, once.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_switch_moves_once() {
+    let mut browser = Browser::start();
+    let scene = fixed::scene();
+    let page = opened(&mut browser, &scene);
+    slowly(&mut browser, 0.01);
+    at(&mut browser, &address(&page, "marketplaces", "hours", "14"));
+    // To load a page is no switch.
+    assert_eq!(browser.eval(MOVES), "");
+    for (to, expected) in [
+        ("#tab-days", "appears,rises,slides"),
+        ("#tile-earned", "rises"),
+        ("#tab-trend", "appears,goes-on,slides"),
+        ("#tile-hours", "goes-on"),
+        ("#tab-timeline", "appears,goes-on,slides"),
+        ("#tab-marketplaces", "appears,rises,slides,widens"),
+        ("#period-7", "rises,widens"),
+        ("#tab-calendar", "appears,goes-on,slides,widens"),
+        ("#tab-payouts", "appears,slides"),
+    ] {
+        browser.click(to);
+        browser.wait(&format!(
+            "{MOVES} !== '' && document.querySelector('#view')"
+        ));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(browser.eval(MOVES), expected, "{to}");
+        assert_eq!(
+            browser.eval(
+                "document.getAnimations().every((it) => it.effect.getTiming().iterations === 1)"
+            ),
+            true
+        );
+        browser.eval("document.getAnimations().forEach((it) => it.finish())");
+        browser.wait("document.documentElement.dataset.moves === undefined");
+        assert_eq!(browser.eval(MOVES), "", "{to}");
+    }
+    assert_eq!(browser.complaints(), [""; 0]);
+}
+
+/// Whoever wants no motion gets none, and all of the page at once.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn without_motion_nothing_moves() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(1);
+    scene.go(3600);
+    let page = opened(&mut browser, &scene);
+    browser.look_as(1280, &[("prefers-reduced-motion", "reduce")]);
+    slowly(&mut browser, 0.05);
+    at(&mut browser, &address(&page, "marketplaces", "hours", "14"));
+    // Whatever began would be seen, even if it had ended since.
+    browser.eval(
+        "window.began = 0; for (const it of ['animationstart', 'transitionrun']) \
+         document.addEventListener(it, () => { window.began += 1; })",
+    );
+    for to in ["days", "trend", "timeline", "calendar", "payouts"] {
+        browser.click(&format!("#tab-{to}"));
+        shows(&mut browser, to);
+        assert_eq!(browser.eval("document.getAnimations().length"), 0, "{to}");
+    }
+    notes_marks(&mut browser);
+    scene.take("one", &[0]);
+    browser.wait("window.marked");
+    assert_eq!(browser.eval("document.getAnimations().length"), 0);
+    browser.wait("!document.querySelector('.changed')");
+    assert_eq!(browser.eval("window.began"), 0);
+}
+
+/// A second switch before the first one is over leaves the second one's page, whole and still.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_switch_can_be_interrupted() {
+    let mut browser = Browser::start();
+    let scene = fixed::scene();
+    let page = opened(&mut browser, &scene);
+    slowly(&mut browser, 0.01);
+    at(&mut browser, &address(&page, "marketplaces", "hours", "14"));
+    browser.click("#tab-days");
+    browser.wait(&format!("{MOVES} === 'appears,rises,slides'"));
+    browser.click("#tab-trend");
+    shows(&mut browser, "trend");
+    browser.wait(&format!("{MOVES} === 'appears,goes-on,slides'"));
+    // The first one's end does not end the second one.
+    browser.eval("document.querySelector('#view').getAnimations().forEach((it) => it.finish())");
+    assert_eq!(
+        browser.eval("document.documentElement.dataset.moves"),
+        "view"
+    );
+    browser.eval("document.getAnimations().forEach((it) => it.finish())");
+    browser.wait("document.documentElement.dataset.moves === undefined");
+    let still = "getComputedStyle(document.querySelector('#view')).opacity === '1' \
+                 && document.querySelectorAll('#view').length === 1 \
+                 && !document.getAnimations().length";
+    assert_eq!(browser.eval(still), true);
+    shows(&mut browser, "trend");
 }

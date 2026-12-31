@@ -663,14 +663,15 @@ fn write_earnings(
         if earnings_of(answer, &row["marketplace"]).is_some() {
             continue;
         }
-        if kit.recipe(&name).and_then(|it| it.earnings()).is_some() {
-            let says = format!(
-                "What {} earned is not read. `hostmux usage earnings on {name}` turns that on.",
-                title(kit, &name)
-            );
-            writeln!(out)?;
-            show::wrapped(out, "", &says)?;
-        }
+        let title = title(kit, &name);
+        let says = match kit.recipe(&name).and_then(|it| it.earnings()) {
+            Some(_) => format!(
+                "What {title} earned is not read. `hostmux usage earnings on {name}` turns that on."
+            ),
+            None => format!("This build of hostmux reads no earnings on {title}."),
+        };
+        writeln!(out)?;
+        show::wrapped(out, "", &says)?;
     }
     let all = list(&answer["earnings"]);
     // Of a day that has not come nobody can have a figure.
@@ -946,7 +947,12 @@ pub(super) fn csv(
                 "gpus",
                 "id",
             ]))?;
-            for rental in list(&answer["rentals"]) {
+            // Whoever is there now is not known to be there on a day to come.
+            let rentals = match is_to_come(answer, now) {
+                true => Vec::new(),
+                false => list(&answer["rentals"]),
+            };
+            for rental in rentals {
                 let gpus: Vec<String> = list(&rental["gpus"]).iter().map(text).collect();
                 line(&[
                     rental["since"].clone(),

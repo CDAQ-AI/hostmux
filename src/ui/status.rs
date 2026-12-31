@@ -6,10 +6,11 @@
 
 use super::html::{Html, el, void};
 use super::pages::{
-    Asked, CROSS, DOING, DOT, Field, NOW, Page, RING, TICK, field, form, id_of, list, more, others,
-    risks_of, said, sentence, words,
+    Asked, CROSS, DOING, DOT, Field, Live, Page, RING, TICK, field, form, id_of, list, more,
+    others, risks_of, said, sentence, words,
 };
 use crate::cli::Exit;
+use crate::digest::sha256;
 use crate::recipe::{Kit, Standing};
 use crate::setup::desk::{
     Action, Kind, NotTaken, Paragraph, Question, Said, Shown, what_a_rehearsal_is,
@@ -46,6 +47,14 @@ fn link(class: &str, path: &str, words: &str) -> Html {
 
 fn mark(drawing: &'static str) -> Html {
     Html::from(Html::as_it_is(drawing))
+}
+
+/// When the machine was looked at, for the page that says how it stands.
+pub(super) fn as_of(it: &Glance) -> String {
+    let looked = it.looked_at.as_ref();
+    let looked = looked.map(|at| format!(", from the coordinator's look at {at}"));
+    let looked = looked.unwrap_or_default();
+    format!("As of {}{looked}. This page keeps itself current.", it.at)
 }
 
 impl Desk<'_> {
@@ -99,13 +108,10 @@ impl Desk<'_> {
     /// How the machine stands. It asks for itself again.
     pub(super) fn status(&self, it: &Glance, newer: Option<&str>) -> Page {
         let at = it.at.to_string();
-        let looked = it.looked_at.as_ref();
-        let looked = looked.map(|at| format!(", from the coordinator's look at {at}"));
-        let looked = looked.unwrap_or_default();
         let as_of = el(
             "p",
             &[("id", "as-of"), ("class", "sentence"), ("data-at", &at)],
-            format!("As of {at}{looked}. This page keeps itself current."),
+            as_of(it),
         );
         // Only what changes is read out.
         let aloud = el(
@@ -120,24 +126,23 @@ impl Desk<'_> {
             ];
             el("p", &[("class", "note")], Html::from(says))
         });
-        let mut page = Page::new(
-            "status",
-            &it.headline,
-            [
-                as_of,
-                aloud,
-                self.cannot(),
-                without_root(it),
-                at_work.into(),
-                self.needs(it),
-                grid(it),
-                self.holds(it),
-                self.sharing(it),
-                rest(it, newer),
-                self.ways(it),
-            ],
-        );
-        page.live = Some(NOW);
+        let shown = Html::from([
+            aloud,
+            self.cannot(),
+            without_root(it),
+            at_work.into(),
+            self.needs(it),
+            grid(it),
+            self.holds(it),
+            self.sharing(it),
+            rest(it, newer),
+            self.ways(it),
+        ]);
+        // All of the page but when it was looked at. So nothing on it can be old and not be drawn
+        // again.
+        let seen = sha256(shown.clone().into_text().as_bytes());
+        let mut page = Page::new("status", &it.headline, [as_of, shown]);
+        page.live = Some(Live::status(seen));
         #[cfg(feature = "usage")]
         if it.is_set_up {
             page.above = Some(super::usage::switch(false));

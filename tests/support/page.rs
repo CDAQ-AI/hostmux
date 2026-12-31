@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::io::{self, Read, Write as _};
+use std::io::{self, BufRead, BufReader, Read, Write as _};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::mpsc::{Receiver, RecvError, channel};
 use std::sync::{Arc, Mutex};
@@ -10,12 +10,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use hostmux::clock::ManualClock;
+use hostmux::digest::hmac;
 use hostmux::engine::host::{Act, Look};
 use hostmux::engine::simulated::SimulatedHost;
 use hostmux::recipe::Kit;
 use hostmux::setup::Hosts;
 use hostmux::threads;
 use hostmux::ui::{Ended, Limits, serve};
+use serde_json::Value;
 
 /// The simulated machine. The build may be one that cannot change it.
 pub struct Machine(pub SimulatedHost, pub bool);
@@ -78,6 +80,17 @@ impl Reply {
         let at = self.body.find(&format!(" name=\"{name}\""))?;
         let start = self.body[..at].rfind('<')?;
         Some(&self.body[start..start + self.body[start..].find('>')?])
+    }
+
+    /// An attribute of the tag that has this in it.
+    #[track_caller]
+    pub fn tag_value(&self, tag: &str, name: &str) -> String {
+        let at = self.body.find(tag).expect("the tag");
+        let start = self.body[..at].rfind('<').expect("its start");
+        let tag = self.body[start..].split('>').next().expect("its end");
+        let value = tag.split_once(&format!(" {name}=\""));
+        let value = value.unwrap_or_else(|| panic!("{name} in {tag}")).1;
+        value.split('"').next().expect("its end").to_owned()
     }
 
     pub fn headline(&self) -> String {
@@ -246,11 +259,16 @@ impl Page {
     /// Sends a request as it is.
     pub fn send(&self, request: &str) -> Reply {
         let mut stream = TcpStream::connect(&self.address).expect("the page answers");
-        let limit = Some(Duration::from_secs(60));
-        stream.set_read_timeout(limit).expect("a limit");
+        let limit = Duration::from_secs(60);
+        stream.set_read_timeout(Some(limit)).expect("a limit");
         stream.write_all(request.as_bytes()).expect("it is taken");
-        let mut answer = Vec::new();
-        stream.read_to_end(&mut answer).expect("an answer");
+        let (mut answer, mut part) = (Vec::new(), [0; 65536]);
+        let ends = Instant::now() + limit;
+        while let count @ 1.. = stream.read(&mut part).expect("an answer") {
+            answer.extend(&part[..count]);
+            // A stream would go on and on.
+            assert!(Instant::now() < ends, "the answer has no end: {request}");
+        }
         let answer = String::from_utf8_lossy(&answer).into_owned();
         self.answers.lock().expect("the answers").push_str(&answer);
         let (head, body) = answer.split_once("\r\n\r\n").unwrap_or((&answer, ""));
@@ -264,6 +282,10 @@ impl Page {
 
     /// What a browser sends with these headers beside its own.
     pub fn ask(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Reply {
+        self.send(&self.request(method, path, headers, body))
+    }
+
+    fn request(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> String {
         let mut request = format!("{method} {path} HTTP/1.1\r\n");
         let mut all = vec![("Host", self.address.as_str())];
         let cookie = self.cookie.lock().expect("the cookie").clone();
@@ -282,7 +304,37 @@ impl Page {
             let _ = write!(request, "{name}: {value}\r\n");
         }
         let _ = write!(request, "Content-Length: {}\r\n\r\n{body}", body.len());
-        self.send(&request)
+        request
+    }
+
+    /// Listens as an open page does. Gives what was answered if that is no stream.
+    pub fn listen(&self, of: &str) -> Result<Ear, Reply> {
+        let challenge = "0123456789abcdef".repeat(4);
+        let headers = [("Hostmux-Challenge", challenge.as_str())];
+        let request = self.request("GET", &format!("/live?of={of}"), &headers, "");
+        let mut stream = TcpStream::connect(&self.address).expect("the page answers");
+        let limit = Some(Duration::from_secs(60));
+        stream.set_read_timeout(limit).expect("a limit");
+        stream.write_all(request.as_bytes()).expect("it is taken");
+        let mut stream = BufReader::new(stream);
+        let mut head = String::new();
+        while !head.ends_with("\r\n\r\n") {
+            assert!(stream.read_line(&mut head).expect("a head") > 0, "{head}");
+        }
+        let status = head[9..12].parse().expect("a status");
+        if status != 200 {
+            let mut body = String::new();
+            stream.read_to_string(&mut body).expect("a body");
+            return Err(Reply { status, head, body });
+        }
+        let key = self.key();
+        Ok(Ear {
+            stream,
+            head,
+            key,
+            challenge,
+            number: 0,
+        })
     }
 
     pub fn get(&self, path: &str) -> Reply {
@@ -363,6 +415,51 @@ impl Page {
     /// Everything that was answered until now.
     pub fn said(&self) -> String {
         self.answers.lock().expect("the answers").clone()
+    }
+}
+
+/// A page that listens.
+pub struct Ear {
+    stream: BufReader<TcpStream>,
+    pub head: String,
+    key: String,
+    challenge: String,
+    number: u64,
+}
+
+/// The proof of an event in its place.
+pub fn proof_of(key: &str, challenge: &str, number: u64, event: &str) -> String {
+    let signed = format!("event\n{challenge}\n{number}\n{event}");
+    let proof = hmac(key.as_bytes(), signed.as_bytes());
+    proof.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+impl Ear {
+    /// The next event, which has to be signed for its place. `None` at the end.
+    #[track_caller]
+    pub fn hears(&mut self) -> Option<Value> {
+        let mut line = String::new();
+        if self.stream.read_line(&mut line).expect("an event") == 0 {
+            return None;
+        }
+        let (proof, event) = line.trim_end().split_once(' ').expect("a proof");
+        let expected = proof_of(&self.key, &self.challenge, self.number, event);
+        assert_eq!(proof, expected, "event {}", self.number);
+        self.number += 1;
+        Some(serde_json::from_str(event).expect("JSON"))
+    }
+
+    /// The first event of which this is true.
+    #[track_caller]
+    pub fn hears_that(&mut self, is_it: impl Fn(&Value) -> bool) -> Value {
+        let limit = Instant::now() + Duration::from_secs(20);
+        loop {
+            let event = self.hears().expect("the stream goes on");
+            if is_it(&event) {
+                return event;
+            }
+            assert!(Instant::now() < limit, "{event}");
+        }
     }
 }
 

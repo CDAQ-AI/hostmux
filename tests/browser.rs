@@ -27,14 +27,14 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use browser::{Browser, FAULTS, is_for_everyone, to_base64};
+use browser::{Browser, FAULTS, is_for_everyone, to_base64, watch_for};
 use hostmux::adapter::Scope;
 use hostmux::coordinator::Coordinator;
 use hostmux::coordinator::drift::{Finding, SURE};
 use hostmux::engine::simulated::{Fault, SimulatedHost};
 use hostmux::local::client::Silence;
 use hostmux::threads;
-use hostmux::ui::Ended;
+use hostmux::ui::{Ended, Limits};
 use page::{Page, limits};
 use serde_json::json;
 use support::{KEY, host, kit};
@@ -485,13 +485,18 @@ fn whoever_has_the_port_after_the_end_gets_no_key() {
         is_not_fooled(&mut browser, &got);
         browser.wait("document.querySelector('#trouble').innerText.includes('was cleared')");
         // He is not asked again, whatever is clicked.
-        let count = got.lock().expect("what he got").len();
+        // Chrome may open a connection ahead of a click, and sends nothing over it.
+        let asked = || {
+            let got = got.lock().expect("what he got");
+            got.iter().filter(|it| !it.is_empty()).count()
+        };
+        let count = asked();
         browser.type_into("[name='key:alpha:main']", KEY);
         for what in ["main .next", ".ways a", "header button"] {
             browser.click(what);
             is_not_fooled(&mut browser, &got);
         }
-        assert_eq!(got.lock().expect("what he got").len(), count);
+        assert_eq!(asked(), count);
     }
     is_for_everyone(&mut browser, "11-stranger");
 }
@@ -1097,6 +1102,262 @@ fn a_status_that_is_not_kept_current_says_so() {
     assert_eq!(got.lock().expect("what he got").len(), count, "asked again");
 }
 
+/// What stands over the page on how old it is.
+const AS_OF: &str = "document.querySelector('#as-of').innerText";
+const IS_CURRENT: &str = "document.querySelector('#as-of').innerText.includes('keeps itself current') \
+                          && document.querySelector('#page').dataset.old === undefined \
+                          && !document.querySelector('#trouble').innerText";
+
+/// A page that nothing happens to asks for nothing. The stream says that it is still current.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn an_open_status_asks_only_for_what_changed() {
+    let mut browser = Browser::start();
+    let (machine, world) = (served::ready(), World::new(1, &[]));
+    let coordinator = world.start();
+    let _page = status_of(&mut browser, &machine, &world, &coordinator);
+    world.clock.advance(Duration::from_secs(9));
+    // The time is that of the event, and nothing was asked for it.
+    browser.wait(&format!("{AS_OF}.includes('As of 2026-01-01T00:00:09Z')"));
+    assert_eq!(browser.asked_for("/now"), 0);
+    assert_eq!(browser.asked_for("/live"), 1);
+    let request = world.request("one", &[0]);
+    browser.eval(
+        "new MutationObserver(() => { window.isMarked ||= \
+         !!document.querySelector('td.changed .word'); }).observe(document.body, \
+         { subtree: true, attributes: true, childList: true })",
+    );
+    coordinator.create_hold(&cdaq(), &request).expect("a hold");
+    browser.wait(&format!("{HEADLINE} === 'GPU 0 is rented on cdaq'"));
+    // What is new has a mark, and only for a moment.
+    browser.wait("window.isMarked");
+    browser.wait("!document.querySelector('.changed')");
+    assert_eq!(browser.asked_for("/now"), 1);
+    assert_eq!(browser.asked_for("/live"), 1);
+    assert_eq!(browser.complaints(), [""; 0]);
+}
+
+/// A stream that is cut off is told with the time of the last look. It is tried again with a
+/// growing wait, and the page is drawn again once it is back.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_status_that_was_cut_off_comes_back() {
+    let mut browser = Browser::start();
+    let (machine, world) = (served::ready(), World::new(1, &[]));
+    let coordinator = world.start();
+    served::serve(&machine, &coordinator);
+    // Chrome cuts off no stream that is open, only the next one.
+    let short = Limits {
+        stream: Duration::from_millis(500),
+        ..limits()
+    };
+    let page = Page::start_at(world.clock.clone(), &machine, served::kit(), true, short);
+    browser.go(&page.link);
+    browser.click("button");
+    at(&mut browser, "/status", "status");
+    browser.wait(IS_CURRENT);
+    browser.eval(
+        "window.isSame = true; window.waits = []; const real = window.setTimeout; \
+         window.setTimeout = (what, time, ...more) => { if (time >= 1000) window.waits.push(time); \
+         return real(what, time, ...more); }",
+    );
+    browser.cut_off(true);
+    browser.wait(&format!(
+        "{AS_OF} === 'This is how it was at 2026-01-01T00:00:00Z. It is not kept current now.'"
+    ));
+    browser.wait("document.querySelector('#trouble').innerText.includes('does not answer')");
+    world.clock.advance(Duration::from_secs(9));
+    let request = world.request("one", &[0]);
+    coordinator.create_hold(&cdaq(), &request).expect("a hold");
+    browser.wait("window.waits.length >= 3");
+    let waits = browser.eval("window.waits.slice(0, 3)");
+    assert_eq!(waits, json!([1000, 2000, 4000]));
+    assert_ne!(browser.eval(HEADLINE), "GPU 0 is rented on cdaq");
+    browser.cut_off(false);
+    browser.wait(&format!("{HEADLINE} === 'GPU 0 is rented on cdaq'"));
+    browser.wait(IS_CURRENT);
+    assert_eq!(browser.eval("window.isSame"), true);
+    // It begins again with a short wait.
+    browser.eval("window.waits = []");
+    browser.cut_off(true);
+    browser.wait("window.waits.length");
+    assert_eq!(browser.eval("window.waits[0]"), 1000);
+}
+
+/// After a sleep nothing is called current before hostmux said something new, and the page does not
+/// say that hostmux is gone.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_status_that_slept_is_not_called_current() {
+    let mut browser = Browser::start();
+    let (machine, world) = (served::ready(), World::new(1, &[]));
+    let coordinator = world.start();
+    let _page = status_of(&mut browser, &machine, &world, &coordinator);
+    browser.wait(IS_CURRENT);
+    watch_for(&mut browser, "hostmux does not answer");
+    // It is woken before hostmux says something.
+    let (goes_on, waits) = std::sync::mpsc::channel::<()>();
+    let waits = Mutex::new(waits);
+    let report = serde_json::to_value(coordinator.report()).expect("JSON");
+    machine.set_coordinator(Some(Arc::new(move |_, _, _| {
+        let _ = waits.lock().expect("it").recv();
+        Ok((200, report.clone()))
+    })));
+    browser.sleep(15);
+    browser.wait(&format!("{AS_OF}.includes('It is not kept current now')"));
+    let before = browser.asked_for("/live");
+    browser.sleep(60);
+    let limit = Instant::now() + Duration::from_secs(20);
+    while browser.asked_for("/live") == before {
+        assert!(Instant::now() < limit, "it does not listen anew");
+        thread::sleep(Duration::from_millis(50));
+    }
+    drop(goes_on);
+    browser.wait(IS_CURRENT);
+    assert_eq!(browser.eval("window.wasSaid"), false);
+}
+
+/// A word that is not proven is somebody else's, however right it looks, and nothing of it is shown.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn news_without_a_proof_is_not_believed() {
+    let mut browser = Browser::start();
+    let (machine, world) = (served::ready(), World::new(1, &[]));
+    let page = status_of(&mut browser, &machine, &world, &world.start());
+    let held = json!({ "patterns": [{ "urlPattern": "*/live*" }] });
+    browser.call("Fetch.enable", held);
+    let from = browser.events.len();
+    browser.go(&format!("http://{}/status", page.address));
+    let request = browser.paused(from, "/live");
+    let seen = browser.eval("document.querySelector('#page').dataset.seen");
+    let event = json!({
+        "at": "2030-01-01T00:00:00Z", "says": "As he says.", "seen": seen, "lasts": [],
+        "again": false,
+    });
+    let body = to_base64(format!("{} {event}\n", "0".repeat(64)).as_bytes());
+    browser.call(
+        "Fetch.fulfillRequest",
+        json!({ "requestId": request, "responseCode": 200, "body": body }),
+    );
+    browser.wait(
+        "document.querySelector('#trouble').innerText.includes('is not the hostmux that made \
+         this page')",
+    );
+    assert_eq!(
+        browser.eval(AS_OF),
+        "This is how it was at 2026-01-01T00:00:00Z. It is not kept current now."
+    );
+}
+
+/// A line that breaks off after hostmux has proven itself is a lost connection. The page does not
+/// use it, and listens anew. `news_without_a_proof…` has the other case.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_line_that_breaks_off_is_no_stranger() {
+    let mut browser = Browser::start();
+    let (machine, world) = (served::ready(), World::new(1, &[]));
+    let page = status_of(&mut browser, &machine, &world, &world.start());
+    take_cookie(&mut browser, &page);
+    let key = page.key();
+    for is_proven in [true, false] {
+        browser.call(
+            "Fetch.enable",
+            json!({ "patterns": [{ "urlPattern": "*/live*" }] }),
+        );
+        let from = browser.events.len();
+        browser.go(&format!("http://{}/status", page.address));
+        let request = browser.paused(from, "/live");
+        let mut asked = browser.events[from..].iter();
+        let asked = asked.find(|it| it["params"]["requestId"] == *request);
+        let headers = &asked.expect("it")["params"]["request"]["headers"];
+        let mut headers = headers.as_object().expect("headers").iter();
+        let challenge = headers.find(|(name, _)| name.eq_ignore_ascii_case("hostmux-challenge"));
+        let challenge = challenge
+            .expect("a challenge")
+            .1
+            .as_str()
+            .expect("text")
+            .to_owned();
+        let seen = browser.eval("document.querySelector('#page').dataset.seen");
+        let event = |says: &str| {
+            json!({ "at": "2026-01-01T00:00:00Z", "says": says, "seen": seen, "lasts": [],
+                "again": false })
+            .to_string()
+        };
+        let whole = event("It is proven.");
+        let whole = format!("{} {whole}\n", page::proof_of(&key, &challenge, 0, &whole));
+        let cut = event("It broke off.");
+        let cut = format!("{} {cut}", page::proof_of(&key, &challenge, 1, &cut));
+        let body = if is_proven { whole + &cut } else { cut };
+        watch_for(&mut browser, "is not the hostmux that made");
+        browser.eval(
+            "new MutationObserver(() => { window.wasUsed ||= \
+             document.body.innerText.includes('It broke off.'); window.wasLost ||= \
+             document.querySelector('#trouble').innerText.includes('not answer'); \
+             }).observe(document.body, \
+             { subtree: true, childList: true, characterData: true })",
+        );
+        browser.call(
+            "Fetch.fulfillRequest",
+            json!({ "requestId": request, "responseCode": 200, "body": to_base64(body.as_bytes()) }),
+        );
+        browser.call("Fetch.disable", json!({}));
+        if is_proven {
+            // It says so for a second only, until it listens anew.
+            browser.wait("window.wasLost");
+            browser.wait(IS_CURRENT);
+        } else {
+            browser.wait("window.wasSaid");
+        }
+        assert_eq!(browser.eval("window.wasSaid"), !is_proven);
+        assert_eq!(browser.eval("window.wasUsed ?? false"), false);
+    }
+}
+
+/// The next stream begins without a word.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn one_stream_follows_the_other() {
+    let mut browser = Browser::start();
+    let short = Limits {
+        stream: Duration::from_millis(300),
+        ..limits()
+    };
+    let _page = Page::start(&served::ready(), served::kit(), true, short);
+    browser.go(&_page.link);
+    browser.click("button");
+    at(&mut browser, "/status", "status");
+    watch_for(&mut browser, "not kept current");
+    let limit = Instant::now() + Duration::from_secs(20);
+    while browser.asked_for("/live") < 5 {
+        assert!(Instant::now() < limit, "it does not go on");
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(browser.eval("window.wasSaid"), false);
+}
+
+/// One page too many says that it is, and is kept current once there is a place.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_page_too_many_says_so() {
+    let mut browser = Browser::start();
+    let (machine, world) = (served::ready(), World::new(1, &[]));
+    let page = status_of(&mut browser, &machine, &world, &world.start());
+    take_cookie(&mut browser, &page);
+    browser.go("about:blank");
+    let limit = Instant::now() + Duration::from_secs(20);
+    let mut all = Vec::new();
+    while all.len() < limits().listeners {
+        assert!(Instant::now() < limit, "the page keeps its place");
+        all.extend(page.listen("status").ok());
+    }
+    browser.go(&format!("http://{}/status", page.address));
+    browser.wait("document.querySelector('#trouble').innerText.includes('Too many pages')");
+    browser.wait(&format!("{AS_OF}.includes('It is not kept current now')"));
+    drop(all);
+    browser.wait(IS_CURRENT);
+}
+
 /// Each time limit of the page is this many times shorter for a test.
 const FASTER: u32 = 10;
 
@@ -1104,7 +1365,9 @@ const FASTER: u32 = 10;
 fn hurry(browser: &mut Browser) {
     browser.eval(&format!(
         "(() => {{ const real = AbortSignal.timeout.bind(AbortSignal); \
-         AbortSignal.timeout = (time) => real(time / {FASTER}); }})()"
+         AbortSignal.timeout = (time) => real(time / {FASTER}); \
+         const [now, from] = [Date.now.bind(Date), Date.now()]; \
+         Date.now = () => from + (now() - from) * {FASTER}; }})()"
     ));
 }
 
@@ -1117,11 +1380,7 @@ fn a_coordinator_that_hangs_is_told_as_that() {
     let (machine, world) = (served::ready(), World::new(1, &[]));
     let _page = status_of(&mut browser, &machine, &world, &world.start());
     hurry(&mut browser);
-    browser.eval(
-        "new MutationObserver(() => { window.wasLost ||= document.querySelector('#trouble')\
-         .innerText.includes('does not answer'); }).observe(document.body, { subtree: true, \
-         childList: true, characterData: true })",
-    );
+    watch_for(&mut browser, "hostmux does not answer");
     machine.set_coordinator(Some(Arc::new(|_, _, _| {
         // Both share the time.
         thread::sleep(Duration::from_secs(20) / FASTER);
@@ -1129,7 +1388,7 @@ fn a_coordinator_that_hangs_is_told_as_that() {
         Err(Silence::Unclear(why.to_owned()))
     })));
     browser.wait(&format!("{HEADLINE}.includes('cannot be told')"));
-    assert_eq!(browser.eval("window.wasLost ?? false"), false);
+    assert_eq!(browser.eval("window.wasSaid"), false);
 }
 
 /// Something that takes a connection and never answers does not keep the page waiting for ever,
@@ -1190,12 +1449,15 @@ fn a_stranger_is_not_asked_again() {
 fn a_late_answer_does_not_take_the_page_back() {
     let mut browser = Browser::start();
     let (machine, world) = (served::ready(), World::new(1, &[]));
-    let _page = status_of(&mut browser, &machine, &world, &world.start());
+    let coordinator = world.start();
+    let _page = status_of(&mut browser, &machine, &world, &coordinator);
     browser.eval(
         "(() => { const real = window.fetch; window.fetch = async (to, how) => { \
          const answer = await real(to, how); if (String(to).endsWith('/now')) { window.isLate = \
          true; await new Promise((go) => { window.goOn = go; }); } return answer; }; })()",
     );
+    let request = world.request("one", &[0]);
+    coordinator.create_hold(&cdaq(), &request).expect("a hold");
     browser.wait("window.isLate");
     browser.click("a[href='/change']");
     at(&mut browser, "/change", "change");

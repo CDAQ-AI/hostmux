@@ -50,6 +50,17 @@ Idle             372.7  25.9%
 
 `sudo hostmux ui` has the same figures. On a machine that is set up, "Usage" stands beside "Now" over the status, in a build that has `usage`. A sentence says which marketplace came first. Below it are two totals, the hours that were rented and what was earned. Choose one, and the charts show that. You choose the period too: 7 days, 14 days, or since setup, which is 400 days at the most and begins anew once you clear the record.
 
+**The card beside the totals is live.** It says who has each GPU now, and counts for how long it has been rented or idle. hostmux tells the page every few seconds how it is, and the page counts the seconds between. When something changes, the page loads its charts and tables again by itself, today's hours at least once a minute, and marks for a moment what is new. The card begins with one of these:
+
+| The card says | What it means |
+| --- | --- |
+| "Live. Updated" and a time | hostmux said so at that time, a few seconds ago at the most |
+| "As of" and a time | The page was made then, and does not count before it hears something |
+| "This is how it was at" and a time | The page is not kept current: the connection broke, the computer slept, the coordinator does not answer, or what is new did not arrive within 10 seconds. It counts no further, and the figures are those of that time. [It tries again by itself](web.md#how-the-machine-stands) |
+| "Since when is not known" beside a GPU | hostmux does not know since when it is so. That is not the same as no time at all. Beside a double booking, or a renter who came during a rehearsal, the card leaves the time out, because it cannot say whose time it would be |
+
+**Earnings are never live.** They are as new as the last time that hostmux asked the marketplace, which is once an hour at the most. The card has none, and the page loads them once they were read.
+
 | View | What it shows |
 | --- | --- |
 | **Marketplaces** | A row for each: its hours and share, what it earned, its rentals, and a small chart of its days. All the small charts have one scale |
@@ -68,6 +79,7 @@ Idle             372.7  25.9%
 - **Charts of earnings are in dollars.** What a marketplace pays in something else stands beside them in its own unit, in no chart and in no sum. A marketplace without a figure shows none, which is not the same as zero.
 - **No amount stands on a single rental or GPU,** because no marketplace says what one earned.
 - **Many short rentals are one block** in the Timeline if they are too close to be told apart. It has the name and the colour of the longest, and says how many more there are and whose. A renter is never drawn as a part of a GPU that was kept. The table under it has the latest 200, and the CSV up to 5000.
+- **Changing the view, the period or the measure moves the charts once.** Nothing moves by itself, and nothing moves at all if your system is set to reduce motion.
 - **To clear the record, or to turn earnings on or off,** use the buttons under "Earnings and the record". Each begins the command of that name, with the same plan and the same question.
 
 Each mark says what it is if you point at it. With the keyboard, go to a chart with Tab, and from mark to mark with the arrow keys. Every chart's figures are also in a table.
@@ -113,7 +125,7 @@ It shows its plan first, with the permission that the key needs, and changes not
 | --- | --- | --- |
 | Vast | Vast reports it for each day, split into GPUs, storage and traffic, with what it owes your account. [Nothing is estimated.](marketplaces/vast.md#earnings) | `billing_read` |
 
-hostmux cannot read what was earned on any other marketplace yet.
+hostmux cannot read what was earned on any other marketplace yet. Its hours are counted all the same, and `usage` and the page say that no earnings are read there.
 
 - **The coordinator asks at most once an hour,** with one request, and less often while the marketplace refuses or fails. If it starts again after the machine's clock was put right, it can ask once more within the hour. The question names this machine and the days, and nothing else. No figure ever leaves the machine.
 - **If a marketplace fails,** `usage` shows the last figures with the time at which they were read, and says why there are no newer ones. The hours come from the record alone and do not change.
