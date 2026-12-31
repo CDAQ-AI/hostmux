@@ -140,6 +140,10 @@ impl Look for Heard<'_> {
         self.look.find(path)
     }
 
+    fn both_ends(&self, path: &str) -> Result<Vec<Vec<u8>>, HostError> {
+        self.look.both_ends(path)
+    }
+
     fn about(&self, path: &str) -> Result<Option<About>, HostError> {
         self.look.about(path)
     }

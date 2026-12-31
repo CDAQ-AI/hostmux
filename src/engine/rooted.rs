@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{
     DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, chown, fchown,
@@ -277,6 +277,37 @@ impl<E: Exec> Look for Rooted<E> {
             uid: about.uid(),
             gid: about.gid(),
         }))
+    }
+
+    fn both_ends(&self, path: &str) -> Result<Vec<Vec<u8>>, HostError> {
+        let failed = |error: io::Error| HostError(format!("{path} cannot be read: {error}"));
+        // Neither a link nor a pipe that took its place is followed or waited for.
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK).bits())
+            .open(self.at(path)?);
+        let mut file = match file {
+            Ok(file) => file,
+            Err(error) if is_missing(&error) => return Ok(Vec::new()),
+            Err(error) => return Err(failed(error)),
+        };
+        let about = file.metadata().map_err(failed)?;
+        if !about.is_file() {
+            return Ok(Vec::new());
+        }
+        let mut read = |from: u64| -> io::Result<Vec<u8>> {
+            let mut end = Vec::new();
+            file.seek(SeekFrom::Start(from))?;
+            Read::by_ref(&mut file)
+                .take(LONGEST)
+                .read_to_end(&mut end)?;
+            Ok(end)
+        };
+        let mut ends = vec![read(0).map_err(failed)?];
+        if about.len() > LONGEST {
+            ends.push(read(about.len() - LONGEST).map_err(failed)?);
+        }
+        Ok(ends)
     }
 
     fn about(&self, path: &str) -> Result<Option<About>, HostError> {

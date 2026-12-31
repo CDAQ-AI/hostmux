@@ -1193,6 +1193,15 @@ impl Recipe for VastRecipe {
         let listing = choice.listing;
         let given_more = !choice.advanced.is_empty();
         let mut steps = vec![machine_step(Some(choice.clone()))];
+        steps.push(step(
+            "vast-self-test",
+            Phase::PreFlight,
+            "Vast's self-test, which lists this machine and ends the listing again, does not run",
+            |look, _| match install::self_test(look)? {
+                Some(number) => blocked(install::says_it_tests(&number)),
+                None => Ok(Probe::Satisfied),
+            },
+        ));
         let (recipe, keys) = (self.clone(), at.keys.clone());
         steps.push(step(
             "vast-key",
@@ -1319,6 +1328,10 @@ impl Recipe for VastRecipe {
                    it on the Friday after that through Wise, PayPal or Stripe. What is less waits \
                    for the next Friday: https://docs.vast.ai/host/payment",
         })
+    }
+
+    fn left_aside(&self, look: &dyn Look) -> Option<String> {
+        install::left_aside(look)
     }
 
     fn steps_without(&self) -> Vec<Step> {

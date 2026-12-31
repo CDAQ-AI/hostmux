@@ -68,7 +68,7 @@ The step `install-vast` runs Vast's own installer. hostmux keeps no copy of it a
 - It adds Docker's package source and installs Docker, NVIDIA's toolkit and more, and it writes the settings of Docker, containerd and apt. It gives apt Docker's key for every source, and not for Docker's alone.
 - It makes the user `vastai_kaalia`, who may do everything that root can, and the service `vastai`, and it registers the machine with your account.
 - It fetches more programs from Vast and runs them. The SHA-256 in the plan covers only the first one.
-- It starts a test of the machine that goes on after it has ended, and that has your key as an argument.
+- It starts a test of the machine that goes on after it has ended, and that has your key as an argument. [It lists the machine for rent](#vasts-self-test-lists-your-machine).
 - It registers the machine first and does the rest after that. After most failures it ends as if all had gone well.
 - If it fails, it sends logs of the machine to Vast.
 
@@ -90,10 +90,26 @@ hostmux fetches the installer from `console.vast.ai` when it makes the plan, and
 
 It may take 90 minutes. Then hostmux ends it.
 
-**Its status does not say whether it worked,** so hostmux says so only if all of this is true: it ended with status 0, it said `finish` as its last step, Vast gave the machine a number, `docker` is there, and the services `docker` and `vastai` run, for which hostmux waits up to a minute. If something of that is missing, hostmux says what, and the step counts as begun and not as done. Setup then offers Vast's installer again, with a new yes, unless the machine works by then: with the number, Docker, both services, and Vast's service saying in its log that it sends.
+**Its status does not say whether it worked,** so hostmux says so only if all of this is true: it ended with status 0, it said `finish` as its last step, Vast gave the machine a number, `docker` is there, and the services `docker` and `vastai` run, for which hostmux waits up to a minute. If something of that is missing, hostmux says what, and the step counts as begun and not as done. Setup then offers Vast's installer again, with a new yes. **It never does so on a machine where Vast's software runs,** with the number, Docker and both services:
+
+- If Vast's service says in the first or the last megabyte of its log that it sends, which is the installer's own last test, the step is done.
+- If not, hostmux says that it cannot tell, and names your ways on. Wait some minutes and run setup again. Or, if Vast's console shows the machine as one that works, run `sudo hostmux uninstall`, which forgets that the installer began, and then setup. Or, if nobody rents it, run Vast's command yourself.
+
+**Never remove a renter's container.** Vast names them `C.` and a number. Vast's installer is not run beside any container, and setup says so. That is no reason to take one away: wait until the renters have gone.
 
 - Vast's installer moves what Docker had to `/var/lib/docker-temporarily-renamed` for a while. If a run that failed left it there, setup stops and asks you to look at it first.
-- If you put the machine right by yourself after a failure and setup still offers the installer, `hostmux uninstall` forgets that it began. After that, setup goes on with Vast's software as it finds it.
+- If you go on without Vast after that, setup reminds you of those files. Images, containers and volumes in them are not in Docker any more.
+
+### Vast's self-test lists your machine
+
+What follows is what the text of Vast's `start_self_test.sh` does, as it was on 2026-12-31. The installer starts it at its end, and it goes on by itself:
+
+1. It waits ten minutes. If the machine is listed on Vast by then, it ends.
+2. If not, **it lists the machine for rent under your account,** with an end three hours later. The price is high, 96 dollars an hour for all GPUs together, but it is a real offer that anybody can take.
+3. It runs Vast's test and tells Vast whether the machine has passed.
+4. **It ends the listing,** whether the machine has passed or not, and also if the listing is one that you made meanwhile.
+
+So do not list the machine before it has ended. Setup waits for it too: while that script runs, it stops with the number of its process and changes nothing. Run it again after that. Vast's log of it is `/var/lib/vastai_kaalia/self_test.log`. If the machine starts again meanwhile, nothing ends the listing before its three hours are over: look in Vast's console.
 
 **You can always do it yourself.** Run Vast's command as its console says, and then `hostmux setup`: it finds Vast's software and goes on after it.
 

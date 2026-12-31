@@ -61,6 +61,8 @@ pub enum Item {
     },
     /// A link.
     Link,
+    /// The same, made by another user than root.
+    LinkOf(u32),
 }
 
 impl Item {
@@ -70,6 +72,7 @@ impl Item {
             Self::Program { mode, uid, .. } => (Kind::File, *mode, *uid, 0),
             Self::Directory(mode, uid, gid) => (Kind::Directory, *mode, *uid, *gid),
             Self::Link => (Kind::Other, 0o777, 0, 0),
+            Self::LinkOf(uid) => (Kind::Other, 0o777, *uid, 0),
         };
         About {
             kind,
@@ -126,6 +129,8 @@ pub struct Apt {
     pub lies: bool,
     /// What it says is so long that only the end of it can be read.
     pub is_endless: bool,
+    /// The same for what it says that it would do.
+    pub is_plan_endless: bool,
 }
 
 /// Plays a marketplace's installer: what it does to the machine with its arguments, and how it
@@ -959,13 +964,27 @@ impl Look for SimulatedHost {
             }
             Ok(match item {
                 None => Found::Nothing,
-                Some(Item::Link) => Found::Other,
+                Some(Item::Link | Item::LinkOf(_)) => Found::Other,
                 Some(Item::Program { .. }) => return Err("it is too large".to_owned()),
                 Some(Item::File(file)) if file.bytes.len() as u64 > LONGEST => {
                     return Err("it is too large".to_owned());
                 }
                 Some(Item::File(file)) => Found::File(file.clone()),
                 Some(&Item::Directory(mode, uid, gid)) => Found::Directory { mode, uid, gid },
+            })
+        })
+    }
+
+    fn both_ends(&self, path: &str) -> Result<Vec<Vec<u8>>, HostError> {
+        self.look(path, |inner| {
+            may_reach(inner, path)?;
+            let Some(Item::File(file)) = inner.content.items.get(path) else {
+                return Ok(Vec::new());
+            };
+            let (bytes, longest) = (&file.bytes, usize::try_from(LONGEST).unwrap_or(usize::MAX));
+            Ok(match bytes.len().checked_sub(longest) {
+                None | Some(0) => vec![bytes.clone()],
+                Some(from) => vec![bytes[..longest].to_vec(), bytes[from..].to_vec()],
             })
         })
     }
@@ -1647,7 +1666,10 @@ fn play_apt(content: &mut Content, long: &Long<'_>, apt: &Apt) -> Ended {
     let named: Vec<(&str, &str)> = named.filter_map(|arg| arg.split_once('=')).collect();
     if has("--simulate") {
         let names: Vec<&str> = named.iter().map(|(name, _)| *name).collect();
-        return apt_ended(0, &simulation(&names, &apt.would), "");
+        return Ended {
+            is_cut: apt.is_plan_endless,
+            ..apt_ended(0, &simulation(&names, &apt.would), "")
+        };
     }
     if apt.refuses {
         return apt_ended(

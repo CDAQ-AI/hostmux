@@ -395,6 +395,11 @@ fn an_output_is_whole_or_says_that_it_is_not() {
         ("one more\n", "the reason\n")
     );
     assert_eq!(run("exit 0", 14).log, "");
+    // A link leads to a file that is somebody else's to show.
+    assert_eq!(
+        run("echo theirs > theirs; ln -s theirs own.log", 14).log,
+        ""
+    );
 }
 
 /// A program that writes without an end is stopped.

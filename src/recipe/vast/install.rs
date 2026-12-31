@@ -6,6 +6,7 @@
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::{MACHINES, NAME, NUMBER_FILE, SOFTWARE, TITLE};
@@ -34,6 +35,9 @@ const LOG: &str = "vast_host_install.log";
 /// The log of Vast's service, and what is in it once the service has reached Vast.
 const SERVICES_LOG: &str = "/var/lib/vastai_kaalia/kaalia.log";
 const SENDS: &[u8] = b"sending";
+/// What Vast's installer starts at its end and leaves behind, and its log.
+const SELF_TEST: &str = "/var/lib/vastai_kaalia/start_self_test.sh";
+const SELF_TESTS_LOG: &str = "/var/lib/vastai_kaalia/self_test.log";
 /// Where it puts what Docker had, until that is copied.
 const MOVED_ASIDE: &str = "/var/lib/docker-temporarily-renamed";
 /// How many ports Vast wants for each GPU at the least.
@@ -113,27 +117,110 @@ fn is_there(look: &dyn Look) -> bool {
     !matches!(look.about(SOFTWARE), Ok(None)) && look.has_command(DOCKER)
 }
 
-/// Whether an installer that did not end well left a machine that works, or somebody finished
-/// it. Its own last test is that the service said that it sends, and it starts that only after
-/// Docker has passed all others. Without that it is run again.
-fn works(look: &dyn Look) -> Result<bool, HostError> {
-    let sends = match look.find(SERVICES_LOG) {
-        Ok(Found::File(file)) => file.bytes.windows(SENDS.len()).any(|it| it == SENDS),
-        _ => false,
-    };
-    Ok(sends
-        && matches!(look.find(NUMBER_FILE)?, Found::File(_))
+/// Whether Vast's software runs here: the machine has its number, and Docker and both services
+/// are there. No installer is run then, whatever became of an earlier one.
+fn runs(look: &dyn Look) -> Result<bool, HostError> {
+    Ok(matches!(look.find(NUMBER_FILE)?, Found::File(_))
         && look.has_command(DOCKER)
         && look.service(DOCKER)?.is_active
         && look.service(SERVICE)?.is_active)
 }
 
-/// Whether the step has something to do.
+/// Whether Vast's service said in its log that it sends, which is the installer's own last test.
+/// The log grows, and it says so soon and again and again.
+fn has_sent(look: &dyn Look) -> bool {
+    let ends = look.both_ends(SERVICES_LOG).unwrap_or_default();
+    let has = |end: &Vec<u8>| end.windows(SENDS.len()).any(|it| it == SENDS);
+    ends.iter().any(has)
+}
+
+/// Whether the installer is to be run.
 pub(super) fn is_due(look: &dyn Look, is_begun: bool) -> bool {
     match is_begun {
-        true => !works(look).unwrap_or(false),
+        true => !runs(look).unwrap_or(false),
         false => !is_there(look),
     }
+}
+
+/// The process that Vast's self-test runs as, which its installer starts and leaves behind.
+pub(super) fn self_test(look: &dyn Look) -> Result<Option<String>, HostError> {
+    let is_number = |name: &String| name.bytes().all(|byte| byte.is_ascii_digit());
+    for number in look.entries("/proc")?.into_iter().filter(is_number) {
+        // One that ended meanwhile has none. Its arguments have a key among them.
+        let Ok(Found::File(file)) = look.find(&format!("/proc/{number}/cmdline")) else {
+            continue;
+        };
+        let mut words = file.bytes.split(|byte| *byte == 0);
+        let (program, script) = (words.next(), words.next());
+        let program = program.and_then(|it| it.rsplit(|byte| *byte == b'/').next());
+        if !matches!(program, Some(b"bash" | b"sudo")) || script != Some(SELF_TEST.as_bytes()) {
+            continue;
+        }
+        // Anybody can start something under this name. Vast's runs as root.
+        let about = look.about(&format!("/proc/{number}"));
+        if about.is_ok_and(|it| it.is_some_and(|it| it.uid == 0)) {
+            return Ok(Some(number));
+        }
+    }
+    Ok(None)
+}
+
+/// What the host is told while it runs.
+pub(super) fn says_it_tests(number: &str) -> String {
+    format!(
+        "Vast's self-test still runs, as process {number}. Vast's installer started it. It LISTS \
+         THIS MACHINE FOR RENT on Vast for up to three hours and then ends the listing, also one \
+         that you make meanwhile. Do not list this machine before it has ended, which `ps -p \
+         {number}` shows. Then run this again. What it did is in {SELF_TESTS_LOG}"
+    )
+}
+
+/// What an installer that failed left of Docker's, for a host who goes on without Vast.
+pub(super) fn left_aside(look: &dyn Look) -> Option<String> {
+    let is_there = look.about(MOVED_ASIDE).is_ok_and(|it| it.is_some());
+    is_there.then(|| {
+        format!(
+            "Vast's installer moved what Docker had before to {MOVED_ASIDE} and did not bring it \
+             back. Images, containers and volumes in it are not in Docker now. hostmux leaves it \
+             there: look at what is in it before you delete it, and at what Vast's installer wrote \
+             into /etc/fstab"
+        )
+    })
+}
+
+/// Whether Vast names a renter's container so.
+fn is_renters(name: &str) -> bool {
+    let number = name.strip_prefix("C.").unwrap_or_default();
+    !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// Why no installer is run beside containers. Whoever reads it must not remove a renter's.
+fn says_whose(containers: &BTreeSet<String>, is_begun: bool) -> Option<String> {
+    let renters = containers.iter().find(|name| is_renters(name));
+    let name = renters.or(containers.first())?;
+    let whose = match renters {
+        Some(_) => {
+            "It has the name of a renter's on Vast. NEVER REMOVE A RENTER'S CONTAINER: their \
+                    work is in it"
+        }
+        None => {
+            "One can be a renter's: Vast names those `C.` and a number. NEVER REMOVE A \
+                 RENTER'S CONTAINER: their work is in it"
+        }
+    };
+    let begun = match is_begun {
+        true => format!(
+            ". If {MACHINES} shows this machine as one that works, `sudo hostmux uninstall` forgets \
+             that the installer began, and setup then takes Vast's software as it is"
+        ),
+        false => String::new(),
+    };
+    Some(format!(
+        "There are containers here, one of them {name}. {whose}. Vast's installer stops Docker and \
+         moves its files, so it is not run beside any. Look in {MACHINES} whether somebody rents \
+         this machine, and wait until they have gone. What is surely your own you can move to \
+         another machine or remove{begun}"
+    ))
 }
 
 /// Fetches the installer, or gives what was fetched already.
@@ -177,7 +264,10 @@ pub(super) fn install(
                Docker again. If it fails, it sends logs of this machine to Vast. While it runs, \
                and while the self-test that it starts goes on after its end, your key for it is in \
                the machine's list of processes, where whoever is logged in can see it, as with \
-               Vast's own command (https://cloud.vast.ai/host/setup/)"
+               Vast's own command (https://cloud.vast.ai/host/setup/). Ten minutes after its end that \
+               self-test LISTS THIS MACHINE FOR RENT under your account, for up to three hours, \
+               and then ends the listing, also one that you made meanwhile. Do not list this \
+               machine before it has ended. Setup waits for it"
                 .to_owned(),
         risks: Vec::new(),
         cannot_be_undone: Some(
@@ -219,8 +309,24 @@ fn probe(
         return blocked(work::says_it_runs(&number));
     }
     let is_software_there = look.about(SOFTWARE).map_err(unknown)?.is_some();
-    if (is_software_there && !is_begun && is_there(look)) || works(look).map_err(unknown)? {
+    if is_software_there && !is_begun && is_there(look) {
         return Ok(Probe::Satisfied);
+    }
+    if runs(look).map_err(unknown)? {
+        if !is_begun || has_sent(look) {
+            return Ok(Probe::Satisfied);
+        }
+        return blocked(format!(
+            "Vast's software runs here: this machine has its number, and Docker and Vast's service \
+             run. hostmux did not see its installer finish, and {SERVICES_LOG} does not say yet \
+             that the service has reached Vast. So hostmux cannot tell whether all of it is done. It \
+             does not run the installer again, and the containers here stay as they are. If the \
+             installer ended only now, wait some minutes and run setup again. If {MACHINES} shows \
+             this machine as one that works, run `sudo hostmux uninstall`, which forgets that the \
+             installer began and leaves Vast's software and every container, and then setup, which \
+             makes hostmux's own changes again. If Vast does not show it so, and nobody rents it, \
+             run Vast's command yourself, as its console says, and then setup"
+        ));
     }
     if look.about(MOVED_ASIDE).map_err(unknown)?.is_some() {
         return blocked(format!(
@@ -254,11 +360,8 @@ fn probe(
     }
     if look.has_command(DOCKER) {
         let containers = look.containers().map_err(unknown)?;
-        if let Some(name) = containers.first() {
-            return blocked(format!(
-                "There are containers here, one of them {name}. Vast's installer stops Docker and \
-                 moves its files. Remove the containers first, or move them to another machine"
-            ));
+        if let Some(why) = says_whose(&containers, is_begun) {
+            return blocked(why);
         }
     }
     let gpus = look.gpus().map_err(unknown)?.len();

@@ -23,7 +23,7 @@ use super::{Coordinator, Hands, Phase, Plan, Probe, Step, Stop, apply, record};
 use crate::clock::{Clock, ManualClock};
 use crate::coordinator::book;
 use crate::local::client::Silence;
-use crate::machine::long::{Ended, Long, OUTPUT, RUNNING};
+use crate::machine::long::{ERRORS, Ended, Long, OUTPUT, RUNNING};
 use crate::machine::{Container, Exec, Gpu, MachineError, Reading};
 use crate::recipe::machine::Machine;
 use crate::recipe::{At, Choices, Recipe};
@@ -557,6 +557,10 @@ impl Look for AsRoots<'_> {
         })
     }
 
+    fn both_ends(&self, path: &str) -> Result<Vec<Vec<u8>>, HostError> {
+        self.0.both_ends(path)
+    }
+
     fn about(&self, path: &str) -> Result<Option<About>, HostError> {
         let about = self.0.about(path)?;
         Ok(about.map(|about| About { uid: 0, ..about }))
@@ -649,7 +653,7 @@ fn lay_out(root: &Path) {
                 assert!(fs::metadata(&at).expect("a copy").len() > super::host::LONGEST);
                 *mode
             }
-            Item::Link => {
+            Item::Link | Item::LinkOf(_) => {
                 assert_eq!(path, "/etc/os-release");
                 symlink("../usr/lib/os-release", &at).expect("a link");
                 continue;
@@ -687,11 +691,13 @@ fn packages_are_read_and_the_work_is_cleared() {
         args: &args,
         variables: &[],
         limit: Duration::from_secs(1),
-        is_apart: false,
+        is_apart: true,
         log: None,
     };
     for _ in 0..2 {
-        // Neither the output of the one before is there, nor its process.
+        // Neither the output of the one before is there, nor its errors, nor its process.
+        fs::write(work.join(OUTPUT), "").expect("a file");
+        fs::write(work.join(ERRORS), "").expect("a file");
         fs::write(work.join(RUNNING), "1 1").expect("a file");
         fs::write(work.join("kept"), "").expect("a file");
         host.run_long(&long).expect("it ran");
@@ -707,6 +713,36 @@ fn packages_are_read_and_the_work_is_cleared() {
     symlink(&other, &work).expect("a link");
     let _ = host.clear_work();
     assert!(other.join("theirs").exists());
+}
+
+/// Of a log of any length the beginning and the end are read, on real files as on the simulated
+/// machine, and no link is followed.
+#[test]
+fn of_a_long_file_both_ends_are_read() {
+    let directory = TempDir::new();
+    let notes = Notes::default();
+    let real = Rooted::under(directory.path(), &notes, &notes).expect("a machine");
+    let simulated = SimulatedHost::default();
+    let longest = usize::try_from(super::host::LONGEST).expect("a length");
+    for length in [0, 5, longest, longest + 1, 3 * longest] {
+        let mut text = "x".repeat(length);
+        if length > 4 {
+            text.replace_range(..2, "be");
+            text.replace_range(length - 2.., "en");
+        }
+        fs::write(directory.path().join("log"), &text).expect("a file");
+        simulated.put("/log", &text);
+        let ends = real.both_ends("/log").expect("it is read");
+        assert!(ends == simulated.both_ends("/log").expect("it is read"));
+        assert_eq!(ends.len(), if length > longest { 2 } else { 1 });
+        assert!(ends[0] == text.as_bytes()[..length.min(longest)]);
+        assert!(text.as_bytes().ends_with(ends.last().expect("an end")));
+    }
+    symlink("log", directory.path().join("link")).expect("a link");
+    assert!(real.both_ends("/link").is_err());
+    assert_eq!(real.both_ends("/gone"), Ok(Vec::new()));
+    fs::create_dir(directory.path().join("d")).expect("a directory");
+    assert_eq!(real.both_ends("/d"), Ok(Vec::new()));
 }
 
 /// The probes find the same on real files as on the simulated machine.

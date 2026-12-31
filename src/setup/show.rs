@@ -504,7 +504,7 @@ pub(super) fn stopped_at(err: &mut dyn Write, stop: &Stop, how: &str) -> io::Res
             } else {
                 writeln!(err, "This of it is still there:")?;
                 for left in left {
-                    writeln!(err, "  - {left}")?;
+                    writeln!(err, "  - {}.", left.trim_end_matches('.'))?;
                 }
             }
             match coordinator {
@@ -566,10 +566,19 @@ pub(super) fn stop(
         "On this machine and in the record: {}.",
         steps.join(", ")
     )?;
-    writeln!(
-        err,
-        "Run `{command}` again to go on, or `hostmux uninstall` to undo it all."
-    )
+    let installed = record.changes.iter().filter(|row| row.is_install()).count();
+    let then = match installed {
+        0 => ", or `hostmux uninstall` to undo it all.",
+        all if all == record.changes.len() => {
+            ". `hostmux uninstall` does not remove what was installed: it stays, and that command \
+             forgets it and says how you remove it."
+        }
+        _ => {
+            ". `hostmux uninstall` undoes hostmux's own changes. What was installed stays, and it \
+             says how you remove that."
+        }
+    };
+    writeln!(err, "Run `{command}` again to go on{then}")
 }
 
 /// Says what an uninstall left, whoever put it there.

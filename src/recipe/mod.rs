@@ -427,6 +427,11 @@ pub trait Recipe: Send + Sync {
         Vec::new()
     }
 
+    /// What its installer left behind here, for a host who goes on without it. It stops nothing.
+    fn left_aside(&self, _: &dyn Look) -> Option<String> {
+        None
+    }
+
     /// A key that it needs to make the plan, and that is not at hand. One that only
     /// the plan's own changes need is read later.
     fn wants(&self, _: &Choices, _: &Record, _: At<'_>) -> Option<&'static str> {
@@ -892,6 +897,14 @@ impl Kit {
         connected
             .flat_map(|(entry, ..)| entry.risks.iter().filter(is_on))
             .collect()
+    }
+
+    /// What the installers of marketplaces that are not chosen left. See [`Recipe::left_aside`].
+    pub fn left_aside(&self, choices: &Choices, look: &dyn Look) -> Vec<String> {
+        let entries = self.marketplaces.iter();
+        let others = entries.filter(|it| !choices.chosen.contains_key(&it.name));
+        let recipes = others.filter_map(|it| self.recipe(&it.name));
+        recipes.filter_map(|it| it.left_aside(look)).collect()
     }
 
     /// Another plan is made. See [`Recipe::plan_anew`].

@@ -43,7 +43,7 @@ If something is missing that the rest needs, setup first does a part that only i
 | `install-driver` | Installs NVIDIA's driver from NVIDIA's package source. **You start the machine again after it.** hostmux never does |
 | `install-docker` | Installs Docker from Docker's package source |
 | `install-toolkit` | Installs NVIDIA's container toolkit from NVIDIA's package source |
-| `install-vast` | Runs Vast's own installer, with the command that Vast's console gives you, if you chose Vast. It changes Docker's storage and your disks |
+| `install-vast` | Runs Vast's own installer, with the command that Vast's console gives you, if you chose Vast. It changes Docker's storage and your disks, and Vast's self-test [lists the machine](installers.md#vasts-self-test-lists-your-machine) for a time after it |
 
 Each needs a `yes` of its own. Such a part ends with the exit status `4`, because something is left: run the same command again, with the same answers, for the next part. It asks for a price, a listing and the marketplace's other keys only once the machine is that far.
 
@@ -62,6 +62,7 @@ If you would rather install it yourself, do that, and run setup then. It takes w
 | `machine-settings` | Writes `/etc/hostmux/coordinator.json`, after the keys that it names. It also names the steps that the coordinator [looks at again](status.md#what-the-coordinator-looks-at). For this file and for the one before, a coordinator that runs already starts again, keeps every hold, and has to stay up. If it does not, the old file is put back, and setup says so if it does not run with that either. Before each new start setup looks whether it would succeed, with the program, the service, the settings, the keys and the holds that are there. If something is missing that a later step writes, the start waits for that step. If setup is cut off before a start that is due, the next setup makes it. If it is something that setup does not write, setup names it and changes nothing |
 | `machine-coordinator` | Starts the service `hostmux`, now and whenever the machine starts |
 | `vast-machine` | Looks whether Vast's software is here, and which number Vast gave this machine. It changes nothing. It also stops a run that would leave the coordinator without Vast, or with another number, while its blocks may still be there: `hostmux uninstall` comes first then |
+| `vast-self-test` | Looks whether Vast's self-test runs, which Vast's installer starts. It [lists the machine and ends the listing again](installers.md#vasts-self-test-lists-your-machine), so setup stops until it has ended. It changes nothing |
 | `vast-key` | Asks Vast what the coordinator's key can do, and refuses one that can list or price, or that cannot block. Then writes it to `/etc/hostmux/vast.key`, which only `hostmux` can read. A run that finds the key there checks it again. To give the coordinator another key, remove that file and run setup. Setup asks you to if Vast refuses the key, if it can do too much or too little, or if the file belongs to another user or others may read it |
 | `vast-listing` | Makes, changes or keeps your listing. A build that cannot list shows what to enter instead. [Listing](listing.md) has every value. It comes last, when the coordinator runs, and cannot be undone |
 

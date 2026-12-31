@@ -379,6 +379,10 @@ fn survey(
     if is_part {
         notes.push(IS_PART.to_owned());
     }
+    if matches!(task, Task::Setup) {
+        // The last one can be a reason to stop, and stays the last.
+        notes.splice(0..0, kit.left_aside(&choices, look));
+    }
     let gpus = look.gpus();
     let on_the_bus = match &gpus {
         Ok(_) => None,

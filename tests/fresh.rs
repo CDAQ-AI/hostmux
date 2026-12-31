@@ -503,6 +503,14 @@ fn an_apt_that_fails_leaves_what_the_record_says() {
         false,
     );
     bad(
+        Apt {
+            is_plan_endless: true,
+            ..of()
+        },
+        "apt said more than hostmux reads when it was asked what it would do",
+        false,
+    );
+    bad(
         Apt { lies: true, ..of() },
         "apt said that all went well, and dpkg does not show the packages",
         false,
@@ -754,6 +762,23 @@ fn an_installer_that_still_runs_is_not_run_again() {
     first.says("START THIS MACHINE AGAIN");
 }
 
+/// Once some of what is there was installed and some is hostmux's own, a failure says which of it
+/// an uninstall undoes.
+#[test]
+fn a_failure_after_an_installation_says_what_an_uninstall_undoes() {
+    let (host, kit) = (fresh(), kit());
+    run(&host, &kit, SETUP);
+    host.reboot();
+    host.set_crashes(true);
+    let failed = run(&host, &kit, SETUP);
+    assert_eq!(failed.exit, Exit::Failed, "{}", failed.text());
+    failed.says(
+        "Run `hostmux setup` again to go on. `hostmux uninstall` undoes hostmux's own changes. \
+         What was installed stays, and it says how you remove that.",
+    );
+    assert!(!failed.text().contains("undo it all"));
+}
+
 /// While an installer goes on that an earlier setup started, nothing is taken away under it.
 #[test]
 fn an_uninstall_waits_for_an_installer_that_still_runs() {
@@ -796,6 +821,15 @@ fn a_link_among_the_keys_of_other_sources_is_in_nobodys_way() {
     });
     let done = run(&host, &kit(), SETUP);
     done.says("START THIS MACHINE AGAIN");
+    // One that is not root's is somebody else's to change.
+    let host = fresh();
+    host.change(|content| {
+        let path = "/usr/share/keyrings/other.gpg".to_owned();
+        content.items.insert(path, Item::LinkOf(1000));
+    });
+    let stopped = run(&host, &kit(), SETUP);
+    assert_eq!(stopped.exit, Exit::Attention);
+    stopped.says("others than root can change /usr/share/keyrings/other.gpg");
 }
 
 /// At a terminal each step that installs has a question of its own, and a no ends it.

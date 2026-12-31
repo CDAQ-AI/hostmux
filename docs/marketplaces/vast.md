@@ -24,7 +24,7 @@ Vast knows nothing about hostmux. The coordinator watches it from your machine.
 
 A block is an instance in your Vast account with the label `hostmux-` and your machine's number. It runs `sleep` in a small public image and keeps the disk that the other marketplace's renter was promised. Do not stop or destroy it yourself: the GPUs would be on offer again until hostmux notices.
 
-If Vast's own software is missing, setup can [run Vast's installer](../installers.md#vasts-software), after a yes for that alone.
+If Vast's own software is missing, setup can [run Vast's installer](../installers.md#vasts-software), after a yes for that alone. After it Vast's self-test [lists the machine for a time and ends the listing](../installers.md#vasts-self-test-lists-your-machine), which is not hostmux's doing.
 
 ## What it never does
 
