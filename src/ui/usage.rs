@@ -15,7 +15,7 @@ use crate::setup::figures::{
     self, Block, CHARTED, Column, Figures, Measure, Money, On, Period, Read, Said, Size, Strip,
     Sum, Who, full, hours, long, moment, percent, short, weekday,
 };
-use crate::setup::glance::{Glance, GpuNow};
+use crate::setup::glance::{Glance, GpuNow, Tenant};
 use crate::usage::{Day, Month};
 
 /// Where the page is, and where the table for a spreadsheet is.
@@ -546,12 +546,15 @@ impl Shown<'_> {
     /// when a marketplace is asked.
     fn card(&self, glance: &Glance) -> Html {
         let rows = self.gpus.iter().map(|gpu| {
-            let place = gpu.holder.as_ref();
-            let place = place.and_then(|name| self.it.who.iter().find(|who| who.name == *name));
-            let ink = match (&gpu.holder, gpu.is_rented) {
-                (Some(_), true) => Ink::Of(place.and_then(|who| who.place)),
-                (Some(_), false) => Ink::Kept,
-                (None, _) => Ink::Idle,
+            let swatch = match &gpu.tenant {
+                Tenant::Nobody => charts::swatch(Ink::Idle),
+                Tenant::Kept => charts::swatch(Ink::Kept),
+                Tenant::Renter(name) => {
+                    let place = self.it.who.iter().find(|who| who.name == *name);
+                    charts::swatch(Ink::Of(place.and_then(|who| who.place)))
+                }
+                // Its place stays empty.
+                Tenant::Untold => el("span", &[], ""),
             };
             let lasts = match gpu.lasts_s {
                 Some(seconds) => el("span", &[("class", "lasts")], counted(seconds)),
@@ -563,7 +566,7 @@ impl Shown<'_> {
             };
             Html::from([
                 el("span", &[("class", "gpu")], &gpu.name),
-                charts::swatch(ink),
+                swatch,
                 el(
                     "span",
                     &[("class", "who"), ("data-figure", &gpu.id)],

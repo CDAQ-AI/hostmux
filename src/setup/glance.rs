@@ -49,6 +49,19 @@ pub struct Cell {
     pub says: String,
 }
 
+/// Who has a GPU, as far as one is to be named.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Tenant {
+    /// Nobody, and it can be taken.
+    Nobody,
+    /// A renter of this marketplace.
+    Renter(String),
+    /// It is kept for a marketplace, is being taken, or hostmux tests with it.
+    Kept,
+    /// That cannot be told, or there are two.
+    Untold,
+}
+
 /// One GPU.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GpuNow {
@@ -62,10 +75,8 @@ pub struct GpuNow {
     pub says: String,
     /// The same without how long.
     pub who: String,
-    /// The marketplace that has it, if one does.
-    pub holder: Option<String>,
-    /// It is rented.
-    pub is_rented: bool,
+    /// The same as one of a few cases.
+    pub tenant: Tenant,
     /// How long that has been so, in seconds. Nothing if it is not known.
     pub lasts_s: Option<u64>,
 }
@@ -269,7 +280,7 @@ fn of(picture: &Picture, kit: &Kit, now: Timestamp) -> Glance {
         ways,
         gpus: gpus.as_ref().map(|gpus| {
             let gpus = gpus.iter().map(|gpu| {
-                let (who, since) = tenure(kit, gpu);
+                let (tenant, who, since) = tenure(kit, gpu, &twice);
                 GpuNow {
                     id: text(&gpu["id"]),
                     name: named(gpu),
@@ -279,8 +290,7 @@ fn of(picture: &Picture, kit: &Kit, now: Timestamp) -> Glance {
                     },
                     says: who_has(kit, gpu, now),
                     who,
-                    holder: gpu["holder"].is_string().then(|| text(&gpu["holder"])),
-                    is_rented: gpu["rented"] == true,
+                    tenant,
                     // A clock that was put back says nothing of how long.
                     lasts_s: since.and_then(|it| now.unix().checked_sub(it.unix())),
                 }
@@ -306,29 +316,68 @@ fn of(picture: &Picture, kit: &Kit, now: Timestamp) -> Glance {
     }
 }
 
-/// Who has a GPU, and since when, if that is known.
-fn tenure(kit: &Kit, gpu: &Value) -> (String, Option<Timestamp>) {
+/// Who has a GPU, and since when, if that is known. It says of each GPU what [`cell`] says of it, and
+/// names nobody where that says that it is not sure.
+fn tenure(kit: &Kit, gpu: &Value, twice: &[Value]) -> (Tenant, String, Option<Timestamp>) {
     let since = time(&gpu["since"]);
     let holds = list(&gpu["holds"]);
-    let holder = &gpu["holder"];
-    let is_rented = gpu["rented"] == true;
-    if !is_rented && holds.iter().any(|it| it["kind"] == "rehearsal") {
-        return ("Tested by hostmux".to_owned(), since);
+    if holds.iter().any(|it| it["kind"] == "rehearsal") {
+        if gpu["rented"] == true {
+            let says = "Not sure: a renter came during a rehearsal";
+            return (Tenant::Untold, says.to_owned(), None);
+        }
+        let says = match holds.iter().any(is_granted) {
+            true => "Tested by hostmux",
+            false => "Being taken by hostmux for a test",
+        };
+        return (Tenant::Kept, says.to_owned(), since);
     }
-    if holder.is_null() {
+    if twice.iter().any(|it| it["gpu"] == gpu["id"]) {
+        let says = "Double booking: two renters are on it";
+        return (Tenant::Untold, says.to_owned(), None);
+    }
+    if gpu["holder"].is_null() {
         return match gpu["available"] == true {
-            true => ("Idle".to_owned(), time(&gpu["idle_since"])),
-            false => ("In use, and nobody holds it".to_owned(), None),
+            true => (Tenant::Nobody, "Idle".to_owned(), time(&gpu["idle_since"])),
+            false => {
+                let says = "In use, and nobody holds it";
+                (Tenant::Untold, says.to_owned(), None)
+            }
         };
     }
-    let who = title(kit, &text(holder));
-    let is_theirs = |it: &Value| it["marketplace"] == *holder && is_granted(it);
-    let who = match (is_rented, holds.iter().any(is_theirs)) {
-        (true, _) => format!("Rented on {who}"),
-        (_, true) => format!("Kept for {who}, no renter"),
-        _ => format!("Being taken for {who}"),
-    };
-    (who, since)
+    let holder = text(&gpu["holder"]);
+    let who = title(kit, &holder);
+    match stage(gpu) {
+        Stage::Rented => (Tenant::Renter(holder), format!("Rented on {who}"), since),
+        Stage::Taken => (Tenant::Kept, format!("Being taken for {who}"), since),
+        Stage::Kept => (Tenant::Kept, format!("Kept for {who}, no renter"), since),
+    }
+}
+
+/// How far whoever has a GPU has come with it.
+enum Stage {
+    /// A renter is on it.
+    Rented,
+    /// A hold is asked for and not granted yet, also if the GPU is kept for the same marketplace.
+    Taken,
+    /// It is only kept.
+    Kept,
+}
+
+fn stage(gpu: &Value) -> Stage {
+    let holds = list(&gpu["holds"]);
+    let mut theirs = holds
+        .iter()
+        .filter(|it| it["marketplace"] == gpu["holder"])
+        .peekable();
+    // Whoever has it has a hold that was granted, or a renter whom the marketplace showed.
+    if gpu["rented"] == true {
+        Stage::Rented
+    } else if theirs.peek().is_some() && theirs.all(is_granted) {
+        Stage::Kept
+    } else {
+        Stage::Taken
+    }
 }
 
 /// What a GPU is called.
@@ -444,12 +493,10 @@ fn cell(
     let holder = &gpu["holder"];
     let whose = (!holder.is_null()).then(|| {
         let who = title(kit, &text(holder));
-        // Whoever has it has a hold that was granted, or a renter whom the marketplace showed.
-        let is_theirs = |it: &Value| it["marketplace"] == *holder && is_granted(it);
-        match (is_rented, holds.iter().any(is_theirs)) {
-            (true, _) => format!("Rented on {who}"),
-            (_, true) => format!("Kept for {who}"),
-            _ => format!("Being taken for {who}, not granted yet"),
+        match stage(gpu) {
+            Stage::Rented => format!("Rented on {who}"),
+            Stage::Kept => format!("Kept for {who}"),
+            Stage::Taken => format!("Being taken for {who}, not granted yet"),
         }
     });
     if gpu["index"].is_null() {
@@ -714,6 +761,213 @@ mod tests {
             words(&cells(&free, &ends, &no)),
             ["Being unblocked", "Free"]
         );
+    }
+
+    /// The card on the page of usage, and the grid: what one says of a GPU, the other does not deny.
+    /// Here is every state that a cell tells apart, but for those that are of a marketplace alone.
+    #[test]
+    fn the_card_says_what_the_cells_say() {
+        let kit = Kit::new(Vec::new(), |_| true, Vec::new());
+        let none = json!({});
+        let since = json!({ "since": "1970-01-12T13:46:30Z" });
+        let two = |kind, phase| with(held(0, "two", kind, phase), &since);
+        let with_holds = |holder: &str, is_rented: bool, holds: &[Value]| {
+            let more = json!({ "holder": holder, "class": "on_demand", "available": false,
+                "rented": is_rented, "holds": holds });
+            with(gpu(0, &more), &since)
+        };
+        let kept = |of| hold(of, "standing", "granted");
+        let asked = |of| hold(of, "renter", "pending");
+        let test = |phase| hold("hostmux", "rehearsal", phase);
+        let idle = json!({ "idle_since": "1970-01-12T13:46:30Z" });
+        let both = json!([{ "gpu": "gpu-0", "marketplaces": ["one", "two"] }]);
+        let met = json!([{ "gpu": "gpu-0", "marketplaces": ["hostmux", "two"] }]);
+        let other = json!([{ "gpu": "gpu-1", "marketplaces": ["one", "two"] }]);
+        let no = json!([]);
+        let rented = |of: &str| Tenant::Renter(of.to_owned());
+        let taken = "Being taken for two";
+        let not_sure = "Not sure: a renter came during a rehearsal";
+        let twice = "Double booking: two renters are on it";
+        let there = "Being blocked";
+        for (gpu, booked, cells_say, tenant, who, is_timed) in [
+            (
+                gpu(0, &idle),
+                &no,
+                ["Free"; 2],
+                Tenant::Nobody,
+                "Idle",
+                true,
+            ),
+            (
+                gpu(0, &none),
+                &no,
+                ["Free"; 2],
+                Tenant::Nobody,
+                "Idle",
+                false,
+            ),
+            (
+                gpu(0, &json!({ "available": false })),
+                &no,
+                ["In use"; 2],
+                Tenant::Untold,
+                "In use, and nobody holds it",
+                false,
+            ),
+            (
+                two("renter", "granted"),
+                &no,
+                [there, "Rented"],
+                rented("two"),
+                "Rented on two",
+                true,
+            ),
+            // Only the marketplace showed that renter.
+            (
+                with_holds("two", true, &[]),
+                &no,
+                [there, "Rented"],
+                rented("two"),
+                "Rented on two",
+                true,
+            ),
+            (
+                two("renter", "pending"),
+                &no,
+                [there, "Being taken"],
+                Tenant::Kept,
+                taken,
+                true,
+            ),
+            (
+                two("standing", "pending"),
+                &no,
+                [there, "Being taken"],
+                Tenant::Kept,
+                taken,
+                true,
+            ),
+            (
+                two("standing", "granted"),
+                &no,
+                [there, "Kept for it"],
+                Tenant::Kept,
+                "Kept for two, no renter",
+                true,
+            ),
+            // It is kept for them, and now a renter of theirs comes.
+            (
+                with_holds("two", false, &[kept("two"), asked("two")]),
+                &no,
+                [there, "Being taken"],
+                Tenant::Kept,
+                taken,
+                true,
+            ),
+            // The same once they are there.
+            (
+                with_holds(
+                    "two",
+                    true,
+                    &[kept("two"), hold("two", "renter", "granted")],
+                ),
+                &no,
+                [there, "Rented"],
+                rented("two"),
+                "Rented on two",
+                true,
+            ),
+            // A renter is on what is kept for somebody else, and one is there for whom another
+            // has to make way.
+            (
+                with_holds("one", true, &[kept("two")]),
+                &no,
+                ["Rented", "Not given out"],
+                rented("one"),
+                "Rented on one",
+                true,
+            ),
+            (
+                with_holds("one", true, &[asked("two")]),
+                &no,
+                ["Rented", "Being taken"],
+                rented("one"),
+                "Rented on one",
+                true,
+            ),
+            (
+                with(two("renter", "granted"), &json!({ "index": null })),
+                &no,
+                ["Gone"; 2],
+                rented("two"),
+                "Rented on two",
+                true,
+            ),
+            (
+                with_holds("hostmux", false, &[test("granted")]),
+                &no,
+                ["Rehearsal"; 2],
+                Tenant::Kept,
+                "Tested by hostmux",
+                true,
+            ),
+            (
+                with_holds("hostmux", false, &[test("pending")]),
+                &no,
+                ["Rehearsal"; 2],
+                Tenant::Kept,
+                "Being taken by hostmux for a test",
+                true,
+            ),
+            (
+                with_holds("hostmux", true, &[test("granted")]),
+                &no,
+                ["Not sure"; 2],
+                Tenant::Untold,
+                not_sure,
+                false,
+            ),
+            (
+                with_holds("hostmux", true, &[test("granted")]),
+                &met,
+                ["Not sure", "Double booking"],
+                Tenant::Untold,
+                not_sure,
+                false,
+            ),
+            (
+                two("renter", "granted"),
+                &both,
+                ["Double booking"; 2],
+                Tenant::Untold,
+                twice,
+                false,
+            ),
+            // Another GPU has the two.
+            (
+                two("renter", "granted"),
+                &other,
+                [there, "Rented"],
+                rented("two"),
+                "Rented on two",
+                true,
+            ),
+        ] {
+            let found = cells(std::slice::from_ref(&gpu), &watched(&none), booked);
+            assert_eq!(words(&found), cells_say, "{gpu}");
+            let card = tenure(&kit, &gpu, &list(booked));
+            let is_known = card.2.is_some();
+            assert_eq!(
+                (card.0, &*card.1, is_known),
+                (tenant, who, is_timed),
+                "{gpu}"
+            );
+            // Nor does the cell of another marketplace say that it is kept while it is taken.
+            for cell in &found {
+                let is_kept = cell.says.contains("Kept for two") || cell.word == "Kept for it";
+                assert!(!is_kept || who.starts_with("Kept"), "{gpu}: {}", cell.says);
+            }
+        }
     }
 
     /// Each other word that a cell can have, in the state that it is for.

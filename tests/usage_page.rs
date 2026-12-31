@@ -33,6 +33,8 @@ use std::time::{Duration, Instant};
 
 use hostmux::adapter::Scope;
 use hostmux::clock::{Clock, ManualClock, Timestamp};
+use hostmux::coordinator::book::Kind;
+use hostmux::coordinator::{Caller, HoldRequest};
 use hostmux::engine::simulated::SimulatedHost;
 use hostmux::local::client::Silence;
 use hostmux::names::Class;
@@ -46,7 +48,7 @@ use serde_json::{Value, json};
 use fixed::{Says, amount, kit};
 use page::{Page, Reply, limits};
 use scene::Scene;
-use world::name;
+use world::{cdaq, name};
 
 const VIEWS: [&str; 6] = [
     "marketplaces",
@@ -2095,6 +2097,83 @@ fn the_card_never_says_no_time_for_what_is_not_known() {
     let mut ear = page.listen("usage").expect("a stream");
     let lasts = ear.hears().expect("an event")["lasts"].clone();
     assert_eq!(lasts, json!([null, null, null, null, 0, 0, 0]));
+}
+
+/// What the real coordinator reports while a renter comes to what is kept for them, when one comes
+/// during a rehearsal, and when there are two. The card does not deny what the status says.
+#[test]
+fn the_card_and_the_status_agree_when_it_matters() {
+    let grid = |page: &Page| page.get("/status").whole_text();
+    // GPU 1 was not blocked yet, so the whole hold waits for that.
+    let scene = Scene::new(2);
+    let standing = HoldRequest {
+        kind: Kind::Standing,
+        marketplace: Some(name("cdaq")),
+        ..scene.world.request("kept", &[0])
+    };
+    let kept = scene.coordinator.create_hold(&Caller::Host, &standing);
+    kept.expect("a hold");
+    scene.go(3600);
+    let page = page_of(&scene);
+    assert!(card(&page.get("/usage")).contains("GPU 0 Kept for Alpha, no renter 01:00:00"));
+    let (tell, told) = std::sync::mpsc::channel::<()>();
+    let (goes_on, waits) = std::sync::mpsc::channel::<()>();
+    scene.world.markets[0].before_next_block(move |_| {
+        let _ = tell.send(());
+        let _ = waits.recv();
+    });
+    let request = scene.world.request("one", &[0, 1]);
+    thread::scope(|scope| {
+        let asks = scope.spawn(|| scene.coordinator.create_hold(&cdaq(), &request));
+        told.recv().expect("a block is asked for");
+        scene.world.clock.advance(Duration::from_secs(5));
+        thread::sleep(2 * limits().look);
+        let shown = card(&page.get("/usage"));
+        assert!(
+            shown.contains("GPU 0 Being taken for Alpha 00:00:05"),
+            "{shown}"
+        );
+        assert!(
+            grid(&page).contains("Being taken Not granted yet, for 5 s"),
+            "{}",
+            grid(&page)
+        );
+        drop(goes_on);
+        asks.join().expect("it ends").expect("a hold")
+    });
+
+    for is_rehearsal in [true, false] {
+        let scene = Scene::new(1);
+        let (caller, request) = match is_rehearsal {
+            true => (Caller::Host, scene.world.rehearsal("test", 0)),
+            false => (cdaq(), scene.world.request("one", &[0])),
+        };
+        let hold = scene.coordinator.create_hold(&caller, &request);
+        hold.expect("a hold");
+        scene.go(300);
+        let gpu = scene.world.gpu(0);
+        scene.world.markets[0].rent_through_a_block(&gpu, Class::Interruptible);
+        scene.go(5);
+        scene.coordinator.tick();
+        let page = page_of(&scene);
+        let status = grid(&page);
+        assert!(status.contains("DOUBLE BOOKING"), "{status}");
+        let says = match is_rehearsal {
+            true => "Not sure: a renter came during a rehearsal",
+            false => "Double booking: two renters are on it",
+        };
+        assert!(
+            status.contains(says.split(':').next().expect("a word")),
+            "{status}"
+        );
+        let shown = page.get("/usage");
+        let row = format!("GPU 0 {says} Since when is not known");
+        assert!(card(&shown).ends_with(&row), "{}", card(&shown));
+        // No colour names a marketplace either.
+        let live = shown.body.split_once("class=\"live\"").expect("a card").1;
+        let live = live.split("</section>").next().expect("its end");
+        assert!(!live.contains("class=\"swatch\""), "{live}");
+    }
 }
 
 /// The page is drawn again for a hold, for earnings that were read and for each minute, and not
