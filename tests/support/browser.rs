@@ -206,7 +206,10 @@ impl Browser {
     #[track_caller]
     pub fn click(&mut self, selector: &str) {
         let selector = json!(selector);
-        self.wait(&format!("document.querySelector({selector})"));
+        // Its style sheet can come after its text, and moves the element away from under the click.
+        self.wait(&format!(
+            "document.readyState === 'complete' && document.querySelector({selector})"
+        ));
         let at = self.eval(&format!(
             "(() => {{ const e = document.querySelector({selector}); e.scrollIntoView({{block: \
              'center', behavior: 'instant'}}); const r = e.getBoundingClientRect(); \
