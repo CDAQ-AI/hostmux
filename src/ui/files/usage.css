@@ -381,6 +381,11 @@
   pointer-events: none;
 }
 
+/* It stays in the page while it says nothing, so that a screen reader hears its first words. */
+.tip:empty {
+  clip-path: inset(50%);
+}
+
 .strips {
   display: grid;
   grid-template-columns: minmax(3.5rem, max-content) minmax(0, 1fr);

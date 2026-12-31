@@ -167,11 +167,7 @@ pub(super) struct Scale {
 /// The box around a drawing. `usage.js` goes through its marks with the arrow keys.
 fn chart(class: &str, name: &str, inside: impl Into<Html>) -> Html {
     let class = format!("chart {class}");
-    let tip = el(
-        "p",
-        &[("class", "tip"), ("role", "status"), ("hidden", "")],
-        "",
-    );
+    let tip = el("p", &[("class", "tip"), ("role", "status")], "");
     let about = [
         ("class", class.as_str()),
         ("role", "group"),
@@ -516,11 +512,13 @@ pub(super) fn round_scale(most: f64) -> Scale {
     let steps = [1.0, 2.0, 2.5, 5.0, 10.0].map(|it| it * power);
     let step = steps.into_iter().find(|step| step * 4.0 >= most);
     let step = step.unwrap_or(power * 10.0);
-    let decimals = if step >= 1.0 && step.fract() == 0.0 {
-        0
-    } else {
-        2
+    // As many decimals as tell each line from the next.
+    let is_whole = |decimals: &i32| {
+        let step = step * 10_f64.powi(*decimals);
+        (step - step.round()).abs() < 1e-6
     };
+    let decimals = (0..9).find(is_whole).unwrap_or(9);
+    let decimals = usize::try_from(decimals).unwrap_or(0);
     let ticks = (0..=4).map(|at| {
         let at = f64::from(at) * step;
         (at, format!("{at:.decimals$}"))

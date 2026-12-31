@@ -15,7 +15,7 @@ use crate::setup::figures::{
     hours, long, moment, percent, short, weekday,
 };
 use crate::setup::glance::GpuNow;
-use crate::usage::{DAY, Day, Month};
+use crate::usage::{Day, Month};
 
 /// Where the page is, and where the table for a spreadsheet is.
 pub(super) const PATH: &str = "/usage";
@@ -206,10 +206,10 @@ pub(super) fn switch(is_usage: bool) -> Html {
     )
 }
 
-fn choice(class: &str, path: &str, is_here: bool, inside: impl Into<Html>) -> Html {
+fn choice(id: &str, path: &str, is_here: bool, inside: impl Into<Html>) -> Html {
     let mut about = vec![("href", path)];
-    if !class.is_empty() {
-        about.push(("class", class));
+    if !id.is_empty() {
+        about.push(("id", id));
     }
     if is_here {
         about.push(("aria-current", "true"));
@@ -390,7 +390,8 @@ impl Shown<'_> {
                 ..self.asked.with_view(self.asked.view)
             };
             let is_here = period == self.asked.period;
-            choice("", &asked.address(), is_here, period.title())
+            let id = format!("period-{}", period.name());
+            choice(&id, &asked.address(), is_here, period.title())
         });
         el(
             "nav",
@@ -450,6 +451,9 @@ impl Shown<'_> {
             }
             Some(_) => money.push("All of it is reported by the marketplaces.".to_owned()),
             None => {}
+        }
+        if it.earned_before_record() {
+            money.push("Some of it is of days before the record began.".to_owned());
         }
         for other in it.earned_otherwise() {
             money.push(format!("Beside it {}.", other.in_words()));
@@ -632,7 +636,7 @@ impl Shown<'_> {
     }
 
     /// What a chart of days has under it: who is who, and each state that is in it.
-    fn legend(&self, columns: &[Column], has_blank: bool) -> Html {
+    fn legend(&self, columns: &[Column]) -> Html {
         let mut all = Vec::new();
         match self.asked.measure {
             Measure::Hours => {
@@ -641,9 +645,7 @@ impl Shown<'_> {
                 if columns.iter().any(|it| it.kept_s > 0) {
                     all.push((Ink::Kept, "Kept or tested".to_owned()));
                 }
-                if !has_blank {
-                    all.push((Ink::Idle, "Idle".to_owned()));
-                }
+                all.push((Ink::Idle, "Idle".to_owned()));
                 let is_missing = |it: &Column| it.missing_s > 0 || !it.is_known;
                 if columns.iter().any(is_missing) {
                     all.push((Ink::NotRecorded, "Not recorded".to_owned()));
@@ -668,14 +670,7 @@ impl Shown<'_> {
                 }
             }
         }
-        let blank = (has_blank && self.asked.measure == Measure::Hours).then(|| {
-            el(
-                "p",
-                &[("class", "hint")],
-                "What is blank up to the line was idle.",
-            )
-        });
-        Html::from([legend(all), blank.into()])
+        legend(all)
     }
 
     /// All that is known of a day or a week, a line for each.
@@ -699,7 +694,7 @@ impl Shown<'_> {
             }
         }
         match self.asked.measure {
-            Measure::Hours if !column.is_known => lines.push("Before the record began".to_owned()),
+            Measure::Hours if !column.is_known => lines.push(column.unknown.to_owned()),
             Measure::Hours => {
                 if column.kept_s > 0 {
                     lines.push(format!("Kept or tested {}", hours(column.kept_s)));
@@ -736,15 +731,6 @@ impl Shown<'_> {
             }
         });
         columns.collect()
-    }
-
-    /// What of a column nobody knows, for every GPU.
-    fn missing(&self, column: &Column) -> f64 {
-        let days = column.last.number() - column.first.number() + 1;
-        match column.is_known {
-            true => real(column.missing_gpu_s),
-            false => real(days * DAY * self.it.answer.gpus.len() as u64),
-        }
     }
 
     fn marketplaces(&self) -> Html {
@@ -796,7 +782,7 @@ impl Shown<'_> {
                 small(&who.title, &|column| {
                     let size = column.size(place, measure);
                     let says = match (&size, column.is_known, measure) {
-                        (_, false, Measure::Hours) => "Before the record began".to_owned(),
+                        (_, false, Measure::Hours) => column.unknown.to_owned(),
                         (Some(size), ..) => size.text.clone(),
                         (None, ..) => "No figure".to_owned(),
                     };
@@ -818,7 +804,7 @@ impl Shown<'_> {
                     small(name, &|column| {
                         let says = match column.is_known {
                             true => hours(column.idle_s),
-                            false => "Before the record began".to_owned(),
+                            false => column.unknown.to_owned(),
                         };
                         (vec![(Ink::Idle, real(column.idle_s))], says)
                     })
@@ -857,7 +843,13 @@ impl Shown<'_> {
             el("p", &[("class", "hint")], scale),
             self.estimates().into(),
             self.beside().into(),
-            more("The figures as a table", self.table_of_marketplaces()),
+            more(
+                "The figures as a table",
+                [
+                    self.table_of_marketplaces(),
+                    self.table_of_columns(&columns, is_weeks),
+                ],
+            ),
         ])
     }
 
@@ -1023,7 +1015,7 @@ impl Shown<'_> {
             row.push(or_dash(it.kept_s));
             row.push(or_dash(it.idle_s));
             row.push(match (it.is_known, it.missing_s) {
-                (false, _) => "before the record".into(),
+                (false, _) => it.unknown.to_lowercase().into(),
                 (true, 0) => "-".into(),
                 (true, missing) => long(missing).into(),
             });
@@ -1053,7 +1045,8 @@ impl Shown<'_> {
             }
             if measure == Measure::Hours {
                 parts.push((Ink::Kept, real(column.kept_s)));
-                parts.push((Ink::NotRecorded, self.missing(column)));
+                parts.push((Ink::Idle, real(column.idle_s)));
+                parts.push((Ink::NotRecorded, real(column.missing_gpu_s)));
             }
             charts::Column { parts, ..bare }
         });
@@ -1073,7 +1066,7 @@ impl Shown<'_> {
         };
         Html::from([
             title(&name),
-            self.legend(&columns, true),
+            self.legend(&columns),
             charts::columns(&name, &drawn, &scale, 220.0),
             self.beside().into(),
             more(
@@ -1215,7 +1208,11 @@ impl Shown<'_> {
             On::NotRecorded => Ink::NotRecorded,
         };
         let says = (block.on != On::Idle).then(|| {
-            let mut says = format!("{}\n{gpu}, {}", it.name_of(block.on), times(block, on));
+            let mut says = format!(
+                "{}\n{gpu}, {}",
+                it.name_of(block.on),
+                times(block, on, it.not_ended())
+            );
             if let Some(ended) = block.ended {
                 let lasted = ended.unix().saturating_sub(block.since.unix());
                 says.push_str(&format!("\n{}", long(lasted)));
@@ -1341,7 +1338,7 @@ impl Shown<'_> {
             let to = rental.ended.map(|at| moment(at, on));
             vec![
                 Html::from(moment(rental.since, on)),
-                to.unwrap_or_else(|| "still there".to_owned()).into(),
+                to.unwrap_or_else(|| it.not_ended().to_owned()).into(),
                 it.name_of(it.on(rental)).into(),
                 gpus.join(", ").into(),
                 lasted.unwrap_or_default().into(),
@@ -1350,7 +1347,11 @@ impl Shown<'_> {
         let rows: Vec<Vec<Html>> = rows.collect();
         let head = heads(&["From", "To", "Marketplace", "GPUs", "Lasted"]);
         let says = (left_out > 0).then(|| {
-            let says = format!("These are the latest {MOST_ROWS}. The CSV has {count}.");
+            let csv = match on {
+                Some(_) => String::new(),
+                None => format!(" The CSV has {count}."),
+            };
+            let says = format!("These are the latest {MOST_ROWS}.{csv}");
             el("p", &[("class", "hint")], says)
         });
         match rows.is_empty() {
@@ -1367,7 +1368,7 @@ impl Shown<'_> {
         let shown = month_of(open);
         let months = it.months();
         let at = months.iter().position(|month| *month == shown);
-        let way = |at: Option<usize>, words: &str| {
+        let way = |at: Option<usize>, id: &str, words: &str| {
             let month = at.and_then(|at| months.get(at))?;
             let asked = Asked {
                 month: Some(*month),
@@ -1377,13 +1378,21 @@ impl Shown<'_> {
             let words = format!("{words}: {}", figures::month(*month));
             Some(el(
                 "a",
-                &[("class", "button quiet"), ("href", &asked.address())],
+                &[
+                    ("class", "button quiet"),
+                    ("id", id),
+                    ("href", &asked.address()),
+                ],
                 words,
             ))
         };
         let ways = [
-            way(at.and_then(|at| at.checked_sub(1)), "Before"),
-            way(at.map(|at| at + 1), "After"),
+            way(
+                at.and_then(|at| at.checked_sub(1)),
+                "month-before",
+                "Before",
+            ),
+            way(at.map(|at| at + 1), "month-after", "After"),
         ];
         let ways: Vec<Html> = ways.into_iter().flatten().collect();
         let ways = (!ways.is_empty()).then(|| el("div", &[("class", "ways")], Html::from(ways)));
@@ -1428,11 +1437,10 @@ impl Shown<'_> {
             ]),
         );
         let legend = match self.asked.measure {
-            Measure::Hours => self.legend(&it.days, false),
-            Measure::Earned => Html::from([
-                self.legend(&it.days, false),
-                self.nothing_in_dollars().into(),
-            ]),
+            Measure::Hours => self.legend(&it.days),
+            Measure::Earned => {
+                Html::from([self.legend(&it.days), self.nothing_in_dollars().into()])
+            }
         };
         let (columns, is_weeks) = (&it.days, false);
         let month = el(
@@ -1690,7 +1698,7 @@ impl Shown<'_> {
 }
 
 /// Since when and until when a block goes.
-fn times(block: &Block, on: Option<Day>) -> String {
+fn times(block: &Block, on: Option<Day>, not_ended: &str) -> String {
     let since = moment(block.since, on);
     match block.ended {
         Some(ended) => {
@@ -1698,7 +1706,7 @@ fn times(block: &Block, on: Option<Day>) -> String {
             let on = on.or(Some(Day::of(block.since)));
             format!("{since} to {}", moment(ended, on))
         }
-        None => format!("since {since}, still there"),
+        None => format!("since {since}, {not_ended}"),
     }
 }
 

@@ -25,7 +25,7 @@
   };
 
   const hide = (chart) => {
-    chart.querySelector(".tip").hidden = true;
+    chart.querySelector(".tip").textContent = "";
     chart.querySelector(".spot.on")?.classList.remove("on");
   };
 
@@ -35,7 +35,6 @@
     mark.classList.add("on");
     const says = words(mark);
     if (tip.textContent !== says) tip.textContent = says;
-    tip.hidden = false;
     // Beside the mark or under it, and never out of the chart.
     const [room, at] = [chart.getBoundingClientRect(), mark.getBoundingClientRect()];
     const isStrip = chart.classList.contains("strips");
@@ -96,6 +95,18 @@
     if (chart && !chart.contains(event.relatedTarget)) hide(chart);
   });
 
+  // htmx leaves the focus on what has the same id in the new page. If nothing has, such as the way
+  // to the month after the last one, it goes to the view, and not to the start of the page.
+  let last = "";
+  document.addEventListener("htmx:before:swap", () => {
+    last = document.activeElement?.id ?? "";
+  });
+
   document.addEventListener("DOMContentLoaded", settle);
-  document.addEventListener("htmx:after:swap", settle);
+  document.addEventListener("htmx:after:swap", () => {
+    settle();
+    const isLost = last && !document.getElementById(last);
+    if (isLost) document.getElementById("view")?.focus();
+    last = "";
+  });
 })();

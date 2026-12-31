@@ -140,8 +140,47 @@ fn the_views_work_with_keys_alone() {
     );
     browser.eval("history.back()");
     shows(&mut browser, "trend");
+    browser.eval("document.querySelector('#period-all').focus()");
+    browser.press("Enter");
+    browser.wait("location.search.includes('period=all')");
+    browser.wait("document.activeElement.id === 'period-all'");
     assert_eq!(browser.complaints(), [""; 0]);
     drop(page);
+}
+
+/// If what had the focus is not in the next page, the focus goes to the view.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn the_focus_is_never_lost() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(1);
+    scene.go(3600);
+    let page = opened(&mut browser, &scene);
+    at(&mut browser, &address(&page, "calendar", "hours", "14"));
+    browser.eval("document.querySelector('#month-before').focus()");
+    browser.press("Enter");
+    browser.wait("location.search.includes('month=2025-12')");
+    browser.wait("document.activeElement.id === 'view'");
+    assert_eq!(
+        browser.eval("document.querySelector('#month-before')"),
+        serde_json::Value::Null
+    );
+}
+
+/// A table that cannot be made is no file, and the page does not say that hostmux is gone.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_file_that_is_not_there_is_told_as_that() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(1);
+    scene.go(3600);
+    let page = opened(&mut browser, &scene);
+    at(&mut browser, &address(&page, "days", "hours", "14"));
+    scene.host.set_coordinator(None);
+    // What the page knew is forgotten after a moment.
+    std::thread::sleep(limits().look + std::time::Duration::from_millis(50));
+    browser.click(".csv");
+    browser.wait("document.querySelector('#trouble').innerText.includes('no such file')");
 }
 
 /// Each mark says what it is, to a pointer and to the arrow keys, and never outside of the window.
@@ -165,7 +204,7 @@ fn each_mark_is_reached_with_the_keys() {
             browser.press("Tab");
         }
         let tip = "(() => { const tip = document.activeElement.querySelector('.tip'); \
-                   return tip.hidden ? '' : tip.innerText; })()";
+                   return tip.textContent; })()";
         let count = "document.activeElement.querySelectorAll('.spot').length";
         let count = browser.eval(count).as_u64().expect("a number");
         assert!(count > 10, "{view}");
@@ -177,7 +216,7 @@ fn each_mark_is_reached_with_the_keys() {
         for _ in 1..count {
             browser.press("ArrowRight");
             seen.push(browser.eval(tip));
-            let fits = "(() => { const at = document.querySelector('.tip:not([hidden])')\
+            let fits = "(() => { const at = document.querySelector('.tip:not(:empty)')\
                         .getBoundingClientRect(); return at.left >= 0 && at.right <= innerWidth; })()";
             assert_eq!(
                 browser.eval(fits),
@@ -268,14 +307,6 @@ fn the_figures_can_be_kept_as_a_file() {
         }
         browser.click(".csv");
         let file = kept.path().join("hostmux-days-2026-01-14-2026-01-20.csv");
-        let begin = std::time::Instant::now();
-        while !file.exists() {
-            assert!(
-                begin.elapsed().as_secs() < 10,
-                "no file, scripts off: {is_off}"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
         let args = [
             "--from",
             "2026-01-14",
@@ -285,7 +316,16 @@ fn the_figures_can_be_kept_as_a_file() {
             "--csv",
         ];
         let table = scene.run(&[&["usage"], &args[..]].concat()).out;
-        assert_eq!(std::fs::read_to_string(&file).expect("the file"), table);
+        let begin = std::time::Instant::now();
+        // The browser makes the file first and fills it then.
+        while std::fs::read_to_string(&file).unwrap_or_default() != table {
+            let there = std::fs::read_to_string(&file);
+            assert!(
+                begin.elapsed().as_secs() < 10,
+                "scripts off: {is_off}: {there:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         shows(&mut browser, "days");
     }
 }

@@ -17,7 +17,7 @@ use crate::engine::host::Look;
 use crate::names::GpuId;
 use crate::recipe::Kit;
 use crate::text::printable;
-use crate::usage::answer::{Answer, DayRow, Rental};
+use crate::usage::answer::{Answer, DayRow, Rental, Seen};
 use crate::usage::earnings::{Earned, Payout, Source};
 use crate::usage::money::Amount;
 use crate::usage::{DAY, Day, KEPT_DAYS, Month};
@@ -247,6 +247,8 @@ pub struct Column {
     pub is_open: bool,
     /// Something of it was recorded, or could have been.
     pub is_known: bool,
+    /// What to say if not.
+    pub unknown: &'static str,
     /// Seconds in which renters had GPUs, for each marketplace.
     pub rented_s: Vec<u64>,
     /// Seconds in which GPUs were kept, or tested with.
@@ -442,7 +444,7 @@ fn now(clock: Option<&dyn Clock>) -> Timestamp {
 impl Figures {
     fn new(kit: &Kit, answer: Answer, said: Value, at: Timestamp) -> Self {
         let who = everybody(kit, &answer, &said);
-        let days = days(&answer, &who, Day::of(at));
+        let days = days(&answer, &who, at);
         let notes = renters::not_recorded(&said).into_iter();
         let notes = notes.chain(renters::set_aside(&said));
         let notes = notes.chain(renters::cannot_be_written(&said)).collect();
@@ -564,9 +566,37 @@ impl Figures {
                         "You earned the same on {} and {} {when}{by}",
                         one.title, other.title
                     ),
+                    Some(_) if self.is_partly_known() => format!(
+                        "As far as is known, you earned the most dollars on {} {when}{by}",
+                        one.title
+                    ),
                     Some(_) => format!("You earned the most on {} {when}{by}", one.title),
                 }
             }
+        }
+    }
+
+    /// Whether somebody had renters or earnings, and what they paid is not known in dollars.
+    fn is_partly_known(&self) -> bool {
+        let is_missing =
+            |it: &Who| it.charted().is_none() && (it.rented_s > 0 || it.sum().is_some());
+        self.who.iter().any(is_missing)
+    }
+
+    /// Whether an amount of the period is of days from before the record.
+    #[must_use]
+    pub fn earned_before_record(&self) -> bool {
+        let mut days = self.days.iter();
+        self.has_record()
+            && days.any(|it| !it.is_known && it.earned.iter().flatten().next().is_some())
+    }
+
+    /// What is said of a renter who had not left when the period ended.
+    #[must_use]
+    pub fn not_ended(&self) -> &'static str {
+        match self.answer.to < Day::of(self.at) {
+            true => "after this day",
+            false => "still there",
         }
     }
 
@@ -661,6 +691,9 @@ impl Figures {
                 let [one, other, ..] = all[..] else {
                     return None;
                 };
+                if one.rented_s == other.rented_s {
+                    return None;
+                }
                 let more = hours(one.rented_s - other.rented_s);
                 Some(format!(
                     "{} is {more} ahead of {}.",
@@ -675,6 +708,9 @@ impl Figures {
                 let [(one, most), (other, next), ..] = all[..] else {
                     return None;
                 };
+                if most.amount == next.amount {
+                    return None;
+                }
                 let more = Sum {
                     amount: most.amount - next.amount,
                     estimated: Amount::default(),
@@ -738,8 +774,7 @@ impl Figures {
     /// Each GPU along the time from the first day to the last.
     #[must_use]
     pub fn strips(&self) -> Vec<Strip> {
-        let (Some(since), Some(until), [first, .., last] | [first @ last]) =
-            (self.answer.since, self.answer.until, &self.days[..])
+        let (Some(until), [first, .., last] | [first @ last]) = (self.answer.until, &self.days[..])
         else {
             return Vec::new();
         };
@@ -756,19 +791,22 @@ impl Figures {
             more: 0,
         });
         let gaps: Vec<Block> = gaps.collect();
-        let strip = |gpu: &GpuId| {
+        let strip = |seen: &Seen| {
+            let gpu = &seen.gpu;
             let its = self.answer.rentals.iter();
             let its = its.filter(|it| it.gpus.contains(gpu) && it.since < until);
             // A renter is drawn over what is kept for them.
             let mut its: Vec<&Rental> = its.collect();
             its.sort_by_key(|it| (it.kind == Kind::Renter, it.since));
-            let mut blocks = vec![Block {
+            // Only while the machine had the GPU, and somebody wrote that down.
+            let there = seen.there.iter().map(|it| Block {
                 on: On::Idle,
-                since,
-                ended: Some(until),
-                at: (place(since), place(until)),
+                since: it.from,
+                ended: Some(it.until),
+                at: (place(it.from), place(it.until)),
                 more: 0,
-            }];
+            });
+            let mut blocks: Vec<Block> = there.collect();
             // The one that is drawn last, with where it begins and how long it is.
             let mut drawn: Option<(u64, u64)> = None;
             for it in its {
@@ -949,7 +987,8 @@ fn everybody(kit: &Kit, answer: &Answer, said: &Value) -> Vec<Who> {
     all
 }
 
-fn days(answer: &Answer, who: &[Who], today: Day) -> Vec<Column> {
+fn days(answer: &Answer, who: &[Who], at: Timestamp) -> Vec<Column> {
+    let today = Day::of(at);
     let known: BTreeMap<Day, &DayRow> = answer.days.iter().map(|row| (row.day, row)).collect();
     let earnings: Vec<Option<&BTreeMap<Day, Earned>>> = who
         .iter()
@@ -965,6 +1004,10 @@ fn days(answer: &Answer, who: &[Who], today: Day) -> Vec<Column> {
         let row = known.get(&day);
         let seconds = row.map(|row| &row.seconds);
         let recorded = seconds.map_or(0, |it| it.recorded_s);
+        let unknown = match answer.since {
+            Some(since) if day < Day::of(since) => "Before the record began",
+            _ => "Not recorded",
+        };
         let is_known = match (answer.since, answer.until) {
             (Some(since), Some(until)) => Day::of(since) <= day && day.start() < until.unix(),
             _ => false,
@@ -978,6 +1021,7 @@ fn days(answer: &Answer, who: &[Who], today: Day) -> Vec<Column> {
             last: day,
             is_open: day >= today,
             is_known,
+            unknown,
             rented_s: who
                 .iter()
                 .map(|it| {
@@ -1005,6 +1049,8 @@ fn days(answer: &Answer, who: &[Who], today: Day) -> Vec<Column> {
                 .collect(),
         };
         column.missing_gpu_s = match recorded {
+            // What of the day is over.
+            _ if !is_known => at.unix().saturating_sub(day.start()).min(DAY) * gpus,
             0 => missing_s * gpus,
             recorded => missing_s * (column.all_s() / recorded),
         };

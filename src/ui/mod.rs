@@ -550,7 +550,11 @@ impl Server<'_> {
         let told = self.figures(Asked::Period(asked.period));
         let it = match told {
             Ok(it) => it,
-            Err(why) => return self.page(request, 200, &usage::silent(&asked, &why)),
+            Err(why) => {
+                // Nobody is to keep a page as the table.
+                let status = if path == usage::CSV { 503 } else { 200 };
+                return self.page(request, status, &usage::silent(&asked, &why));
+            }
         };
         if path == usage::CSV {
             let (name, body) = usage::csv(&asked, &it);

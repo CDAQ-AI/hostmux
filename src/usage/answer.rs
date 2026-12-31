@@ -54,6 +54,15 @@ pub struct Stretch {
     pub until: Timestamp,
 }
 
+/// A GPU in the period.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seen {
+    /// The GPU.
+    pub gpu: GpuId,
+    /// When the machine had it, as far as that was recorded.
+    pub there: Vec<Stretch>,
+}
+
 /// A month whose file was set aside.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Aside {
@@ -177,7 +186,7 @@ pub struct Answer {
     /// Until when.
     pub until: Option<Timestamp>,
     /// Every GPU that the record has in it.
-    pub gpus: Vec<GpuId>,
+    pub gpus: Vec<Seen>,
     /// The whole period together.
     pub total: Seconds,
     /// When nothing was recorded between the two, because the coordinator did not run or could
@@ -248,7 +257,17 @@ impl Answer {
             to,
             since: tally.since,
             until: tally.until,
-            gpus: tally.gpus.into_iter().collect(),
+            gpus: tally
+                .gpus
+                .into_iter()
+                .map(|(gpu, there)| Seen {
+                    gpu,
+                    there: there
+                        .into_iter()
+                        .map(|(from, until)| Stretch { from, until })
+                        .collect(),
+                })
+                .collect(),
             total: (&tally.total).into(),
             not_recorded: gaps
                 .map(|(from, until)| Stretch {

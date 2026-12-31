@@ -110,7 +110,11 @@ fn idle(first: &str, last: &str, gpus: u64) -> Value {
             })
         })
         .collect();
-    let gpu = |number: u64| format!("GPU-{number:08}-0000-0000-0000-000000000000");
+    let there = json!([{ "from": time(first.number() * 86_400), "until": time((last.number() + 1) * 86_400) }]);
+    let gpu = |number: u64| {
+        let gpu = format!("GPU-{number:08}-0000-0000-0000-000000000000");
+        json!({ "gpu": gpu, "there": there })
+    };
     json!({
         "from": first, "to": last,
         "since": time(first.number() * 86_400), "until": time(last.number() * 86_400 + 86400),
@@ -255,9 +259,6 @@ fn an_estimate_is_never_shown_as_a_figure() {
                 // Its hue is that of whoever has none, and in money only the pattern is used.
                 let is_chart = measure == "earned" && ["days", "trend"].contains(&name);
                 if is_chart {
-                    let plain = reply.body.contains("class=\"column hue-none\" x=\"19%\"")
-                        && !reply.body.contains("url(#hatch-none)");
-                    assert!(!plain, "{name} {period}");
                     assert!(reply.body.contains("url(#hatch-none)"), "{name} {period}");
                     if name == "days" {
                         reply.says("Gamma, estimated");
@@ -285,7 +286,21 @@ fn a_token_is_not_added_to_dollars() {
     shown.says("about 84.00 USD").says("Beside it 168.00 TOK");
     shown.says("Delta pays in TOK: 168.00 TOK. That is left out of the charts");
     let trend = view(&page, "trend", "earned", "14");
-    assert!(!trend.body.contains("Delta 1"), "it is in no split");
+    let shown = trend.whole_text();
+    assert!(
+        !shown.contains("Delta 66") && !shown.contains("Delta is"),
+        "{shown}"
+    );
+    let said = scene.json(&["--from", "2026-01-07", "--to", "2026-01-20"]);
+    let it = figures_of(&said);
+    let split = it.split(Measure::Earned);
+    let names = split.iter().map(|part| it.who[part.0].name.as_str());
+    assert_eq!(names.collect::<Vec<_>>(), ["watched-1", "watched-2"]);
+    // Nor does the sentence claim what is not known.
+    assert_eq!(
+        trend.headline(),
+        "As far as is known, you earned the most dollars on Beta in the last 14 days, by an estimate"
+    );
 }
 
 #[test]
@@ -462,7 +477,6 @@ fn no_word_of_a_marketplace_becomes_markup() {
     }]);
     said["earned"] = json!([{ "unit": BAD, "amount": "1.00", "estimated": "0.00" }]);
     said["record_error"] = json!(BAD);
-    said["gpus"] = json!(["GPU-00000000-0000-0000-0000-000000000000"]);
     let (_host, page) = page_that_says(said);
     let mut seen = 0;
     for name in VIEWS {
@@ -475,8 +489,7 @@ fn no_word_of_a_marketplace_becomes_markup() {
     assert!(seen > 12, "it is there as text: {seen}");
 }
 
-/// However many pages are open, the coordinator is asked once, and nothing of it is held while it
-/// is.
+/// However many pages are open, the coordinator is asked once for a period.
 #[test]
 fn many_pages_ask_once() {
     let scene = fixed::scene();
@@ -521,10 +534,8 @@ fn a_coordinator_that_says_nothing_is_told_as_that() {
     let shown = page.get("/usage");
     assert_eq!(shown.status, 200);
     assert_eq!(shown.headline(), "The usage cannot be shown");
-    assert_ne!(
-        page.get("/usage.csv").header("content-type"),
-        Some("text/csv; charset=utf-8")
-    );
+    let table = page.get("/usage.csv");
+    assert_eq!(table.status, 503, "no page is kept as a table");
 }
 
 /// Nothing at all, and one single day, are pages like the others.
@@ -557,7 +568,8 @@ fn a_page_with_little_on_it_is_whole() {
 #[test]
 fn a_gap_is_drawn_as_a_gap() {
     let mut said = idle("2026-01-01", "2026-01-04", 2);
-    // The record begins on the second day at noon, and the third has six hours missing.
+    // The record begins on the second day at noon, and the third has six hours missing. The
+    // second GPU was put in on the fourth.
     said["since"] = time(after(1) + 43_200);
     said["days"].as_array_mut().expect("days").remove(0);
     said["days"][0]["recorded_s"] = json!(43_200);
@@ -565,6 +577,11 @@ fn a_gap_is_drawn_as_a_gap() {
     said["days"][1]["recorded_s"] = json!(64_800);
     said["days"][1]["idle_s"] = json!(129_600);
     said["not_recorded"] = json!([{ "from": time(after(2)), "until": time(after(2) + 21_600) }]);
+    said["gpus"][0]["there"] = json!([
+        { "from": said["since"], "until": time(after(2)) },
+        { "from": time(after(2) + 21_600), "until": said["until"] },
+    ]);
+    said["gpus"][1]["there"] = json!([{ "from": time(after(3)), "until": said["until"] }]);
     let it = figures_of(&said);
     let [first, second, third, fourth] = &it.days[..] else {
         panic!("four days");
@@ -586,6 +603,20 @@ fn a_gap_is_drawn_as_a_gap() {
         (idle.0 - 0.375).abs() < 1e-9,
         "nothing before the record: {idle:?}"
     );
+    let late = strips[1].blocks.iter().find(|it| it.on == On::Idle);
+    assert_eq!(
+        late.map(|it| it.at),
+        Some((0.75, 1.0)),
+        "nothing before the GPU"
+    );
+    assert_eq!(first.unknown, "Before the record began");
+    // The disk was full on the last day.
+    said["until"] = time(after(3));
+    said["days"].as_array_mut().expect("days").pop();
+    let it = figures_of(&said);
+    let last = it.days.last().expect("a day");
+    assert_eq!((last.is_known, last.unknown), (false, "Not recorded"));
+    assert_eq!(last.missing_gpu_s, 2 * 86_399);
 }
 
 /// Many days are weeks, and a week has all of its days.
@@ -614,11 +645,11 @@ fn everything_since_setup_is_there_at_once() {
     let gpus = said["gpus"].clone();
     let start = day("2026-01-01").number() * 86_400;
     let rentals = (0..5000_u64).map(|at| {
-        // Four a day and more, each ten minutes, often right after the other.
-        let since = start + at * 6900;
+        // Each ten minutes, and on each GPU two of them within two hours.
+        let since = start + at / 16 * 110_400 + at % 16 * 700;
         json!({
             "id": format!("cdaq-{at}"), "marketplace": "cdaq",
-            "gpus": [gpus[usize::try_from(at % 8).expect("small")]], "class": "on_demand",
+            "gpus": [gpus[usize::try_from(at % 8).expect("small")]["gpu"]], "class": "on_demand",
             "kind": "renter", "since": time(since), "ended": time(since + 600),
         })
     });
@@ -638,7 +669,7 @@ fn everything_since_setup_is_there_at_once() {
             .filter(|it| matches!(it.on, On::Renter(_)));
         let (blocks, all) = drawn.fold((0, 0), |sum, it| (sum.0 + 1, sum.1 + 1 + it.more));
         assert_eq!(all, 625);
-        assert!(blocks <= 721, "{blocks}");
+        assert!(blocks <= 320, "{blocks}");
     }
     let (_host, page) = page_that_says(said);
     for name in VIEWS {
@@ -668,8 +699,26 @@ fn the_headline_never_claims_too_much() {
     said["total"]["rented_s"] = json!({ "cdaq": 7200, "watched-1": 7200 });
     let same = headline(&said, Measure::Hours);
     assert!(!same.contains("sent the most"), "{same}");
+    assert_eq!(figures_of(&said).lead(Measure::Hours), None);
     let earned = headline(&said, Measure::Earned);
     assert!(!earned.contains("You earned the most"), "{earned}");
+}
+
+/// Whoever left on the next day is not still there.
+#[test]
+fn a_past_day_does_not_say_that_a_renter_is_there() {
+    let scene = fixed_scene();
+    let page = page_of(&scene);
+    for number in 7..20 {
+        let day = page.get(&format!(
+            "/usage?view=calendar&period=14&day=2026-01-{number:02}"
+        ));
+        assert!(!day.body.contains("still there"), "{number}");
+    }
+    let one = page.get("/usage?view=calendar&period=14&day=2026-01-10");
+    one.says("after this day");
+    page.get("/usage?view=calendar&period=14")
+        .says("still there");
 }
 
 /// A colour is the marketplace's own, whoever else is there.
@@ -710,7 +759,7 @@ fn a_day_without_a_figure_is_not_zero() {
     let page = page_of(&scene);
     let shown = view(&page, "calendar", "earned", "14");
     shown.says("1, today 0.00");
-    shown.says("2025-12-31 - - - - - before the record - ");
+    shown.says("2025-12-31 - - - - - before the record began - ");
     assert_eq!(
         shown.headline(),
         "You earned nothing in dollars in the last 14 days"

@@ -18,6 +18,7 @@
   const STRANGER =
     "What answers here now is not the hostmux that made this page, so nothing from it is shown. " +
     "Close this page. Stop “hostmux ui” if it still runs, start it again and open its new link.";
+  const NO_FILE = "hostmux has no such file now. Load this page again: it says why.";
   const TOO_LONG =
     "What was typed is longer than hostmux takes, so it was not sent. Look for a field with " +
     "something in it that does not belong there.";
@@ -156,7 +157,7 @@
       const answer = await ask(address, { method: "GET" });
       const kind = answer.headers.get("Content-Type");
       const named = /filename="([\w.-]+)"/.exec(answer.headers.get("Content-Disposition") ?? "");
-      if (answer.status !== 200 || !named) throw new Error("no file");
+      if (answer.status !== 200 || !named) return void say("trouble", NO_FILE);
       const link = document.createElement("a");
       link.href = URL.createObjectURL(new Blob([await answer.text()], { type: kind }));
       link.download = named[1];
