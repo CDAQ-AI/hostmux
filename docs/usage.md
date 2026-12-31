@@ -79,6 +79,7 @@ Idle             372.7  25.9%
 - **Charts of earnings are in dollars.** What a marketplace pays in something else stands beside them in its own unit, in no chart and in no sum. A marketplace without a figure shows none, which is not the same as zero.
 - **No amount stands on a single rental or GPU,** because no marketplace says what one earned.
 - **Many short rentals are one block** in the Timeline if they are too close to be told apart. It has the name and the colour of the longest, and says how many more there are and whose. A renter is never drawn as a part of a GPU that was kept. The table under it has the latest 200, and the CSV up to 5000.
+- **Changing the view, the period or the measure moves the charts once.** Nothing moves by itself, and nothing moves at all if your system is set to reduce motion.
 - **To clear the record, or to turn earnings on or off,** use the buttons under "Earnings and the record". Each begins the command of that name, with the same plan and the same question.
 
 Each mark says what it is if you point at it. With the keyboard, go to a chart with Tab, and from mark to mark with the arrow keys. Every chart's figures are also in a table.

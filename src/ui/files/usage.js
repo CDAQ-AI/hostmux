@@ -1,4 +1,4 @@
-// The keys, the hints and the count of the page on usage. Without it, each tab is a
+// The keys, the hints, the count and the motion of the page on usage. Without it, each tab is a
 // link and each mark has the hint that the browser itself shows, all figures are in tables, and the
 // card says how long each GPU had been as it was when the page was loaded. `page.js` has what goes
 // out and what is believed. Nothing here asks for anything or makes a piece of a page.
@@ -127,7 +127,39 @@
   });
   setInterval(countOn, 1000);
 
+  // Motion, once for each switch. The styles say what moves, and that nothing does for whoever
+  // wants none. A switch before the last one has ended puts its own page there, and moves that.
+
+  const root = document.documentElement;
+  const choice = (query) => ["view", "measure", "period"].map((name) => query.get(name));
+  const chosen = () => choice(new URLSearchParams(poll()?.getAttribute("hx-get").split("?")[1]));
+  const poll = () => document.getElementById("poll");
   const isRedrawn = (event) => event.detail.ctx.sourceElement?.id === "poll";
+  let moves = 0;
+
+  document.addEventListener("htmx:before:swap", (event) => {
+    if (isRedrawn(event) || !document.getElementById("view")) return;
+    const from = chosen();
+    const to = choice(new URL(event.detail.ctx.request.action, location.href).searchParams);
+    moves += 1;
+    delete root.dataset.moves;
+    if (from.join() === to.join() || !to[0]) return;
+    root.dataset.moves = from[0] === to[0] ? "measure" : "view";
+    // The mark under the tabs goes from the one to the other.
+    const [one, other] = [from[0], to[0]].map((name) =>
+      document.getElementById(`tab-${name}`).getBoundingClientRect(),
+    );
+    root.style.setProperty("--from-x", `${one.left - other.left}px`);
+    root.style.setProperty("--from-y", `${one.bottom - other.bottom}px`);
+    root.style.setProperty("--from-size", one.width / other.width);
+  });
+
+  document.addEventListener("htmx:after:swap", async () => {
+    const own = moves;
+    const all = document.getAnimations().map((it) => it.finished);
+    await Promise.allSettled(all);
+    if (own === moves) delete root.dataset.moves;
+  });
 
   // A hint that is open stays open while the page keeps itself current.
   let hint = null;

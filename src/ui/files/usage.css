@@ -605,6 +605,78 @@
   clip-path: inset(50%);
 }
 
+/* Motion, only after somebody chose something, and once. usage.js takes the word away again. A
+   column grows from zero, a line and a strip go along the time, and nothing that is text moves on
+   its own. */
+@media (prefers-reduced-motion: no-preference) {
+  [data-moves="view"] .tabs [aria-selected="true"]::after {
+    animation: slides var(--md-sys-motion-duration-medium2) var(--md-sys-motion-easing-emphasized);
+  }
+
+  [data-moves="view"] #view {
+    animation: appears var(--md-sys-motion-duration-medium4)
+      var(--md-sys-motion-easing-emphasized-decelerate);
+  }
+
+  [data-moves] .stack {
+    animation: rises var(--md-sys-motion-duration-long2)
+      var(--md-sys-motion-easing-emphasized-decelerate);
+    transform-box: fill-box;
+    transform-origin: 50% 100%;
+  }
+
+  [data-moves] .stack.down {
+    transform-origin: 50% 0;
+  }
+
+  [data-moves] :is(.market, .day) .bar {
+    animation: widens var(--md-sys-motion-duration-long2)
+      var(--md-sys-motion-easing-emphasized-decelerate);
+    transform-origin: 0 50%;
+  }
+
+  [data-moves] .lines,
+  [data-moves] .strips .marks {
+    animation: goes-on var(--md-sys-motion-duration-extra-long1)
+      var(--md-sys-motion-easing-emphasized);
+  }
+}
+
+@keyframes slides {
+  from {
+    transform: translate(var(--from-x), var(--from-y)) scaleX(var(--from-size));
+  }
+}
+
+@keyframes appears {
+  from {
+    opacity: 0;
+    transform: translateY(0.75rem);
+  }
+}
+
+@keyframes rises {
+  from {
+    transform: scaleY(0);
+  }
+}
+
+@keyframes widens {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+@keyframes goes-on {
+  from {
+    clip-path: inset(-10% 100% -10% 0);
+  }
+
+  to {
+    clip-path: inset(-10% 0 -10% 0);
+  }
+}
+
 @media (min-width: 52.5rem) {
   .tops {
     grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);

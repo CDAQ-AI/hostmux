@@ -647,6 +647,11 @@ fn the_usage_keeps_itself_current() {
         "{CARD}.includes('GPU 0 Rented on Alpha 00:00:00')"
     ));
     browser.wait("document.querySelector('.live .changed')?.innerText === 'Rented on Alpha'");
+    // Nothing moves that nobody chose.
+    assert_eq!(
+        browser.eval("document.documentElement.dataset.moves"),
+        json!(null)
+    );
     // The hours grow with the time, and the count is the machine's.
     browser.eval(
         "new MutationObserver(() => { window.isMarked ||= !!document.querySelector(\
@@ -801,4 +806,112 @@ fn a_message_stays_while_the_page_keeps_itself_current() {
     scene.take("one", &[0]);
     browser.wait(&format!("{CARD}.includes('Rented on Alpha')"));
     assert_eq!(browser.eval(says), true);
+}
+
+/// The names of what moves now, without what only marks a figure.
+const MOVES: &str = "[...new Set(document.getAnimations().map((it) => it.animationName))]\
+                     .filter((it) => it !== 'changed').sort().join()";
+
+/// Goes to another view or measure with everything so slow that it can be seen.
+fn slowly(browser: &mut Browser, rate: f64) {
+    browser.call("Animation.enable", json!({}));
+    browser.call("Animation.setPlaybackRate", json!({ "playbackRate": rate }));
+}
+
+/// Each switch of view and of measure moves what it brings, once.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_switch_moves_once() {
+    let mut browser = Browser::start();
+    let scene = fixed::scene();
+    let page = opened(&mut browser, &scene);
+    slowly(&mut browser, 0.05);
+    at(&mut browser, &address(&page, "marketplaces", "hours", "14"));
+    // To load a page is no switch.
+    assert_eq!(browser.eval(MOVES), "");
+    for (to, expected) in [
+        ("#tab-days", "appears,rises,slides"),
+        ("#tile-earned", "rises"),
+        ("#tab-trend", "appears,goes-on,slides"),
+        ("#tile-hours", "goes-on"),
+        ("#tab-timeline", "appears,goes-on,slides"),
+        ("#tab-marketplaces", "appears,rises,slides,widens"),
+        ("#period-7", "rises,widens"),
+        ("#tab-calendar", "appears,goes-on,slides,widens"),
+        ("#tab-payouts", "appears,slides"),
+    ] {
+        browser.click(to);
+        browser.wait(&format!(
+            "{MOVES} !== '' && document.querySelector('#view')"
+        ));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(browser.eval(MOVES), expected, "{to}");
+        assert_eq!(
+            browser.eval(
+                "document.getAnimations().every((it) => it.effect.getTiming().iterations === 1)"
+            ),
+            true
+        );
+        browser.eval("document.getAnimations().forEach((it) => it.finish())");
+        browser.wait("document.documentElement.dataset.moves === undefined");
+        assert_eq!(browser.eval(MOVES), "", "{to}");
+    }
+    assert_eq!(browser.complaints(), [""; 0]);
+}
+
+/// Whoever wants no motion gets none, and all of the page at once.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn without_motion_nothing_moves() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(1);
+    scene.go(3600);
+    let page = opened(&mut browser, &scene);
+    browser.look_as(1280, &[("prefers-reduced-motion", "reduce")]);
+    slowly(&mut browser, 0.05);
+    at(&mut browser, &address(&page, "marketplaces", "hours", "14"));
+    // Whatever began would be seen, even if it had ended since.
+    browser.eval(
+        "window.began = 0; for (const it of ['animationstart', 'transitionrun']) \
+         document.addEventListener(it, () => { window.began += 1; })",
+    );
+    for to in ["days", "trend", "timeline", "calendar", "payouts"] {
+        browser.click(&format!("#tab-{to}"));
+        shows(&mut browser, to);
+        assert_eq!(browser.eval("document.getAnimations().length"), 0, "{to}");
+    }
+    scene.take("one", &[0]);
+    browser.wait("document.querySelector('.live .changed')");
+    assert_eq!(browser.eval("document.getAnimations().length"), 0);
+    browser.wait("!document.querySelector('.changed')");
+    assert_eq!(browser.eval("window.began"), 0);
+}
+
+/// A second switch before the first one is over leaves the second one's page, whole and still.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_switch_can_be_interrupted() {
+    let mut browser = Browser::start();
+    let scene = fixed::scene();
+    let page = opened(&mut browser, &scene);
+    slowly(&mut browser, 0.1);
+    at(&mut browser, &address(&page, "marketplaces", "hours", "14"));
+    browser.click("#tab-days");
+    browser.wait(&format!("{MOVES} === 'appears,rises,slides'"));
+    browser.click("#tab-trend");
+    shows(&mut browser, "trend");
+    browser.wait(&format!("{MOVES} === 'appears,goes-on,slides'"));
+    // The first one's end does not end the second one.
+    browser.eval("document.querySelector('#view').getAnimations().forEach((it) => it.finish())");
+    assert_eq!(
+        browser.eval("document.documentElement.dataset.moves"),
+        "view"
+    );
+    browser.eval("document.getAnimations().forEach((it) => it.finish())");
+    browser.wait("document.documentElement.dataset.moves === undefined");
+    let still = "getComputedStyle(document.querySelector('#view')).opacity === '1' \
+                 && document.querySelectorAll('#view').length === 1 \
+                 && !document.getAnimations().length";
+    assert_eq!(browser.eval(still), true);
+    shows(&mut browser, "trend");
 }
