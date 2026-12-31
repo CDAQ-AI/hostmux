@@ -36,11 +36,17 @@ impl Proof {
     /// Shows that this answer is this server's, and to this question. `None` if nothing fit was
     /// asked.
     pub(super) fn of(&self, challenge: &str, status: u16, body: &[u8]) -> Option<String> {
-        if challenge.len() != 64 || !challenge.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return None;
-        }
-        let head = format!("answer\n{challenge}\n{status}\n");
-        Some(hex(&self.sign(&[head.as_bytes(), body])))
+        is_fit(challenge).then(|| {
+            let head = format!("answer\n{challenge}\n{status}\n");
+            hex(&self.sign(&[head.as_bytes(), body]))
+        })
+    }
+
+    /// The same for one event of a stream, by its place in it, so that none can be shown twice,
+    /// left out or put before another one.
+    pub(super) fn of_event(&self, challenge: &str, number: u64, event: &[u8]) -> String {
+        let head = format!("event\n{challenge}\n{number}\n");
+        hex(&self.sign(&[head.as_bytes(), event]))
     }
 
     /// Reads a form that a page sealed for this path: 16 bytes that were never used before, the
@@ -62,6 +68,11 @@ impl Proof {
         });
         Some(opened.collect())
     }
+}
+
+/// Whether this is as long as a page asks it.
+pub(super) fn is_fit(challenge: &str) -> bool {
+    challenge.len() == 64 && challenge.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 pub(super) fn hex(bytes: &[u8]) -> String {

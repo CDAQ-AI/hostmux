@@ -289,9 +289,36 @@ pub(crate) fn respond_with(
     Ok(())
 }
 
-/// Begins an answer that ends only with the connection.
-pub(crate) fn begin_stream(stream: &impl Stream, limit: Duration) -> io::Result<()> {
-    let head = b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n\
-                 Cache-Control: no-store\r\nConnection: close\r\n\r\n";
-    write_all(stream, head, limit)
+/// Begins an answer that ends only with the connection, with these headers, each with its end of a
+/// line.
+pub(crate) fn begin_stream(stream: &impl Stream, headers: &str, limit: Duration) -> io::Result<()> {
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n\
+         Cache-Control: no-store\r\n{headers}Connection: close\r\n\r\n"
+    );
+    write_all(stream, head.as_bytes(), limit)
+}
+
+/// Waits so long for the caller to go away. Whoever reads a stream has nothing more to say, so
+/// anything else than silence is the end of it.
+pub(crate) fn is_still_there(stream: &impl Stream, wait: Duration) -> bool {
+    let deadline = Instant::now() + wait;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return true;
+        }
+        if stream.wait_at_most(left).is_err() {
+            return false;
+        }
+        match stream.take(&mut [0]) {
+            Ok(_) => return false,
+            Err(error) => match error.kind() {
+                io::ErrorKind::Interrupted
+                | io::ErrorKind::WouldBlock
+                | io::ErrorKind::TimedOut => {}
+                _ => return false,
+            },
+        }
+    }
 }

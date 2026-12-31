@@ -258,6 +258,31 @@ impl Browser {
         }
     }
 
+    /// Takes the network from the page, or gives it back. A stream that is open goes on.
+    pub fn cut_off(&mut self, is_offline: bool) {
+        let params = json!({
+            "offline": is_offline, "latency": 0, "downloadThroughput": -1, "uploadThroughput": -1,
+        });
+        self.call("Network.emulateNetworkConditions", params);
+    }
+
+    /// Has the clock of the day jump ahead, as after the computer slept. The other clock can stand
+    /// still then.
+    pub fn sleep(&mut self, seconds: u32) {
+        self.eval(&format!(
+            "(() => {{ const real = Date.now.bind(Date); \
+             Date.now = () => real() + {seconds} * 1000; }})()"
+        ));
+    }
+
+    /// How often this path was asked for.
+    pub fn asked_for(&mut self, path: &str) -> usize {
+        self.eval("1");
+        let all = self.requests().into_iter();
+        all.filter(|it| it.split('?').next().unwrap_or_default().ends_with(path))
+            .count()
+    }
+
     /// Sets the width of the window, and what the person asked for of their system.
     pub fn look_as(&mut self, width: u32, media: &[(&str, &str)]) {
         let params = json!({
@@ -374,6 +399,16 @@ fn from_base64(text: &str) -> Vec<u8> {
         }
     }
     bytes
+}
+
+/// Notes from here on in `window.wasSaid` whether the page ever said this.
+pub fn watch_for(browser: &mut Browser, text: &str) {
+    let text = json!(text);
+    browser.eval(&format!(
+        "window.wasSaid = false; new MutationObserver(() => {{ window.wasSaid ||= \
+         document.body.innerText.includes({text}); }}).observe(document.body, \
+         {{ subtree: true, childList: true, characterData: true }})"
+    ));
 }
 
 /// What a person who cannot see the page, or not well, needs of it. It gives what is wrong.

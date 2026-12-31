@@ -60,6 +60,14 @@ pub struct GpuNow {
     pub model: String,
     /// Who has it, as `status` says it.
     pub says: String,
+    /// The same without how long.
+    pub who: String,
+    /// The marketplace that has it, if one does.
+    pub holder: Option<String>,
+    /// It is rented.
+    pub is_rented: bool,
+    /// How long that has been so, in seconds. Nothing if it is not known.
+    pub lasts_s: Option<u64>,
 }
 
 /// One marketplace, with a cell for each GPU.
@@ -260,14 +268,22 @@ fn of(picture: &Picture, kit: &Kit, now: Timestamp) -> Glance {
         problems,
         ways,
         gpus: gpus.as_ref().map(|gpus| {
-            let gpus = gpus.iter().map(|gpu| GpuNow {
-                id: text(&gpu["id"]),
-                name: named(gpu),
-                model: match gpu["name"].is_string() {
-                    true => text(&gpu["name"]),
-                    false => text(&gpu["id"]),
-                },
-                says: who_has(kit, gpu, now),
+            let gpus = gpus.iter().map(|gpu| {
+                let (who, since) = tenure(kit, gpu);
+                GpuNow {
+                    id: text(&gpu["id"]),
+                    name: named(gpu),
+                    model: match gpu["name"].is_string() {
+                        true => text(&gpu["name"]),
+                        false => text(&gpu["id"]),
+                    },
+                    says: who_has(kit, gpu, now),
+                    who,
+                    holder: gpu["holder"].is_string().then(|| text(&gpu["holder"])),
+                    is_rented: gpu["rented"] == true,
+                    // A clock that was put back says nothing of how long.
+                    lasts_s: since.and_then(|it| now.unix().checked_sub(it.unix())),
+                }
             });
             gpus.collect()
         }),
@@ -288,6 +304,31 @@ fn of(picture: &Picture, kit: &Kit, now: Timestamp) -> Glance {
             .then(|| format!("Alerts go to the service's log, `journalctl -u {NAME}`{to}.")),
         notes: picture.notes.iter().map(|it| format!("{it}.")).collect(),
     }
+}
+
+/// Who has a GPU, and since when, if that is known.
+fn tenure(kit: &Kit, gpu: &Value) -> (String, Option<Timestamp>) {
+    let since = time(&gpu["since"]);
+    let holds = list(&gpu["holds"]);
+    let holder = &gpu["holder"];
+    let is_rented = gpu["rented"] == true;
+    if !is_rented && holds.iter().any(|it| it["kind"] == "rehearsal") {
+        return ("Tested by hostmux".to_owned(), since);
+    }
+    if holder.is_null() {
+        return match gpu["available"] == true {
+            true => ("Idle".to_owned(), time(&gpu["idle_since"])),
+            false => ("In use, and nobody holds it".to_owned(), None),
+        };
+    }
+    let who = title(kit, &text(holder));
+    let is_theirs = |it: &Value| it["marketplace"] == *holder && is_granted(it);
+    let who = match (is_rented, holds.iter().any(is_theirs)) {
+        (true, _) => format!("Rented on {who}"),
+        (_, true) => format!("Kept for {who}, no renter"),
+        _ => format!("Being taken for {who}"),
+    };
+    (who, since)
 }
 
 /// What a GPU is called.

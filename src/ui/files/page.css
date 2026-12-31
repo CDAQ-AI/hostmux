@@ -638,6 +638,30 @@ nav a {
   color: var(--md-sys-color-error);
 }
 
+/* What changed while the page kept itself current. A line around it leaves its colours as they are,
+   which can be read. Where nothing is to move, it is there and then gone. */
+#page .changed {
+  outline: 2px solid var(--md-sys-color-tertiary);
+  outline-offset: 2px;
+}
+
+#page td.changed {
+  outline-offset: -2px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  #page .changed {
+    animation: changed var(--md-sys-motion-duration-extra-long4)
+      var(--md-sys-motion-easing-standard-accelerate) both;
+  }
+}
+
+@keyframes changed {
+  to {
+    outline-color: transparent;
+  }
+}
+
 .look {
   color: var(--md-sys-color-on-surface);
   font-weight: 600;

@@ -6,15 +6,16 @@
 
 use super::charts::{self, Ink, Running, Scale, Unknown};
 use super::html::{Html, el};
-use super::pages::{Page, list, more, said, sentence, told};
+use super::pages::{Live, Page, list, more, said, sentence, told};
 use super::status::Desk;
 use crate::clock::Timestamp;
+use crate::digest::sha256;
 use crate::setup::Rows;
 use crate::setup::figures::{
     self, Block, CHARTED, Column, Figures, Measure, Money, On, Period, Read, Said, Size, Strip,
     Sum, Who, full, hours, long, moment, percent, short, weekday,
 };
-use crate::setup::glance::GpuNow;
+use crate::setup::glance::{Glance, GpuNow};
 use crate::usage::{Day, Month};
 
 /// Where the page is, and where the table for a spreadsheet is.
@@ -217,16 +218,59 @@ fn choice(id: &str, path: &str, is_here: bool, inside: impl Into<Html>) -> Html 
     el("a", &about, inside)
 }
 
-/// A page that says why there is nothing to show.
+/// Why something is not there, as a sentence.
+pub(super) fn sentence_of(why: &str) -> String {
+    format!("{}.", super::sentence_case(why.trim_end_matches('.')))
+}
+
+/// A page that says why there is nothing to show. It is drawn as soon as there is something.
 pub(super) fn silent(asked: &Asked, why: &str) -> Page {
-    let why = said(&format!(
-        "{}.",
-        super::sentence_case(why.trim_end_matches('.'))
-    ));
+    let why = said(&sentence_of(why));
     let mut page = Page::new("usage", "The usage cannot be shown", el("p", &[], why));
     page.above = Some(switch(true));
+    page.live = Some(Live::usage(asked.address(), String::new()));
     page.address = Some(asked.address());
     page
+}
+
+/// What the card says while the page is told of changes, or why nobody knows who has the GPUs.
+pub(super) fn now(glance: &Glance) -> Result<String, String> {
+    match glance.gpus {
+        Some(_) => Ok(format!("Live. Updated {}.", clock_time(glance.at))),
+        None => Err(glance.headline.clone()),
+    }
+}
+
+/// The time alone. The day is that of everybody who looks at the page.
+fn clock_time(at: Timestamp) -> String {
+    let at = at.to_string();
+    let time = at.split_once('T').map_or(&*at, |it| it.1);
+    format!("{} UTC", time.trim_end_matches('Z'))
+}
+
+/// What the page is drawn from, in short: who has each GPU, when the earnings were read, and the
+/// minute, because the figures of the day that is going on grow with it. How long a GPU has been
+/// had is not in it. The page counts that by itself.
+pub(super) fn seen(glance: &Glance, it: &Figures) -> String {
+    let gpus = glance.gpus.iter().flatten();
+    let gpus = gpus.map(|gpu| (&gpu.id, &gpu.name, &gpu.who, gpu.lasts_s.is_some()));
+    let gpus: Vec<_> = gpus.collect();
+    let minute = glance.at.unix() / 60;
+    sha256(format!("{minute} {gpus:?} {}", it.last_reads()).as_bytes())
+}
+
+/// How long something has lasted, to the second. `usage.js` counts on in the same form.
+fn counted(seconds: u64) -> String {
+    let (days, hours) = (seconds / 86_400, seconds / 3600 % 24);
+    let days = match days {
+        0 => String::new(),
+        days => format!("{days} d "),
+    };
+    format!(
+        "{days}{hours:02}:{:02}:{:02}",
+        seconds / 60 % 60,
+        seconds % 60
+    )
 }
 
 /// What is on a column, and what is said of it.
@@ -246,8 +290,9 @@ pub(super) fn usage(
     asked: Asked,
     it: &Figures,
     opened: Option<&Figures>,
-    gpus: &[GpuNow],
+    glance: &Glance,
 ) -> Page {
+    let gpus = glance.gpus.as_deref().unwrap_or_default();
     let shown = Shown {
         desk,
         asked,
@@ -278,7 +323,11 @@ pub(super) fn usage(
         it.headline(asked.period, asked.measure),
         [
             charts::patterns(),
-            shown.tiles(),
+            el(
+                "div",
+                &[("class", "tops")],
+                Html::from([shown.tiles(), shown.card(glance)]),
+            ),
             shown.tabs(),
             view,
             shown.notes(),
@@ -286,6 +335,11 @@ pub(super) fn usage(
         ],
     );
     page.above = Some(Html::from([switch(true), shown.periods()]));
+    let seen = match glance.gpus {
+        Some(_) => seen(glance, it),
+        None => String::new(),
+    };
+    page.live = Some(Live::usage(asked.address(), seen));
     page.address = Some(asked.address());
     page
 }
@@ -414,7 +468,7 @@ impl Shown<'_> {
             let inside = [
                 el("span", &[("class", "name")], name),
                 chosen.into(),
-                el("strong", &[], big),
+                el("strong", &[("data-figure", id)], big),
                 more.collect(),
             ];
             el("a", &about, Html::from(inside))
@@ -485,6 +539,50 @@ impl Shown<'_> {
                 ),
                 tile(Measure::Earned, "tile-earned", "Earned", big.into(), money),
             ]),
+        )
+    }
+
+    /// Who has each GPU now, and for how long. No amount is in it: what was earned is known only
+    /// when a marketplace is asked.
+    fn card(&self, glance: &Glance) -> Html {
+        let rows = self.gpus.iter().map(|gpu| {
+            let place = gpu.holder.as_ref();
+            let place = place.and_then(|name| self.it.who.iter().find(|who| who.name == *name));
+            let ink = match (&gpu.holder, gpu.is_rented) {
+                (Some(_), true) => Ink::Of(place.and_then(|who| who.place)),
+                (Some(_), false) => Ink::Kept,
+                (None, _) => Ink::Idle,
+            };
+            let lasts = match gpu.lasts_s {
+                Some(seconds) => el("span", &[("class", "lasts")], counted(seconds)),
+                None => el(
+                    "span",
+                    &[("class", "lasts not-known")],
+                    "Since when is not known",
+                ),
+            };
+            Html::from([
+                el("span", &[("class", "gpu")], &gpu.name),
+                charts::swatch(ink),
+                el(
+                    "span",
+                    &[("class", "who"), ("data-figure", &gpu.id)],
+                    &gpu.who,
+                ),
+                lasts,
+            ])
+        });
+        let rows = match &glance.gpus {
+            Some(_) => list("now", rows),
+            None => el("p", &[], "Who has the GPUs now cannot be told."),
+        };
+        let at = glance.at.to_string();
+        let as_of = [("id", "as-of"), ("class", "hint"), ("data-at", at.as_str())];
+        let as_of = el("p", &as_of, format!("As of {}.", clock_time(glance.at)));
+        el(
+            "section",
+            &[("class", "live"), ("aria-label", "Who has the GPUs now")],
+            Html::from([as_of, rows]),
         )
     }
 
@@ -871,7 +969,11 @@ impl Shown<'_> {
                 let bar = charts::bar(&[(ink, share)], 8);
                 let share = el("span", &[("class", "hint")], self.it.share(seconds));
                 let size = Html::from([
-                    el("strong", &[], self.it.hours(seconds).brief()),
+                    el(
+                        "strong",
+                        &[("data-figure", name)],
+                        self.it.hours(seconds).brief(),
+                    ),
                     share,
                     bar,
                 ]);
@@ -937,7 +1039,8 @@ impl Shown<'_> {
         };
         let bar = charts::bar(&[(ink_of, share.unwrap_or(0.0))], 8);
         let share = el("span", &[("class", "hint")], says);
-        let size = Html::from([el("strong", &[], big), share, bar]);
+        let figure = [("data-figure", who.name.as_str())];
+        let size = Html::from([el("strong", &figure, big), share, bar]);
         let other = match (self.asked.measure, &who.money) {
             (Measure::Earned, _) => {
                 let rented = self.it.hours(who.rented_s).brief();

@@ -1,5 +1,6 @@
-// The keys and the hints of the page on usage. Without it, each tab is a link and each mark has
-// the hint that the browser itself shows, and all figures are in tables. `page.js` has what goes
+// The keys, the hints and the count of the page on usage. Without it, each tab is a
+// link and each mark has the hint that the browser itself shows, all figures are in tables, and the
+// card says how long each GPU had been as it was when the page was loaded. `page.js` has what goes
 // out and what is believed. Nothing here asks for anything or makes a piece of a page.
 (() => {
   "use strict";
@@ -93,6 +94,54 @@
   document.addEventListener("pointerout", (event) => {
     const chart = event.target.closest?.(".chart");
     if (chart && !chart.contains(event.relatedTarget)) hide(chart);
+  });
+
+  // How long each GPU has been as it is. hostmux says it with each event, and between two of them
+  // the page counts on. The clock of the day has no part in it, because it can be set.
+
+  let told = null;
+  let heard = 0;
+  const two = (count) => String(count).padStart(2, "0");
+  // As `counted` in `src/ui/usage.rs` writes it.
+  const counted = (all) => {
+    const [days, hours] = [Math.floor(all / 86400), Math.floor(all / 3600) % 24];
+    const time = [hours, Math.floor(all / 60) % 60, all % 60].map(two).join(":");
+    return days ? `${days} d ${time}` : time;
+  };
+  const count = (gone) => {
+    // An event about other holds than those on the page is not of its rows.
+    if (!told || document.getElementById("page").dataset.seen !== told.seen) return;
+    document.querySelectorAll(".live .lasts").forEach((it, i) => {
+      const from = told.lasts[i] ?? null;
+      if (from !== null) it.textContent = counted(from + gone);
+    });
+  };
+  const countOn = () => count(Math.floor((performance.now() - heard) / 1000));
+
+  document.addEventListener("hostmux:told", (event) => {
+    // What is not current any more goes back to what it was at the time that stands above it.
+    if (!event.detail) count(0);
+    told = event.detail;
+    heard = performance.now();
+    countOn();
+  });
+  setInterval(countOn, 1000);
+
+  const isRedrawn = (event) => event.detail.ctx.sourceElement?.id === "poll";
+
+  // A hint that is open stays open while the page keeps itself current.
+  let hint = null;
+  const charts = () => [...document.querySelectorAll(".chart")];
+  document.addEventListener("htmx:before:swap", (event) => {
+    const mark = isRedrawn(event) && document.querySelector(".spot.on");
+    const chart = mark && mark.closest(".chart");
+    hint = chart ? [charts().indexOf(chart), marks(chart).indexOf(mark)] : null;
+  });
+  document.addEventListener("htmx:after:swap", () => {
+    const chart = hint && charts()[hint[0]];
+    const mark = chart && marks(chart)[hint[1]];
+    if (mark) show(chart, mark);
+    countOn();
   });
 
   // htmx leaves the focus on what has the same id in the new page. If nothing has, such as the way

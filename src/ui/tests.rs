@@ -7,7 +7,7 @@ use super::files::{FILES, INLINE, LICENCES, integrity};
 use super::gate::{Gate, Refusal};
 use super::html::{Html, el, void, when};
 use super::pages::{said, sentence_case};
-use super::{GUARDS, form};
+use super::{GUARDS, Limits, form};
 use crate::digest::{base64, for_browser, sha256};
 use crate::http::{LONGEST_BODY, Request};
 
@@ -36,18 +36,33 @@ fn an_address_of_others_is_no_link() {
     }
 }
 
+/// One of the times in `page.js`.
+fn time_of_the_page(name: &str) -> Duration {
+    let start = format!("const {name} = ");
+    let script = INLINE.iter().find_map(|it| it.split_once(&start));
+    let (number, _) = script.expect(name).1.split_once(';').expect("its end");
+    Duration::from_millis(number.parse().expect("a number"))
+}
+
+/// The page is told of more than one look before it calls itself old, and pages that listen leave
+/// the browser connections for what they ask.
+#[test]
+fn a_page_that_listens_has_time_and_room() {
+    let limits = Limits::default();
+    assert!(time_of_the_page("QUIET") > 2 * limits.look);
+    assert!(time_of_the_page("QUIET") < time_of_the_page("SLEPT"));
+    assert!(time_of_the_page("QUIET") < time_of_the_page("POLL_LIMIT"));
+    // As many as each common browser opens to one address.
+    assert!(limits.listeners < 6);
+    assert!(limits.listeners < limits.connections);
+    assert!(limits.stream < limits.idle);
+}
+
 /// A page that keeps itself current waits longer for hostmux than hostmux does for the
 /// coordinator, so one that hangs is told as that.
 #[test]
 fn a_page_waits_longer_than_a_look_takes() {
-    let script = INLINE.iter().find(|it| it.contains("POLL_LIMIT = "));
-    let limit = script
-        .expect("page.js")
-        .split_once("POLL_LIMIT = ")
-        .expect("it")
-        .1;
-    let limit = limit.split_once(';').expect("its end").0;
-    let limit = Duration::from_millis(limit.parse().expect("a number"));
+    let limit = time_of_the_page("POLL_LIMIT");
     // As long to send as to read.
     assert!(limit > 2 * crate::local::client::READ_LIMIT, "{limit:?}");
 }

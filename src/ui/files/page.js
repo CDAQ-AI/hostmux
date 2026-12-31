@@ -1,6 +1,6 @@
 // What htmx leaves to the page: where the focus goes, what a screen reader hears, what is said if
 // hostmux does not answer, and that nobody else is taken for it. Without scripts everything works
-// too, with whole pages.
+// too, with whole pages. And what keeps a page current.
 //
 // Once `hostmux ui` has ended, anybody on the machine can listen on its port. So each request asks
 // for a proof that only the server that made this page can give, and nothing of an answer is used
@@ -29,13 +29,27 @@
   class Stranger extends Error {}
   class Unable extends Error {}
   class TooLong extends Error {}
+  class Crowded extends Error {}
+  class Late extends Error {}
 
   // The most bytes of a form that fit into a request once they are sealed.
   const LONGEST_FORM = 32716;
 
   // How long the status may take, in milliseconds. hostmux itself waits up to 40 seconds for a
-  // coordinator that hangs, and then says so.
+  // coordinator that hangs, and then says so. After as long without a word, what the page listens
+  // to is given up.
   const POLL_LIMIT = 45000;
+  // hostmux looks every 3 seconds. After this long without a word, nothing is called current.
+  const QUIET = 10000;
+  // How long the page waits before it listens again. It doubles each time, up to the last.
+  const FIRST_WAIT = 1000;
+  const LAST_WAIT = 30000;
+  // No event is near as long.
+  const LONGEST_EVENT = 65536;
+  const NOT_CURRENT = "It is not kept current now.";
+  const CROWDED =
+    "Too many pages of hostmux are open to keep each of them current, and this is one too many. " +
+    "Close another one. This page tries again by itself.";
 
   // Only here, and in no request: whoever has it can pass for hostmux.
   const meta = document.querySelector('meta[name="hostmux-key"]');
@@ -44,6 +58,7 @@
   let isOver = false;
   let screen = "";
   let again = 0;
+  let isLost = false;
 
   const byId = (id) => document.getElementById(id);
   const name = () => byId("page")?.dataset.screen ?? "";
@@ -75,19 +90,24 @@
     return new Uint8Array(await crypto.subtle.sign("HMAC", await signer, joined(parts)));
   };
 
-  // Asks, and gives an answer only if it is hostmux's, and to this very question.
-  const ask = async (address, request) => {
+  // Sends something that only hostmux can answer.
+  const challenged = async (address, request) => {
     if (isOver) throw new Stranger();
     if (!crypto.subtle) throw new Unable();
     const challenge = hex(random(32));
     const headers = { ...request.headers, "Hostmux-Challenge": challenge };
-    const answer = await fetch(address, { ...request, headers });
+    return { challenge, answer: await fetch(address, { ...request, headers }) };
+  };
+
+  // Gives an answer only if it is hostmux's, and to this very question.
+  const believed = async ({ challenge, answer }) => {
     const body = new Uint8Array(await answer.arrayBuffer());
     const proof = await sign(bytes(`answer\n${challenge}\n${answer.status}\n`), body);
     if (answer.headers.get("Hostmux-Proof") !== hex(proof)) throw new Stranger();
     const text = new TextDecoder().decode(body);
     return { status: answer.status, headers: answer.headers, url: answer.url, text: async () => text };
   };
+  const ask = async (address, request) => believed(await challenged(address, request));
 
   const sealed = async (path, form) => {
     const once = random(16);
@@ -106,8 +126,8 @@
   // A page that keeps itself current asks often, so it does not wait for ever. An answer that
   // comes after the page went on to another screen has no place left to be shown.
   const look = (address, request) => {
-    const { pathname } = new URL(address, location.href);
-    const isPoll = byId("poll")?.getAttribute("hx-get") === pathname;
+    const { pathname, search } = new URL(address, location.href);
+    const isPoll = byId("poll")?.getAttribute("hx-get") === pathname + search;
     return ask(address, isPoll ? { ...request, signal: AbortSignal.timeout(POLL_LIMIT) } : request);
   };
 
@@ -130,21 +150,181 @@
     let text = LOST;
     if (isOver) text = STRANGER;
     else if (error instanceof Unable) text = UNABLE;
+    else if (error instanceof Crowded) text = CROWDED;
     const keys = [...document.querySelectorAll("input[type=password]")].filter((it) => it.value);
     for (const field of keys) field.value = "";
     say("trouble", keys.length ? text + CLEARED : text);
-    // What is shown of the machine is not called current any more.
-    const asOf = byId("as-of");
-    if (asOf) {
-      asOf.textContent = `This is how it was at ${asOf.dataset.at}. It is not kept current now.`;
-      byId("page").dataset.old = "";
-    }
+    isLost = true;
+    isOld(NOT_CURRENT);
     const run = byId("poll");
     clearTimeout(again);
-    if (isOver) run?.remove();
-    // The machine goes on whether or not a page sees it, so the page looks again.
-    else if (run) again = setTimeout(() => window.htmx.trigger(run, "again"), 3000);
+    if (isOver) {
+      run?.remove();
+      listen("");
+    }
+    // The machine goes on whether or not a page sees it, so the page looks again. One that is told
+    // of changes does so once it is told of one.
+    else if (run && !isTold()) again = setTimeout(() => window.htmx.trigger(run, "again"), 3000);
   };
+
+  // What the page is told
+  //
+  // A page on how the machine stands or was used listens to hostmux. Each event is signed for this
+  // page and for its place in the stream. It says when the machine was looked at, and what the page
+  // would be drawn from now. Only if that is something else is the page asked for again.
+
+  const isTold = () => byId("page")?.dataset.seen !== undefined;
+
+  // Neither clock is enough: one can stand still while the computer sleeps, and the other one can
+  // be put back.
+  const clocks = () => [performance.now(), Date.now()];
+  const age = (then) => Math.max(...clocks().map((now, i) => now - then[i]));
+
+  // Another script of the page can count on from an event, and stops once there is nothing.
+  const pass = (event) => document.dispatchEvent(new CustomEvent("hostmux:told", { detail: event }));
+
+  // What is shown of the machine is not called current any more.
+  const isOld = (why) => {
+    const asOf = byId("as-of");
+    if (!asOf) return;
+    const says = `This is how it was at ${asOf.dataset.at}. ${why}`;
+    if (asOf.textContent !== says) asOf.textContent = says;
+    byId("page").dataset.old = "";
+    pass(null);
+  };
+
+  // The stream that the page listens to now, or tries to.
+  let ear = null;
+
+  const hears = (event) => {
+    const page = byId("page");
+    const wasOld = isLost || page.dataset.old !== undefined;
+    if (isLost) say("trouble", "");
+    isLost = false;
+    if (event.seen === null) return void isOld(event.says);
+    if (wasOld || event.seen !== page.dataset.seen) {
+      return void window.htmx.trigger(byId("poll"), "again");
+    }
+    const asOf = byId("as-of");
+    if (asOf) {
+      asOf.dataset.at = event.at;
+      asOf.textContent = event.says;
+    }
+    pass(event);
+  };
+
+  // Listens until the stream ends, and gives whether hostmux wants to be asked for the next one.
+  const hear = async (own) => {
+    own.heard = clocks();
+    own.stop = new AbortController();
+    const asked = await challenged(`/live?of=${own.of}`, { signal: own.stop.signal });
+    if (asked.answer.status !== 200) {
+      const { status } = await believed(asked);
+      throw status === 503 ? new Crowded() : new Error("no stream");
+    }
+    const reader = asked.answer.body.getReader();
+    let rest = new Uint8Array();
+    for (let number = 0; ; ) {
+      const { value, done } = await reader.read();
+      // A word without its proof is somebody else's.
+      if (done && rest.length) throw new Stranger();
+      if (done) return false;
+      rest = joined([rest, value]);
+      for (let end = rest.indexOf(10); end >= 0; end = rest.indexOf(10)) {
+        const [proof, event] = [rest.subarray(0, 64), rest.subarray(65, end)];
+        rest = rest.subarray(end + 1);
+        const ours = await sign(bytes(`event\n${asked.challenge}\n${number}\n`), event);
+        const text = (some) => new TextDecoder().decode(some);
+        if (text(proof) !== hex(ours)) throw new Stranger();
+        number += 1;
+        if (own !== ear) return false;
+        // What waited while the computer slept is of then.
+        if (age(own.heard) > POLL_LIMIT) throw new Late();
+        own.heard = clocks();
+        own.wait = FIRST_WAIT;
+        const told = JSON.parse(text(event));
+        hears(told);
+        if (told.again) return true;
+      }
+      if (rest.length > LONGEST_EVENT) throw new Stranger();
+    }
+  };
+
+  const goOn = async (own) => {
+    try {
+      while (own === ear) {
+        if (!(await hear(own))) throw new Error("it ended");
+      }
+    } catch (error) {
+      if (own !== ear) return;
+      own.stop?.abort();
+      if (error instanceof Late) {
+        isOld(NOT_CURRENT);
+        own.again = setTimeout(() => goOn(own), 0);
+        return;
+      }
+      lost(error);
+      if (isOver || error instanceof Unable) return;
+      own.again = setTimeout(() => goOn(own), own.wait);
+      own.wait = Math.min(own.wait * 2, LAST_WAIT);
+    }
+  };
+
+  const listen = (of) => {
+    if ((ear?.of ?? "") === of) return;
+    clearTimeout(ear?.again);
+    const before = ear;
+    ear = of ? { of, wait: FIRST_WAIT, heard: clocks() } : null;
+    before?.stop?.abort();
+    if (ear) goOn(ear);
+  };
+  const listens = () => listen(isTold() && !isOver && window.htmx ? name() : "");
+
+  // The page looks at the time each second. If it did not for this long, it slept itself. Then nothing
+  // is wrong with hostmux, and the page only listens anew.
+  const SLEPT = 20000;
+  let beat = clocks();
+  setInterval(() => {
+    const hasSlept = age(beat) > SLEPT;
+    beat = clocks();
+    if (!ear) return;
+    if (age(ear.heard) > QUIET && byId("page").dataset.old === undefined) isOld(NOT_CURRENT);
+    if (age(ear.heard) > POLL_LIMIT) ear.stop?.abort(hasSlept ? new Late() : undefined);
+  }, 1000);
+
+  // What a redrawing changed is marked for a moment. A row is known by its table and its name, so
+  // that a new one marks none of the others.
+  const MARKED = 2500;
+  const isRedrawn = (event) => isTold() && event.detail.ctx.sourceElement?.id === "poll";
+  const figures = () => {
+    const all = new Map();
+    const add = (key, element) => {
+      while (all.has(key)) key += "+";
+      all.set(key, element);
+    };
+    for (const it of document.querySelectorAll("#page [data-figure]")) add(it.dataset.figure, it);
+    for (const row of document.querySelectorAll("#page .grid tbody tr")) {
+      const table = row.closest("table").caption?.textContent;
+      const of = row.querySelector("th")?.firstChild?.textContent;
+      for (const it of row.querySelectorAll("td")) add(`${table}|${of}|${it.cellIndex}`, it);
+    }
+    return all;
+  };
+  const figure = (it) => (it.querySelector(".word") ?? it).textContent;
+  let before = null;
+  document.addEventListener("htmx:before:swap", (event) => {
+    if (!isRedrawn(event)) return void (before = null);
+    before = new Map([...figures()].map(([key, it]) => [key, figure(it)]));
+  });
+  document.addEventListener("htmx:after:swap", () => {
+    if (!before) return;
+    for (const [key, it] of figures()) {
+      if (before.get(key) === figure(it)) continue;
+      it.classList.add("changed");
+      setTimeout(() => it.classList.remove("changed"), MARKED);
+    }
+    before = null;
+  });
 
   document.addEventListener("htmx:before:request", (event) => {
     event.detail.ctx.fetch = send;
@@ -182,6 +362,7 @@
   document.addEventListener("DOMContentLoaded", () => {
     screen = name();
     byId("problem")?.focus();
+    listens();
   });
 
   document.addEventListener("htmx:before:request", (event) => {
@@ -194,8 +375,9 @@
 
   // The new screen begins at its headline, and a form with something wrong at what is wrong. A
   // page that only counts on leaves the focus where it is.
-  document.addEventListener("htmx:after:swap", () => {
-    say("trouble", "");
+  document.addEventListener("htmx:after:swap", (event) => {
+    // What is said of something that the person did stays while the page keeps itself current.
+    if (!isRedrawn(event)) say("trouble", "");
     const isNew = name() !== screen;
     screen = name();
     const target = byId("problem") ?? (isNew ? byId("headline") : null);
@@ -203,7 +385,12 @@
       window.scrollTo(0, 0);
       target.focus({ preventScroll: true });
     }
+    listens();
   });
+
+  // The browser ends the stream of a page that is left, and that is no trouble.
+  window.addEventListener("pagehide", () => listen(""));
+  window.addEventListener("pageshow", (event) => event.persisted && listens());
 
   document.addEventListener("htmx:error", (event) => lost(event.detail?.error));
 

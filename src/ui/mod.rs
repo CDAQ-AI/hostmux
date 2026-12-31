@@ -10,6 +10,7 @@ mod files;
 mod form;
 mod gate;
 mod html;
+mod live;
 mod pages;
 mod proof;
 mod status;
@@ -28,8 +29,9 @@ use std::thread::{self, Scope, ScopedJoinHandle};
 use std::time::{Duration, Instant};
 
 use self::gate::{Gate, Refusal};
+use self::live::{Event, Listener, Listeners, Of};
 use self::pages::{Page, Site, sentence_case};
-use self::proof::{CHALLENGE, Proof};
+use self::proof::{CHALLENGE, Proof, is_fit};
 use self::status::OUTDATED;
 use crate::cli::{Exit, Session};
 use crate::clock::Clock;
@@ -54,9 +56,15 @@ pub struct Limits {
     pub link: Duration,
     /// How long the server stays with nobody using it.
     pub idle: Duration,
-    /// How long a look at the machine is good for. Pages ask more seldom than that, so each of
-    /// them has a new one, and however many are open, the coordinator is asked once.
+    /// How long a look at the machine is good for. However many pages are open, the coordinator is
+    /// asked once in this time, and each page that listens is told once.
     pub look: Duration,
+    /// How long one stream goes on. The page then begins the next one. So whoever went away without
+    /// a word, as a computer that sleeps behind a tunnel, does not keep the server up for ever.
+    pub stream: Duration,
+    /// How many pages can listen at a time. A browser opens six connections to one address and no
+    /// more, and some have to be left for what a page asks.
+    pub listeners: usize,
     /// How long a request may take to arrive, and an answer to be taken.
     pub request: Duration,
     /// How many connections there may be at a time.
@@ -71,6 +79,8 @@ impl Default for Limits {
             link: Duration::from_secs(10 * 60),
             idle: Duration::from_secs(30 * 60),
             look: Duration::from_secs(3),
+            stream: Duration::from_secs(5 * 60),
+            listeners: 4,
             request: Duration::from_secs(10),
             connections: 32,
             stack: 2 * 1024 * 1024,
@@ -152,7 +162,7 @@ pub fn ui(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result<Exi
         writeln!(
             out,
             "Leave this running while you use the page. It ends {minutes} minutes after the last \
-             use."
+             use. An open page that keeps itself current is a use."
         )?;
         out.flush()
     })?;
@@ -213,15 +223,15 @@ struct Server<'a> {
     seen: Mutex<Option<(Instant, Arc<Glance>)>>,
     /// What was asked of the rental record last, with when that was.
     #[cfg(feature = "usage")]
-    figures: Mutex<Vec<(Asked, Instant, Told)>>,
+    figures: Mutex<Vec<(Asked, Instant, Answered)>>,
     newer: Mutex<Newer>,
     /// This program was the installed one, and is it no more.
     program: Mutex<Installed>,
     gate: Gate,
     proof: Proof,
     limits: Limits,
-    /// When someone with the session asked for something last.
-    used: Mutex<Instant>,
+    /// The pages that are told of changes, and when someone with the session was there last.
+    listeners: Listeners,
     turn: Mutex<Turn>,
     changed: Condvar,
     /// The connections that are open, by a number of their own.
@@ -239,7 +249,7 @@ enum Asked {
 
 /// What the coordinator said to that, or why it did not.
 #[cfg(feature = "usage")]
-type Told = Result<Arc<Figures>, String>;
+type Answered = Result<Arc<Figures>, String>;
 
 /// How long an answer waits for a command to ask or end, so that no page is shown in between.
 const SETTLES: Duration = Duration::from_millis(700);
@@ -317,7 +327,7 @@ pub fn serve(
         gate: Gate::new(address.port(), limits.link)?,
         proof: Proof::new()?,
         limits,
-        used: Mutex::new(Instant::now()),
+        listeners: Listeners::new(),
         turn: Mutex::default(),
         changed: Condvar::new(),
         open: Mutex::default(),
@@ -382,6 +392,22 @@ struct Reply {
     body: Vec<u8>,
     /// The server ends once this was sent.
     is_last: bool,
+}
+
+/// What a connection gets.
+enum Given<'a> {
+    Reply(Reply),
+    /// It is told of each look at the machine from here on.
+    Stream(Told<'a>),
+}
+
+/// A page that listens.
+struct Told<'a> {
+    of: Of,
+    /// What the page asked to have proven.
+    challenge: String,
+    /// Its place among those that do.
+    _place: Listener<'a>,
 }
 
 /// What every answer says: load nothing from anywhere else, take a typeface or a drawing only if it
@@ -455,7 +481,7 @@ impl Server<'_> {
                 if self.gate.is_too_late() {
                     return Ended::NotOpened;
                 }
-                if locked(&self.used).elapsed() >= self.limits.idle {
+                if self.listeners.are_gone_for(self.limits.idle) {
                     return Ended::Unused;
                 }
             }
@@ -477,7 +503,7 @@ impl Server<'_> {
 
     /// Whether nobody is there to answer a question any more.
     fn is_alone(&self) -> bool {
-        locked(&self.turn).over.is_some() || locked(&self.used).elapsed() >= self.limits.idle
+        locked(&self.turn).over.is_some() || self.listeners.are_gone_for(self.limits.idle)
     }
 
     /// After something that can have changed the machine, nothing that was seen before is good.
@@ -488,7 +514,7 @@ impl Server<'_> {
         locked(&self.figures).clear();
         *locked(&self.newer) = Newer::default();
         // How long nobody uses the page is counted from the end of a run.
-        *locked(&self.used) = Instant::now();
+        self.listeners.are_there();
     }
 
     /// Looks which hostmux is installed. An older one, as this may be after an upgrade, would plan
@@ -511,35 +537,44 @@ impl Server<'_> {
 
     /// How the machine stands. Whoever asks while another looks waits for that look.
     fn glance(&self) -> Arc<Glance> {
+        self.look_again().1
+    }
+
+    /// The same with when that was seen.
+    fn look_again(&self) -> (Instant, Arc<Glance>) {
         let mut seen = locked(&self.seen);
         if let Some((at, glance)) = &*seen {
             if at.elapsed() < self.limits.look {
-                return glance.clone();
+                return (*at, glance.clone());
             }
         }
         // An upgrade at a terminal can have put another program there.
         self.see_program();
         let glance = Arc::new(glance::glance(&*self.look, self.kit, self.clock));
-        *seen = Some((Instant::now(), glance.clone()));
-        glance
+        let at = Instant::now();
+        *seen = Some((at, glance.clone()));
+        (at, glance)
     }
 
     /// What the rental record says. As with [`Self::glance`], whoever asks while another does waits
-    /// for that answer, so however many pages are open, the coordinator is asked once.
+    /// for that answer, so however many pages are open, the coordinator is asked once. Only what was
+    /// asked after the last look at the machine is good, or a page would have the holds of now with
+    /// the hours of before, and would not know it.
     #[cfg(feature = "usage")]
-    fn figures(&self, asked: Asked) -> Told {
+    fn figures(&self, asked: Asked, looked: Instant) -> Answered {
         let mut known = locked(&self.figures);
-        known.retain(|(_, at, _)| at.elapsed() < self.limits.look);
+        known.retain(|(_, at, _)| *at >= looked && at.elapsed() < self.limits.look);
         if let Some((.., told)) = known.iter().find(|it| it.0 == asked) {
             return told.clone();
         }
         let (look, kit, clock) = (&*self.look, self.kit, self.clock);
+        let began = Instant::now();
         let told = match asked {
             Asked::Period(period) => figures::of_period(look, kit, clock, period),
             Asked::Day(day) => figures::figures(look, kit, clock, day, day),
         };
         let told = told.map(Arc::new);
-        known.push((asked, Instant::now(), told.clone()));
+        known.push((asked, began, told.clone()));
         told
     }
 
@@ -547,7 +582,9 @@ impl Server<'_> {
     #[cfg(feature = "usage")]
     fn usage(&self, request: &Request, path: &str, query: &str) -> Reply {
         let asked = usage::Asked::read(query);
-        let told = self.figures(Asked::Period(asked.period));
+        // It has the names of the GPUs, and who has them now.
+        let (looked, glance) = self.look_again();
+        let told = self.figures(Asked::Period(asked.period), looked);
         let it = match told {
             Ok(it) => it,
             Err(why) => {
@@ -568,15 +605,14 @@ impl Server<'_> {
                 is_last: false,
             };
         }
-        let opened = asked.day(&it).map(|day| self.figures(Asked::Day(day)));
+        let opened = asked
+            .day(&it)
+            .map(|day| self.figures(Asked::Day(day), looked));
         let opened = match opened.transpose() {
             Ok(opened) => opened,
             Err(why) => return self.page(request, 200, &usage::silent(&asked, &why)),
         };
-        // The status has the names of the GPUs.
-        let glance = self.glance();
-        let gpus = glance.gpus.as_deref().unwrap_or_default();
-        let page = usage::usage(&self.at_desk(), asked, &it, opened.as_deref(), gpus);
+        let page = usage::usage(&self.at_desk(), asked, &it, opened.as_deref(), &glance);
         self.page(request, 200, &page)
     }
 
@@ -624,7 +660,10 @@ impl Server<'_> {
             // Both this and the stream have to go for the connection to end, also after a panic.
             let _place = place;
             let reply = match http::read(&stream, self.limits.request) {
-                Ok(request) => Some(self.proven(&request, self.answer(&request))),
+                Ok(request) => match self.answer(&request) {
+                    Given::Reply(reply) => Some(self.proven(&request, reply)),
+                    Given::Stream(told) => return self.tell_all(&stream, &told),
+                },
                 // Browsers open connections ahead and never use them.
                 Err(Unread::Gone | Unread::TooSlow) => None,
                 Err(Unread::TooLong) => Some(self.refused(413)),
@@ -649,6 +688,86 @@ impl Server<'_> {
         started.ok()
     }
 
+    /// Tells a page of each look at the machine, until it goes away, the server ends or the stream
+    /// has gone on for long enough. Only the last look is told, so nothing waits for a slow page,
+    /// and one that takes nothing any more is left.
+    fn tell_all(&self, stream: &TcpStream, told: &Told<'_>) {
+        let limit = self.limits.request;
+        if http::begin_stream(stream, &GUARDS, limit).is_err() {
+            return;
+        }
+        let ends = Instant::now() + self.limits.stream;
+        for number in 0.. {
+            let (looked, mut event) = self.event(told.of);
+            if !self.is_awake.load(Ordering::SeqCst) {
+                return;
+            }
+            event.again = Instant::now() >= ends;
+            // It has no key that is not text, so it can always be written.
+            let Ok(event_text) = serde_json::to_string(&event) else {
+                return;
+            };
+            let proof = self
+                .proof
+                .of_event(&told.challenge, number, event_text.as_bytes());
+            let line = format!("{proof} {event_text}\n");
+            if http::write_all(stream, line.as_bytes(), limit).is_err() || event.again {
+                return;
+            }
+            // At the end of the server the reading half is shut, which ends this at once.
+            let next = (looked + self.limits.look).saturating_duration_since(Instant::now());
+            if !http::is_still_there(stream, next.max(Duration::from_millis(1))) {
+                return;
+            }
+        }
+    }
+
+    /// What there is to tell now, and when the machine was looked at for it.
+    fn event(&self, of: Of) -> (Instant, Event) {
+        let (looked, glance) = self.look_again();
+        let event = match of {
+            Of::Status => {
+                let page = self.status(&glance);
+                Event {
+                    at: glance.at.to_string(),
+                    says: status::as_of(&glance),
+                    seen: page.live.and_then(|live| live.seen),
+                    lasts: Vec::new(),
+                    again: false,
+                }
+            }
+            #[cfg(feature = "usage")]
+            Of::Usage => {
+                let today = Asked::Day(crate::usage::Day::of(glance.at));
+                let known = usage::now(&glance).and_then(|says| {
+                    let seen = usage::seen(&glance, &*self.figures(today, looked)?);
+                    Ok((says, seen))
+                });
+                let gone_s = looked.elapsed().as_secs();
+                let lasts = glance.gpus.iter().flatten();
+                let lasts = lasts.map(|gpu| Some(gpu.lasts_s? + gone_s)).collect();
+                let (says, seen, lasts) = match known {
+                    Ok((says, seen)) => (says, Some(seen), lasts),
+                    Err(why) => (usage::sentence_of(&why), None, Vec::new()),
+                };
+                Event {
+                    at: glance.at.to_string(),
+                    says,
+                    seen,
+                    lasts,
+                    again: false,
+                }
+            }
+        };
+        (looked, event)
+    }
+
+    /// The page on how the machine stands.
+    fn status(&self, glance: &Glance) -> Page {
+        let newer = locked(&self.newer).says.clone();
+        self.at_desk().status(glance, newer.as_deref())
+    }
+
     /// Has an answer to the session show that it is ours, if it was asked to.
     fn proven(&self, request: &Request, mut reply: Reply) -> Reply {
         let is_ours = self.gate.is_ours(request, false).is_ok();
@@ -664,9 +783,30 @@ impl Server<'_> {
         reply
     }
 
-    /// Answers a request. Who asks is looked at before what is asked.
-    fn answer(&self, request: &Request) -> Reply {
+    /// Answers a request. A page that wants to be told of changes passes the same guards as every
+    /// other request, and has to ask for the proof.
+    fn answer(&self, request: &Request) -> Given<'_> {
         let (path, query) = request.path.split_once('?').unwrap_or((&request.path, ""));
+        let reply = self.reply(request, path, query);
+        if path != live::PATH || reply.status != 200 {
+            return Given::Reply(reply);
+        }
+        let challenge = request.header(CHALLENGE).filter(|it| is_fit(it));
+        let (Some(of), Some(challenge)) = (Of::read(query), challenge) else {
+            return Given::Reply(self.refused(400));
+        };
+        match self.listeners.one_more(self.limits.listeners) {
+            Some(place) => Given::Stream(Told {
+                of,
+                challenge: challenge.to_owned(),
+                _place: place,
+            }),
+            None => Given::Reply(self.refused(503)),
+        }
+    }
+
+    /// Who asks is looked at before what is asked.
+    fn reply(&self, request: &Request, path: &str, query: &str) -> Reply {
         let is_entrance = path == "/open";
         if let Err(refusal) = self.gate.is_ours(request, is_entrance) {
             return self.refusal(request, refusal);
@@ -714,9 +854,10 @@ impl Server<'_> {
                 _ => return self.refused(400),
             },
         };
-        // A page that keeps itself current is not somebody who uses it.
-        if path != pages::NOW.path {
-            *locked(&self.used) = Instant::now();
+        // A page that loads itself again without scripts is not somebody who uses it: nobody can
+        // say whether it is still looked at. One that listens is, for as long as it does.
+        if path != pages::NOW {
+            self.listeners.are_there();
         }
         match form {
             #[cfg(feature = "usage")]
@@ -750,7 +891,7 @@ impl Server<'_> {
                 let code = form.get("code").map_or("", String::as_str);
                 match self.gate.exchange(code) {
                     Ok(()) => {
-                        *locked(&self.used) = Instant::now();
+                        self.listeners.are_there();
                         self.tell(|_| {});
                         away(to, &self.gate.set_cookie())
                     }
@@ -762,8 +903,8 @@ impl Server<'_> {
 
     fn look(&self, request: &Request, path: &str) -> Reply {
         let wizard = &self.site.wizard;
-        // What a page asks before it sends a form.
-        if path == "/alive" {
+        // What a page asks before it sends a form, and that somebody may listen.
+        if [live::PATH, "/alive"].contains(&path) {
             return Reply {
                 status: 200,
                 headers: PLAIN.to_owned(),
@@ -783,8 +924,7 @@ impl Server<'_> {
                 if path == "/status" {
                     self.see_program();
                 }
-                let newer = locked(&self.newer).says.clone();
-                Some(desk().status(&self.glance(), newer.as_deref()))
+                Some(self.status(&self.glance()))
             }
             "/change" => Some(desk().change(&self.glance(), None, &Form::new())),
             "/add" => Some(desk().add(&wizard.marketplaces(), &self.glance())),
@@ -959,7 +1099,10 @@ impl Server<'_> {
             None => (path, current.split('?').next().unwrap_or_default()),
         };
         let is_there = current.ends_with(path);
-        let is_new = path != pages::NOW.path && (path == "/" || !is_there);
+        // One that asks for itself again is where it was, whatever its address says.
+        let asks_again = request.header("hx-source") == Some("input#poll")
+            && page.live.as_ref().is_some_and(|live| live.seen.is_some());
+        let is_new = path != pages::NOW && !asks_again && (path == "/" || !is_there);
         if is_part && status == 200 && request.method == "GET" && is_new {
             headers.push_str(&format!("HX-Push-Url: {path}\r\n"));
         }

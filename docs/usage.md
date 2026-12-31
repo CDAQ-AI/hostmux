@@ -50,6 +50,17 @@ Idle             372.7  25.9%
 
 `sudo hostmux ui` has the same figures. On a machine that is set up, "Usage" stands beside "Now" over the status, in a build that has `usage`. A sentence says which marketplace came first. Below it are two totals, the hours that were rented and what was earned. Choose one, and the charts show that. You choose the period too: 7 days, 14 days, or since setup, which is 400 days at the most and begins anew once you clear the record.
 
+**The card beside the totals is live.** It says who has each GPU now, and counts for how long it has been rented or idle. hostmux tells the page every few seconds how it is, and the page counts the seconds between. When something changes, the page loads its charts and tables again by itself, today's hours at least once a minute, and marks for a moment what is new. The card begins with one of these:
+
+| The card says | What it means |
+| --- | --- |
+| "Live. Updated" and a time | hostmux said so at that time, a few seconds ago at the most |
+| "As of" and a time | The page was made then, and has heard nothing yet. It does not count |
+| "This is how it was at" and a time | The page is not kept current: the connection broke, the computer slept, or the coordinator does not answer. It counts no further, and the figures are those of that time. [It tries again by itself](web.md#how-the-machine-stands) |
+| "Since when is not known" beside a GPU | hostmux does not know since when it is so. That is not the same as no time at all |
+
+**Earnings are never live.** They are as new as the last time that hostmux asked the marketplace, which is once an hour at the most. The card has none, and the page loads them once they were read.
+
 | View | What it shows |
 | --- | --- |
 | **Marketplaces** | A row for each: its hours and share, what it earned, its rentals, and a small chart of its days. All the small charts have one scale |

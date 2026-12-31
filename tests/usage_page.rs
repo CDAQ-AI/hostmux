@@ -34,6 +34,7 @@ use std::time::{Duration, Instant};
 use hostmux::adapter::Scope;
 use hostmux::clock::{Clock, ManualClock, Timestamp};
 use hostmux::engine::simulated::SimulatedHost;
+use hostmux::names::Class;
 use hostmux::setup::figures::{self, Figures, Known, Measure, On, Period};
 use hostmux::ui::Limits;
 use hostmux::usage::Day;
@@ -1988,4 +1989,216 @@ fn a_day_that_has_just_begun_is_not_zero() {
     assert!(!bar.contains("gap"), "{bar}");
     let shown = view(&page, "days", "hours", "7");
     assert!(hints(&shown).contains(&"Friday 2 January 2026, so far\nNothing recorded yet"));
+}
+
+/// The card on who has the GPUs now.
+fn card(shown: &Reply) -> String {
+    let card = shown.body.split_once("class=\"live\"").expect("a card").1;
+    let card = card.split_once('>').expect("its text").1;
+    page::words(card.split("</section>").next().expect("its end"), true)
+}
+
+fn seen(shown: &Reply) -> String {
+    shown.tag_value("id=\"page\"", "data-seen")
+}
+
+/// Who has each GPU and for how long, by the same clock as the rest of the page.
+#[test]
+fn the_card_says_who_has_each_gpu_and_for_how_long() {
+    let scene = Scene::new(3);
+    scene.take("one", &[0]);
+    let gpu = scene.world.gpu(1);
+    scene.go(65);
+    scene.world.markets[0].rent(&gpu, Class::Interruptible);
+    scene.coordinator.tick();
+    scene.go(86_400 + 7_200);
+    let page = page_of(&scene);
+    let shown = view(&page, "marketplaces", "earned", "7");
+    assert_eq!(
+        card(&shown),
+        "As of 02:01:05 UTC. GPU 0 Rented on Alpha 1 d 02:01:05 GPU 1 Rented on Beta 1 d 02:00:00 \
+         GPU 2 Idle 1 d 02:01:05"
+    );
+    // Earnings are only as new as the last time that somebody was asked, so none are in it.
+    let mut ear = page.listen("usage").expect("a stream");
+    let event = ear.hears().expect("an event");
+    assert_eq!(event["lasts"], json!([93_665, 93_600, 93_665]));
+    assert_eq!(event["says"], "Live. Updated 02:01:05 UTC.");
+    assert_eq!(event["seen"], json!(seen(&shown)));
+}
+
+/// Kept, tested, busy without a holder, or since a time that nobody knows: none of them reads as
+/// idle or as no time at all.
+#[test]
+fn the_card_never_says_no_time_for_what_is_not_known() {
+    let world_now = "2026-01-01T00:00:00Z";
+    let gpu = |index: u32, more: Value| {
+        let mut gpu = json!({
+            "id": format!("GPU-other-{index}"), "index": index, "name": "A GPU", "available": false,
+            "holder": null, "class": null, "since": null, "rented": false, "holds": [],
+        });
+        for (name, value) in more.as_object().expect("an object") {
+            gpu[name] = value.clone();
+        }
+        gpu
+    };
+    let hold = |of: &str, kind: &str, phase: &str| {
+        json!([{ "id": "a-1", "marketplace": of, "kind": kind, "phase": phase, "gpus": [],
+            "since": world_now, "conflict_since": null }])
+    };
+    let ahead = "2026-01-01T00:00:01Z";
+    let cases = [
+        (json!({ "available": true }), "Idle Since when is not known"),
+        (
+            json!({ "holder": "cdaq", "rented": true, "since": ahead }),
+            "Rented on Alpha Since when is not known",
+        ),
+        (
+            json!({ "holder": "cdaq", "rented": true }),
+            "Rented on Alpha Since when is not known",
+        ),
+        (
+            json!({}),
+            "In use, and nobody holds it Since when is not known",
+        ),
+        (
+            json!({ "holder": "cdaq", "since": world_now, "holds": hold("cdaq", "standing", "granted") }),
+            "Kept for Alpha, no renter 00:00:00",
+        ),
+        (
+            json!({ "holder": "cdaq", "since": world_now, "holds": hold("cdaq", "renter", "pending") }),
+            "Being taken for Alpha 00:00:00",
+        ),
+        (
+            json!({ "holder": "hostmux", "since": world_now, "holds": hold("hostmux", "rehearsal", "granted") }),
+            "Tested by hostmux 00:00:00",
+        ),
+    ];
+    let scene = Scene::new(1);
+    let answer = scene.json(&["--days", "14"]);
+    let mut report = serde_json::to_value(scene.coordinator.report()).expect("JSON");
+    let gpus = cases.iter().zip(0..);
+    report["gpus"] = gpus
+        .map(|((more, _), index)| gpu(index, more.clone()))
+        .collect();
+    scene.host.set_coordinator(Some(Arc::new(move |_, path, _| {
+        let is_report = path == "/v1/report";
+        Ok((200, if is_report { &report } else { &answer }.clone()))
+    })));
+    let page = page_of(&scene);
+    let shown = card(&page.get("/usage"));
+    for ((_, says), index) in cases.iter().zip(0..) {
+        let row = format!("GPU {index} {says}");
+        assert!(shown.contains(&row), "{row:?} is not in {shown}");
+    }
+    let mut ear = page.listen("usage").expect("a stream");
+    let lasts = ear.hears().expect("an event")["lasts"].clone();
+    assert_eq!(lasts, json!([null, null, null, null, 0, 0, 0]));
+}
+
+/// The page is drawn again for a hold, for earnings that were read and for each minute, and not
+/// for each second. In every view the event and the page agree on what it was drawn from.
+#[test]
+fn the_usage_is_drawn_again_for_what_changes_it() {
+    let reader = Says {
+        marketplace: name("watched-1"),
+        source: Source::Reported,
+        unit: "USD",
+        a_day: "1",
+        balance: None,
+        payouts: None,
+    };
+    let scene = Scene::with_markets(1, &[Scope::Gpu], vec![Arc::new(reader)]);
+    scene.go(30);
+    let page = page_of(&scene);
+    let mut ear = page.listen("usage").expect("a stream");
+    let mut before = String::new();
+    let mut is_drawn_again = |why: &str| {
+        let event = ear.hears_that(|event| event["seen"] != json!(before));
+        for name in VIEWS {
+            let shown = view(&page, name, "hours", "14");
+            assert_eq!(event["seen"], json!(seen(&shown)), "{why}: {name}");
+        }
+        before = event["seen"].as_str().expect("a digest").to_owned();
+    };
+    is_drawn_again("at first");
+    let hold = scene.take("one", &[0]);
+    is_drawn_again("a hold");
+    scene.usage.look_at_earnings();
+    is_drawn_again("earnings");
+    scene.world.clock.advance(Duration::from_secs(30));
+    is_drawn_again("a minute");
+    scene.release(&hold);
+    is_drawn_again("a release");
+    let one = ear.hears().expect("an event");
+    scene.world.clock.advance(Duration::from_secs(29));
+    let other = ear.hears_that(|event| event["at"] != one["at"]);
+    assert_eq!(one["seen"], other["seen"]);
+    assert_eq!(other["lasts"][0], 29);
+}
+
+/// Without the coordinator the page keeps its figures: it is told that nobody knows, and why, and
+/// not that something else is to be drawn.
+#[test]
+fn without_the_coordinator_the_usage_is_not_called_live() {
+    let scene = Scene::new(1);
+    scene.go(60);
+    let page = page_of(&scene);
+    let shown = page.get("/usage");
+    let mut ear = page.listen("usage").expect("a stream");
+    assert_eq!(ear.hears().expect("an event")["seen"], json!(seen(&shown)));
+    let coordinator = scene.host.clone();
+    coordinator.set_coordinator(None);
+    let event = ear.hears_that(|event| event["seen"].is_null());
+    assert_eq!(event["lasts"], json!([]));
+    let says = event["says"].as_str().expect("words");
+    assert!(!says.contains("Live"), "{says}");
+    // The page that is loaded now has nothing, and is drawn once there is something.
+    let silent = page.get("/usage");
+    assert_eq!(seen(&silent), "");
+    scene.serve();
+    let event = ear.hears_that(|event| !event["seen"].is_null());
+    assert_eq!(event["seen"], json!(seen(&page.get("/usage"))));
+}
+
+/// The hours of a page are never older than the holds on it.
+#[test]
+fn figures_from_before_the_last_look_are_not_used() {
+    let scene = Scene::new(1);
+    let short = Limits {
+        look: Duration::from_millis(400),
+        ..limits()
+    };
+    let page = page_with(&scene, true, short);
+    let mut ear = page.listen("usage").expect("a stream");
+    let first = ear.hears().expect("an event");
+    thread::sleep(Duration::from_millis(250));
+    view(&page, "marketplaces", "hours", "14");
+    scene.take("one", &[0]);
+    scene.world.clock.advance(Duration::from_secs(3600));
+    scene.coordinator.tick();
+    let event = ear.hears_that(|event| event["lasts"] == json!([3600]));
+    assert_ne!(event["seen"], first["seen"]);
+    let shown = view(&page, "marketplaces", "hours", "14");
+    shown.says("Rented on Alpha 01:00:00");
+    shown.says("1.0 h of 1.0 h");
+}
+
+/// A page that is asked for again by itself is no new place to go back to.
+#[test]
+fn to_be_drawn_again_leaves_no_trace_in_the_history() {
+    let scene = Scene::new(1);
+    let page = page_of(&scene);
+    let ask = |source: &str| {
+        let headers = [
+            ("HX-Request-Type", "partial"),
+            ("HX-Current-URL", "http://127.0.0.1/usage"),
+            ("HX-Source", source),
+        ];
+        let reply = page.ask("GET", "/usage?view=marketplaces", &headers, "");
+        assert_eq!(reply.status, 200);
+        reply.header("hx-push-url").is_some()
+    };
+    assert!(ask("body"));
+    assert!(!ask("input#poll"));
 }

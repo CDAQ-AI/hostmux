@@ -268,7 +268,7 @@ impl Server {
             );
         }
         let mut view = self.coordinator.view(caller);
-        http::begin_stream(stream, limit)?;
+        http::begin_stream(stream, "", limit)?;
         send(stream, &Event::State(&view), limit)?;
         loop {
             match self

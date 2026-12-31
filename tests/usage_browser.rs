@@ -34,7 +34,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use browser::{Browser, is_for_everyone};
-use hostmux::ui::Ended;
+use hostmux::ui::{Ended, Limits};
 use hostmux::usage::money::Amount;
 use page::{Page, limits};
 use scene::Scene;
@@ -595,4 +595,210 @@ fn without_the_session_the_page_is_refused() {
         browser.eval("document.body.innerText.includes('Beta')"),
         false
     );
+}
+
+const LASTS: &str = "[...document.querySelectorAll('.live .lasts')].map((it) => it.innerText)";
+const CARD: &str = "document.querySelector('.live').innerText.replace(/\\s+/g, ' ').trim()";
+
+/// The page before this scene with these limits, at the usage.
+fn usage_of(browser: &mut Browser, scene: &Scene, limits: Limits) -> Page {
+    let clock = scene.world.clock.clone();
+    let page = Page::start_at(clock, &scene.host, fixed::kit(), true, limits);
+    browser.go(&page.link);
+    browser.click("button");
+    browser.wait("document.querySelector('#page')?.dataset.screen === 'status'");
+    at(browser, &address(&page, "marketplaces", "hours", "14"));
+    page
+}
+
+/// A look that is good for longer than a test takes, so that there is one event and no other.
+fn one_look() -> Limits {
+    Limits {
+        look: Duration::from_secs(600),
+        ..limits()
+    }
+}
+
+/// A hold is in the card and in the figures of today without a new page, and what the person has
+/// open stays so.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn the_usage_keeps_itself_current() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(2);
+    scene.go(3600);
+    let page = usage_of(&mut browser, &scene, limits());
+    let live = |time: &str| format!("{CARD}.startsWith('Live. Updated {time} UTC.')");
+    browser.wait(&live("01:00:00"));
+    is_for_everyone(&mut browser, "usage-live");
+    at(&mut browser, &address(&page, "days", "hours", "14"));
+    browser.wait(&live("01:00:00"));
+    browser.eval(
+        "window.isSame = true; document.querySelector('main summary').click(); \
+         document.querySelector('.chart').focus()",
+    );
+    browser.press("End");
+    let tip = "document.querySelector('.tip').innerText";
+    let before = browser.eval(tip);
+    assert_ne!(before, "");
+    assert_eq!(browser.asked_for("/usage"), 2);
+    scene.take("one", &[0]);
+    browser.wait(&format!(
+        "{CARD}.includes('GPU 0 Rented on Alpha 00:00:00')"
+    ));
+    browser.wait("document.querySelector('.live .changed')?.innerText === 'Rented on Alpha'");
+    // The hours grow with the time, and the count is the machine's.
+    browser.eval(
+        "new MutationObserver(() => { window.isMarked ||= !!document.querySelector(\
+         '#tile-hours strong.changed'); }).observe(document.body, { subtree: true, \
+         attributes: true, childList: true })",
+    );
+    scene.go(1800);
+    browser.wait(&format!("{LASTS}.join() === '00:30:00,01:30:00'"));
+    browser.wait("document.querySelector('#tile-hours strong').innerText === '0.5 h of 3.0 h'");
+    browser.wait("window.isMarked");
+    browser.wait(&format!("{tip} && {tip} !== {before}"));
+    for what in [
+        "window.isSame",
+        "document.querySelector('main details').open",
+        "document.activeElement.matches('.chart')",
+        "!!document.querySelector('.chart .spot.on')",
+    ] {
+        assert_eq!(browser.eval(what), true, "{what}");
+    }
+    browser.wait("!document.querySelector('.changed')");
+    scene.world.clock.advance(Duration::from_secs(86_400));
+    browser.wait(&format!("{LASTS}.join() === '1 d 00:30:00,1 d 01:30:00'"));
+    assert_eq!(browser.complaints(), [""; 0]);
+}
+
+/// Between two events the page counts by itself. Without one for a while it stops, and shows what
+/// was so when the machine was seen last.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn the_card_counts_only_as_long_as_it_may() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(1);
+    scene.go(3600);
+    let _page = usage_of(&mut browser, &scene, one_look());
+    browser.wait(&format!("{LASTS}[0] >= '01:00:02'"));
+    assert!(browser.eval(LASTS)[0].as_str() < Some("01:00:30"));
+    browser.sleep(15);
+    browser.wait(&format!("{LASTS}[0] === '01:00:00'"));
+    let old = "This is how it was at 2026-01-01T01:00:00Z. It is not kept current now.";
+    assert_eq!(browser.eval(&format!("{CARD}.startsWith('{old}')")), true);
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(browser.eval(&format!("{LASTS}[0]")), "01:00:00");
+    is_for_everyone(&mut browser, "usage-live-old");
+}
+
+/// Before the first event the card says of when it is, and counts nothing.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn before_the_first_event_nothing_is_live() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(1);
+    scene.go(3600);
+    let page = usage_of(&mut browser, &scene, limits());
+    let held = json!({ "patterns": [{ "urlPattern": "*/live*" }] });
+    browser.call("Fetch.enable", held);
+    let from = browser.events.len();
+    at(&mut browser, &address(&page, "days", "hours", "14"));
+    let request = browser.paused(from, "/live");
+    std::thread::sleep(Duration::from_millis(2500));
+    let card = "As of 01:00:00 UTC. GPU 0 Idle 01:00:00";
+    assert_eq!(browser.eval(CARD), card);
+    browser.sleep(15);
+    browser.wait(&format!("{CARD}.includes('It is not kept current now')"));
+    browser.call("Fetch.continueRequest", json!({ "requestId": request }));
+    browser.wait(&format!("{CARD}.startsWith('Live.')"));
+}
+
+/// Without the coordinator the figures stay, and the card says since when nobody knows and why.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn without_the_coordinator_the_card_stands_still() {
+    let mut browser = Browser::start();
+    let mut scene = Scene::new(1);
+    scene.take("one", &[0]);
+    scene.go(3600);
+    let _page = usage_of(&mut browser, &scene, limits());
+    browser.wait(&format!("{CARD}.startsWith('Live.')"));
+    let hours = "document.querySelector('#tile-hours strong').innerText";
+    let before = browser.eval(hours);
+    scene.host.set_coordinator(None);
+    browser.wait(&format!(
+        "{CARD}.startsWith('This is how it was at 2026-01-01T01:00:00Z. ')"
+    ));
+    scene.world.clock.advance(Duration::from_secs(600));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(browser.eval(&format!("{LASTS}[0]")), "01:00:00");
+    assert_eq!(browser.eval(hours), before);
+    assert_eq!(browser.eval(&format!("{CARD}.includes('Live')")), false);
+    is_for_everyone(&mut browser, "usage-live-down");
+    scene.restart(Duration::from_secs(600));
+    browser.wait(&format!(
+        "{CARD} === 'Live. Updated 01:20:00 UTC. GPU 0 Rented on Alpha 01:20:00'"
+    ));
+}
+
+/// A page that found no coordinator is drawn as soon as there is one.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_usage_that_was_silent_comes_by_itself() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(1);
+    scene.go(3600);
+    scene.host.set_coordinator(None);
+    let _page = usage_of(&mut browser, &scene, limits());
+    browser.wait("document.querySelector('h1').innerText === 'The usage cannot be shown'");
+    scene.serve();
+    browser.wait(&format!("{CARD}.startsWith('Live.')"));
+}
+
+/// A stream that is cut off stops the card, and the page is drawn again once it is back.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_usage_that_was_cut_off_comes_back() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(1);
+    scene.go(3600);
+    let short = Limits {
+        stream: Duration::from_millis(500),
+        ..limits()
+    };
+    let _page = usage_of(&mut browser, &scene, short);
+    browser.wait(&format!("{CARD}.startsWith('Live.')"));
+    browser.cut_off(true);
+    browser.wait(&format!(
+        "{CARD}.startsWith('This is how it was at 2026-01-01T01:00:00Z. It is not kept')"
+    ));
+    scene.take("one", &[0]);
+    scene.go(60);
+    browser.cut_off(false);
+    browser.wait(&format!(
+        "{CARD} === 'Live. Updated 01:01:00 UTC. GPU 0 Rented on Alpha 00:01:00'"
+    ));
+    assert_eq!(
+        browser.eval("document.querySelector('#trouble').innerText"),
+        ""
+    );
+}
+
+/// What the page says of something that the person did is not wiped away by an event.
+#[test]
+#[ignore = "needs a browser: make browser"]
+fn a_message_stays_while_the_page_keeps_itself_current() {
+    let mut browser = Browser::start();
+    let scene = Scene::new(1);
+    scene.go(3600);
+    let _page = usage_of(&mut browser, &scene, limits());
+    browser.wait(&format!("{CARD}.startsWith('Live.')"));
+    browser.eval("document.querySelector('.csv').setAttribute('href', '/usage/none.csv')");
+    browser.click(".csv");
+    let says = "document.querySelector('#trouble').innerText.includes('no such file')";
+    browser.wait(says);
+    scene.take("one", &[0]);
+    browser.wait(&format!("{CARD}.includes('Rented on Alpha')"));
+    assert_eq!(browser.eval(says), true);
 }
