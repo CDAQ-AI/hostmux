@@ -4194,7 +4194,7 @@ fn vasts_installer_does_not_run_beside_docker_as_a_snap() {
             plays(&scene.host, Ends::Well);
             scene.host.restart();
             scene.setup().says("This part of setup is done");
-            assert!(scene.host.ran().len() > has_run.len());
+            assert_eq!(installs(&scene), Some(State::Done));
         }
     }
     let scene = works_after_all();
