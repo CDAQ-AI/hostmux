@@ -71,7 +71,7 @@ The step `install-vast` runs Vast's own installer. hostmux keeps no copy of it a
 **What its text does,** as hostmux's authors read it on 2026-12-31. It can be another one today:
 
 - **It changes your disks.** It stops Docker, moves `/var/lib/docker`, and puts it on an XFS area of its own: a partition that it makes in free space of a disk, or a large file. By default it takes most of the free space. It writes that into `/etc/fstab`.
-- It adds Docker's package source and installs Docker, NVIDIA's toolkit and more, and it writes the settings of Docker, containerd and apt. It gives apt Docker's key for every source, and not for Docker's alone.
+- It adds Docker's package source and installs Docker, NVIDIA's toolkit and more, and it writes the settings of Docker, containerd and apt. It gives apt Docker's key for every source, and not for Docker's alone. A toolkit that is there from no package, such as one that you built, can be installed over.
 - It makes the user `vastai_kaalia`, who may do everything that root can, and the service `vastai`, and it registers the machine with your account.
 - It fetches more programs from Vast and runs them. The SHA-256 in the plan covers only the first one.
 - It starts a test of the machine that goes on after it has ended, and that has your key as an argument. [It lists the machine for rent](#vasts-self-test-lists-your-machine).
