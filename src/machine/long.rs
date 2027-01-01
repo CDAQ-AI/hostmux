@@ -194,8 +194,7 @@ fn wait(
     let _ = killpg(group, Signal::SIGTERM);
     let until = Instant::now() + bounds.grace;
     let mut pause = Duration::from_millis(1);
-    let mut is_gone = is_empty(child, group)?;
-    while !is_gone {
+    while !looked(child, group)? {
         let left = until.saturating_duration_since(Instant::now());
         // The time is there to tidy up, and not to fill the disk.
         if left.is_zero() || too_much(output, 2 * bounds.written) {
@@ -204,12 +203,20 @@ fn wait(
         }
         thread::sleep(pause.min(left));
         pause = (pause * 2).min(Duration::from_millis(500));
-        is_gone = is_empty(child, group)?;
     }
     let status = ended_by(child, Instant::now() + bounds.grace, || false)?;
     let status = status
         .ok_or_else(|| io::Error::other("it took too long, and could not be ended either"))?;
     Ok((status, true))
+}
+
+/// Whether all of a group have ended. If that cannot be told, nobody of it is left to go on.
+fn looked(child: &mut Child, group: Pid) -> io::Result<bool> {
+    is_empty(child, group).inspect_err(|_| {
+        // Nobody has waited for the one that leads it, so the number is still the group's.
+        let _ = killpg(group, Signal::SIGKILL);
+        let _ = child.wait();
+    })
 }
 
 /// Whether all of a group have ended, the one that leads it too, which is left as it is: as long

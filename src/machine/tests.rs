@@ -366,6 +366,68 @@ fn a_program_that_was_stopped_and_ends_well_has_failed() {
     assert!(!ended.is_good());
 }
 
+/// The time to tidy up is none to fill the disk.
+#[test]
+fn a_program_that_writes_on_while_it_tidies_up_is_ended() {
+    let writes = "while :; do echo more; sleep 0.01; done";
+    let script = format!("trap '{writes}' TERM; echo ready; while :; do sleep 0.01; done");
+    let bounds = Bounds {
+        grace: Duration::from_secs(40),
+        written: 20,
+        ..SHORT
+    };
+    let limits = [300, 3_000, 15_000].map(Duration::from_millis);
+    let mut runs = limits.into_iter().map(|limit| {
+        let start = Instant::now();
+        let ended = long_within(&script, limit, bounds).1;
+        (ended, start.elapsed().saturating_sub(limit))
+    });
+    let (ended, took) = runs
+        .find(|(ended, _)| ended.output.contains("more"))
+        .expect("one that came to its trap");
+    assert!(ended.is_stopped && ended.status.is_none(), "{ended:?}");
+    assert!(took < Duration::from_secs(30), "{took:?}");
+}
+
+/// If nobody can tell how the one that leads a group ended, the others do not go on. It ends by a
+/// signal here that has no name.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_group_that_cannot_be_looked_at_is_ended() {
+    let child = "trap '' TERM; echo ready > child; exec sleep 60";
+    let script = format!(
+        "({child}) & echo $! > number; trap 'kill -34 $$' TERM; until [ -s child ]; do sleep \
+         0.01; done; echo > ready; while :; do sleep 0.01; done"
+    );
+    let args = ["-c".to_owned(), script];
+    for limit in [300, 3_000, 15_000].map(Duration::from_millis) {
+        let temp = TempDir::new();
+        let long = Long {
+            program: "/bin/sh",
+            args: &args,
+            variables: &[],
+            limit,
+            is_apart: false,
+            log: None,
+        };
+        let ended = run_within(&long, temp.path(), SHORT);
+        if !temp.path().join("ready").exists() {
+            continue;
+        }
+        assert!(ended.is_err(), "{ended:?}");
+        let number = std::fs::read_to_string(temp.path().join("number")).expect("its number");
+        let stat = format!("/proc/{}/stat", number.trim());
+        let runs = || std::fs::read_to_string(&stat).is_ok_and(|it| !it.contains(") Z "));
+        let until = Instant::now() + Duration::from_secs(20);
+        while runs() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!runs(), "it goes on");
+        return;
+    }
+    panic!("it never came to its trap");
+}
+
 /// Nobody waits for what an installer leaves behind, and it is said that it is there.
 #[test]
 fn what_a_program_leaves_behind_is_seen_and_not_waited_for() {
