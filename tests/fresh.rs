@@ -2121,6 +2121,26 @@ fn packages_that_stand_together_are_one() {
     }
 }
 
+/// A package in part that is of none of the three gets the ordinary words, whatever else is there.
+#[test]
+fn a_package_in_part_of_something_else_is_to_be_finished() {
+    let kit = kit();
+    let there = There {
+        own: &["nvidia-open"],
+        others: &[],
+        has_program: true,
+        in_use: Some("9.1"),
+        marks: &["nvidia-uninstall"],
+    };
+    let host = with(&kit, What::Driver, &there, false);
+    lose(&host, What::Docker);
+    add_package(&host, "wget!", "1");
+    let ran = run(&host, &kit, SETUP);
+    ran.says("the package wget is installed only in part");
+    ran.says("`sudo dpkg --configure -a` goes on with it");
+    assert!(!ran.text().contains(TWICE), "{}", ran.text());
+}
+
 /// Who takes a driver of the `.run` installer away has it in use until the machine starts again.
 #[test]
 fn a_restart_is_named_with_the_uninstaller_of_a_driver() {
