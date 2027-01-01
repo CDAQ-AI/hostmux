@@ -187,6 +187,10 @@ fn choice(entry: &Entry, recipe: Option<&dyn Recipe>, node: &Node) -> Result<Cho
                 let value = match commitment.kind {
                     Kind::Price => price_of(node)?,
                     Kind::Date => date_of(node)?,
+                    Kind::Hours => {
+                        let hours = hours(node.text("hours")?);
+                        hours.ok_or_else(|| node.wrong(HOURS))?
+                    }
                 };
                 choice.commitments.insert(commitment.name.clone(), value);
             }
@@ -284,6 +288,17 @@ pub fn ports(text: &str) -> Option<(u16, u16)> {
 pub const PRICE: &str = "a price is dollars, such as 0.42, above 0 and below 1000";
 /// What a date looks like.
 pub const DATE: &str = "a date is written like 2027-03-01";
+/// What a number of hours looks like.
+pub const HOURS: &str = "hours are a whole number, from 1 and below 100000";
+
+/// A number of hours, if it is one.
+#[must_use]
+pub fn hours(text: &str) -> Option<String> {
+    let text = text.trim();
+    let is_number = text.bytes().all(|byte| byte.is_ascii_digit());
+    let hours = text.parse::<u32>().ok().filter(|_| is_number)?;
+    (1..100_000).contains(&hours).then(|| hours.to_string())
+}
 
 /// What a value of this kind looks like.
 #[must_use]
@@ -292,6 +307,7 @@ pub const fn rule(kind: Amount) -> &'static str {
         Amount::Dollars => "dollars, such as 0.15, from 0 and below 1000",
         Amount::Fraction => "a part of 1, such as 0.25, from 0 and below 1",
         Amount::Gigabytes => "a whole number of GB, from 0 and below 10000000",
+        Amount::Switch => "0 or 1",
     }
 }
 
@@ -304,6 +320,7 @@ pub fn amount(kind: Amount, text: &str) -> Option<String> {
         Amount::Fraction => {
             decimal(text).filter(|text| text.parse::<f64>().is_ok_and(|part| part < 1.0))
         }
+        Amount::Switch => matches!(text, "0" | "1").then(|| text.to_owned()),
         Amount::Gigabytes => {
             let is_number = text.bytes().all(|byte| byte.is_ascii_digit());
             ((1..=7).contains(&text.len()) && is_number).then(|| text.to_owned())

@@ -1081,7 +1081,7 @@ fn keys(all: &[KeysOf], asked: &Asked<'_>) -> Page {
 }
 
 /// A value of a listing.
-fn value(it: &ValueField, asked: &Asked<'_>, unit: &'static str, says: Html) -> Html {
+fn value(it: &ValueField, asked: &Asked<'_>, says: Html) -> Html {
     field(
         Field {
             name: &it.field,
@@ -1090,7 +1090,7 @@ fn value(it: &ValueField, asked: &Asked<'_>, unit: &'static str, says: Html) -> 
             value: asked.value(&it.field, &it.value),
             kind: if it.is_date { "date" } else { "text" },
             mode: if it.is_date { "" } else { "decimal" },
-            unit: if it.is_date { "" } else { unit },
+            unit: if it.is_price { "$" } else { "" },
         },
         asked.wrong(&it.field),
     )
@@ -1124,10 +1124,10 @@ fn listing(it: &ListingOf, asked: &Asked<'_>) -> Html {
     let binds =
         binds.map(|it| Html::from([el("strong", &[], &it.name), told(&format!(": {}", it.says))]));
     let commitments = it.commitments.iter();
-    let commitments = commitments.map(|it| value(it, asked, "$", Html::default()));
+    let commitments = commitments.map(|it| value(it, asked, Html::default()));
     let advanced = it.advanced.iter();
     let advanced: Vec<Html> = advanced
-        .map(|it| value(it, asked, "", told(&format!("{}.", it.says))))
+        .map(|it| value(it, asked, told(&format!("{}.", it.says))))
         .collect();
     let has_wrong = it
         .advanced
@@ -1179,7 +1179,7 @@ fn price(it: &Prices, asked: &Asked<'_>) -> Page {
             },
             ..price.clone()
         };
-        value(&shown, asked, "$", Html::default())
+        value(&shown, asked, Html::default())
     });
     let prices = el("div", &[("class", "card price")], prices.collect::<Html>());
     let listings = it.listings.iter().map(|it| listing(it, asked));

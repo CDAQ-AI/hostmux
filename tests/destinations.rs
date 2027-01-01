@@ -17,6 +17,11 @@ const PRINTED: &[(&str, &str)] = &[
     ("src/lib.rs", "://github.com"),
     ("src/lib.rs", "://www.cdaq.ai"),
     ("src/adapter/clore/earnings.rs", "://docs.clore.ai"),
+    ("src/recipe/clore.rs", "://clore.ai"),
+    ("src/recipe/clore.rs", "://docs.clore.ai"),
+    ("src/recipe/clore/install.rs", "://docs.clore.ai"),
+    // A program that Clore.ai's installer needs. hostmux looks whether it is there.
+    ("src/recipe/clore/install.rs", "curl"),
     ("src/recipe/vast.rs", "://cloud.vast.ai"),
     ("src/recipe/vast.rs", "://docs.vast.ai"),
     ("src/recipe/vast/install.rs", "://cloud.vast.ai"),
@@ -56,6 +61,8 @@ const NAMES: &[(&str, &str)] = &[
     ("src/commands/mod.rs", "0.42"),
     ("src/commands/mod.rs", "0.10"),
     ("src/recipe/vast.rs", "0.4"),
+    // The least that Clore.ai takes for a day.
+    ("src/recipe/clore.rs", "0.1"),
     // Names of packages, versions and files.
     ("src/recipe/base.rs", "docker.io"),
     ("src/recipe/base.rs", "containerd.io"),
@@ -310,8 +317,9 @@ fn the_page_is_served_on_loopback_alone() {
 /// address but its own, and no adapter but its own.
 #[test]
 fn a_recipe_reaches_only_its_own_marketplace() {
-    let recipes = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/recipe");
-    let names = ["vast", "cdaq"];
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let recipes = root.join("src/recipe");
+    let names = ["vast", "cdaq", "clore"];
     let mut count = 0;
     for name in names {
         let Ok(text) = fs::read_to_string(recipes.join(format!("{name}.rs"))) else {

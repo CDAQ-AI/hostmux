@@ -7,6 +7,8 @@
 
 pub(crate) mod asking;
 pub(crate) mod base;
+#[cfg(feature = "clore")]
+pub mod clore;
 pub(crate) mod goes_by;
 pub mod list;
 pub mod machine;
@@ -15,7 +17,7 @@ mod start;
 mod tests;
 #[cfg(feature = "vast")]
 pub mod vast;
-#[cfg(feature = "vast")]
+#[cfg(any(feature = "vast", feature = "clore"))]
 mod watched;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -84,6 +86,8 @@ pub enum Amount {
     Fraction,
     /// Whole gigabytes.
     Gigabytes,
+    /// 1 if it is so, and 0 if not.
+    Switch,
 }
 
 /// A value of a listing that has a usual one, which the host can replace.
@@ -509,6 +513,11 @@ pub trait Recipe: Send + Sync {
         false
     }
 
+    /// Whether a block there takes the listing itself away, so that there is none to end meanwhile.
+    fn is_hidden_by_a_block(&self) -> bool {
+        false
+    }
+
     /// What a host has to know of it before they choose it, in one sentence: that a block there
     /// takes the whole machine, or that the marketplace sets the price itself. The web page
     /// shows it beside the name.
@@ -531,6 +540,14 @@ pub trait Recipe: Send + Sync {
     /// Some blocks may remain, or that cannot be told.
     fn end_blocks(&self, _setting: &Value, _: &dyn Look) -> Result<(), String> {
         Err("this build cannot end blocks there".to_owned())
+    }
+
+    /// What a host looks for there if hostmux cannot tell whether a block of its own is left, to be
+    /// read after "Look there ".
+    fn what_to_look_for(&self) -> String {
+        "for instances of yours whose label begins with hostmux-. Once no other marketplace's \
+         renter has a GPU here, destroy them. Until then nobody can rent a GPU that they have"
+            .to_owned()
     }
 
     /// What hostmux made there that stays when it goes, for the host. `is_after` says
@@ -758,19 +775,24 @@ impl Kit {
 
     /// The steps of the part of setup that installs software, if any is missing: the machine's
     /// own base first, and once that is there, what the chosen marketplaces need of their own.
-    /// The rest of setup can be planned only after it, so it is a run by itself.
+    /// The rest of setup can be planned only after it, so it is a run by itself. One marketplace's
+    /// installer is run at a time: each can start Docker again and leave something that goes on.
     #[must_use]
     pub fn part(&self, choices: &Choices, at: At<'_>) -> Option<Vec<Step>> {
         let record = Record::read(at.look).unwrap_or_default();
         let mut theirs = Vec::new();
+        let mut there = BTreeSet::new();
         let mut needs_runtime = false;
         for (entry, recipe, _) in self.connected(choices) {
             needs_runtime |= entry.needs_runtime;
-            let install = recipe.install(choices, at);
-            theirs
-                .extend(install.filter(|it| !it.is_there || base::is_begun(&record, &it.step.id)));
+            match recipe.install(choices, at) {
+                Some(it) if !it.is_there || base::is_begun(&record, &it.step.id) => theirs.push(it),
+                Some(_) => drop(there.insert(entry.name.as_str())),
+                None => {}
+            }
         }
         let is_brought = theirs.iter().any(|it| it.brings_docker);
+        theirs.truncate(1);
         let base = base::steps(at.look, &record, is_brought, needs_runtime);
         if base.is_empty() && theirs.is_empty() {
             return None;
@@ -780,6 +802,10 @@ impl Kit {
         steps.retain(|step| {
             BEFORE_AN_INSTALL.contains(&step.id.as_str())
                 || (has_base && step.id == machine::DRIVER_STEP)
+                // What one that is there already does now can be in the way of the next one.
+                || (has_base
+                    && step.phase == Phase::PreFlight
+                    && step.marketplace.as_deref().is_some_and(|it| there.contains(it)))
         });
         match has_base {
             true => steps.extend(theirs.into_iter().map(|it| it.step)),
@@ -997,6 +1023,8 @@ fn recipes() -> Vec<Box<dyn Recipe>> {
     vec![
         #[cfg(feature = "vast")]
         Box::new(vast::VastRecipe::of_this_build()),
+        #[cfg(feature = "clore")]
+        Box::new(clore::CloreRecipe::of_this_build()),
     ]
 }
 
@@ -1026,5 +1054,5 @@ fn listing(entry: &Entry, recipe: &dyn Recipe, choice: &Choice) -> Option<Listin
 /// The build setting of each marketplace. One without a setting is in every
 /// build.
 fn is_in_this_build(name: &str) -> bool {
-    name != "vast" || cfg!(feature = "vast")
+    (name != "vast" || cfg!(feature = "vast")) && (name != "clore" || cfg!(feature = "clore"))
 }

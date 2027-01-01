@@ -124,10 +124,11 @@ It shows its plan first, with the permission that the key needs, and changes not
 | Marketplace | Where the figure comes from | What the key needs |
 | --- | --- | --- |
 | Vast | Vast reports it for each day, split into GPUs, storage and traffic, with what it owes your account. [Nothing is estimated.](marketplaces/vast.md#earnings) | `billing_read` |
+| Clore.ai | Clore.ai does not report it. The coordinator [estimates it](marketplaces/clore.md#earnings): what each renter pays for a day, for the time that they were there, less the published fee. Always marked `~`. [In one currency](marketplaces/clore.md#earnings): the days on which renters paid in another have no figure, and `usage` says how many they are | Nothing more: the coordinator's key is enough |
 
 hostmux cannot read what was earned on any other marketplace yet. Its hours are counted all the same, and `usage` and the page say that no earnings are read there.
 
-- **The coordinator asks at most once an hour,** with one request, and less often while the marketplace refuses or fails. If it starts again after the machine's clock was put right, it can ask once more within the hour. The question names this machine and the days, and nothing else. No figure ever leaves the machine.
+- **For a marketplace that reports, the coordinator asks at most once an hour,** with one request, and less often while the marketplace refuses or fails. If it starts again after the machine's clock was put right, it can ask once more within the hour. The question names this machine and the days, and nothing else. No figure ever leaves the machine.
 - **If a marketplace fails,** `usage` shows the last figures with the time at which they were read, and says why there are no newer ones. The hours come from the record alone and do not change.
 - **If the key lacks the permission,** `usage` says that earnings are not turned on for it. Holds and blocks go on as before.
 - **An estimate is always marked `~`,** and `usage` says so in words. There is none for a marketplace that reports.
@@ -143,6 +144,7 @@ Everything is in `/var/lib/hostmux/usage`, which only the coordinator's own user
 | `2026-01.jsonl` | The changes of one month: which GPUs, which marketplace, the kind of renter, and when. One JSON object on each line. No name, address or key of a renter, because hostmux knows none |
 | `running.json` | Until when the coordinator last ran |
 | `earnings-vast.json` | What the marketplace last said, day by day, and when |
+| `paid-clore.json` | What renters on Clore.ai paid by hostmux's count, for each day and currency, less the fee, and when it last looked |
 | `….aside-<number>` | A file that could not be read. hostmux keeps it and goes on with a new one, and `usage` says from when |
 | `….aside-<number>-clock` | A month's file with times that were ahead of the machine's clock, as it was before they were taken out |
 

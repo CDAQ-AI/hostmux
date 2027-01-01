@@ -1591,7 +1591,7 @@ fn a_listing_that_is_kept_is_named_at_the_end_and_never_ended() {
 }
 
 /// The product's own kit, in every build: CDAQ, which it cannot connect yet, and
-/// Vast, if it has the adapter.
+/// Vast and Clore.ai, each if it has the adapter.
 #[test]
 fn the_products_own_list_and_plan() {
     let kit = Kit::of_this_build();
@@ -1604,6 +1604,11 @@ fn the_products_own_list_and_plan() {
         run.says("2. [ ] Vast risk vast-dedicated-machines");
     } else {
         run.says("2. [ ] Vast. Vast is coming soon and cannot be chosen yet");
+    }
+    if cfg!(feature = "clore") {
+        run.says("3. [ ] Clore.ai risk clore-key");
+    } else {
+        run.says("3. [ ] Clore.ai. Clore.ai is coming soon and cannot be chosen yet");
     }
     let json = support::run(&host, &kit, &["check", "--json"]);
     assert_eq!(json.out.lines().count(), 1);

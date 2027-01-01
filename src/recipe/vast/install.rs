@@ -460,6 +460,7 @@ fn probe(
         sha256: sha256(&program),
         size: program.len(),
         interpreter: "python3".to_owned(),
+        before_key: Vec::new(),
         key: COMMAND.to_owned(),
         options: ["--ports".to_owned(), first.to_string(), last.to_string()].into(),
         proof: Proof {

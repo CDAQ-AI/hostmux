@@ -35,6 +35,8 @@ sudo hostmux set priority on_demand_first --answers <file> --yes
 | `1` | A step failed, something could not be read, or it is set already and the coordinator runs and does not answer |
 | `3` | This build cannot displace a renter |
 
+**A renter on Clore.ai never makes way.** There only a higher bid takes a server from a renter of the spot market, and hostmux bids nothing. So with `on_demand_first` too, a request for their GPU is refused at once.
+
 ## GPUs that you keep for one marketplace
 
 `sudo hostmux reserve <marketplace> 2` keeps two GPUs for that marketplace until you say otherwise. Only its renters get them, also after the machine starts again. This is how you make a fixed split: one `reserve` for each marketplace.
@@ -52,6 +54,8 @@ sudo hostmux set priority on_demand_first --answers <file> --yes
 
 - **One GPU that is kept for another marketplace takes all of the machine's free GPUs off Vast,** also those that are not kept. Vast's renters who are on the machine stay.
 - **GPUs that are kept for Vast are not always on offer there.** While another marketplace has a GPU, or one is kept for it, Vast rents out no free one. No other marketplace gets the kept ones either.
+
+**Clore.ai can only be blocked as a whole too,** so the same two follow there. And while a part of the server is rented on Clore.ai, no other marketplace gets a GPU, [also not one that is kept for it](marketplaces/clore.md#what-it-does).
 
 So a fixed split between Vast and another marketplace leaves Vast the renters whom it has, and brings it no new one until the other marketplace has nothing and nothing is kept for it.
 

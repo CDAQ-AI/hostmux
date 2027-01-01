@@ -1240,6 +1240,7 @@ fn ask_one(
             let answer = match commitment.kind {
                 Kind::Date => ask_until(session, &question, answers::DATE, date)?,
                 Kind::Price => ask_until(session, &question, answers::PRICE, price)?,
+                Kind::Hours => ask_until(session, &question, answers::HOURS, answers::hours)?,
             };
             let Some(answer) = answer else {
                 return left();
@@ -2696,7 +2697,7 @@ fn half_removed(
         let (is_watched, setting) = match remove::entry_before(record, &entry.name, recipe, look) {
             Some(Setting::Watched(setting)) => (true, setting),
             Some(Setting::Cooperating(setting)) => (false, setting),
-            None => return Some(Err(remove::cannot_ask(&entry.title))),
+            None => return Some(Err(remove::cannot_ask(&entry.title, recipe))),
         };
         Some(Ok(service::Named {
             name: entry.name.clone(),
@@ -2793,7 +2794,7 @@ fn leftovers(
             Some(recipe) => recipe.leftover(&it.entry, look, is_after),
             None => Err(format!(
                 "This build cannot ask {} whether blocks that hostmux made are still there. Look there \
-             for instances of yours whose label begins with hostmux-",
+             for instances of yours whose label begins with hostmux-, or for a server that is hidden",
                 kit.entry(&it.name)
                     .map_or(it.name.as_str(), |entry| &entry.title)
             )),

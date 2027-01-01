@@ -58,6 +58,7 @@ impl Recipe for Beta {
                     sha256: sha256(PROGRAM),
                     size: PROGRAM.len(),
                     interpreter: "sh".to_owned(),
+                    before_key: Vec::new(),
                     key: "command".to_owned(),
                     options: vec!["--ports".to_owned(), format!("{first}-{last}")],
                     proof: Proof {

@@ -248,6 +248,13 @@ fn look_at(look: &dyn Look, asked: &Asked<'_>) -> Result<Found, Refusal> {
         None => return Ok(Found::Untold("this build cannot ask it".to_owned())),
     };
     let has_someone = offers.renters > 0 || offers.own > 0;
+    if has_others && offers.blocks > 0 && asked.recipe.is_hidden_by_a_block() {
+        return stays(format!(
+            "hostmux hides this machine on {title} now for another marketplace. There is nothing to \
+             end there. Do not make it available yourself: hostmux does that once nobody has a GPU \
+             elsewhere. Run this again then"
+        ));
+    }
     if has_others && offers.is_listed {
         return stays(format!(
             "{title} lists this machine. Without hostmux watching it, it could rent out a GPU that \
@@ -301,11 +308,11 @@ fn count(blocks: usize) -> String {
 }
 
 /// Whether hostmux left a block on a marketplace that it cannot ask, for the host.
-pub(super) fn cannot_ask(title: &str) -> String {
+pub(super) fn cannot_ask(title: &str, recipe: &dyn Recipe) -> String {
     format!(
         "Whether blocks that hostmux made are still on {title} cannot be told: {LOST}. Look there \
-         for instances of yours whose label begins with hostmux-. Once no other marketplace's \
-         renter has a GPU here, destroy them. Until then {title} can rent out no GPU that they have"
+         {}",
+        recipe.what_to_look_for()
     )
 }
 
@@ -662,7 +669,7 @@ fn carry_out(
     }
     let mut left = Vec::new();
     if planned.known == Known::Lost {
-        left.push(cannot_ask(title));
+        left.push(cannot_ask(title, recipe));
     }
     if let Known::Watched(setting) = &planned.known {
         match end_blocks(&planned, setting, entry, recipe, look, session)? {

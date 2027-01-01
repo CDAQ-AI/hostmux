@@ -64,6 +64,8 @@ It also says so if the key is there and nothing says any more which machine it w
 
 **If the coordinator's settings are gone,** `remove` does nothing and says what writes them again. If they did not name the marketplace any more and something may be left there, that is `hostmux setup` without it, and then `remove`. `hostmux uninstall` works as well, and takes all of hostmux away.
 
+**On Clore.ai a block is your server, hidden.** hostmux [does not make it available](marketplaces/clore.md#taking-it-off-again) when it is removed. While it has the server hidden for another marketplace, `remove` refuses, and you run it again later.
+
 The runtime `nvidia-stock`, which setup adds to Docker for some marketplaces, stays until [`hostmux uninstall`](uninstall.md). A key without `instance_read` shows hostmux no block on Vast, and Vast does not say so. `remove` reminds you of it.
 
 ## From a file

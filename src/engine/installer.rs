@@ -46,9 +46,12 @@ pub struct Installer {
     pub size: usize,
     /// The program that runs it.
     pub interpreter: String,
-    /// The name of the key that is its first argument.
+    /// What comes before the key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before_key: Vec<String>,
+    /// The name of the key that it takes.
     pub key: String,
-    /// Its other arguments.
+    /// What comes after the key.
     pub options: Vec<String>,
     /// What says that it did its work. Its status does not always.
     pub proof: Proof,
@@ -85,16 +88,18 @@ const FILE: &str = "install";
 impl Installer {
     /// What the host reads in the plan.
     pub(super) fn says(&self) -> String {
+        let mut words = vec![self.interpreter.clone(), FILE.to_owned()];
+        words.extend(self.before_key.iter().cloned());
+        words.push(format!("<your {}>", self.key));
+        words.extend(self.options.iter().cloned());
         format!(
-            "runs as root, for {} minutes at the most: `DEBIAN_FRONTEND=noninteractive {} {FILE} \
-             <your {}> {}`. This is {}'s \
+            "runs as root, for {} minutes at the most: `DEBIAN_FRONTEND=noninteractive {}`. This is \
+             {}'s \
              installer as it came from {}, with {} bytes and the SHA-256 {}. Any other file is not \
              run. {} does not sign it, so hostmux can tell where it came from and that it stays the \
              same, and not what it does. hostmux says that it worked only if {}",
             self.minutes,
-            self.interpreter,
-            self.key,
-            self.options.join(" "),
+            words.join(" "),
             self.title,
             self.address,
             self.size,
@@ -130,7 +135,9 @@ impl Installer {
             )));
         }
         let key = key.ok_or_else(|| not_begun("the key is not at hand".to_owned()))?;
-        let mut args = vec![FILE.to_owned(), key.text().to_owned()];
+        let mut args = vec![FILE.to_owned()];
+        args.extend(self.before_key.iter().cloned());
+        args.push(key.text().to_owned());
         args.extend(self.options.iter().cloned());
         let long = Long {
             program: &self.interpreter,

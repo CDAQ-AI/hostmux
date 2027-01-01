@@ -33,6 +33,8 @@ It undoes each change in `/var/lib/hostmux-setup/changes.json`, in the order tha
 - If a `hostmux remove` was stopped before it had ended its blocks, `uninstall` looks there too. If only the key is left and nothing says which machine it was for, it says that it cannot tell, and exits with `4`.
 - If Vast cannot be asked, it says so, how to know a block by its label, and also exits with `4`. hostmux is uninstalled all the same.
 
+**A server that hostmux hid on [Clore.ai](marketplaces/clore.md#taking-it-off-again) stays hidden.** `uninstall` names it and exits with `4`. Make it available on Clore.ai's page once no other marketplace's renter has a GPU here.
+
 **It never ends a listing.** It names each listing that setup made, changed or kept, and where you end it. One that was sent without a clear answer may be there, and is named as such. End your listings, or stop renting out the machine on all marketplaces but one, before you uninstall. Without hostmux nothing prevents a double booking.
 
 ## What it leaves
@@ -44,7 +46,7 @@ It undoes each change in `/var/lib/hostmux-setup/changes.json`, in the order tha
 - `/etc/hostmux/alerts.json`, if you made one to [have a command given the alerts](status.md#a-command-of-your-own), and with it the directory `/etc/hostmux`. The file is yours, so hostmux does not delete it. The command exits with `4` all the same: the directory is setup's, and stays in the record. If you do not need the file, remove it first. If you removed it afterwards, run the command again.
 - The runtime `nvidia-stock`, as long as a container that was made with it is there, running or stopped. Docker looks the runtime up each time it starts a container, so without it that container would never start again, and it may be a renter's. `uninstall` names each one and exits with `4`. Run it again once they are gone. It does the same if Docker does not run, because nobody can tell then.
 - The runtime `nvidia-stock`, if Docker's configuration names it as `default-runtime`. Docker refuses a file whose default runtime is missing. Name another one there first.
-- NVIDIA's driver, Docker, NVIDIA's container toolkit and Vast's software, also if setup installed them. It names each and says how you remove it. [What setup installs](installers.md#how-it-goes-away-again) has the same.
+- NVIDIA's driver, Docker, NVIDIA's container toolkit, and Vast's and Clore.ai's software, also if setup installed them. It names each and says how you remove it. [What setup installs](installers.md#how-it-goes-away-again) has the same.
 - A step that cannot be undone. The plan said so before you confirmed it, and `uninstall` says so again.
 
 ## If the record is lost
