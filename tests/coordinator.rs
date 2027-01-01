@@ -16,6 +16,7 @@ use hostmux::coordinator::book::{Book, Evidence, Kind, Phase, Proof};
 use hostmux::coordinator::view::{Occupancy, Repair};
 use hostmux::coordinator::{Alert, Caller, Coordinator, HoldRequest, Outcome, Refusal, TICK};
 use hostmux::names::Class;
+use serde_json::json;
 use world::{World, cdaq, name, refusal, second, see, tick_later};
 
 fn unreachable() -> Option<AdapterError> {
@@ -990,6 +991,377 @@ fn a_renter_on_a_kept_gpu_is_no_double_booking() {
     assert_eq!(coordinator.report().double_bookings.len(), 1);
 }
 
+// Renters of a part, of whom their marketplace does not say which GPUs they have.
+
+#[test]
+fn while_nobody_says_which_gpu_is_rented_nobody_is_given_one() {
+    let world = World::new(3, &[Scope::Machine, Scope::Gpu]);
+    let all = world.gpus(&[0, 1, 2]);
+    world.markets[0].keep_quiet(&all);
+    let coordinator = world.start();
+    assert!(world.markets[0].rent(&world.gpu(0), Class::OnDemand));
+    for index in 0..3 {
+        let asked = coordinator.create_hold(&cdaq(), &world.request("a", &[index]));
+        assert_eq!(refusal(asked), Refusal::GpuHeld);
+    }
+    assert_eq!(world.markets[1].blocked(), all);
+    // After a restart nobody has to be asked to know it.
+    world.markets[0].fault(|faults| faults.observe = unreachable());
+    let coordinator = world.start();
+    assert_eq!(world.markets[1].blocked(), all);
+    world.markets[0].fault(|faults| faults.observe = None);
+    // Whoever surely has one is the one who is shown.
+    world.markets[1].rent_through_a_block(&world.gpu(2), Class::OnDemand);
+    tick_later(&world, &coordinator);
+    let holder = |index| see(&coordinator, &Caller::Host, index).holder;
+    assert_eq!(holder(1), Some(name("watched-1")));
+    assert_eq!(holder(2), Some(name("watched-2")));
+
+    world.markets[1].finish(&world.gpu(2));
+    world.markets[0].finish(&world.gpu(0));
+    coordinator.tick();
+    tick_later(&world, &coordinator);
+    assert!(world.markets[1].blocked().is_empty());
+    let asked = coordinator.create_hold(&cdaq(), &world.request("b", &[1]));
+    assert!(asked.is_ok(), "{asked:?}");
+}
+
+/// Nobody is asked to leave a GPU that they may not have.
+#[cfg(feature = "priority")]
+#[test]
+fn a_renter_who_could_be_anywhere_is_not_made_to_leave() {
+    let mut world = World::new(2, &[Scope::Machine]);
+    world.priority = hostmux::coordinator::Priority::OnDemandFirst;
+    let market = &world.markets[0];
+    market.keep_quiet(&world.gpus(&[0, 1]));
+    let coordinator = world.start();
+    assert!(market.rent(&world.gpu(0), Class::Interruptible));
+    let asked = coordinator.create_hold(
+        &cdaq(),
+        &HoldRequest {
+            wait: Duration::from_secs(8),
+            ..world.request("a", &[0, 1])
+        },
+    );
+    assert_eq!(refusal(asked), Refusal::GpuHeld);
+    assert_eq!(blocks_asked(&world, 0), 0);
+    assert!(market.rentals().contains_key(&world.gpu(0)));
+    // Nor is one waited for who was asked while it was known that the GPU is theirs.
+    market.name(&world.gpu(0), true);
+    tick_later(&world, &coordinator);
+    let gpu = world.gpu(0);
+    market.after_next_block(move |market| market.name(&gpu, false));
+    let asked = coordinator.create_hold(
+        &cdaq(),
+        &HoldRequest {
+            wait: Duration::from_secs(60),
+            ..world.request("b", &[0])
+        },
+    );
+    assert_eq!(refusal(asked), Refusal::GpuHeld);
+    let asked_before = blocks_asked(&world, 0);
+    assert!(asked_before > 0);
+    // And one look that does not say so is enough to ask nobody.
+    market.name(&world.gpu(0), true);
+    tick_later(&world, &coordinator);
+    market.name(&world.gpu(0), false);
+    let asked = coordinator.create_hold(
+        &cdaq(),
+        &HoldRequest {
+            wait: Duration::from_secs(8),
+            ..world.request("c", &[0])
+        },
+    );
+    assert_eq!(refusal(asked), Refusal::GpuHeld);
+    assert_eq!(blocks_asked(&world, 0), asked_before);
+}
+
+/// The host is told of a double booking only if it is one, and else that nobody can say.
+#[test]
+fn a_renter_of_a_part_is_a_double_booking_only_if_it_must_be_one() {
+    let world = World::new(4, &[Scope::Machine]);
+    let market = &world.markets[0];
+    market.keep_quiet(&world.gpus(&[0, 1, 2, 3]));
+    let mut coordinator = world.start();
+    let hold = coordinator
+        .create_hold(&cdaq(), &world.request("a", &[2, 3]))
+        .expect("a hold");
+    let is_met = |coordinator: &Coordinator| {
+        let holds = see(coordinator, &cdaq(), 2).holds;
+        holds[0].conflict_since.is_some()
+    };
+    for slot in [0, 1] {
+        market.rent_through_a_block(&world.gpu(slot), Class::OnDemand);
+        for _ in 0..2 {
+            tick_later(&world, &coordinator);
+        }
+        let alerts = world.alerts.take();
+        let is_doubt = |alert: &Alert| matches!(alert, Alert::Notice { text, .. } if text.contains("cannot tell whether"));
+        assert!(alerts.iter().all(is_doubt), "{alerts:?}");
+        // Once for each GPU of the hold, and again after a restart.
+        assert_eq!(alerts.len(), 2, "{alerts:?}");
+        assert!(!is_met(&coordinator));
+        let report = coordinator.report();
+        assert_eq!(report.double_bookings, []);
+        assert_eq!(report.too_many_rented, []);
+        if slot == 0 {
+            // What is on the disk says nothing until the marketplace has answered.
+            market.fault(|faults| faults.observe = unreachable());
+            coordinator = world.start();
+            coordinator.tick();
+            assert!(!is_met(&coordinator));
+            assert!(!world.alerts.take().iter().any(is_doubt));
+            market.fault(|faults| faults.observe = None);
+            market.finish(&world.gpu(0));
+            coordinator.tick();
+            tick_later(&world, &coordinator);
+            world.alerts.take();
+            market.rent_through_a_block(&world.gpu(0), Class::OnDemand);
+        }
+    }
+    // Three do not fit beside two.
+    market.rent_through_a_block(&world.gpu(2), Class::OnDemand);
+    for _ in 0..2 {
+        tick_later(&world, &coordinator);
+    }
+    let told = Alert::TooManyRented {
+        marketplace: name("watched-1"),
+        gpus: vec![world.gpu(2), world.gpu(3)],
+    };
+    assert_eq!(world.alerts.take(), [told]);
+    assert!(is_met(&coordinator));
+    let report = coordinator.report();
+    assert_eq!(report.double_bookings, []);
+    let many = json!([{ "marketplace": "watched-1", "gpus": world.gpus(&[2, 3]) }]);
+    assert_eq!(json!(report.too_many_rented), many);
+    // One look that counts fewer takes nothing back.
+    for _ in 0..3 {
+        market.finish(&world.gpu(2));
+        tick_later(&world, &coordinator);
+        assert_eq!(json!(coordinator.report().too_many_rented), many);
+        market.rent_through_a_block(&world.gpu(2), Class::OnDemand);
+        tick_later(&world, &coordinator);
+    }
+    assert_eq!(world.alerts.take(), []);
+    // Once it stays at fewer, it is over, although somebody still rents a part.
+    market.finish(&world.gpu(2));
+    for _ in 0..2 {
+        tick_later(&world, &coordinator);
+    }
+    assert_eq!(coordinator.report().too_many_rented, []);
+    coordinator
+        .release_hold(&cdaq(), &hold.id, None)
+        .expect("released");
+}
+
+/// A marketplace that says at times which GPU a renter has, and at times does not.
+#[test]
+fn a_double_booking_stays_until_two_looks_did_not_show_it() {
+    let world = World::new(3, &[Scope::Machine]);
+    let market = &world.markets[0];
+    market.keep_quiet(&world.gpus(&[0, 1, 2]));
+    let coordinator = world.start();
+    coordinator
+        .create_hold(&cdaq(), &world.request("a", &[2]))
+        .expect("a hold");
+    let gpu = world.gpu(2);
+    market.rent_through_a_block(&gpu, Class::OnDemand);
+    market.name(&gpu, true);
+    tick_later(&world, &coordinator);
+    let told = world.alerts.take();
+    assert!(
+        matches!(told[..], [Alert::DoubleBooking { .. }]),
+        "{told:?}"
+    );
+    for _ in 0..3 {
+        for is_named in [false, true] {
+            market.name(&gpu, is_named);
+            tick_later(&world, &coordinator);
+            assert_eq!(coordinator.report().double_bookings.len(), 1);
+        }
+    }
+    assert_eq!(world.alerts.take(), []);
+    market.name(&gpu, false);
+    for _ in 0..2 {
+        tick_later(&world, &coordinator);
+    }
+    assert_eq!(coordinator.report().double_bookings, []);
+    let told = world.alerts.take();
+    assert!(matches!(told[..], [Alert::Notice { .. }]), "{told:?}");
+}
+
+/// Nor is one told of a renter whom the last look no longer showed there.
+#[test]
+fn a_double_booking_is_told_only_once_both_are_shown() {
+    let world = World::new(3, &[Scope::Machine, Scope::Gpu]);
+    let (quiet, other) = (&world.markets[0], &world.markets[1]);
+    quiet.keep_quiet(&world.gpus(&[0, 1, 2]));
+    let coordinator = world.start();
+    let gpu = world.gpu(2);
+    quiet.name(&gpu, true);
+    quiet.rent(&gpu, Class::OnDemand);
+    tick_later(&world, &coordinator);
+    quiet.name(&gpu, false);
+    other.rent_through_a_block(&gpu, Class::OnDemand);
+    tick_later(&world, &coordinator);
+    assert_eq!(world.alerts.take(), []);
+    quiet.name(&gpu, true);
+    tick_later(&world, &coordinator);
+    let told = world.alerts.take();
+    assert!(
+        matches!(told[..], [Alert::DoubleBooking { .. }]),
+        "{told:?}"
+    );
+    quiet.name(&gpu, false);
+    for _ in 0..2 {
+        tick_later(&world, &coordinator);
+    }
+    assert_eq!(coordinator.report().double_bookings, []);
+}
+
+/// Who may just have left does not make too many, and has no GPU that could have gone.
+#[test]
+fn who_could_be_anywhere_is_told_of_no_gpu_of_theirs() {
+    let world = World::new(3, &[Scope::Machine, Scope::Gpu]);
+    let (quiet, other) = (&world.markets[0], &world.markets[1]);
+    let two = world.gpus(&[0, 1]);
+    quiet.keep_quiet(&world.gpus(&[0, 1, 2]));
+    let coordinator = world.start();
+    for gpu in &two {
+        quiet.rent(gpu, Class::OnDemand);
+    }
+    tick_later(&world, &coordinator);
+    for gpu in &two {
+        quiet.finish(gpu);
+        other.rent_through_a_block(gpu, Class::OnDemand);
+    }
+    for _ in 0..3 {
+        tick_later(&world, &coordinator);
+    }
+    assert_eq!(world.alerts.take(), []);
+
+    for gpu in &two {
+        other.finish(gpu);
+    }
+    for _ in 0..3 {
+        tick_later(&world, &coordinator);
+    }
+    quiet.rent(&world.gpu(0), Class::OnDemand);
+    tick_later(&world, &coordinator);
+    let lost = world.gpu(1);
+    world.machine.lose_gpu(&lost);
+    tick_later(&world, &coordinator);
+    let is_gone = |alert: &Alert| matches!(alert, Alert::GpuGone { .. });
+    let told = world.alerts.take();
+    assert!(!told.iter().any(is_gone), "{told:?}");
+    // It is told once it is known, and once only, however often that changes.
+    for is_named in [true, false, true] {
+        quiet.rent_through_a_block(&lost, Class::OnDemand);
+        quiet.name(&lost, is_named);
+        for _ in 0..3 {
+            tick_later(&world, &coordinator);
+        }
+    }
+    let all = world.alerts.take();
+    let told = all.iter().filter(|alert| is_gone(alert));
+    assert_eq!(told.count(), 1, "{all:?}");
+}
+
+/// A GPU that came back and goes again is told again, also if its renter could be on any GPU
+/// meanwhile.
+#[test]
+fn a_gpu_that_goes_again_is_told_again() {
+    let world = World::new(2, &[Scope::Machine, Scope::Gpu]);
+    let quiet = &world.markets[0];
+    quiet.keep_quiet(&world.gpus(&[0, 1]));
+    let coordinator = world.start();
+    let lost = world.gpu(0);
+    let looks = || {
+        for _ in 0..3 {
+            tick_later(&world, &coordinator);
+        }
+    };
+    let told = || {
+        let alerts = world.alerts.take();
+        let is_gone = |alert: &&Alert| matches!(alert, Alert::GpuGone { .. });
+        alerts.iter().filter(is_gone).count()
+    };
+    quiet.rent(&lost, Class::OnDemand);
+    quiet.name(&lost, true);
+    looks();
+    world.machine.lose_gpu(&lost);
+    looks();
+    assert_eq!(told(), 1);
+    quiet.name(&lost, false);
+    looks();
+    world.machine.return_gpus();
+    looks();
+    world.machine.lose_gpu(&lost);
+    looks();
+    assert_eq!(told(), 0, "nobody knows that it is theirs");
+    quiet.name(&lost, true);
+    looks();
+    assert_eq!(told(), 1, "the second time");
+}
+
+/// A rehearsal fails by too many renters, and not by a block that was first seen beside one.
+#[test]
+fn a_rehearsal_fails_by_the_number_of_renters_alone() {
+    for is_listed in [true, false] {
+        let world = World::new(4, &[Scope::Machine]);
+        let market = &world.markets[0];
+        market.keep_quiet(&world.gpus(&[0, 1, 2, 3]));
+        market.set_off_market(!is_listed);
+        let coordinator = world.start();
+        let rehearsal = HoldRequest {
+            kind: Kind::Rehearsal,
+            ..world.request("r", &[2, 3])
+        };
+        let hold = coordinator.create_hold(&Caller::Host, &rehearsal);
+        let id = hold.expect("a rehearsal").id;
+        tick_later(&world, &coordinator);
+        market.rent_through_a_block(&world.gpu(0), Class::OnDemand);
+        market.set_off_market(false);
+        for _ in 0..2 {
+            tick_later(&world, &coordinator);
+        }
+        let expected = if is_listed {
+            market.rent_through_a_block(&world.gpu(1), Class::OnDemand);
+            market.rent_through_a_block(&world.gpu(2), Class::OnDemand);
+            Proof::Failed
+        } else {
+            market.lose_blocks();
+            Proof::NotYetProven
+        };
+        tick_later(&world, &coordinator);
+        let released = coordinator.release_hold(&Caller::Host, &id, None);
+        released.expect("a release");
+        assert_eq!(proof(&world), expected, "{is_listed}");
+    }
+}
+
+/// Somebody got in past the block, and nobody can say on which GPU.
+#[test]
+fn a_hold_that_may_have_been_met_proves_nothing() {
+    let world = World::new(3, &[Scope::Machine]);
+    let market = &world.markets[0];
+    market.keep_quiet(&world.gpus(&[0, 1, 2]));
+    let coordinator = world.start();
+    let hold = coordinator
+        .create_hold(&cdaq(), &world.request("a", &[2]))
+        .expect("a hold");
+    market.rent_through_a_block(&world.gpu(0), Class::OnDemand);
+    tick_later(&world, &coordinator);
+    market.finish(&world.gpu(0));
+    for _ in 0..2 {
+        tick_later(&world, &coordinator);
+    }
+    coordinator
+        .release_hold(&cdaq(), &hold.id, None)
+        .expect("released");
+    assert_eq!(proof(&world), Proof::NotYetProven);
+}
+
 #[test]
 fn a_hold_whose_disk_cannot_be_kept_is_refused_though_its_gpu_is_blocked() {
     let world = World::new(1, &[Scope::Gpu]);
@@ -1409,7 +1781,7 @@ fn a_caller_learns_nothing_more_about_another_marketplace() {
     assert_eq!(
         view["status"],
         serde_json::json!({
-            "interface": if cfg!(feature = "usage") { "1.3.0" } else { "1.2.0" },
+            "interface": if cfg!(feature = "usage") { "1.4.0" } else { "1.2.0" },
             "version": hostmux::VERSION,
             "marketplace": "second",
             "can_take_holds": false,

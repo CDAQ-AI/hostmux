@@ -216,6 +216,13 @@ pub enum Alert {
         /// The two marketplaces, the earlier holder first.
         marketplaces: [Marketplace; 2],
     },
+    /// A marketplace has renters on more GPUs than nobody else has, and does not say on which.
+    TooManyRented {
+        /// The marketplace.
+        marketplace: Marketplace,
+        /// The GPUs that somebody else has, at least one of them with a renter of it.
+        gpus: Vec<GpuId>,
+    },
     /// Something is wrong with this marketplace, and holds are refused because of it.
     Unhealthy {
         /// The marketplace.
@@ -294,6 +301,16 @@ impl fmt::Display for Alert {
                 f,
                 "DOUBLE BOOKING: {gpu} is held by {first} and {second} has a renter on it"
             ),
+            Self::TooManyRented { marketplace, gpus } => {
+                let gpus: Vec<&str> = gpus.iter().map(GpuId::as_str).collect();
+                write!(
+                    f,
+                    "DOUBLE BOOKING: {marketplace} has renters on more GPUs than are left beside \
+                     the ones that others have. So it has one on at least one of these, and does \
+                     not say on which: {}",
+                    gpus.join(", ")
+                )
+            }
             Self::Unhealthy {
                 marketplace,
                 error,
@@ -430,6 +447,10 @@ struct State {
     troubles: Vec<Trouble>,
     /// What the last look that each adapter answered showed. Nothing before the first one.
     shown: Vec<Option<Shown>>,
+    /// How many GPUs have a renter on each marketplace that does not say which, by its last word.
+    counted: Vec<Option<Counted>>,
+    /// The marketplaces whose renters nobody can make leave.
+    stay: BTreeSet<Marketplace>,
     /// The double bookings that the host has been told of and that are still so.
     conflicts: Vec<Alert>,
     /// The GPUs that have gone and who had each, as the host has been told, and
@@ -445,6 +466,17 @@ struct State {
     /// When the machine and the marketplaces were last looked at.
     looked_at: Option<Timestamp>,
     version: u64,
+}
+
+/// How many GPUs have a renter on a marketplace that does not say which.
+#[derive(Clone, Copy, Debug)]
+struct Counted {
+    /// What counts. It goes down only once two looks a tick apart said so.
+    count: usize,
+    /// What the last look said.
+    latest: usize,
+    /// When a look first said fewer.
+    fewer_at: Option<Duration>,
 }
 
 impl State {
@@ -471,6 +503,14 @@ impl State {
             || self
                 .rentals_on(gpu)
                 .any(|rental| rental.marketplace == *marketplace)
+    }
+
+    /// Whether this renter could be asked to leave for another one.
+    fn can_make_way(&self, rental: &Rental) -> bool {
+        rental.class == Class::Interruptible
+            && !rental.unplaced
+            && rental.doubted_at.is_none()
+            && !self.stay.contains(&rental.marketplace)
     }
 
     fn is_troubled(&self) -> bool {
@@ -503,6 +543,12 @@ impl State {
     fn show(&self, hold: &Hold) -> HoldView {
         HoldView::new(hold, self.reclaim_by(hold))
     }
+}
+
+/// Whether a renter of whom nobody says which GPUs they have could be on one of these.
+fn could_have(seen: &Observation, gpus: &BTreeSet<GpuId>) -> bool {
+    let mut somewhere = seen.somewhere.iter();
+    somewhere.any(|it| !it.among.is_disjoint(gpus))
 }
 
 /// What the machine and every marketplace said at one moment.
@@ -660,6 +706,8 @@ impl Coordinator {
         let mut everyone = [parts.cooperating.clone(), watched].concat();
         everyone.sort();
         let count = parts.adapters.len();
+        let stay = parts.adapters.iter().filter(|it| !it.can_displace());
+        let stay = stay.map(|it| it.marketplace().clone()).collect();
         let coordinator = Self {
             parts,
             #[cfg(feature = "usage")]
@@ -675,6 +723,8 @@ impl Coordinator {
                 machine_error: None,
                 troubles: vec![Trouble::default(); count],
                 shown: vec![None; count],
+                counted: vec![None; count],
+                stay,
                 conflicts: Vec::new(),
                 gone: BTreeMap::new(),
                 storage_error: None,
@@ -838,6 +888,7 @@ impl Coordinator {
                     // Off the market, nothing is blocked and all of it counts as if it were.
                     && !seen.off_market
                     && !is_rented
+                    && seen.somewhere.is_none()
                     && desk.has_taken(index, &need, &hold.gpus)
                 {
                     hold.shown_by.insert(marketplace.clone());
@@ -849,7 +900,7 @@ impl Coordinator {
                     && hold.kind != Kind::Standing
                     && hold.marketplace != *marketplace
                     && !hold.lost_a_block
-                    && !hold.gpus.is_subset(&seen.blocked)
+                    && (!hold.gpus.is_subset(&seen.blocked) || could_have(seen, &hold.gpus))
                 {
                     hold.lost_a_block = true;
                     state.unsaved = true;
@@ -861,7 +912,11 @@ impl Coordinator {
                     return true;
                 }
                 let was_missed = rental.missed;
-                rental.missed = !seen.rentals.contains_key(&rental.gpu);
+                let somewhere = seen.somewhere.iter();
+                let could_be = somewhere
+                    .flat_map(|it| &it.among)
+                    .any(|it| *it == rental.gpu);
+                rental.missed = !could_be && !seen.rentals.contains_key(&rental.gpu);
                 if rental.missed && !was_missed {
                     rental.missed_at = elapsed;
                 }
@@ -870,7 +925,13 @@ impl Coordinator {
                 !has_gone
             });
             state.unsaved |= has_changed;
-            for (gpu, class) in &seen.rentals {
+            let placed = seen.rentals.iter().map(|(gpu, class)| (gpu, class, false));
+            let others = seen.somewhere.iter().flat_map(|it| {
+                let among = it.among.iter();
+                let among = among.filter(|gpu| !seen.rentals.contains_key(*gpu));
+                among.map(|gpu| (gpu, &it.class, true))
+            });
+            for (gpu, class, unplaced) in placed.chain(others) {
                 let known = state
                     .book
                     .rentals
@@ -878,8 +939,17 @@ impl Coordinator {
                     .find(|rental| rental.marketplace == *marketplace && rental.gpu == *gpu);
                 match known {
                     Some(rental) => {
-                        state.unsaved |= rental.class != *class;
+                        let is_new = unplaced && !rental.unplaced;
+                        rental.doubted_at = is_new.then(|| rental.doubted_at.unwrap_or(elapsed));
+                        // One look that does not say it any more is not enough.
+                        let is_early = |first| since < first + TICK;
+                        let unplaced = unplaced && !rental.doubted_at.is_some_and(is_early);
+                        if unplaced {
+                            rental.doubted_at = None;
+                        }
+                        state.unsaved |= rental.class != *class || rental.unplaced != unplaced;
                         rental.class = *class;
+                        rental.unplaced = unplaced;
                     }
                     None => {
                         state.book.rentals.push(Rental {
@@ -887,12 +957,37 @@ impl Coordinator {
                             gpu: gpu.clone(),
                             class: *class,
                             since: now,
+                            unplaced,
                             missed: false,
                             missed_at: Duration::ZERO,
+                            doubted_at: None,
                         });
                         state.unsaved = true;
                     }
                 }
+            }
+            // A renter that one look does not find can still be there.
+            let rentals = &state.book.rentals;
+            let is_open = |it: &Rental| it.unplaced && it.missed && it.marketplace == *marketplace;
+            match &seen.somewhere {
+                Some(somewhere) => {
+                    let latest = somewhere.count;
+                    let known = state.counted[index].filter(|known| latest < known.count);
+                    let known = known.map(|known| Counted {
+                        latest,
+                        fewer_at: known.fewer_at.or(Some(elapsed)),
+                        ..known
+                    });
+                    let is_early =
+                        |known: &Counted| known.fewer_at.is_some_and(|first| since < first + TICK);
+                    state.counted[index] = known.filter(is_early).or(Some(Counted {
+                        count: latest,
+                        latest,
+                        fewer_at: None,
+                    }));
+                }
+                None if rentals.iter().any(is_open) => {}
+                None => state.counted[index] = None,
             }
         }
         self.find_overdue(desk, state);
@@ -913,15 +1008,19 @@ impl Coordinator {
     /// still be there: what was told of them stands until they have gone, and
     /// nothing new is told of them. A renter on a GPU that is only kept for another
     /// marketplace is alone there, and is told of as that.
+    ///
+    /// Where a marketplace does not say which GPUs its renters have, it is a double booking only
+    /// if there are too many of them for the GPUs that are left. Else the host is told that
+    /// nobody can say.
     fn find_conflicts(&self, state: &mut State) {
         let now = self.parts.clock.now();
+        let mut found = self.find_unplaced(state);
         let State {
             book,
             conflicts,
             unsaved,
             ..
         } = state;
-        let mut found: Vec<(Alert, bool)> = Vec::new();
         let mut note = |gpu: &GpuId, first: &Marketplace, second: &Marketplace, is_seen| {
             let marketplaces = [first.clone(), second.clone()];
             let gpu = gpu.clone();
@@ -929,16 +1028,16 @@ impl Coordinator {
         };
         let mut on_a_kept_one = Vec::new();
         for hold in &mut book.holds {
-            for rental in &book.rentals {
+            for rental in book.rentals.iter().filter(|rental| !rental.unplaced) {
                 if hold.phase == Phase::Granted
                     && hold.gpus.contains(&rental.gpu)
                     && hold.marketplace != rental.marketplace
                 {
-                    if !rental.missed && hold.conflict_since.is_none() {
+                    if rental.is_shown() && hold.conflict_since.is_none() {
                         hold.conflict_since = Some(now);
                         *unsaved = true;
                     }
-                    if !rental.missed
+                    if rental.is_shown()
                         && !hold.block_failed
                         && hold.shown_by.contains(&rental.marketplace)
                     {
@@ -947,18 +1046,18 @@ impl Coordinator {
                     }
                     let (first, second) = (&hold.marketplace, &rental.marketplace);
                     if hold.kind != Kind::Standing {
-                        note(&rental.gpu, first, second, !rental.missed);
+                        note(&rental.gpu, first, second, rental.is_shown());
                         continue;
                     }
                     let who = (rental.gpu.clone(), first.clone(), second.clone());
-                    on_a_kept_one.push((who, !rental.missed));
+                    on_a_kept_one.push((who, rental.is_shown()));
                 }
             }
         }
         for (index, first) in book.rentals.iter().enumerate() {
             for second in &book.rentals[index + 1..] {
-                if first.gpu == second.gpu {
-                    let is_seen = !first.missed && !second.missed;
+                if first.gpu == second.gpu && !first.unplaced && !second.unplaced {
+                    let is_seen = first.is_shown() && second.is_shown();
                     note(&first.gpu, &first.marketplace, &second.marketplace, is_seen);
                 }
             }
@@ -991,6 +1090,86 @@ impl Coordinator {
         }
     }
 
+    /// What there is to tell of the renters of whom nobody says which GPUs they have.
+    fn find_unplaced(&self, state: &mut State) -> Vec<(Alert, bool)> {
+        let now = self.parts.clock.now();
+        let mut found = Vec::new();
+        for (adapter, counted) in self.parts.adapters.iter().zip(&state.counted) {
+            // What was written down can be older than its last word. So it has to answer first.
+            let Some(counted) = counted else {
+                continue;
+            };
+            let marketplace = adapter.marketplace();
+            let own = state.book.rentals.iter();
+            let own = own.filter(|rental| rental.marketplace == *marketplace);
+            let could_be: BTreeSet<&GpuId> = own.clone().map(|rental| &rental.gpu).collect();
+            let mut unsure = own.filter(|rental| rental.unplaced).peekable();
+            let is_seen = unsure.peek().is_some_and(|rental| !rental.missed);
+            // Who surely has each of them beside this marketplace, and whether that was seen now.
+            let holds = state.book.holds.iter();
+            let holds = holds.filter(|hold| hold.has_someone() && hold.marketplace != *marketplace);
+            let held = holds.flat_map(|it| it.gpus.iter().map(|gpu| (gpu, &it.marketplace, true)));
+            let rentals = state.book.rentals.iter();
+            let rentals = rentals.filter(|it| !it.unplaced && it.marketplace != *marketplace);
+            let rented = rentals.map(|it| (&it.gpu, &it.marketplace, it.is_shown()));
+            let mut others: BTreeMap<&GpuId, (&Marketplace, bool)> = BTreeMap::new();
+            for (gpu, who, is_shown) in held.chain(rented) {
+                let known = others.get(gpu).is_some_and(|(_, is_shown)| *is_shown);
+                if could_be.contains(gpu) && !known {
+                    others.insert(gpu, (who, is_shown));
+                }
+            }
+            let left = could_be.len() - others.len();
+            if unsure.peek().is_some() && counted.count > left {
+                let shown = others.values().filter(|(_, is_shown)| *is_shown).count();
+                let is_seen = is_seen && counted.latest > could_be.len() - shown;
+                let alert = Alert::TooManyRented {
+                    marketplace: marketplace.clone(),
+                    gpus: others.into_keys().cloned().collect(),
+                };
+                found.push((alert, is_seen));
+                continue;
+            }
+            for rental in unsure {
+                let Some((who, is_shown)) = others.get(&rental.gpu) else {
+                    continue;
+                };
+                let text = format!(
+                    "somebody rents a part of this machine there, and it does not say which GPUs. \
+                     So hostmux cannot tell whether {} is one of them, which {who} has",
+                    rental.gpu
+                );
+                let marketplace = marketplace.clone();
+                let is_seen = !rental.missed && *is_shown;
+                found.push((Alert::Notice { marketplace, text }, is_seen));
+            }
+        }
+        // A hold that leaves too few is met, whoever has the other GPUs.
+        for (adapter, counted) in self.parts.adapters.iter().zip(&state.counted) {
+            let marketplace = adapter.marketplace();
+            let own = state.book.rentals.iter();
+            let own = own.filter(|it| it.marketplace == *marketplace && !it.missed);
+            let could_be: BTreeSet<&GpuId> = own.map(|rental| &rental.gpu).collect();
+            for hold in &mut state.book.holds {
+                let left = could_be.iter().filter(|gpu| !hold.gpus.contains(**gpu));
+                let left = left.count();
+                let is_met = hold.has_someone()
+                    && hold.marketplace != *marketplace
+                    && !could_be.is_empty()
+                    && counted.is_some_and(|it| it.latest > left);
+                if is_met && hold.conflict_since.is_none() {
+                    hold.conflict_since = Some(now);
+                    state.unsaved = true;
+                }
+                if is_met && !hold.block_failed && hold.shown_by.contains(marketplace) {
+                    hold.block_failed = true;
+                    state.unsaved = true;
+                }
+            }
+        }
+        found
+    }
+
     /// Tells the host of each GPU that has gone while someone has it: once when
     /// it goes, and once more if it comes to stop every request. That it no
     /// longer does is told by the marketplace's recovery. It can come to that
@@ -1006,12 +1185,25 @@ impl Coordinator {
             let gpus = hold.gpus.iter();
             gpus.map(|gpu| (gpu, &hold.marketplace, hold.id.clone()))
         });
+        // One that a renter only could have is no GPU of theirs that has gone. What was told of
+        // it before stands until they are gone too.
+        let was_told = |it: &Rental| {
+            let key = (it.gpu.clone(), it.marketplace.to_string());
+            state.gone.get(&key).copied()
+        };
+        let is_gone = |it: &Rental| state.reading.gpus.iter().all(|known| known.id != it.gpu);
         let rentals = state.book.rentals.iter();
+        let unplaced = rentals.clone().filter(|it| it.unplaced && is_gone(it));
+        let mut gone: BTreeMap<(GpuId, String), bool> = unplaced
+            .filter_map(|it| {
+                was_told(it).map(|told| ((it.gpu.clone(), it.marketplace.to_string()), told))
+            })
+            .collect();
+        let rentals = rentals.filter(|it| !it.unplaced);
         let rented = rentals.map(|rental| {
             let marketplace = &rental.marketplace;
             (&rental.gpu, marketplace, marketplace.to_string())
         });
-        let mut gone = BTreeMap::new();
         for (gpu, holder, had_by) in held.chain(rented) {
             if state.reading.gpus.iter().any(|known| known.id == *gpu) {
                 continue;
@@ -1388,8 +1580,8 @@ impl Coordinator {
             && !request.wait.is_zero()
             && request.class == Class::OnDemand
             && request.kind == Kind::Renter;
-        let yields = |marketplace: &Marketplace, class: Class| {
-            may_displace && class == Class::Interruptible && marketplace != holder
+        let yields = |hold: &Hold| {
+            may_displace && hold.class == Class::Interruptible && hold.marketplace != *holder
         };
         let mut displacing = BTreeSet::new();
         for gpu in &request.gpus {
@@ -1402,7 +1594,7 @@ impl Coordinator {
                     if hold.marketplace != *holder || request.kind != Kind::Renter {
                         return Err(Refusal::GpuHeld);
                     }
-                } else if hold.phase == Phase::Granted && yields(&hold.marketplace, hold.class) {
+                } else if hold.phase == Phase::Granted && yields(hold) {
                     displacing.insert(gpu.clone());
                 } else {
                     return Err(Refusal::GpuHeld);
@@ -1412,7 +1604,8 @@ impl Coordinator {
                 if has_own && rental.marketplace == *holder {
                     continue;
                 }
-                if !yields(&rental.marketplace, rental.class) {
+                let makes_way = may_displace && state.can_make_way(rental);
+                if !makes_way || rental.marketplace == *holder {
                     return Err(Refusal::GpuHeld);
                 }
                 displacing.insert(gpu.clone());
@@ -1510,7 +1703,7 @@ impl Coordinator {
                 if has_own && rental.marketplace == *keeper {
                     continue;
                 }
-                if !displacing || rental.class == Class::OnDemand {
+                if !displacing || !state.can_make_way(rental) {
                     return Verdict::Refused(Refusal::GpuHeld);
                 }
                 waiting = true;

@@ -30,7 +30,7 @@ To see the same in a browser, kept current by itself, use [`hostmux ui`](web.md#
 
 A single step that could not be looked at, or GPUs that could not be read, need you: that is `4`.
 
-`hostmux status --json` prints the same for a program: `status` is `ready`, `needs_attention` or `failed`, as the exit status says, and `problems` has what needs you in sentences. `notes` has what is good to know and needs nothing. `marketplaces`, `gpus`, `repairs`, `unclear`, `double_bookings` and `alerts` have the fields that `getReport` has in [the local interface's document](../api/local/openapi.yaml). A coordinator that keeps [a record](usage.md) adds `idle_since` to a free GPU. `holds` lists every hold once, with `age_s`, its age in seconds.
+`hostmux status --json` prints the same for a program: `status` is `ready`, `needs_attention` or `failed`, as the exit status says, and `problems` has what needs you in sentences. `notes` has what is good to know and needs nothing. `marketplaces`, `gpus`, `repairs`, `unclear`, `double_bookings`, `too_many_rented` and `alerts` have the fields that `getReport` has in [the local interface's document](../api/local/openapi.yaml). A coordinator that keeps [a record](usage.md) adds `idle_since` to a free GPU. `holds` lists every hold once, with `age_s`, its age in seconds.
 
 **If the coordinator does not answer,** `status` says so, looks at the steps of setup by itself, and shows the holds that the coordinator wrote down last. `gpus` is then `null`, `since` is `null` in each of `repairs` and `unclear`, and what is wrong at a marketplace is not known. If a start would not succeed, because the holds cannot be read for example, it says that and does not send you to start it.
 
@@ -182,7 +182,7 @@ The command is started once for each alert, with the alert as one line of JSON o
 
 | `kind` | When |
 | --- | --- |
-| `double_booking` | Renters of two marketplaces were seen on one GPU |
+| `double_booking` | Renters of two marketplaces were seen on one GPU. Or a marketplace rented out more GPUs than others have left, and does not say which: then `gpu` is null, and `marketplaces` has that one alone |
 | `repair_needed` | A step of setup no longer holds. `step` and `command` say which and what to run |
 | `repaired` | It holds again |
 | `key_refused` | A marketplace refuses the key, or the key may not do what is needed |

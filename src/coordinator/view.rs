@@ -122,9 +122,11 @@ pub enum Repair {
     Setup,
 }
 
-/// The version of the interface's document that this build serves.
+/// The version of the interface's document that this build serves. From 1.3.0 on it says that the
+/// rental record is there, so a build without one stays at 1.2.0. What is newer in its report is a
+/// field that a caller who does not know it ignores.
 pub const INTERFACE: &str = if cfg!(feature = "usage") {
-    "1.3.0"
+    "1.4.0"
 } else {
     "1.2.0"
 };
@@ -235,6 +237,16 @@ pub struct DoubleBookingView {
     pub marketplaces: [Marketplace; 2],
 }
 
+/// A marketplace that rented out more GPUs than others have left, and does not say which. So there
+/// is a double booking, and nobody knows on which GPU.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TooManyRentedView {
+    /// The marketplace.
+    pub marketplace: Marketplace,
+    /// The GPUs that others have. At least one of them is the one.
+    pub gpus: Vec<GpuId>,
+}
+
 /// Everything that the host is to know, at one moment. Nobody else is given it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Report {
@@ -250,6 +262,8 @@ pub struct Report {
     pub unclear: Vec<StepView>,
     /// The double bookings that are there now.
     pub double_bookings: Vec<DoubleBookingView>,
+    /// Those of which nobody knows the GPU.
+    pub too_many_rented: Vec<TooManyRentedView>,
     /// Why the GPUs cannot be read, if so.
     pub machine_error: Option<String>,
     /// Why the coordinator cannot write to its directory, if so.
@@ -332,6 +346,13 @@ pub(super) fn report(
         }),
         _ => None,
     });
+    let too_many = state.conflicts.iter().filter_map(|alert| match alert {
+        Alert::TooManyRented { marketplace, gpus } => Some(TooManyRentedView {
+            marketplace: marketplace.clone(),
+            gpus: gpus.clone(),
+        }),
+        _ => None,
+    });
     Report {
         status,
         gpus,
@@ -339,6 +360,7 @@ pub(super) fn report(
         repairs: repairs.collect(),
         unclear: unclear.collect(),
         double_bookings: double_bookings.collect(),
+        too_many_rented: too_many.collect(),
         machine_error: state.machine_error.as_ref().map(ToString::to_string),
         storage_error: state.storage_error.clone(),
         alerts,
@@ -431,7 +453,8 @@ fn one(state: &State, caller: &Caller, may_displace: bool, gpu: &GpuId) -> GpuVi
     let standing = holds
         .iter()
         .find(|hold| hold.phase == Phase::Granted && hold.kind == Kind::Standing);
-    let rental = state.rentals_on(gpu).next();
+    // Whoever surely has it comes first.
+    let rental = state.rentals_on(gpu).min_by_key(|rental| rental.unplaced);
 
     // Whoever has the GPU now comes before whoever waits for it, and both
     // before a marketplace it is only kept for.
@@ -468,7 +491,7 @@ fn one(state: &State, caller: &Caller, may_displace: bool, gpu: &GpuId) -> GpuVi
                 .is_none_or(|hold| hold.class == Class::Interruptible && !own(&hold.marketplace))
             && state
                 .rentals_on(gpu)
-                .all(|seen| seen.class == Class::Interruptible && !own(&seen.marketplace)),
+                .all(|seen| state.can_make_way(seen) && !own(&seen.marketplace)),
         since: holder.as_ref().map(|(_, _, since)| *since),
         class: holder.as_ref().map(|(_, class, _)| *class),
         holder: holder.map(|(name, _, _)| name),

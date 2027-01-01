@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::State;
 use super::book::Phase;
 use crate::adapter::{Adapter, AdapterError, Block, Observation, Scope};
-use crate::names::{Class, GpuId, Marketplace};
+use crate::names::{GpuId, Marketplace};
 
 /// What is wanted of one GPU on one marketplace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,11 +94,11 @@ impl Need {
             rentals.clone().any(|rental| {
                 rental.marketplace == *marketplace
                     && rental.gpu == *gpu
-                    && rental.class == Class::Interruptible
+                    && state.can_make_way(rental)
             })
         });
         let own: BTreeSet<GpuId> = rentals
-            .filter(|rental| rental.marketplace == *marketplace && !rental.missed)
+            .filter(|it| it.marketplace == *marketplace && !it.missed && !it.unplaced)
             .map(|rental| rental.gpu.clone())
             .collect();
         let mut ask = keep.clone();

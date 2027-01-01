@@ -266,12 +266,16 @@ impl Asked<'_> {
     /// marketplace costs nobody anything.
     fn can_be_kept(&self, report: &Value, gpus: &[Value]) -> Vec<Kept> {
         let doubles = list(&report["double_bookings"]);
+        let too_many = list(&report["too_many_rented"]);
         let is_own = |gpu: &Value| {
             let is_theirs = |hold: &Value| hold["kind"] == "renter" && hold["phase"] == "granted";
             gpu["holder"] == self.name
                 && gpu["rented"] == true
                 && list(&gpu["holds"]).iter().all(is_theirs)
                 && !doubles.iter().any(|it| it["gpu"] == gpu["id"])
+                && !too_many
+                    .iter()
+                    .any(|it| list(&it["gpus"]).contains(&gpu["id"]))
         };
         let there = gpus.iter().filter(|gpu| gpu["index"].is_u64());
         let there = there.filter(|gpu| is_own(gpu) || gpu["available"] == true);

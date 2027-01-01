@@ -873,6 +873,22 @@ fn a_kept_gpu_is_neither_rented_nor_idle() {
     scene.run(&["usage"]).says("Kept, no renter");
 }
 
+/// Who rents a part that nobody names has no hours on a GPU that somebody else has.
+#[test]
+fn a_gpu_that_another_one_has_is_not_counted_twice() {
+    let scene = Scene::new(2);
+    let market = &scene.world.markets[0];
+    market.keep_quiet(&scene.world.gpus(&[0, 1]));
+    scene.take("one", &[0]);
+    market.rent_through_a_block(&scene.world.gpu(1), Class::OnDemand);
+    scene.coordinator.tick();
+    scene.go(60);
+    let answer = scene.json(&[]);
+    assert_eq!(row(&answer, "cdaq")["rented_s"], 60);
+    assert_eq!(row(&answer, "watched-1")["rented_s"], 60);
+    assert_eq!(row(&answer, "watched-1")["rentals"], 1);
+}
+
 /// What Vast says that the host earned, and the way to turn it on.
 #[cfg(feature = "vast")]
 mod vast {

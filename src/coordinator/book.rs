@@ -61,6 +61,11 @@ impl Hold {
             && self.phase == Phase::Granted
             && self.marketplace == *marketplace
     }
+
+    /// Whether somebody has its GPUs, and they are not only kept.
+    pub(super) fn has_someone(&self) -> bool {
+        self.kind != Kind::Standing && self.phase == Phase::Granted
+    }
 }
 
 /// One claim on some GPUs.
@@ -128,6 +133,10 @@ pub struct Rental {
     pub class: Class,
     /// When it was first seen.
     pub since: Timestamp,
+    /// The marketplace says that somebody rents there and not on which GPU. This is one that it
+    /// could be. Nobody is given it, and no double booking is told because of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unplaced: bool,
     /// The last look did not find it. It is kept, so that a restart does not
     /// take a renter who made way for one who is there.
     #[serde(default)]
@@ -135,6 +144,17 @@ pub struct Rental {
     /// When a look first did not find it, by the clock of this process.
     #[serde(skip)]
     pub missed_at: Duration,
+    /// When a look first did not say any more that they are on this GPU, and only that they could
+    /// be. Like one who is missed, they count as there until a second look says so too.
+    #[serde(skip)]
+    pub doubted_at: Option<Duration>,
+}
+
+impl Rental {
+    /// Whether the last look showed a renter on this very GPU.
+    pub(super) fn is_shown(&self) -> bool {
+        !self.missed && !self.unplaced && self.doubted_at.is_none()
+    }
 }
 
 /// Whether sharing has been shown to work on this machine.

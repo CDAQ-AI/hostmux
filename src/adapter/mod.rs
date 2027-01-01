@@ -41,6 +41,9 @@ pub struct Observation {
     /// The GPUs a renter there has now, with the kind of renter. The host's
     /// own instances and renters that are paused are left out.
     pub rentals: BTreeMap<GpuId, Class>,
+    /// Renters there of whom the marketplace does not say which GPUs they have. Those that are
+    /// known all the same are in `rentals` too.
+    pub somewhere: Option<Somewhere>,
     /// Every GPU that the marketplace itself confirms it cannot rent because of
     /// a block this adapter made, now or in an earlier run. Never what was
     /// merely asked for.
@@ -66,6 +69,20 @@ pub struct Observation {
     pub wrong: Option<AdapterError>,
     /// What the host is to be told once. It stops nothing.
     pub notices: Vec<String>,
+}
+
+/// Renters who have some of these GPUs, and nobody says which.
+///
+/// The coordinator compares the count with the GPUs that others surely have. It does not add up
+/// the counts of two marketplaces that both do not say which. There is only one such marketplace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Somewhere {
+    /// The GPUs that it could be.
+    pub among: BTreeSet<GpuId>,
+    /// How many of them have a renter, at the least.
+    pub count: usize,
+    /// The kind of renter.
+    pub class: Class,
 }
 
 /// Everything that must be blocked on one marketplace.
@@ -197,6 +214,12 @@ pub trait Adapter: Send + Sync {
     /// Some blocks may remain, or it cannot be told whether one harms someone.
     /// The coordinator asks again, and grants nothing meanwhile.
     fn unblock(&self, keep: &Block) -> Result<(), AdapterError>;
+
+    /// Whether an interruptible renter there can be made to leave at all. Nobody waits for one who
+    /// cannot.
+    fn can_displace(&self) -> bool {
+        true
+    }
 
     /// What reads the host's earnings there, if the host turned that on. It is asked on another
     /// thread, and nothing above ever waits for it.
