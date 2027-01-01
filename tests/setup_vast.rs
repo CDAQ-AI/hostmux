@@ -4149,6 +4149,64 @@ fn vasts_installer_does_not_run_over_a_docker_that_is_not_seen() {
     }
 }
 
+/// Vast's installer brings a Docker of its own, so it does not run beside one that is a snap,
+/// whether that runs or not. Where Vast's software works, a snap is in nobody's way.
+#[test]
+fn vasts_installer_does_not_run_beside_docker_as_a_snap() {
+    for is_begun in [false, true] {
+        for (path, runs) in [
+            ("/snap/docker", false),
+            ("/snap/docker", true),
+            ("/snap/bin/docker", false),
+        ] {
+            let scene = without_vast();
+            if is_begun {
+                plays(&scene.host, Ends::RefusesPasswords);
+                assert_eq!(scene.setup().exit, Exit::Failed);
+            }
+            let has_run = scene.host.ran();
+            scene.host.change(|content| {
+                let directory = Item::Directory(0o755, 0, 0);
+                content.items.insert(path.to_owned(), directory.clone());
+                if runs {
+                    content
+                        .items
+                        .insert("/run/docker.sock".to_owned(), directory);
+                }
+            });
+            scene.host.restart();
+            let before = scene.host.content();
+            for args in [DRY, support::SETUP] {
+                let stopped = scene.run(args);
+                let when = format!("{path} {runs} {is_begun}: {}", stopped.text());
+                assert_eq!(stopped.exit, Exit::Attention, "{when}");
+                stopped.says("install-vast: Docker is installed as a snap");
+                stopped.says("`sudo snap remove docker`");
+                assert!(!stopped.text().contains("/usr/local/bin"), "{when}");
+            }
+            support::assert_same(&scene.host.content(), &before, "nothing is changed");
+            assert_eq!(scene.host.ran(), has_run);
+            // It is taken away, and setup goes on.
+            scene.host.change(|content| {
+                content.items.remove(path);
+                content.items.remove("/run/docker.sock");
+            });
+            plays(&scene.host, Ends::Well);
+            scene.host.restart();
+            scene.setup().says("This part of setup is done");
+            assert!(scene.host.ran().len() > has_run.len());
+        }
+    }
+    let scene = works_after_all();
+    scene.host.put(SERVICES_LOG, "sending 1\n");
+    scene.host.change(|content| {
+        let directory = Item::Directory(0o755, 0, 0);
+        content.items.insert("/snap/docker".to_owned(), directory);
+    });
+    scene.setup().says("This part of setup is done");
+    assert_eq!(installs(&scene), Some(State::Done));
+}
+
 /// Vast's installer calls apt, which would finish a cut driver over the one that the host
 /// installed since. An uninstall has forgotten by then that the step of the driver began.
 #[test]
