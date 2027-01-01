@@ -237,7 +237,7 @@ fn probe(look: &dyn Look, what: What, is_begun: bool) -> Result<Probe, Probe> {
     if is_cut && !is_done {
         let others = of_others(look, what, &there, &own)?;
         if !others.is_empty() {
-            return blocked(cannot_tell(title, &own, &others));
+            return blocked(cannot_tell(what, &own, &others));
         }
     }
     let has_all = needed.iter().all(|name| there.contains_key(*name));
@@ -455,7 +455,12 @@ fn unclear(what: What, names: &[&str], others: &[String], halves: &[&str]) -> St
 }
 
 /// Why nothing is installed where two were at work, and how the host goes on.
-fn cannot_tell(title: &str, own: &[&str], others: &[String]) -> String {
+fn cannot_tell(what: What, own: &[&str], others: &[String]) -> String {
+    let title = what.title();
+    let stays = match what {
+        What::Driver => " A driver stays in use until the machine starts again.",
+        _ => "",
+    };
     format!(
         "an earlier run of this step was stopped, and somebody else installed {title} too, or a \
          part of it. Of this step's packages there are {}. Not from this step: {}.{} hostmux cannot \
@@ -463,7 +468,7 @@ fn cannot_tell(title: &str, own: &[&str], others: &[String]) -> String {
          stay as it is, run `sudo hostmux uninstall`, which forgets that this step began and leaves \
          {title} and every container, and then setup, which makes hostmux's own changes again. If \
          this step is to go on, take the other one away as its maker says, once nothing and nobody \
-         uses it. A driver stays in use until the machine starts again. Then run setup again",
+         uses it.{stays} Then run setup again",
         own.join(", "),
         others.join(", "),
         restart_first(others)

@@ -1209,6 +1209,8 @@ fn leaves_it_to_the_host(ran: &Run, when: &str) {
         text.contains("once no renter is on this machine"),
         "{when}: {text}"
     );
+    let warns = "to take them away can take the only one";
+    assert!(text.contains(warns), "{when}: {text}");
     for not in COMMANDS {
         assert!(!text.contains(not), "{when}, {not}: {text}");
     }
@@ -1343,6 +1345,27 @@ const STATES: &[Row] = {
             &[],
             Stops("is in use"),
             Stops("is in use"),
+        ),
+        // Another version in use, and not that alone: a restart settles nothing.
+        (
+            Driver,
+            SOME,
+            &[],
+            true,
+            Some("8.0"),
+            &["nvidia-uninstall"],
+            Stops(NOT_OVER),
+            Takes,
+        ),
+        (
+            Driver,
+            &["nvidia-open!"],
+            &[],
+            true,
+            Some("8.0"),
+            &["nvidia-uninstall"],
+            Stops(TWICE),
+            Takes,
         ),
         // A version that only ends like the packages' own.
         (
@@ -1731,7 +1754,9 @@ fn a_begun_step_is_no_licence_to_install_over_what_is_there() {
                         let forgets =
                             "run `sudo hostmux uninstall`, which forgets that this step began";
                         ran.says(forgets);
-                        ran.says("A driver stays in use until the machine starts again");
+                        let stays = "A driver stays in use until the machine starts again";
+                        let is_driver = *what == What::Driver;
+                        assert_eq!(ran.text().contains(stays), is_driver, "{when}");
                         assert_eq!(run(&host, &kit, UNINSTALL).exit, Exit::Ok, "{when}");
                         run(&host, &kit, SETUP);
                         assert!(!host.calls().iter().any(|call| installs(&call)), "{when}");
