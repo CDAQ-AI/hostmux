@@ -1670,7 +1670,7 @@ fn a_begun_step_is_no_licence_to_install_over_what_is_there() {
                         for name in own.iter().chain(*others) {
                             ran.says(name.trim_end_matches('!'));
                         }
-                        let says = "a driver that was taken away stays in use until then";
+                        let says = "start the machine again, because a driver that was taken away stays in use";
                         assert_eq!(ran.text().contains(says), *what == What::Driver, "{when}");
                         assert!(!FINISHES.iter().any(|it| ran.text().contains(it)), "{when}");
                     }
@@ -1848,7 +1848,8 @@ fn nobody_is_told_to_finish_a_cut_driver_over_their_own() {
     // the driver is still in use.
     let host = cut();
     host.uninstall_command("nvidia-uninstall");
-    is_safe(&host).says("a driver that was taken away stays in use until then");
+    is_safe(&host)
+        .says("start the machine again, because a driver that was taken away stays in use");
     host.change(|content| {
         content.commands.remove("nvidia-smi");
         content.items.remove("/proc/driver/nvidia/version");
