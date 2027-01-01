@@ -944,7 +944,7 @@ components:
           description: How many days have a figure and were recorded almost whole.
         net_of:
           type: [string, "null"]
-          description: What was taken off already. Null if the marketplace does not say.
+          description: What was taken off already, and what has no figure for another reason. Null if the marketplace does not say.
         days:
           type: object
           description: By day. A day without a figure is not here, which is not the same as zero.

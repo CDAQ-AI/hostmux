@@ -146,7 +146,7 @@ fn a_released_program_leaves_out_what_is_not_decided() {
     assert!(features.contains(&"upgrade"));
     for feature in features {
         assert!(
-            !["priority", "vast-listing", "usage"].contains(&feature),
+            !["priority", "vast-listing", "clore", "usage"].contains(&feature),
             "{feature}"
         );
     }

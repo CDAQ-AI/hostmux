@@ -20,6 +20,7 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 | `src/coordinator/` | Who holds each GPU: the grant, its undo, the release, what is kept on disk, what a caller may see, and the checks of setup's steps in `drift.rs` | A marketplace's name or API |
 | `src/adapter/` | What a watched marketplace must be able to do, and a double of one for tests. Every adapter passes `tests/support/contract.rs`. | |
 | `src/adapter/vast/` | The adapter for Vast. `client.rs` has every call it can make, and `docs/marketplaces/vast.md` lists them. `listing.rs` makes a listing, only with the feature `vast-listing`. | A call that is not in that list |
+| `src/adapter/clore/` | The adapter for Clore.ai. `client.rs` has every call it can make, and `docs/marketplaces/clore.md` lists them. `terms.rs` reads a listing and sends it again, `note.rs` keeps who hid the server, and `earnings.rs`, only with the feature `usage`, estimates what was paid | A call that is not in that list. A price that Clore.ai or the host did not give |
 | `src/machine/` | Reading the GPUs and containers, running a command, in `long.rs` one that takes minutes, and a simulated machine for tests | Anything that changes the machine |
 | `src/engine/` | Setup's engine: steps, the plan, every change and its undo, the record, and a simulated machine for tests. `change.rs` is the one place that changes a machine. | A marketplace's name. A probe that is given more than `Look` |
 | `src/engine/packages.rs`, `src/engine/installer.rs`, `src/engine/work.rs` | The two changes that install: packages from their publisher's own source, and a run of a marketplace's own installer. The keys of the sources are in `packaging/apt-keys/` | A copy of an installer. A command that is made from a host's text |
@@ -50,6 +51,7 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 | `src/<module>/tests.rs` | Unit tests, beside the module they test | Tests that run the binary |
 | `tests/` | Tests of the built binary and guards over the documents | Unit tests |
 | `tools/vastdouble/` | A double of Vast's API, which the tests include | A real machine's or account's numbers |
+| `tools/cloredouble/` | A double of Clore.ai's API, which the tests include | A real server's or account's numbers |
 | `tools/releasedouble/` | A double of the page with the releases, and a throwaway key made with `openssl` | A key that is kept |
 | `tools/hangup.rs` | How the doubles end a connection, so that the tests do not use up a computer's ports | |
 | `docs/` | What a host, an agent or a contributor reads | Design drafts, run notes, screenshots |

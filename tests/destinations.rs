@@ -16,6 +16,7 @@ const PRINTED: &[(&str, &str)] = &[
     ("src/commands/mod.rs", "://github.com"),
     ("src/lib.rs", "://github.com"),
     ("src/lib.rs", "://www.cdaq.ai"),
+    ("src/adapter/clore/earnings.rs", "://docs.clore.ai"),
     ("src/recipe/vast.rs", "://cloud.vast.ai"),
     ("src/recipe/vast.rs", "://docs.vast.ai"),
     ("src/recipe/vast/install.rs", "://cloud.vast.ai"),
@@ -72,6 +73,10 @@ const NAMES: &[(&str, &str)] = &[
     ("src/engine/simulated.rs", "io.containerd.runc.v2"),
 ];
 
+/// A marketplace's name for people, which reads like its site. An address in this code is never
+/// written so, and one with a scheme, a port or a path is found all the same.
+const TITLE: &str = "Clore.ai";
+
 /// Ways to reach a network.
 const CONNECTIONS: &[&str] = &[
     "TcpStream",
@@ -111,6 +116,12 @@ const CLIENTS: &[(&str, &str)] = &[
     ("src/adapter/vast/client.rs", "ureq"),
     ("src/adapter/vast/client.rs", "://console.vast.ai"),
     ("src/adapter/mod.rs", "console.vast.ai"),
+    ("src/adapter/clore/client.rs", "ureq"),
+    ("src/adapter/clore/client.rs", "://api.clore.ai"),
+    ("src/adapter/mod.rs", "api.clore.ai"),
+    // Clore.ai's own installer, where its documents have it.
+    ("src/adapter/clore/installer.rs", "ureq"),
+    ("src/adapter/clore/installer.rs", "://gitlab.com"),
     // Vast's own installer. The address in Vast's console sends whoever asks on to Vast's store.
     ("src/adapter/vast/installer.rs", "ureq"),
     ("src/adapter/vast/installer.rs", "://s3.amazonaws.com"),
@@ -213,7 +224,7 @@ fn found(text: &str) -> Vec<String> {
             // Three numbers are a version. Four are an address.
             let is_version =
                 labels.len() == 3 && labels.iter().all(|label| label.parse::<u32>().is_ok());
-            if is_host && !is_file && !is_version {
+            if is_host && !is_file && !is_version && host != TITLE {
                 found.push(host.to_owned());
             }
         }
