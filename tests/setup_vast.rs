@@ -819,6 +819,22 @@ fn an_uninstall_without_the_key_sends_nobody_back_to_setup() {
     }
 }
 
+#[test]
+fn a_remove_without_the_key_sends_nobody_back_to_setup() {
+    let scene = Scene::new();
+    scene.is_set_up("later");
+    let host = &scene.host;
+    host.change(|content| drop(content.items.remove(KEY_FILE)));
+    for args in [
+        &["remove", "vast", "--dry-run"][..],
+        &["remove", "vast", "--yes"],
+    ] {
+        let run = scene.run(args);
+        run.says("cannot be told: the file with the coordinator's key is not there");
+        assert!(!run.text().contains("with the key"), "{}", run.text());
+    }
+}
+
 /// Wherever an uninstall stops, the next one still names the block, or it had been
 /// named by then.
 #[test]

@@ -38,7 +38,7 @@ use hostmux::engine::simulated::{Fault, Item, SimulatedHost};
 use hostmux::local::{self, Limits, Server as Door, client};
 use hostmux::machine::Gpu;
 use hostmux::names::{Class, Reference};
-use hostmux::recipe::vast::{NUMBER_FILE, VastRecipe};
+use hostmux::recipe::vast::{KEY_FILE, NUMBER_FILE, VastRecipe};
 use hostmux::recipe::{Kit, list};
 use serde_json::{Value, json};
 use support::{Run, Typist, UNINSTALL, run_at};
@@ -1519,6 +1519,20 @@ fn what_stands_in_the_way_is_written_well_for_a_program() {
     scene
         .run(rehearse)
         .says("Run `sudo hostmux verify --rehearse` when it is listed again");
+}
+
+/// It only says why it cannot tell. `verify`, which comes after it, has the way on.
+#[test]
+fn without_the_key_it_says_only_why_it_cannot_tell() {
+    let scene = Scene::ready();
+    let host = &scene.host;
+    host.change(|content| drop(content.items.remove(KEY_FILE)));
+    let run = scene.run(&["verify", "--json", "--rehearse"]);
+    let answer: Value = serde_json::from_str(&run.out).expect("JSON alone");
+    assert_eq!(answer["rehearsal"]["state"], "unclear", "{answer}");
+    let says = "Vast: the file with the coordinator's key is not there";
+    assert_eq!(answer["rehearsal"]["says"], says, "{answer}");
+    scene.is_clear("without the key");
 }
 
 /// The end of a hold that was left over can show the coordinator a failure. The host reads
