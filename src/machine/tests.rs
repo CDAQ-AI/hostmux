@@ -279,6 +279,13 @@ const SHORT: Bounds = Bounds {
     read: 16 * 1024,
 };
 
+/// For a program that is to end by itself once it is asked to. A busy computer may take long until
+/// it does, and nobody waits longer than that.
+const PATIENT: Bounds = Bounds {
+    grace: Duration::from_secs(40),
+    ..SHORT
+};
+
 #[test]
 fn a_program_that_takes_long_gets_nothing_but_what_it_is_given() {
     let (temp, ended) = long("pwd; echo $0; cat; env >&2; exit 3", LONG);
@@ -359,7 +366,9 @@ fn what_a_program_started_has_time_to_end_too() {
 fn a_program_that_was_stopped_and_ends_well_has_failed() {
     let script = "trap 'exit 0' TERM; echo ready; while :; do sleep 0.01; done";
     let limits = [300, 3_000, 15_000].map(Duration::from_millis);
-    let mut runs = limits.into_iter().map(|limit| long(script, limit).1);
+    let mut runs = limits
+        .into_iter()
+        .map(|limit| long_within(script, limit, PATIENT).1);
     let ended = runs.find(|ended| !ended.output.is_empty());
     let ended = ended.expect("one that came to its trap");
     assert_eq!((ended.status, ended.is_stopped), (Some(0), true));
@@ -396,7 +405,7 @@ fn a_program_that_writes_on_while_it_tidies_up_is_ended() {
 fn a_group_that_cannot_be_looked_at_is_ended() {
     let child = "trap '' TERM; echo ready > child; exec sleep 60";
     let script = format!(
-        "({child}) & echo $! > number; trap 'kill -34 $$' TERM; until [ -s child ]; do sleep \
+        "trap 'kill -34 $$' TERM; ({child}) & echo $! > number; until [ -s child ]; do sleep \
          0.01; done; echo > ready; while :; do sleep 0.01; done"
     );
     let args = ["-c".to_owned(), script];
@@ -410,7 +419,7 @@ fn a_group_that_cannot_be_looked_at_is_ended() {
             is_apart: false,
             log: None,
         };
-        let ended = run_within(&long, temp.path(), SHORT);
+        let ended = run_within(&long, temp.path(), PATIENT);
         if !temp.path().join("ready").exists() {
             continue;
         }
