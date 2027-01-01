@@ -94,7 +94,7 @@ DEBIAN_FRONTEND=noninteractive python3 install <your install_command> --ports <f
 
 hostmux fetches the installer from `console.vast.ai` when it makes the plan, and on the page of `hostmux ui` again for each new plan, so also for `check` and `--dry-run` with answers that choose Vast. Vast sends that on to its store at `s3.amazonaws.com/public.vast.ai`, and hostmux goes nowhere else. Your key is not sent with it. Vast does not sign the file. So hostmux can tell where it came from and that it is the one in the plan, and not that it is harmless.
 
-It may take 90 minutes. Then hostmux asks it and the programs that it started to end, and after 30 seconds ends those of its process group that are left.
+It may take 90 minutes. Then hostmux asks it to end, and with it the programs that it started, as long as they are still in its process group. Those of them that are left after 30 seconds it ends. A program that left that group, as one that stays in the background can, is neither asked nor ended: it goes on.
 
 **Its status does not say whether it worked,** so hostmux says so only if all of this is true: it ended with status 0, it said `finish` as its last step, Vast gave the machine a number, `docker` is there, and the services `docker` and `vastai` run, for which hostmux waits up to a minute. If something of that is missing, hostmux says what, and the step counts as begun and not as done. Setup then offers Vast's installer again, with a new yes. **It never does so where Vast's software runs or has reached Vast before:**
 
