@@ -417,7 +417,9 @@ fn a_group_that_cannot_be_looked_at_is_ended() {
         assert!(ended.is_err(), "{ended:?}");
         let number = std::fs::read_to_string(temp.path().join("number")).expect("its number");
         let stat = format!("/proc/{}/stat", number.trim());
-        let runs = || std::fs::read_to_string(&stat).is_ok_and(|it| !it.contains(") Z "));
+        // One that has ended is `Z`, and for a moment `X` while it is cleared away.
+        let has_ended = |it: &str| it.contains(") Z ") || it.contains(") X ");
+        let runs = || std::fs::read_to_string(&stat).is_ok_and(|it| !has_ended(&it));
         let until = Instant::now() + Duration::from_secs(20);
         while runs() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(10));
