@@ -2159,6 +2159,51 @@ fn packages_that_stand_together_are_one() {
     }
 }
 
+/// NVIDIA's toolkit had its runtime in its main package from 1.6 to 1.10. So that one is from a
+/// package, and with any other version nobody can say so.
+#[test]
+fn a_runtime_from_an_older_toolkit_is_from_a_package() {
+    let kit = kit();
+    let machine = |version: &str, others, is_begun| {
+        let there = There {
+            own: &["nvidia-container-toolkit"],
+            others,
+            has_program: true,
+            in_use: None,
+            marks: &[],
+        };
+        let host = with(&kit, What::Toolkit, &there, is_begun);
+        add_package(&host, "nvidia-container-toolkit", version);
+        host
+    };
+    for (version, has_runtime) in [
+        ("1.5.1-1", false),
+        ("1.6.0-1", true),
+        ("1.10.0-1", true),
+        ("1.11.0-1", false),
+        ("1.17.8-1", false),
+        ("2.8.0-1", false),
+    ] {
+        let host = machine(version, &["nvidia-docker2!"], false);
+        lose(&host, What::Driver);
+        let ran = run(&host, &kit, SETUP);
+        match has_runtime {
+            true => {
+                assert!(!ran.text().contains(TWICE), "{version}: {}", ran.text());
+                ran.says("the package nvidia-docker2 is installed only in part");
+                ran.says("`sudo dpkg --configure -a` goes on with it");
+            }
+            false => leaves_it_to_the_host(&ran, version),
+        }
+    }
+    // A step that was begun goes on over none of them: it installs newer ones.
+    for version in ["1.10.0-1", "1.17.8-1"] {
+        let ran = run(&machine(version, &[], true), &kit, SETUP);
+        assert_eq!(ran.exit, Exit::Attention, "{version}");
+        ran.says(NOT_OVER);
+    }
+}
+
 /// A package in part that is of none of the three gets the ordinary words, whatever else is there.
 #[test]
 fn a_package_in_part_of_something_else_is_to_be_finished() {
