@@ -44,7 +44,6 @@ impl Secret {
     }
 
     /// The key itself, for the marketplace that it belongs to.
-    #[cfg(feature = "vast")]
     pub(crate) fn text(&self) -> &str {
         &self.0
     }

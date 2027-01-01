@@ -6,7 +6,7 @@ How to prepare a machine with hostmux, what each step does, and what to do when 
 
 ## Before you start
 
-- Ubuntu 22.04 or 24.04, with NVIDIA's driver and Docker installed. Docker has to run as the system's service, not from a snap and not without root.
+- Ubuntu 22.04 or 24.04. If NVIDIA's driver, Docker, NVIDIA's container toolkit or Vast's own software is missing, setup [offers to install it](#a-fresh-machine). If Docker is there, it has to run as the system's service, not from a snap and not without root.
 - 1 GB free for hostmux's records.
 - The program at `/usr/local/bin/hostmux`, owned by root. The coordinator is started from there, so nobody else may be able to change it, or any directory that it is in.
 
@@ -22,7 +22,7 @@ sudo hostmux uninstall
 
 `check` reads the machine, shows the plan and stops. It never changes anything. Without `sudo` it cannot read everything once the machine is set up, and says so.
 
-`setup` asks which marketplaces, shows the plan, and asks for a typed `yes`: one for each risk, and one for the plan. Anything else is a no, and nothing is changed.
+`setup` asks which marketplaces, shows the plan, and asks for a typed `yes`: one for each risk, one for each step that installs something, and one for the plan. Anything else is a no, and nothing is changed.
 
 Each takes `--dry-run`, which shows what it would do and stops. Run that with `sudo` too, so that it can read everything. `check --json`, and `setup --answers <file> --dry-run --json`, print the plan for a program. They print JSON for a failure as well: `status` is `failed`, `needs_attention` or `not_in_this_build`, and `problem` says why. Only options that are not understood give no JSON.
 
@@ -33,6 +33,21 @@ Each takes `--dry-run`, which shows what it would do and stops. Run that with `s
 | `2` | The options were not understood, or nobody is at a terminal to answer |
 | `3` | This build cannot do it: it is a development build, or it was made without a marketplace or a priority that was chosen |
 | `4` | Something has to be put right or decided first. The output says what |
+
+## A fresh machine
+
+If something is missing that the rest needs, setup first does a part that only installs it. [What setup installs](installers.md) says what each installer does to the machine. **This was not tried on a real fresh machine yet,** and hostmux cannot undo it.
+
+| Step | What it does |
+| --- | --- |
+| `install-driver` | Installs NVIDIA's driver from NVIDIA's package source. **You start the machine again after it.** hostmux never does |
+| `install-docker` | Installs Docker from Docker's package source |
+| `install-toolkit` | Installs NVIDIA's container toolkit from NVIDIA's package source |
+| `install-vast` | Runs Vast's own installer, with the command that Vast's console gives you, if you chose Vast. It changes Docker's storage and your disks, and Vast's self-test [lists the machine](installers.md#vasts-self-test-lists-your-machine) for a time after it |
+
+Each needs a `yes` of its own. Such a part ends with the exit status `4`, because something is left: run the same command again, with the same answers, for the next part. It asks for a price, a listing and the marketplace's other keys only once the machine is that far.
+
+If you would rather install it yourself, do that, and run setup then, also after a step of its own that failed. It takes a driver, a Docker or a toolkit of yours that works. If a step of its own was cut, it goes on with that only if nothing points to an installation of yours, and stops if both are there. If you finish by hand with the same packages as hostmux's, install all that its step names. [What setup installs](installers.md#the-rules-it-keeps) has the rules.
 
 ## What it changes
 
@@ -47,6 +62,7 @@ Each takes `--dry-run`, which shows what it would do and stops. Run that with `s
 | `machine-settings` | Writes `/etc/hostmux/coordinator.json`, after the keys that it names. It also names the steps that the coordinator [looks at again](status.md#what-the-coordinator-looks-at). For this file and for the one before, a coordinator that runs already starts again, keeps every hold, and has to stay up. If it does not, the old file is put back, and setup says so if it does not run with that either. Before each new start setup looks whether it would succeed, with the program, the service, the settings, the keys and the holds that are there. If something is missing that a later step writes, the start waits for that step. If setup is cut off before a start that is due, the next setup makes it. If it is something that setup does not write, setup names it and changes nothing |
 | `machine-coordinator` | Starts the service `hostmux`, now and whenever the machine starts |
 | `vast-machine` | Looks whether Vast's software is here, and which number Vast gave this machine. It changes nothing. It also stops a run that would leave the coordinator without Vast, or with another number, while its blocks may still be there: `hostmux uninstall` comes first then |
+| `vast-self-test` | Looks whether Vast's self-test runs, which Vast's installer starts. It [lists the machine and ends the listing again](installers.md#vasts-self-test-lists-your-machine), so setup stops until it has ended. It changes nothing |
 | `vast-key` | Asks Vast what the coordinator's key can do, and refuses one that can list or price, or that cannot block. Then writes it to `/etc/hostmux/vast.key`, which only `hostmux` can read. A run that finds the key there checks it again. To give the coordinator another key, remove that file and run setup. Setup asks you to if Vast refuses the key, if it can do too much or too little, or if the file belongs to another user or others may read it |
 | `vast-listing` | Makes, changes or keeps your listing. A build that cannot list shows what to enter instead. [Listing](listing.md) has every value. It comes last, when the coordinator runs, and cannot be undone |
 
@@ -82,13 +98,14 @@ sudo hostmux setup --answers <file> --dry-run
 sudo hostmux setup --answers <file> --yes --plan <digest>
 ```
 
-The dry run prints the digest of its plan. It covers the steps and every change in them, the risks with their texts, and the answers with where each key is read from. Accepting a risk in the file does not change it. If the plan is another one by the time of the second command, nothing is done: it prints the plan as it is now, with a digest of its own, and exits with `4`. That is also what the same command does once it has succeeded, because nothing is left to do then, and after a step that failed, if the ones before it were done. Run the dry run again to go on.
+The dry run prints the digest of its plan. It covers the steps and every change in them, the risks with their texts, and the answers with where each key is read from. Accepting a risk or an installation in the file does not change it. For Vast's installer it covers the SHA-256 of the file that was fetched. If the plan is another one by the time of the second command, nothing is done: it prints the plan as it is now, with a digest of its own, and exits with `4`. That is also what the same command does once it has succeeded, because nothing is left to do then, and after a step that failed, if the ones before it were done. Run the dry run again to go on.
 
 **The digest does not cover everything.** It stays the same if one of these changes:
 
 - what is in the file or the variable that a key is read from;
 - other changes in Docker's configuration that Docker has not read yet, and which take effect with setup's;
-- the program, if another build has the same version.
+- the program, if another build has the same version;
+- which version of a package is the newest one when apt installs it, and what Vast's installer fetches itself.
 
 **Without `--plan`, `--yes` accepts the plan as it is at that moment,** which can be another one than you saw.
 
@@ -104,6 +121,7 @@ marketplaces:            # those you choose, and no others
         variable: CDAQ_SETUP_CODE
   vast:
     listing: create
+    ports: 40000-40200   # only for Vast's installer
     commitments:
       end_date: 2027-03-01
       minimum_bid: 0.10
@@ -112,6 +130,8 @@ marketplaces:            # those you choose, and no others
         file: /root/vast-coordinator-key
       setup:
         file: /root/vast-setup-key
+      install_command:   # only for Vast's installer
+        file: /root/vast-install-command
 prices:                  # dollars for one on-demand GPU-hour, by GPU model
   NVIDIA GeForce RTX 4090: 0.42
 priority: never_displace # or on_demand_first
@@ -121,18 +141,22 @@ look_for_newer_version: false
 accept_risks:            # each by its id
   - vast-dedicated-machines
   - vast-reliability
+accept_installs:         # each step that installs, by its name
+  - install-driver
+  - install-vast
 ```
 
 | Field | Meaning |
 | --- | --- |
 | `format` | Always `1` |
-| `marketplaces` | Each one that you choose, with its [listing](listing.md), what you commit to, the values under [`advanced`](listing.md#simple-or-advanced) if you want others than the usual ones, and where its keys are. With `listing: keep` neither `commitments` nor `advanced` may be there, because the listing stays as it is. `machine` is the marketplace's number for this machine, only for when setup says that it cannot find it |
+| `marketplaces` | Each one that you choose, with its [listing](listing.md), what you commit to, the values under [`advanced`](listing.md#simple-or-advanced) if you want others than the usual ones, and where its keys are. With `listing: keep` neither `commitments` nor `advanced` may be there, because the listing stays as it is. `machine` is the marketplace's number for this machine, only for when setup says that it cannot find it. `ports` is the range that [Vast's installer](installers.md#vasts-software) is given, and is not used after it |
 | `prices` | Your price for one on-demand GPU-hour, for each model. Needed only for `listing: create` and `listing: change`. It suggests none |
 | `priority` | Whether an on-demand renter may take a GPU from another marketplace's interruptible renter. The default is `never_displace`. A build can lack the other one. [`hostmux set priority`](priority-and-reserve.md) changes it later |
 | `rehearse` | Whether setup shows at its end that sharing works, by a [rehearsal](how-it-works.md#whether-sharing-works-here). Not again on a machine on which one has passed. After a hold that ended well it is still offered |
 | `installer_may_report` | Whether CDAQ's installer may report its steps to CDAQ |
 | `look_for_newer_version` | Whether `status` may [ask GitHub for a newer version](upgrade.md#whether-there-is-a-newer-version). Without `true` it does not |
 | `accept_risks` | The risks that you accept. A run that meets another one changes nothing and shows it |
+| `accept_installs` | The steps that may [install something](#a-fresh-machine). A run that needs another one changes nothing and shows it. A step that is not needed may be there |
 
 **No build uses `installer_may_report` yet.** It is read and checked, and nothing acts on it. `look_for_newer_version` does something only in a build that can fetch a release. Vast is known only to a build made with `--features vast`.
 

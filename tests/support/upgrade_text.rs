@@ -839,19 +839,19 @@ const MORE: &[(&str, Check)] = &[
     ),
     ("What it had done of that step was undone.", ANY),
     (
-        "This of it is still there: - {e}: it failed, as the test wants The coordinator was \
+        "This of it is still there: - {e}: it failed, as the test wants. The coordinator was \
          seen to run before this, and is not seen to stay up now. Until it runs again, no \
          marketplace's agent gets a GPU and no new rental is blocked elsewhere. `journalctl -u \
          hostmux` says why it ends.",
         DOWN,
     ),
     (
-        "This of it is still there: - {e}: it failed, as the test wants",
+        "This of it is still there: - {e}: it failed, as the test wants.",
         FAULT,
     ),
     (
         "This of it is still there: - {e}: it was made, and stays. Taking it back would stop a \
-         coordinator that may work, or start it again",
+         coordinator that may work, or start it again.",
         ANY,
     ),
     (

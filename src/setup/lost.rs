@@ -220,7 +220,7 @@ fn find(
     // One that ends again and again is found running now and then. Only that is one that has
     // nothing in memory: one that could not be looked at may run.
     let has_ended = match is_active.then(|| stays_up(look, clock, NAME)) {
-        None | Some(Err(Miss::Failed(_))) => true,
+        None | Some(Err(Miss::Failed(_) | Miss::NotBegun(_))) => true,
         Some(Ok(())) => false,
         Some(Err(Miss::Unseen(error))) => {
             let why = format!(
@@ -582,7 +582,7 @@ fn begin_anew(
     })();
     result.map_err(|miss| Failure {
         stands: match &miss {
-            Miss::Failed(_) => put_back(act, found, has_tried, is_written),
+            Miss::Failed(_) | Miss::NotBegun(_) => put_back(act, found, has_tried, is_written),
             // It may work, and have given somebody a GPU by now.
             Miss::Unseen(_) => "The new file is there and the coordinator was started. Both were \
                                 left so, because it may work. `hostmux status` says whether it \

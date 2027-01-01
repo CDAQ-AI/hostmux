@@ -767,6 +767,7 @@ fn in_the_way(troubles: &[Trouble]) -> Html {
 fn found(it: &OnMachine, has_run: bool, only_looks: bool) -> Page {
     let is_known = it.troubles.iter().any(|trouble| trouble.is_known);
     let headline = match (it.is_ready, it.other_run, is_known) {
+        (true, ..) if !it.lacks.is_empty() => "Something is missing here, and setup can install it",
         (true, ..) => "This machine can be shared",
         (_, Some(_), _) => "Another setup is running",
         (_, None, true) => "This machine cannot be shared yet",
@@ -782,6 +783,11 @@ fn found(it: &OnMachine, has_run: bool, only_looks: bool) -> Page {
             .to_owned(),
         (_, _, true) if it.is_ready => {
             "hostmux is set up here already. Only what is missing is done.".to_owned()
+        }
+        _ if it.has_installed && it.lacks.is_empty() => {
+            "Setup has installed what was missing. Nothing else has changed yet, and nothing will \
+             until you say yes to a plan."
+                .to_owned()
         }
         _ => "Nothing has changed yet, and nothing will until you say yes to a plan.".to_owned(),
     };
@@ -801,7 +807,12 @@ fn found(it: &OnMachine, has_run: bool, only_looks: bool) -> Page {
                 .map(|(model, count)| format!("{count} \u{d7} {model}"));
             Html::from(models.collect::<Vec<_>>().join(", "))
         }
-        Err(why) => untold(why),
+        Err(why) => match it.on_the_bus {
+            Some(count) if count > 0 => Html::from(format!(
+                "{count} of NVIDIA's, which no driver says more of yet"
+            )),
+            _ => untold(why),
+        },
     };
     let in_use = match &it.in_use {
         Ok(0) => Html::from("None"),
@@ -822,7 +833,11 @@ fn found(it: &OnMachine, has_run: bool, only_looks: bool) -> Page {
         &[("class", "facts")],
         Html::from([
             fact("GPUs", gpus),
-            fact("In use now", in_use),
+            // Without a driver nobody uses one.
+            match it.on_the_bus {
+                None => fact("In use now", in_use),
+                Some(_) => Html::from(""),
+            },
             fact("Marketplaces here", Html::from(installed)),
             fact("Free disk", free),
         ]),
@@ -846,6 +861,17 @@ fn found(it: &OnMachine, has_run: bool, only_looks: bool) -> Page {
             "See the last run",
         )
     });
+    let lacks = (it.is_ready && !it.lacks.is_empty()).then(|| {
+        let lines = it.lacks.iter().map(|says| said(&format!("{says}.")));
+        Html::from([
+            el(
+                "p",
+                &[],
+                "Setup does this first, each only after a yes of its own:",
+            ),
+            list("notes", lines),
+        ])
+    });
     let root = (!it.is_ready && !it.is_root)
         .then(|| sentence("Only root can read all of it. Start this page with `sudo hostmux ui`."));
     Page::new(
@@ -857,6 +883,7 @@ fn found(it: &OnMachine, has_run: bool, only_looks: bool) -> Page {
                 .then(|| in_the_way(&it.troubles))
                 .into(),
             root.into(),
+            lacks.into(),
             facts,
             el("div", &[("class", "ways")], Html::from([last.into(), next])),
         ],
@@ -974,13 +1001,31 @@ fn keys(all: &[KeysOf], asked: &Asked<'_>) -> Page {
                 asked.wrong(name),
             )
         });
+        let ports = it.ports.as_ref().map(|ports| {
+            field(
+                Field {
+                    name: &ports.field,
+                    label: &ports.name,
+                    says: told(&ports.says),
+                    value: asked.value(&ports.field, &ports.value),
+                    kind: "text",
+                    mode: "",
+                    unit: "",
+                },
+                asked.wrong(&ports.field),
+            )
+        });
         let keys = it.keys.iter().map(|key| {
             // The field is always empty: what was typed is never sent back, right or wrong.
             let named = key.field.rsplit(':').next().unwrap_or_default();
             let named = named.replace('_', " ");
+            let named = match named.ends_with("command") {
+                true => named,
+                false => format!("{named} key"),
+            };
             let label = match key.is_given {
-                true => format!("Another {named} key"),
-                false => format!("Your {named} key"),
+                true => format!("Another {named}"),
+                false => format!("Your {named}"),
             };
             let shown = field(
                 Field {
@@ -1001,7 +1046,7 @@ fn keys(all: &[KeysOf], asked: &Asked<'_>) -> Page {
                         &[("class", "given")],
                         Html::from([
                             Html::from(Html::as_it_is(TICK)),
-                            Html::from(format!("hostmux has your {named} key.")),
+                            Html::from(format!("hostmux has your {named}.")),
                         ]),
                     ),
                     more("Give another one", shown),
@@ -1019,6 +1064,7 @@ fn keys(all: &[KeysOf], asked: &Asked<'_>) -> Page {
                     .map(|why| el("p", &[("class", "wrong")], said(&format!("{why}."))))
                     .into(),
                 number.into(),
+                ports.into(),
                 keys.collect::<Html>(),
             ]),
         )
@@ -1461,6 +1507,27 @@ fn review(it: &Review, asked: &Asked<'_>) -> Page {
             choice("checkbox", &name, "yes", is_on, "", it.says.as_str()),
         )
     });
+    let installs = it.installs.iter().map(|it| {
+        let name = format!("install:{}", it.step);
+        let is_on = asked.is_ticked(&name, false);
+        let undone = it.cannot_be_undone.as_ref();
+        let undone = undone.map(|why| format!("This cannot be undone: {why}."));
+        let words = format!("Do this step, which hostmux cannot undo ({})", it.step);
+        el(
+            "div",
+            &[("class", "card risk")],
+            Html::from([
+                el("p", &[], said(&format!("{}.", it.says))),
+                undone
+                    .map(|text| el("p", &[("class", "final")], said(&text)))
+                    .into(),
+                choice("checkbox", &name, "yes", is_on, "", words),
+            ]),
+        )
+    });
+    let installs: Vec<Html> = installs.collect();
+    let installs = (!installs.is_empty())
+        .then(|| Html::from([el("h2", &[], "What is installed"), Html::from(installs)]));
     let yes = it.has_work.then(|| {
         field(
             Field {
@@ -1499,6 +1566,7 @@ fn review(it: &Review, asked: &Asked<'_>) -> Page {
                 digest,
                 risks.clone().into(),
                 replaced.collect::<Html>(),
+                installs.clone().into(),
                 yes.into(),
                 ways(
                     asked.back,
@@ -1690,6 +1758,7 @@ fn ended(it: &RunShown, end: &End) -> Page {
     let headline = match (end.how, rehearsed) {
         (Ended::NotBegun, _) => "Nothing was changed",
         (Ended::Stopped, _) => "Setup stopped on its way",
+        (Ended::Installed, _) => "This part of setup is done",
         (_, Some(Shown::Failed)) => "This machine is set up, and sharing does not work yet",
         (_, Some(Shown::Unclear)) => {
             "This machine is set up, and whether sharing works is not told"
@@ -1704,6 +1773,7 @@ fn ended(it: &RunShown, end: &End) -> Page {
         Ended::Stopped => {
             "Nothing of what was done is lost. Setup goes on from there once this is put right."
         }
+        Ended::Installed => end.next.as_deref().unwrap_or_default(),
         _ if end.answers.iter().any(|it| it.state != Standing::Ready) => {
             "Each marketplace says below what it waits for."
         }
@@ -1754,6 +1824,7 @@ fn ended(it: &RunShown, end: &End) -> Page {
             end.is_at_listing.then(change_the_listing).into(),
             link("button next", "/review", "See the plan as it is now"),
         ]),
+        Ended::Installed => link("button next", "/", "Go on with setup"),
         _ => link("button next", "/status", "See how it stands"),
     };
     Page::new(

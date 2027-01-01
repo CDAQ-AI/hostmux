@@ -485,7 +485,11 @@ pub fn consent(review: &Reply) -> Fields {
     for name in names.filter_map(|rest| rest.split('"').next()) {
         let value = match name {
             "plan" => review.value("plan").expect("a digest"),
-            _ if name == "yes" || name.starts_with("risk:") || name.starts_with("replace:") => {
+            _ if name == "yes"
+                || ["risk:", "replace:", "install:"]
+                    .iter()
+                    .any(|of| name.starts_with(of)) =>
+            {
                 "yes".to_owned()
             }
             _ => continue,

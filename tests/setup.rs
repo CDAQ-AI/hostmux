@@ -358,7 +358,8 @@ fn a_machine_that_changed_since_the_plan_stops_the_run() {
     let stopped = run(&host, &kit, SETUP);
     assert_eq!(stopped.exit, Exit::Attention, "{}", stopped.text());
     stopped.says("the machine is not as the plan had it, at machine-runtime");
-    stopped.says("NVIDIA's container toolkit is not installed");
+    // The plan as it is now is one that installs it.
+    stopped.says("Install NVIDIA's container toolkit");
     stopped.says("Nothing is left changed on this machine");
     assert_eq!(host.text(CONFIGURATION).as_deref(), Some(DOCKER));
     assert!(!host.content().items.contains_key(DIRECTORY));
@@ -513,9 +514,9 @@ fn a_record_that_cannot_be_used_is_left_as_it_is() {
         ),
         (
             "newer",
-            good.replace("\"format\": 4", "\"format\": 5"),
+            good.replace("\"format\": 5", "\"format\": 6"),
             0o600,
-            "it has format 5 and this build reads formats 1 to 4",
+            "it has format 6 and this build reads formats 1 to 5",
         ),
         (
             "not root's alone",
@@ -545,11 +546,11 @@ fn a_record_that_cannot_be_used_is_left_as_it_is() {
     }
 
     // The formats before are read, and written as the new one.
-    for format in 1..=3 {
+    for format in 1..=4 {
         let host = host();
         set_up(&host, &kit);
         let text = host.text(FILE).expect("a record");
-        let old = text.replace("\"format\": 4", &format!("\"format\": {format}"));
+        let old = text.replace("\"format\": 5", &format!("\"format\": {format}"));
         assert_ne!(old, text);
         let old: Vec<&str> = old.lines().filter(|it| !it.contains("elsewhere")).collect();
         host.change(|content| match content.items.get_mut(FILE) {
@@ -645,7 +646,7 @@ fn what_is_in_the_way_is_said_and_nothing_is_changed() {
                 });
             },
             Exit::Attention,
-            "NVIDIA's container toolkit is not installed",
+            "add each name to `accept_installs`",
         ),
         (
             "C6",
@@ -754,7 +755,7 @@ fn what_is_in_the_way_is_said_and_nothing_is_changed() {
             "no driver",
             |host| host.uninstall_command("nvidia-smi"),
             Exit::Attention,
-            "there is no `nvidia-smi` in /usr/sbin:",
+            "a driver of NVIDIA's is in use, and there is no `nvidia-smi`",
         ),
         (
             "a driver that does not answer",
@@ -764,9 +765,14 @@ fn what_is_in_the_way_is_said_and_nothing_is_changed() {
         ),
         (
             "no Docker",
-            |host| host.uninstall_command("docker"),
+            |host| {
+                host.uninstall_command("docker");
+                host.change(|content| {
+                    content.services.remove("docker");
+                });
+            },
             Exit::Attention,
-            "there is no `docker` in /usr/sbin:",
+            "add each name to `accept_installs`",
         ),
         (
             "Docker stopped",

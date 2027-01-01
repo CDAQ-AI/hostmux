@@ -87,4 +87,11 @@ pub trait Market {
     ///
     /// Says whether it can be there all the same.
     fn list(&self, offer: &Offer, keys: &Keys, look: &dyn Look) -> Result<Vec<String>, NotMade>;
+
+    /// The marketplace's own installer, as it was fetched, if it may be run now.
+    ///
+    /// # Errors
+    ///
+    /// Says why there is none.
+    fn installer(&self, marketplace: &str, look: &dyn Look) -> Result<Vec<u8>, String>;
 }

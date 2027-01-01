@@ -5,13 +5,14 @@ use std::io::{self, Write};
 
 use serde::Serialize;
 
-use super::{Standing, Survey, answers, is_installed};
+use super::{Standing, Survey, answers, is_installed, needs_own_yes};
 use crate::VERSION;
 use crate::cli::Exit;
 use crate::digest::sha256;
 use crate::engine::change::Change;
 use crate::engine::host::Look;
-use crate::engine::record::{self, Listing, Record, RecordError};
+use crate::engine::packages::What;
+use crate::engine::record::{self, Listing, Record, RecordError, Row};
 use crate::engine::{Coordinator, Phase, Plan, Planned, Probe, Stop};
 use crate::recipe::list::{Commitment, Named, Risk, State};
 use crate::recipe::{Advanced, ByHand, Choices, KeySource, Kit};
@@ -43,6 +44,15 @@ pub(super) fn wrapped(out: &mut dyn Write, start: &str, text: &str) -> io::Resul
 pub(super) fn machine(out: &mut dyn Write, survey: &Survey) -> io::Result<()> {
     writeln!(out)?;
     match &survey.gpus {
+        // Without a driver nobody says which ones they are.
+        Err(_) if survey.on_the_bus.is_some_and(|count| count > 0) => {
+            let count = survey.on_the_bus.unwrap_or_default();
+            let text = format!(
+                "This machine: {count} of NVIDIA's GPUs on its PCI bus. No driver says more of them \
+                 yet"
+            );
+            wrapped(out, "", &text)
+        }
         Err(error) => wrapped(out, "", &format!("The GPUs cannot be read: {error}")),
         Ok(gpus) => {
             let models = answers::models(gpus);
@@ -142,7 +152,7 @@ pub(super) fn plan(out: &mut dyn Write, kit: &Kit, survey: &Survey) -> io::Resul
     };
     steps_or(out, kit, plan, nothing)?;
     // One that is made is a step of its own.
-    let listings = kit.listings(&survey.choices).into_iter();
+    let listings = survey.listings(kit).into_iter();
     let nothing = Record::default();
     let record = survey.record.as_ref().unwrap_or(&nothing);
     for listing in listings.filter(|listing| !listing.created) {
@@ -153,7 +163,7 @@ pub(super) fn plan(out: &mut dyn Write, kit: &Kit, survey: &Survey) -> io::Resul
         writeln!(out)?;
         wrapped(out, "  ", &format!("{note}."))?;
     }
-    if survey.choices.rehearse == Some(true) {
+    if survey.rehearses() {
         writeln!(out)?;
         wrapped(out, "  ", &rehearsal())?;
     }
@@ -324,9 +334,62 @@ pub(super) fn risk(out: &mut dyn Write, risk: &Risk) -> io::Result<()> {
 }
 
 pub(super) fn open_risks(out: &mut dyn Write, kit: &Kit, survey: &Survey) -> io::Result<()> {
-    let mut risks = kit.risks(&survey.choices);
+    let mut risks = survey.risks(kit);
     risks.retain(|it| survey.open_risks.contains(&it.id));
-    not_accepted(out, &risks)
+    if !risks.is_empty() {
+        not_accepted(out, &risks)?;
+    }
+    if survey.open_installs.is_empty() {
+        return Ok(());
+    }
+    writeln!(out, "The answers file does not say yes to these steps:")?;
+    let steps = survey.plan.steps.iter();
+    for step in steps.filter(|it| survey.open_installs.contains(&it.id)) {
+        writeln!(out)?;
+        install(out, step)?;
+    }
+    writeln!(out)?;
+    wrapped(
+        out,
+        "",
+        "If you want them done, add each name to `accept_installs` in the file and run this again.",
+    )
+}
+
+/// A step that installs software, before its own yes.
+pub(super) fn install(out: &mut dyn Write, step: &Planned) -> io::Result<()> {
+    writeln!(out, "Step {}", step.id)?;
+    wrapped(out, "  ", &format!("{}.", step.says))?;
+    match &step.cannot_be_undone {
+        Some(why) => wrapped(out, "  ", &format!("This cannot be undone: {why}.")),
+        None => Ok(()),
+    }
+}
+
+/// What the host does after a run that installed what was missing.
+pub(super) fn of_installed(survey: &Survey) -> String {
+    let mut changes = survey.plan.missing().map(|(_, change)| change);
+    let is_driver =
+        |change: &Change| matches!(change, Change::Packages(it) if it.what == What::Driver);
+    match changes.any(is_driver) {
+        true => {
+            "The first part of setup is done. START THIS MACHINE AGAIN now, for example with `sudo \
+             reboot`: the driver is in use only after that, and hostmux never does it itself. Then \
+             run `hostmux setup` again, with the same answers. Nothing is shared yet."
+        }
+        false => {
+            "This part of setup is done. Run `hostmux setup` again, with the same answers, for \
+             what comes next. Nothing more is shared yet than before."
+        }
+    }
+    .to_owned()
+}
+
+/// The same with where it is written down.
+pub(super) fn installed(out: &mut dyn Write, survey: &Survey, record: &Record) -> io::Result<()> {
+    writeln!(out)?;
+    wrapped(out, "", &of_installed(survey))?;
+    wrapped(out, "", &of_done(record))
 }
 
 /// Shows the risks that an answers file leaves out.
@@ -399,12 +462,24 @@ pub(super) fn done(out: &mut dyn Write, record: &Record) -> io::Result<()> {
 
 /// How many changes are written down, and what undoes them.
 pub(super) fn of_done(record: &Record) -> String {
-    let mine = record.changes.iter().filter(|row| !row.is_listing());
+    let mine = record.changes.iter();
+    let mine = mine.filter(|row| !row.is_listing() && !row.is_install());
     let count = mine.count();
-    format!(
-        "Done. {count} changes of this machine are in {}. `hostmux uninstall` undoes them.",
-        record::FILE
-    )
+    let has_installed = record.changes.iter().any(Row::is_install);
+    let file = record::FILE;
+    match (count, has_installed) {
+        (0, true) => format!(
+            "What was installed is written down in {file}. `hostmux uninstall` does not remove it, \
+             and says how you do."
+        ),
+        (_, true) => format!(
+            "Done. {count} changes of this machine are in {file}. `hostmux uninstall` undoes them. \
+             It does not remove what setup installed, and says how you do."
+        ),
+        (_, false) => format!(
+            "Done. {count} changes of this machine are in {file}. `hostmux uninstall` undoes them."
+        ),
+    }
 }
 
 /// Says where a run stopped, and what is left of that step. `how` is what became of the run
@@ -429,7 +504,7 @@ pub(super) fn stopped_at(err: &mut dyn Write, stop: &Stop, how: &str) -> io::Res
             } else {
                 writeln!(err, "This of it is still there:")?;
                 for left in left {
-                    writeln!(err, "  - {left}")?;
+                    writeln!(err, "  - {}.", left.trim_end_matches('.'))?;
                 }
             }
             match coordinator {
@@ -491,10 +566,19 @@ pub(super) fn stop(
         "On this machine and in the record: {}.",
         steps.join(", ")
     )?;
-    writeln!(
-        err,
-        "Run `{command}` again to go on, or `hostmux uninstall` to undo it all."
-    )
+    let installed = record.changes.iter().filter(|row| row.is_install()).count();
+    let then = match installed {
+        0 => ", or `hostmux uninstall` to undo it all.",
+        all if all == record.changes.len() => {
+            ". `hostmux uninstall` does not remove what was installed: it stays, and that command \
+             forgets it and says how you remove it."
+        }
+        _ => {
+            ". `hostmux uninstall` undoes hostmux's own changes. What was installed stays, and it \
+             says how you remove that."
+        }
+    };
+    writeln!(err, "Run `{command}` again to go on{then}")
 }
 
 /// Says what an uninstall left, whoever put it there.
@@ -532,10 +616,13 @@ struct Document<'a> {
     #[serde(flatten)]
     plan: &'a Plan,
     risks: Vec<Accepted<'a>>,
+    /// The steps that install software and need a yes of their own.
+    installs: Vec<Accepted<'a>>,
     listings: Vec<Listing>,
     /// The values of the listings that the host makes, because this build does not.
     by_hand: &'a [ByHand],
-    /// What a `remove` left on a marketplace that is not connected.
+    /// What a `remove` left on a marketplace that is not connected, and that this is a part of
+    /// setup, if it is one.
     notes: &'a [String],
     /// What `--plan` takes. Only for a plan from a file of answers.
     digest: Option<&'a str>,
@@ -597,9 +684,14 @@ pub(super) fn json(
         advanced: kit.recipe(&entry.name).map_or(&[], |it| it.advanced()),
         risks: &entry.risks,
     });
-    let risks = kit.risks(&survey.choices).into_iter().map(|risk| Accepted {
+    let risks = survey.risks(kit).into_iter().map(|risk| Accepted {
         id: &risk.id,
         accepted: !survey.open_risks.contains(&risk.id),
+    });
+    let installs = survey.plan.steps.iter().filter(|it| needs_own_yes(it));
+    let installs = installs.map(|step| Accepted {
+        id: &step.id,
+        accepted: !survey.open_installs.contains(&step.id),
     });
     let document = Document {
         format: 1,
@@ -615,7 +707,8 @@ pub(super) fn json(
         marketplaces: marketplaces.collect(),
         plan: &survey.plan,
         risks: risks.collect(),
-        listings: kit.listings(&survey.choices),
+        installs: installs.collect(),
+        listings: survey.listings(kit),
         by_hand: &survey.by_hand,
         notes: &survey.notes,
         digest: survey.digest.as_deref(),
@@ -635,6 +728,7 @@ pub(super) fn json_problem(out: &mut dyn Write, standing: Standing, why: &str) -
         marketplaces: Vec::new(),
         plan: &Plan { steps: Vec::new() },
         risks: Vec::new(),
+        installs: Vec::new(),
         listings: Vec::new(),
         by_hand: &[],
         notes: &[],
@@ -645,14 +739,14 @@ pub(super) fn json_problem(out: &mut dyn Write, standing: Standing, why: &str) -
 
 /// The digest of everything that a host is shown and agrees to: the machine, the
 /// steps with their changes, the risks with their texts, and the answers. Which
-/// risks are accepted is not in it, so that it stays the same when they are.
+/// risks and installations are accepted is not in it, so that it stays the same when they are.
 pub(super) fn digest(kit: &Kit, survey: &Survey) -> io::Result<String> {
     let mut shown = Vec::new();
     writeln!(shown, "hostmux {VERSION}")?;
     writeln!(shown, "{}", survey.task.command())?;
     machine(&mut shown, survey)?;
     plan(&mut shown, kit, survey)?;
-    for risk in kit.risks(&survey.choices) {
+    for risk in survey.risks(kit) {
         self::risk(&mut shown, risk)?;
     }
     serde_json::to_writer(&mut shown, &survey.plan)?;
@@ -669,6 +763,7 @@ pub(super) fn digest(kit: &Kit, survey: &Survey) -> io::Result<String> {
     }
     let answers = Choices {
         accepted_risks: BTreeSet::new(),
+        accepted_installs: BTreeSet::new(),
         ..survey.choices.clone()
     };
     write!(shown, "{answers:?}")?;

@@ -88,6 +88,8 @@ Needs `check` to be `available`.
 
 Show the owner the result. If `check` reports a condition that blocks setup, stop there and report it.
 
+**If the machine is fresh,** the plan has steps that install NVIDIA's driver, Docker, NVIDIA's container toolkit or Vast's own software. Tell the owner three things before you go on: hostmux cannot undo any of it, it was not tried on a real fresh machine yet, and Vast's installer changes Docker's storage and the disks. Read them what [What setup installs](installers.md) says of each. Never install any of it yourself in place of setup unless the owner asks you to.
+
 ## Step 4: collect the owner's decisions
 
 Ask the owner, one question at a time, and write down exactly what they say:
@@ -100,6 +102,9 @@ Ask the owner, one question at a time, and write down exactly what they say:
 6. **The priority setting.** The default is that a running renter always keeps the GPU. The other choice lets an on-demand renter take a GPU from an interruptible renter on another marketplace. Read the owner what `check` says it risks before they choose.
 7. **Whether to rehearse** at the end of setup: hostmux takes one free GPU, confirms that each marketplace it watches offers nothing of the machine meanwhile, releases the GPU and confirms that all is offered again. Nobody can rent that GPU meanwhile. A marketplace that can only be blocked on every free GPU at once, as Vast, rents out none of the machine's free GPUs meanwhile, and if the rehearsal is cut off, that stays so until it is run again. Read the owner that before they choose. Later, `sudo hostmux verify --rehearse` does the same, and needs the owner's yes each time.
 
+8. **Each step that installs something,** if the plan has any: `installs[]` of `sudo hostmux setup --answers <file> --dry-run --json` names them, with whether the file accepts each. Get a separate yes for each, as for a risk (rule 3), and write its name into `accept_installs`. Never write one there because the setup needs it.
+9. **For Vast's installer, the range of ports** that are open to the internet for this machine, as `ports` under `vast`. The owner knows their router. Do not guess a range.
+
 Then, only for a chosen marketplace whose `connects` is `true`, tell the owner which keys it needs, with the exact permissions in `marketplaces[].keys` of `hostmux check --json`, and where hostmux will read each one (rule 1). Ask for no key for the others: hostmux would not use it.
 
 ## Step 5: plan, confirm, apply
@@ -108,7 +113,7 @@ Needs `setup` to be `available`.
 
 Use `setup` with an answers file. `hostmux ui` serves the same setup, and the status and the other commands after it, as [a page for a person](web.md): if the owner would rather answer it themselves, tell them to run `sudo hostmux ui` in their own terminal. Its link lets in whoever opens it first, so do not run it for them, and never open or repeat the link. If their browser says that the connection was reset, and `ssh` says `administratively prohibited`, the machine's `sshd` refuses the way there. Offer them `sudo hostmux setup` at the terminal, which asks the same. [The other ways](web.md#if-the-machines-sshd-refuses-the-ssh-line) are for whoever runs the machine to decide: never change the settings of `sshd` yourself.
 
-hostmux can take the owner's decisions from an answers file, so that a run asks nothing. The file holds no secret: it names the file or environment variable each key is read from. `hostmux help setup` gives the file's format, and [Setup](setup.md#answers-from-a-file) explains each field: `format`, `marketplaces`, `prices`, `priority`, `rehearse`, `installer_may_report`, `look_for_newer_version` and `accept_risks`. Whether CDAQ's installer may report its steps, and whether `status` may look for a newer version, are the owner's decisions too.
+hostmux can take the owner's decisions from an answers file, so that a run asks nothing. The file holds no secret: it names the file or environment variable each key is read from. `hostmux help setup` gives the file's format, and [Setup](setup.md#answers-from-a-file) explains each field: `format`, `marketplaces`, `prices`, `priority`, `rehearse`, `installer_may_report`, `look_for_newer_version`, `accept_risks` and `accept_installs`. Whether CDAQ's installer may report its steps, and whether `status` may look for a newer version, are the owner's decisions too.
 
 1. Write the answers file from the owner's decisions and show it to them. Nobody but its owner may be able to write it, and on Ubuntu the group usually can, which hostmux refuses: `chmod 600 <file>`.
 2. Build the plan without applying it: `sudo hostmux setup --answers <file> --dry-run`. It ends with `The digest of this plan:` and 64 digits (`digest` with `--json`). It exits with `4` as long as the file does not accept every risk, and prints the digest all the same.
@@ -119,6 +124,10 @@ hostmux can take the owner's decisions from an answers file, so that a run asks 
 **Never leave `--plan` out.** Without it, `--yes` accepts whatever the plan is at that moment, which the owner may not have seen.
 
 If the plan is another one than the owner saw, hostmux changes nothing, prints the new plan with its digest and exits with `4`. If something changes while it works, it stops before the step in question and prints the new plan with its digest. In both cases go back to step 3 of this list: the owner's yes was to the old one. If no digest is printed, something is in the way: show the owner what it says (rule 7).
+
+**Setup installs in parts.** A part that installs ends with `4` and says that it is done. That is no failure. If it says to START THIS MACHINE AGAIN, the owner does that, and never you: it ends your shell, and whatever else runs there. Then go back to step 2 of this list with the same answers file: the next part has a plan and a digest of its own, and needs the owner's yes.
+
+**Vast's installation command is a secret (rule 1).** It holds the owner's account key, and is valid for one hour. The owner copies it from Vast's console into a file of their own (`chmod 600`), which `keys.install_command` names, and deletes the file after that part. If the installer failed, do not run it again by yourself: show the owner what hostmux says, because the disks may have been changed. Never remove a container to make room for it: one named `C.` and a number is a renter's. After it Vast's own self-test [lists the machine for rent for up to three hours and ends the listing again](installers.md#vasts-self-test-lists-your-machine). Tell the owner before they say yes to that step. Setup stops while it runs: do not end it, wait, and list nothing before.
 
 **A listing is sent once.** If setup says that it is not clear whether a listing was made, do not run it again by yourself. Have the owner look in the marketplace's console first.
 
@@ -146,7 +155,7 @@ Report to the owner, in plain words:
 - what is waiting on someone else, and on whom;
 - what was changed on the machine, as `setup` printed it;
 - any key the owner should now revoke, as setup told them, also one of an earlier run;
-- that `hostmux uninstall` reverses every recorded change, and that it never ends a listing: it prints where to end each one.
+- that `hostmux uninstall` reverses every recorded change but what was installed, for which it says how the owner removes it, and that it never ends a listing: it prints where to end each one.
 
 ## Later
 

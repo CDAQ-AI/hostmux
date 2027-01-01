@@ -228,10 +228,31 @@ impl Task {
         whole
     }
 
+    /// Whether the run is the part of setup that installs what is missing, and no more.
+    pub(super) fn is_part(&self, kit: &Kit, choices: &Choices, at: At<'_>) -> bool {
+        matches!(self, Self::Setup) && kit.part(choices, at).is_some()
+    }
+
+    /// The steps for a plan that was made. What was missing or not by then can have changed
+    /// since, which the steps themselves say.
+    pub(super) fn steps_again(
+        &self,
+        is_part: bool,
+        kit: &Kit,
+        choices: &Choices,
+        at: At<'_>,
+    ) -> Vec<Step> {
+        match self {
+            Self::Setup if !is_part => kit.steps(choices, at),
+            _ => self.steps(kit, choices, at),
+        }
+    }
+
     /// The steps of the run. The plan is made of them and they are done with it.
     pub(super) fn steps(&self, kit: &Kit, choices: &Choices, at: At<'_>) -> Vec<Step> {
         let Self::One(one) = self else {
-            return kit.steps(choices, at);
+            let part = kit.part(choices, at);
+            return part.unwrap_or_else(|| kit.steps(choices, at));
         };
         let whole = self.whole(choices);
         let steps = kit.steps(&whole, at).into_iter();
@@ -414,6 +435,7 @@ impl One {
         let gpus = start.gpus.unwrap_or_default();
         let verb = Some(self.verb);
         let asked = ask_one(
+            kit,
             entry,
             recipe,
             verb,

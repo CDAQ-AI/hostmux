@@ -17,6 +17,13 @@ body {
   overflow-wrap: break-word;
 }
 
+/* A command, an address or a digest can be one long word. */
+main li,
+main p,
+code {
+  overflow-wrap: anywhere;
+}
+
 h1,
 h2,
 h3,
@@ -537,6 +544,7 @@ progress {
 
 .progress .state {
   margin-left: auto;
+  overflow-wrap: normal;
   font-weight: 600;
 }
 

@@ -3,13 +3,14 @@
 //!
 //! A probe is given a [`Look`]. It has nothing to change the machine with.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 
 use serde_json::Value;
 
 use crate::local::client::Silence;
+use crate::machine::long::{Ended, Long};
 use crate::machine::{Container, Gpu, Reading};
 
 /// The longest file that setup reads.
@@ -117,6 +118,15 @@ pub struct Service {
     pub is_changing: bool,
 }
 
+/// A package of the system, as dpkg shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Package {
+    /// Its version.
+    pub version: String,
+    /// It is installed as a whole. If not, dpkg was stopped in the middle of it.
+    pub is_whole: bool,
+}
+
 /// Something that has to read its files again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -140,6 +150,21 @@ pub trait Look: Send + Sync {
     ///
     /// Fails if it cannot be told, for want of a right for example.
     fn find(&self, path: &str) -> Result<Found, HostError>;
+
+    /// The beginning of a plain file and its end, each up to [`LONGEST`], for a log that can be of
+    /// any length. A shorter file is there once. Nothing if no plain file is there.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it cannot be read.
+    fn both_ends(&self, path: &str) -> Result<Vec<Vec<u8>>, HostError>;
+
+    /// Where a link leads, as it is written in it. `None` if no link is there.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it cannot be told, for want of a right for example.
+    fn leads_to(&self, path: &str) -> Result<Option<String>, HostError>;
 
     /// What is at a path, without reading it. `None` if nothing is.
     ///
@@ -189,6 +214,9 @@ pub trait Look: Send + Sync {
     /// A variable of this process's environment. It may be a key.
     fn variable(&self, name: &str) -> Option<String>;
 
+    /// The machine's kind of processor, as Rust names it. A program runs only on its own kind.
+    fn processor(&self) -> &'static str;
+
     /// Whether a command of this name is installed.
     fn has_command(&self, name: &str) -> bool;
 
@@ -221,6 +249,20 @@ pub trait Look: Send + Sync {
     ///
     /// Fails if Docker does not answer.
     fn containers_of(&self, runtime: &str) -> Result<BTreeSet<String>, HostError>;
+
+    /// The names of all of Docker's containers, running or not.
+    ///
+    /// # Errors
+    ///
+    /// Fails if Docker does not answer.
+    fn containers(&self) -> Result<BTreeSet<String>, HostError>;
+
+    /// The packages that are installed, as a whole or in part, by their names.
+    ///
+    /// # Errors
+    ///
+    /// Fails if dpkg does not answer.
+    fn packages(&self) -> Result<BTreeMap<String, Package>, HostError>;
 
     /// A service.
     ///
@@ -363,6 +405,22 @@ pub trait Act: Look {
         path: &str,
         body: Option<&Value>,
     ) -> Result<(u16, Value), Silence>;
+
+    /// Runs a program that takes long, such as apt or a marketplace's installer, in
+    /// [`super::work::WORK`], and waits for its end. Its status is for the caller to judge.
+    ///
+    /// # Errors
+    ///
+    /// It did not start then, or it goes on and cannot be ended.
+    fn run_long(&self, long: &Long<'_>) -> Result<Ended, HostError>;
+
+    /// Removes [`super::work::WORK`] with everything in it, and nothing else. That it is not
+    /// there is no error.
+    ///
+    /// # Errors
+    ///
+    /// Some of it may still be there.
+    fn clear_work(&self) -> Result<(), HostError>;
 
     /// Keeps every other setup and uninstall out for as long as the value
     /// lives. `None` if one is running.

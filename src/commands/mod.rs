@@ -122,6 +122,11 @@ everything. It asks which marketplaces, shows the plan, asks for a typed yes to 
 risk and to the plan, and then does it. A run that was stopped goes on when you run
 it again.
 
+If NVIDIA's driver, Docker, NVIDIA's container toolkit or Vast's own software is not
+there, it offers to install it, which it cannot undo. Each needs a yes of its own. That
+part ends with 4: run setup again for what comes next. After a driver you start the
+machine again first: hostmux never does. docs/installers.md says what each one does.
+
 The answers file may belong to root or to you, and nobody else may be able to write it.
 
 A key is never an option. Setup asks for it without showing it, or reads it from the
@@ -147,6 +152,9 @@ The answers file is YAML. Only `format` and `marketplaces` are always needed:
           file: /root/vast-key      # or: variable: VAST_KEY
         setup:                      # only for create and change
           file: /root/vast-setup-key
+        install_command:            # only if Vast's software is missing: the
+          file: /root/vast-install  # command that Vast's console gives you
+      ports: 40000-40200            # and the open ports that its installer is given
   prices:                           # dollars for one on-demand GPU-hour, by model
     NVIDIA GeForce RTX 4090: 0.42
   priority: never_displace          # or on_demand_first
@@ -154,6 +162,7 @@ The answers file is YAML. Only `format` and `marketplaces` are always needed:
   installer_may_report: false       # CDAQ's installer may report its steps
   look_for_newer_version: false
   accept_risks: []                  # each risk by its id
+  accept_installs: []               # each step that installs something, by its name
 
 `machine`, beside `listing`, is for a marketplace's number for this machine that setup
 cannot find. `installer_may_report` is read and does nothing in this build. With
@@ -164,7 +173,8 @@ every value and where you enter it.
 
 Exit status:
   0  It is set up, as the answers say
-  4  Needs attention: something has to be put right or accepted first
+  4  Needs attention: something has to be put right or accepted first, or a part that
+     installs is done and setup has to be run again
   1  Failed: a step failed, or something could not be read, such as an answer of a
      coordinator that runs. One that has just started may need a minute
   3  This build cannot do what the answers ask for";
@@ -390,7 +400,8 @@ Options:
   --dry-run  Show what would be undone and stop
 
 It needs root. It refuses while a marketplace holds a GPU. It undoes what setup
-recorded, the service first, and says what is left. It never ends a listing: it says
+recorded, the service first, and says what is left. It removes no driver, no Docker and
+no marketplace's software, and says how you do. It never ends a listing: it says
 where you do. It names the blocks that hostmux made on a marketplace and that are
 still there.
 

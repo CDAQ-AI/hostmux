@@ -4,7 +4,7 @@
 //! whoever has read the file on the disk can tell whether the coordinator has read the same.
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 use std::sync::{Mutex, PoisonError};
 
@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use super::machine::{NAME, SETTINGS_STEP};
 use crate::digest::sha256;
-use crate::engine::host::{About, Found, HostError, Look, Service};
+use crate::engine::host::{About, Found, HostError, Look, Package, Service};
 use crate::engine::record::Record;
 use crate::engine::{Plan, Probe, Step};
 use crate::local::client::Silence;
@@ -140,6 +140,14 @@ impl Look for Heard<'_> {
         self.look.find(path)
     }
 
+    fn both_ends(&self, path: &str) -> Result<Vec<Vec<u8>>, HostError> {
+        self.look.both_ends(path)
+    }
+
+    fn leads_to(&self, path: &str) -> Result<Option<String>, HostError> {
+        self.look.leads_to(path)
+    }
+
     fn about(&self, path: &str) -> Result<Option<About>, HostError> {
         self.look.about(path)
     }
@@ -168,6 +176,10 @@ impl Look for Heard<'_> {
         self.look.variable(name)
     }
 
+    fn processor(&self) -> &'static str {
+        self.look.processor()
+    }
+
     fn has_command(&self, name: &str) -> bool {
         self.look.has_command(name)
     }
@@ -186,6 +198,14 @@ impl Look for Heard<'_> {
 
     fn containers_of(&self, runtime: &str) -> Result<BTreeSet<String>, HostError> {
         self.look.containers_of(runtime)
+    }
+
+    fn containers(&self) -> Result<BTreeSet<String>, HostError> {
+        self.look.containers()
+    }
+
+    fn packages(&self) -> Result<BTreeMap<String, Package>, HostError> {
+        self.look.packages()
     }
 
     fn service(&self, name: &str) -> Result<Service, HostError> {

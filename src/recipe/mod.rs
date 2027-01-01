@@ -6,6 +6,7 @@
 //! marked at first until the host unmarks it.
 
 pub(crate) mod asking;
+pub(crate) mod base;
 pub(crate) mod goes_by;
 pub mod list;
 pub mod machine;
@@ -34,6 +35,7 @@ use crate::engine::listing::{NotMade, Offer, Term};
 use crate::engine::record::{Listing, Record};
 use crate::engine::{Phase, Probe, Read, Step};
 use crate::release::Place;
+use crate::secret::Secret;
 use crate::service;
 
 /// What happens when an on-demand renter wants a GPU that an interruptible
@@ -122,6 +124,8 @@ pub struct Choice {
     pub listing: Option<ListingChoice>,
     /// The marketplace's number for this machine, if the host gave it.
     pub machine: Option<u64>,
+    /// The first and the last of the ports that its own installer is given.
+    pub ports: Option<(u16, u16)>,
     /// What the host commits to, by name.
     pub commitments: BTreeMap<String, String>,
     /// The values of the listing that the host gave in place of the usual ones, by name.
@@ -150,7 +154,28 @@ pub struct Choices {
     pub look_for_newer_version: Option<bool>,
     /// The risks the host accepts, by id.
     pub accepted_risks: BTreeSet<String>,
+    /// The steps that install software, each of which the host said yes to by its name.
+    pub accepted_installs: BTreeSet<String>,
 }
+
+/// The step that runs a marketplace's own installer.
+pub struct Install {
+    /// The step, of [`Phase::Install`]. It says that it cannot be undone.
+    pub step: Step,
+    /// The marketplace's software is there already.
+    pub is_there: bool,
+    /// It installs Docker and NVIDIA's container toolkit too, so that hostmux does not.
+    pub brings_docker: bool,
+}
+
+/// The steps that come before an installation, too. The others need what is installed.
+const BEFORE_AN_INSTALL: &[&str] = &[
+    "machine-system",
+    "machine-disk",
+    "machine-program",
+    WATCHED_STEP,
+];
+const WATCHED_STEP: &str = "machine-watched";
 
 /// What a recipe adds to the coordinator's settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -336,6 +361,45 @@ pub trait Recipe: Send + Sync {
     /// changes nothing: their probes do the reading.
     fn steps(&self, choices: &Choices, at: At<'_>) -> Vec<Step>;
 
+    /// How its own software comes on the machine. `None` if the host installs it themselves.
+    /// It reads the machine, and asks nobody: its probe does.
+    fn install(&self, _: &Choices, _: At<'_>) -> Option<Install> {
+        None
+    }
+
+    /// What the host is asked for the ports that its installer needs. `None` if it is not
+    /// asked, or there is nothing to install.
+    fn asks_for_ports(&self, _: &dyn Look) -> Option<String> {
+        None
+    }
+
+    /// The name of the key that its installer takes.
+    fn installers_key(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Its own installer, as it was fetched for the plan.
+    ///
+    /// # Errors
+    ///
+    /// It could not be fetched.
+    fn installer(&self) -> Result<Vec<u8>, String> {
+        Err("this build knows no installer of it".to_owned())
+    }
+
+    /// Forgets what it fetched for a plan, because another plan is made. Not while a run goes on:
+    /// what that runs is what its plan named.
+    fn plan_anew(&self) {}
+
+    /// One of its keys, out of what the host typed or kept in a file.
+    ///
+    /// # Errors
+    ///
+    /// Says what is wrong, without the text.
+    fn key_from(&self, _name: &str, text: &str) -> Result<Secret, String> {
+        Secret::new(text).map_err(str::to_owned)
+    }
+
     /// Each of its steps of [`Phase::Coexist`] and [`Phase::Connect`], to be looked at again.
     /// A test holds this to [`Self::steps`].
     fn kept(&self) -> Vec<Kept> {
@@ -361,6 +425,11 @@ pub trait Recipe: Send + Sync {
     /// without it.
     fn steps_without(&self) -> Vec<Step> {
         Vec::new()
+    }
+
+    /// What its installer left behind here, for a host who goes on without it. It stops nothing.
+    fn left_aside(&self, _: &dyn Look) -> Option<String> {
+        None
     }
 
     /// A key that it needs to make the plan, and that is not at hand. One that only
@@ -655,6 +724,50 @@ impl Kit {
         steps
     }
 
+    /// The steps of the part of setup that installs software, if any is missing: the machine's
+    /// own base first, and once that is there, what the chosen marketplaces need of their own.
+    /// The rest of setup can be planned only after it, so it is a run by itself.
+    #[must_use]
+    pub fn part(&self, choices: &Choices, at: At<'_>) -> Option<Vec<Step>> {
+        let record = Record::read(at.look).unwrap_or_default();
+        let mut theirs = Vec::new();
+        let mut needs_runtime = false;
+        for (entry, recipe, _) in self.connected(choices) {
+            needs_runtime |= entry.needs_runtime;
+            let install = recipe.install(choices, at);
+            theirs
+                .extend(install.filter(|it| !it.is_there || base::is_begun(&record, &it.step.id)));
+        }
+        let is_brought = theirs.iter().any(|it| it.brings_docker);
+        let base = base::steps(at.look, &record, is_brought, needs_runtime);
+        if base.is_empty() && theirs.is_empty() {
+            return None;
+        }
+        let has_base = base.is_empty();
+        let mut steps = self.steps(choices, at);
+        steps.retain(|step| {
+            BEFORE_AN_INSTALL.contains(&step.id.as_str())
+                || (has_base && step.id == machine::DRIVER_STEP)
+        });
+        match has_base {
+            true => steps.extend(theirs.into_iter().map(|it| it.step)),
+            false => steps.extend(base),
+        }
+        Some(steps)
+    }
+
+    /// The names of the steps that install software, which an answers file accepts by.
+    #[must_use]
+    pub fn installs(&self) -> Vec<String> {
+        let own = base::STEPS.iter().map(|id| (*id).to_owned());
+        let theirs = self
+            .marketplaces
+            .iter()
+            .filter(|it| self.has_recipe(&it.name));
+        let theirs = theirs.map(|it| format!("install-{}", it.name));
+        own.chain(theirs).collect()
+    }
+
     /// Every step that can be looked at again, the machine's own first, each with its
     /// marketplace.
     #[must_use]
@@ -744,7 +857,7 @@ impl Kit {
             }
         };
         Step {
-            id: "machine-watched".to_owned(),
+            id: WATCHED_STEP.to_owned(),
             marketplace: None,
             phase: Phase::PreFlight,
             says: "This build knows every marketplace that the coordinator knows".to_owned(),
@@ -784,6 +897,32 @@ impl Kit {
         connected
             .flat_map(|(entry, ..)| entry.risks.iter().filter(is_on))
             .collect()
+    }
+
+    /// What the installers of marketplaces that are not chosen left. See [`Recipe::left_aside`].
+    pub fn left_aside(&self, choices: &Choices, look: &dyn Look) -> Vec<String> {
+        let entries = self.marketplaces.iter();
+        let others = entries.filter(|it| !choices.chosen.contains_key(&it.name));
+        let recipes = others.filter_map(|it| self.recipe(&it.name));
+        recipes.filter_map(|it| it.left_aside(look)).collect()
+    }
+
+    /// Another plan is made. See [`Recipe::plan_anew`].
+    pub fn plan_anew(&self) {
+        self.recipes.iter().for_each(|it| it.plan_anew());
+    }
+
+    /// A marketplace's own installer. See [`Recipe::installer`].
+    ///
+    /// # Errors
+    ///
+    /// Says why there is none.
+    pub fn installer(&self, marketplace: &str) -> Result<Vec<u8>, String> {
+        let recipe = self.recipe(marketplace);
+        recipe.map_or(
+            Err("this build does not know it".to_owned()),
+            Recipe::installer,
+        )
     }
 
     /// Makes a listing. See [`Recipe::list`].

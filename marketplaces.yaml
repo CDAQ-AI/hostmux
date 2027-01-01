@@ -48,6 +48,12 @@ marketplaces:
           a key with the permission machine_write and no other, only if hostmux is to make or
           change the listing. It is kept in memory and never written down
         revoke_at: Vast's console, under Keys (https://cloud.vast.ai/manage-keys/)
+      - name: install_command
+        says: >-
+          the whole command that Vast's console gives for a new machine
+          (https://cloud.vast.ai/host/setup/), copied with the button beside it, only if hostmux is
+          to run Vast's installer. It has your account's key in it, is valid for one hour, and is
+          kept in memory and never written down
     commitments:
       - name: end_date
         kind: date

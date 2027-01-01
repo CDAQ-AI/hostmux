@@ -21,7 +21,7 @@ use crate::clock::{SystemClock, Timestamp};
 use crate::coordinator::book::{Book, Sharing};
 use crate::coordinator::view::HoldView;
 use crate::engine::host::{Found, Look};
-use crate::engine::record::{Listing, Record, RecordError, State};
+use crate::engine::record::{Listing, Record, RecordError, Row, State};
 use crate::engine::{Probe, record};
 use crate::local::client::Silence;
 use crate::recipe::goes_by::GoesBy;
@@ -241,6 +241,15 @@ pub(super) fn look_at(look: &dyn Look, kit: &Kit, now: Timestamp) -> Picture {
                     "{settings} is not there, and the coordinator does not start without it. \
                      `hostmux setup` writes it again"
                 ),
+                false
+                    if Record::read(look)
+                        .is_ok_and(|it| it.changes.iter().any(Row::is_install)) =>
+                {
+                    "hostmux is not set up on this machine yet. Setup has installed what was \
+                     missing, or a part of it. If that was NVIDIA's driver, start the machine \
+                     again first. `hostmux setup` goes on with it"
+                        .to_owned()
+                }
                 false => {
                     "hostmux is not set up on this machine. `hostmux setup` does it".to_owned()
                 }

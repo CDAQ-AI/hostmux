@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use super::person::Person;
 use super::rehearsal::{self, Rehearsal};
 use super::{
-    Options, REHEARSAL, Survey, Task, answers, book_of, change_machine, is_installed, preselected,
-    show, survey, verify,
+    Options, REHEARSAL, Survey, Task, answers, book_of, can_install, change_machine, is_installed,
+    key_of, needs_own_yes, preselected, show, survey, verify,
 };
 use crate::cli::{Exit, Session};
 use crate::clock::Clock;
@@ -103,6 +103,10 @@ pub struct OnMachine {
     pub is_ready: bool,
     /// The models with how many of each, or why they cannot be read.
     pub gpus: Result<Vec<(String, usize)>, String>,
+    /// How many GPUs there are if nobody can say which, because their driver is missing.
+    pub on_the_bus: Option<usize>,
+    /// What setup would install first, because it is missing.
+    pub lacks: Vec<String>,
     /// How many GPUs something runs on now, or why that cannot be told.
     pub in_use: Result<usize, String>,
     /// The marketplaces whose software is here.
@@ -115,6 +119,8 @@ pub struct OnMachine {
     pub goes_on: bool,
     /// Setup has changed this machine before.
     pub is_set_up: bool,
+    /// Setup has installed something that was missing.
+    pub has_installed: bool,
     /// Another setup is running, with how many changes it has written down so far.
     pub other_run: Option<usize>,
     /// Without root, not everything can be read, and nothing can be changed.
@@ -162,6 +168,8 @@ pub struct KeysOf {
     pub title: String,
     /// The field for its number for this machine, with what was given, if it is asked for.
     pub machine: Option<(String, String)>,
+    /// The ports for its own installer, if it is asked for them.
+    pub ports: Option<ValueField>,
     /// Its keys.
     pub keys: Vec<KeyField>,
     /// The marketplace was asked with them, and this is in the way.
@@ -264,6 +272,17 @@ pub struct Replaced {
     pub says: String,
 }
 
+/// A step that installs software, which hostmux cannot undo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Installs {
+    /// The step's name.
+    pub step: String,
+    /// What it does, all of it: the yes is given beside this.
+    pub says: String,
+    /// Why hostmux cannot take it back, and who can.
+    pub cannot_be_undone: Option<String>,
+}
+
 /// The whole plan.
 #[derive(Clone, Debug)]
 pub struct Review {
@@ -291,6 +310,8 @@ pub struct Review {
     pub risks: Vec<Risk>,
     /// Each listing that gets new values.
     pub replaced: Vec<Replaced>,
+    /// Each step that installs software, which the host says yes to by itself.
+    pub installs: Vec<Installs>,
     /// Something is to be done, which takes a typed yes.
     pub has_work: bool,
     /// The digest of all of this. Only the plan that has it is done.
@@ -326,6 +347,8 @@ pub enum How {
 pub enum Ended {
     /// All of the plan is done, and nothing is left for the host.
     Done,
+    /// What was missing is installed, and setup has to be run again for the rest.
+    Installed,
     /// All of the plan is done, and something needs the host or cannot be told.
     DoneAndMore,
     /// It stopped on its way.
@@ -352,6 +375,8 @@ pub enum Shown {
 pub struct End {
     /// How.
     pub how: Ended,
+    /// What the host does next, if only a part of setup was done.
+    pub next: Option<String>,
     /// It is for a marketplace, and not for hostmux alone.
     pub is_connected: bool,
     /// It stopped at a listing, whose values the host can change.
@@ -403,6 +428,8 @@ struct Seen {
     to_revoke: Vec<String>,
     /// What the coordinator has not said, if nothing was missing.
     unread: Option<String>,
+    /// What the host does next, if only a part of setup was done.
+    next: Option<String>,
     rehearsal: Option<(Shown, Vec<String>)>,
     end: Option<End>,
 }
@@ -448,6 +475,13 @@ impl Progress {
         seen.by_hand = by_hand.to_vec();
     }
 
+    /// Every step of the part that installs is done, and the host goes on with this.
+    pub(super) fn has_installed(&self, next: &str) {
+        let mut seen = locked(&self.0);
+        seen.is_applied = true;
+        seen.next = Some(next.to_owned());
+    }
+
     /// The coordinator has not said that it goes by the settings. At a terminal that is under the
     /// plan, which is not on the page any more once a run has ended.
     pub(super) fn is_unread(&self, why: Option<String>) {
@@ -482,6 +516,7 @@ impl Progress {
     fn ends(&self, exit: Exit, is_connected: bool, mut trouble: Vec<String>, notes: Vec<String>) {
         let mut seen = locked(&self.0);
         let how = match (seen.is_applied, seen.has_begun, exit) {
+            (true, ..) if seen.next.is_some() => Ended::Installed,
             (true, _, Exit::Ok) => Ended::Done,
             (true, _, _) => Ended::DoneAndMore,
             (false, true, _) => Ended::Stopped,
@@ -492,6 +527,7 @@ impl Progress {
         let is_at_listing = last.is_some_and(|last| seen.listings.contains(&last));
         seen.end = Some(End {
             how,
+            next: seen.next.take(),
             is_connected,
             is_at_listing: is_at_listing && how == Ended::Stopped,
             trouble,
@@ -561,6 +597,10 @@ struct Answers {
     needed: BTreeSet<(String, String)>,
     /// The marketplaces that have to be told which machine this is.
     unnumbered: BTreeSet<String>,
+    /// The marketplaces whose installer needs ports, each with the question.
+    ports: BTreeMap<String, String>,
+    /// The next run is the part of setup that installs, and asks for nothing else.
+    is_part: bool,
     /// The listing that is on each marketplace, as it was asked last.
     existing: BTreeMap<String, Existing>,
     /// What the host was shown last, and has to say yes to.
@@ -581,6 +621,7 @@ struct Agreed {
     digest: String,
     risks: BTreeSet<String>,
     replaced: BTreeSet<String>,
+    installs: BTreeSet<String>,
     has_work: bool,
 }
 
@@ -674,7 +715,10 @@ impl<'a> Wizard<'a> {
             given.chain(reading.busy).collect::<BTreeSet<_>>().len()
         });
         let entries = self.kit.marketplaces.iter();
+        let lacks = survey.plan.steps.iter().filter(|it| needs_own_yes(it));
         OnMachine {
+            on_the_bus: survey.on_the_bus,
+            lacks: lacks.map(|step| brief(&step.says)).collect(),
             is_ready: survey.standing() == Standing::Ready && !is_running,
             gpus: gpus.map_err(ToString::to_string),
             in_use: in_use.map_err(|error| error.0),
@@ -688,7 +732,10 @@ impl<'a> Wizard<'a> {
                 .map_err(|error| error.0),
             troubles: troubles(&survey),
             goes_on: record.is_some_and(|record| survey.goes_on(record)),
-            is_set_up: record.is_some_and(|record| !record.is_empty()),
+            is_set_up: record.is_some_and(|record| {
+                record.changes.iter().any(|row| !row.is_install()) || !record.listings.is_empty()
+            }),
+            has_installed: record.is_some_and(|it| it.changes.iter().any(record::Row::is_install)),
             other_run: is_running.then(|| record.map_or(0, |record| record.changes.len())),
             is_root: survey.is_root,
         }
@@ -780,6 +827,8 @@ impl<'a> Wizard<'a> {
             wanted,
             needed,
             unnumbered,
+            ports,
+            is_part,
             existing,
             agreed,
             ..
@@ -789,6 +838,23 @@ impl<'a> Wizard<'a> {
         unnumbered.clear();
         needed.retain(|of| !keys.contains_key(of) && choices.chosen.contains_key(&of.0));
         let at = At { look, keys };
+        ports.clear();
+        *is_part = self.kit.part(choices, at).is_some();
+        if *is_part {
+            // The rest is asked once its turn has come.
+            let chosen = choices.chosen.keys().filter(|_| can_install(look));
+            ports.extend(chosen.filter_map(|name| {
+                let recipe = self.kit.recipe(name)?;
+                let question = recipe.asks_for_ports(look)?;
+                // Both are asked at once: without the ports the plan names no key yet.
+                let of = recipe
+                    .installers_key()
+                    .map(|key| (name.clone(), key.to_owned()));
+                needed.extend(of.filter(|of| !keys.contains_key(of)));
+                Some((name.clone(), question))
+            }));
+            return;
+        }
         for (name, choice) in &choices.chosen {
             let Some(recipe) = self.kit.recipe(name) else {
                 continue;
@@ -837,8 +903,19 @@ impl<'a> Wizard<'a> {
                     is_given,
                 })
             });
+            let ports = answers.ports.get(name).map(|says| ValueField {
+                field: format!("ports:{name}"),
+                name: "Its range of open ports".to_owned(),
+                says: says.clone(),
+                value: choice
+                    .ports
+                    .map(|(first, last)| format!("{first}-{last}"))
+                    .unwrap_or_default(),
+                is_date: false,
+            });
             KeysOf {
                 title: entry.title.clone(),
+                ports,
                 machine: is_asked.then(|| (format!("machine:{name}"), number)),
                 keys: keys.collect(),
                 problem: match answers.existing.get(name) {
@@ -848,7 +925,10 @@ impl<'a> Wizard<'a> {
             }
         });
         needed
-            .filter(|it| it.machine.is_some() || !it.keys.is_empty() || it.problem.is_some())
+            .filter(|it| {
+                let is_asked = it.machine.is_some() || it.ports.is_some();
+                is_asked || !it.keys.is_empty() || it.problem.is_some()
+            })
             .collect()
     }
 
@@ -875,6 +955,19 @@ impl<'a> Wizard<'a> {
                 wrongs.push(wrong(field, "This number is needed"));
             }
         }
+        let mut ranges = Vec::new();
+        for name in answers.ports.keys() {
+            let field = format!("ports:{name}");
+            match answers::ports(form.get(&field).map_or("", String::as_str)) {
+                Some(range) => ranges.push((name.clone(), range)),
+                None => wrongs.push(wrong(field, "This has to be a range such as 40000-40200")),
+            }
+        }
+        for (name, range) in ranges {
+            if let Some(choice) = answers.choices.chosen.get_mut(&name) {
+                choice.ports = Some(range);
+            }
+        }
         for (name, number) in numbers {
             answers.existing.remove(&name);
             if let Some(choice) = answers.choices.chosen.get_mut(&name) {
@@ -893,7 +986,9 @@ impl<'a> Wizard<'a> {
                     }
                     continue;
                 };
-                match Secret::new(text) {
+                let recipe = self.kit.recipe(&entry.name);
+                let read = recipe.map(|recipe| recipe.key_from(&key.name, text));
+                match read.unwrap_or_else(|| Secret::new(text).map_err(str::to_owned)) {
                     Ok(secret) => {
                         let of = (entry.name.clone(), key.name.clone());
                         answers.keys.insert(of, secret);
@@ -1148,8 +1243,11 @@ impl<'a> Wizard<'a> {
                 let mut chosen = self.chosen(&answers.choices);
                 !answers.keys.is_empty()
                     || !self.is_answered(answers, Screen::Keys)
+                    || !answers.ports.is_empty()
                     || chosen.any(|(_, _, choice)| choice.machine.is_some())
             }
+            // Those are asked once what is missing is installed.
+            Screen::Price | Screen::Priority | Screen::Last if answers.is_part => false,
             Screen::Price => self.chosen(&answers.choices).next().is_some(),
             Screen::Priority => self.kit.can_displace,
             Screen::Last => {
@@ -1164,14 +1262,18 @@ impl<'a> Wizard<'a> {
         match screen {
             Screen::Found => true,
             Screen::Keys => {
+                let choices = &answers.choices.chosen;
+                let has_ports =
+                    |name: &String| choices.get(name).is_some_and(|it| it.ports.is_some());
                 answers.unnumbered.is_empty()
+                    && answers.ports.keys().all(has_ports)
                     && answers.wanted.is_empty()
                     && answers.needed.is_empty()
                     && answers.existing.values().all(Result::is_ok)
             }
             Screen::Price => {
                 let gpus = self.look.gpus().unwrap_or_default();
-                answers::missing(self.kit, &answers.choices, &gpus).is_empty()
+                answers::missing(self.kit, &answers.choices, &gpus, None).is_empty()
             }
             Screen::Last => {
                 // A key that was given since can bring a question that was not asked before.
@@ -1234,7 +1336,7 @@ impl<'a> Wizard<'a> {
             says: says.to_owned(),
             waits,
         };
-        let mut steps = self.kit.steps(&answers.choices, at);
+        let mut steps = Task::Setup.steps(self.kit, &answers.choices, at);
         steps.sort_by_key(|step| step.phase);
         let of_step = |name: Option<&str>| -> Vec<RailLine> {
             let steps = steps.iter();
@@ -1261,19 +1363,24 @@ impl<'a> Wizard<'a> {
             if answers.wanted.contains_key(name) || needed.any(|(whose, _)| whose == name) {
                 lines.push(line("Needs your key", true));
             }
-            if choice.listing.is_none() {
+            if answers.ports.contains_key(name) && choice.ports.is_none() {
+                lines.push(line("Needs a range of ports", true));
+            }
+            if choice.listing.is_none() && !answers.is_part {
                 lines.push(line("Needs your answer on the listing", true));
             }
             groups.push((entry.title.clone(), lines));
         }
         let mut last = Vec::new();
-        if self.kit.can_displace && !answers.said.contains(&Screen::Priority) {
+        if answers.is_part {
+            last.push(line("Run setup again for the rest", false));
+        } else if self.kit.can_displace && !answers.said.contains(&Screen::Priority) {
             last.push(line("Needs your priority", true));
         }
         if self.is_shown(&answers, Screen::Last) && !self.is_answered(&answers, Screen::Last) {
             last.push(line("Needs your last answers", true));
         }
-        if answers.choices.rehearse == Some(true) {
+        if answers.choices.rehearse == Some(true) && !answers.is_part {
             last.push(line("Rehearse sharing", false));
         }
         if !last.is_empty() {
@@ -1289,20 +1396,18 @@ impl<'a> Wizard<'a> {
         let look = &*self.look;
         let mut answers = locked(&self.answers);
         let choices = self.with_risks(&answers.choices);
+        let run = locked(&self.run);
+        if run.as_ref().is_none_or(|run| run.shown().end.is_some()) {
+            self.kit.plan_anew();
+        }
+        drop(run);
         let survey = survey(look, self.kit, &Task::Setup, choices, &answers.keys, true);
         // A key that only a change of the plan needs is asked for like the others.
         answers.needed.clear();
         for (_, change) in survey.plan.missing() {
-            if let Change::Key {
-                path,
-                marketplace,
-                key,
-                ..
-            } = change
-            {
-                let is_there = matches!(look.about(path), Ok(Some(_)));
-                let of = (marketplace.clone(), key.clone());
-                if !is_there && !answers.keys.contains_key(&of) {
+            if let Some((marketplace, key)) = key_of(change, look) {
+                let of = (marketplace.to_owned(), key.to_owned());
+                if !answers.keys.contains_key(&of) {
                     answers.needed.insert(of);
                 }
             }
@@ -1312,6 +1417,7 @@ impl<'a> Wizard<'a> {
             digest: review.digest.clone(),
             risks: review.risks.iter().map(|risk| risk.id.clone()).collect(),
             replaced: review.replaced.iter().map(|it| it.name.clone()).collect(),
+            installs: review.installs.iter().map(|it| it.step.clone()).collect(),
             has_work: review.has_work,
         });
         if review.is_at_listing {
@@ -1323,12 +1429,13 @@ impl<'a> Wizard<'a> {
         review
     }
 
-    /// The choices with every risk that they bring as an accepted one. Which are accepted is in
-    /// no digest.
+    /// The choices with every risk that they bring as an accepted one, and every step that
+    /// installs. Which are accepted is in no digest, and [`Self::agree`] looks for a tick of each.
     fn with_risks(&self, choices: &Choices) -> Choices {
         let risks = self.kit.risks(choices).into_iter();
         Choices {
             accepted_risks: risks.map(|risk| risk.id.clone()).collect(),
+            accepted_installs: self.kit.installs().into_iter().collect(),
             ..choices.clone()
         }
     }
@@ -1370,11 +1477,11 @@ impl<'a> Wizard<'a> {
         }
         let nothing = Record::default();
         let record = survey.record.as_ref().unwrap_or(&nothing);
-        let listings = kit.listings(&survey.choices).into_iter();
+        let listings = survey.listings(kit).into_iter();
         let kept = listings.filter(|listing| !listing.created);
         notes.extend(kept.map(|listing| show::left_as_it_is(&listing, record)));
         notes.extend(survey.notes.iter().map(|note| format!("{note}.")));
-        if survey.choices.rehearse == Some(true) {
+        if survey.rehearses() {
             notes.push(show::rehearsal());
         }
         let replaced = survey
@@ -1408,8 +1515,19 @@ impl<'a> Wizard<'a> {
             },
             notes,
             by_hand: survey.by_hand.clone(),
-            risks: kit.risks(&survey.choices).into_iter().cloned().collect(),
+            risks: survey.risks(kit).into_iter().cloned().collect(),
             replaced: replaced.collect(),
+            installs: survey
+                .plan
+                .steps
+                .iter()
+                .filter(|it| needs_own_yes(it))
+                .map(|step| Installs {
+                    step: step.id.clone(),
+                    says: step.says.clone(),
+                    cannot_be_undone: step.cannot_be_undone.clone(),
+                })
+                .collect(),
             has_work: survey.has_work(kit),
             digest: survey.digest.clone().unwrap_or_default(),
             cannot_change: self.cannot_change(),
@@ -1451,6 +1569,13 @@ impl<'a> Wizard<'a> {
             let field = format!("replace:{name}");
             if !is_ticked(&field) {
                 let why = "The values of your listing are replaced only if you tick this";
+                wrongs.push(wrong(field, why));
+            }
+        }
+        for step in &agreed.installs {
+            let field = format!("install:{step}");
+            if !is_ticked(&field) {
+                let why = format!("The step {step} is done only if you tick this");
                 wrongs.push(wrong(field, why));
             }
         }
