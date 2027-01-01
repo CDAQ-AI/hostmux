@@ -805,6 +805,20 @@ fn an_uninstall_says_that_it_cannot_tell_and_still_goes() {
     assert_eq!(run.exit, Exit::Ok, "{}", run.text());
 }
 
+/// Who takes Vast away is told to look for blocks there, and not to connect it again.
+#[test]
+fn an_uninstall_without_the_key_sends_nobody_back_to_setup() {
+    let scene = Scene::new();
+    scene.is_set_up("later");
+    let host = &scene.host;
+    host.change(|content| drop(content.items.remove(KEY_FILE)));
+    for args in [&["uninstall", "--dry-run"][..], UNINSTALL] {
+        let run = scene.run(args);
+        run.says("the file with the coordinator's key is not there. Look for instances of yours");
+        assert!(!run.text().contains("with the key"), "{}", run.text());
+    }
+}
+
 /// Wherever an uninstall stops, the next one still names the block, or it had been
 /// named by then.
 #[test]
