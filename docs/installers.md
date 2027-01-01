@@ -71,7 +71,7 @@ The step `install-vast` runs Vast's own installer. hostmux keeps no copy of it a
 **What its text does,** as hostmux's authors read it on 2026-12-31. It can be another one today:
 
 - **It changes your disks.** It stops Docker, moves `/var/lib/docker`, and puts it on an XFS area of its own: a partition that it makes in free space of a disk, or a large file. By default it takes most of the free space. It writes that into `/etc/fstab`.
-- It adds Docker's package source and installs Docker, NVIDIA's toolkit and more, and it writes the settings of Docker, containerd and apt. It gives apt Docker's key for every source, and not for Docker's alone.
+- It adds Docker's package source and installs Docker, NVIDIA's toolkit and more, and it writes the settings of Docker, containerd and apt. It gives apt Docker's key for every source, and not for Docker's alone. A toolkit that is there from no package, such as one that you built, can be installed over.
 - It makes the user `vastai_kaalia`, who may do everything that root can, and the service `vastai`, and it registers the machine with your account.
 - It fetches more programs from Vast and runs them. The SHA-256 in the plan covers only the first one.
 - It starts a test of the machine that goes on after it has ended, and that has your key as an argument. [It lists the machine for rent](#vasts-self-test-lists-your-machine).
@@ -83,6 +83,7 @@ The step `install-vast` runs Vast's own installer. hostmux keeps no copy of it a
 1. **Its command, from [Vast's console](https://cloud.vast.ai/host/setup/).** Copy it with the button there. Vast: "The installation command contains your account identity and is valid for one hour only." After that hour, load the page again for a new one.
 2. **A range of ports** that are open to the internet for TCP and UDP, also in your router: at least five for each GPU, and Vast recommends 100. Vast: ["You can still list a machine without open ports, but it is unlikely to get rentals."](https://docs.vast.ai/host/hosting-overview)
 3. No containers on the machine, and password logins off in `sshd`. Vast's installer looks at that before it changes anything, and stops if they are on. hostmux leaves that to it and shows you what it says.
+4. No Docker that is a snap, running or not, also beside another Docker: hostmux does not work with it, and Vast's installer brings a Docker of its own. Setup stops and tells you how to remove the snap.
 
 **What hostmux takes of that command is the key in it, and nothing else.** It accepts only the two forms that Vast's console gives for a new machine, the guided one and the standard one, word for word. The form with `--no-docker` it refuses, because that is for a machine whose Docker you set up by hand. It runs no text of yours. What it runs is always this, with your key and your ports:
 

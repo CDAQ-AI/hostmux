@@ -617,7 +617,7 @@ fn driver_fits(look: &dyn Look, there: &[&str], is_cut: bool) -> Result<(), Prob
 }
 
 /// Whether Docker is not there as a snap.
-fn no_snap(look: &dyn Look) -> Result<(), Probe> {
+pub(super) fn no_snap(look: &dyn Look) -> Result<(), Probe> {
     for path in ["/snap/docker", "/snap/bin/docker"] {
         if look.about(path).map_err(unknown(path))?.is_some() {
             return blocked(
@@ -663,9 +663,10 @@ fn docker_fits(look: &dyn Look, there: &[&str], is_cut: bool) -> Result<(), Prob
     }
 }
 
-/// Whether no Docker runs whose `docker` is in none of the usual places. Asked where there is no
-/// such command, so nobody could tell which containers it has.
+/// Whether no Docker is there as a snap, and none runs whose `docker` is in none of the usual
+/// places. Asked where there is no such command, so nobody could tell which containers it has.
 pub(super) fn no_docker_unseen(look: &dyn Look) -> Result<(), Probe> {
+    no_snap(look)?;
     let service = look.service("docker").map_err(unknown("Docker"))?;
     let socket = look
         .about(DOCKERS_SOCKET)

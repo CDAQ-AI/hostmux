@@ -4149,6 +4149,120 @@ fn vasts_installer_does_not_run_over_a_docker_that_is_not_seen() {
     }
 }
 
+/// Vast's installer brings a Docker of its own, so it does not run beside one that is a snap,
+/// whether that runs or not. Where Vast's software works, a snap is in nobody's way.
+#[test]
+fn vasts_installer_does_not_run_beside_docker_as_a_snap() {
+    for is_begun in [false, true] {
+        for (path, runs, has_another) in [
+            ("/snap/docker", false, false),
+            ("/snap/docker", true, false),
+            ("/snap/bin/docker", false, false),
+            // The one that answers is asked for its containers, and the snap's stay unseen.
+            ("/snap/docker", false, true),
+            ("/snap/docker", true, true),
+        ] {
+            let scene = without_vast();
+            if is_begun {
+                plays(&scene.host, Ends::RefusesPasswords);
+                assert_eq!(scene.setup().exit, Exit::Failed);
+            }
+            let has_run = scene.host.ran();
+            scene.host.change(|content| {
+                let directory = Item::Directory(0o755, 0, 0);
+                content.items.insert(path.to_owned(), directory.clone());
+                if runs {
+                    content
+                        .items
+                        .insert("/run/docker.sock".to_owned(), directory);
+                }
+                if has_another {
+                    let docker = SimulatedHost::ready().content().services["docker"];
+                    content.commands.insert("docker".to_owned());
+                    content.services.insert("docker".to_owned(), docker);
+                }
+            });
+            scene.host.restart();
+            let before = scene.host.content();
+            for args in [DRY, support::SETUP] {
+                let stopped = scene.run(args);
+                let when = format!("{path} {runs} {has_another} {is_begun}: {}", stopped.text());
+                assert_eq!(stopped.exit, Exit::Attention, "{when}");
+                stopped.says("install-vast: Docker is installed as a snap");
+                stopped.says("`sudo snap remove docker`");
+                assert!(!stopped.text().contains("/usr/local/bin"), "{when}");
+            }
+            support::assert_same(&scene.host.content(), &before, "nothing is changed");
+            assert_eq!(scene.host.ran(), has_run);
+            // It is taken away, and setup goes on.
+            scene.host.change(|content| {
+                content.items.remove(path);
+                content.items.remove("/run/docker.sock");
+            });
+            plays(&scene.host, Ends::Well);
+            scene.host.restart();
+            scene.setup().says("This part of setup is done");
+            assert_eq!(installs(&scene), Some(State::Done));
+        }
+    }
+    for (log, service_runs, says) in [
+        ("sending 1\n", true, "This part of setup is done"),
+        ("connecting\n", true, "Vast's software runs here"),
+        (
+            "sending 1\n",
+            false,
+            "Vast's software is here and runs, or its log says",
+        ),
+    ] {
+        let scene = works_after_all();
+        scene.host.put(SERVICES_LOG, log);
+        scene.host.change(|content| {
+            let directory = Item::Directory(0o755, 0, 0);
+            content.items.insert("/snap/docker".to_owned(), directory);
+            let service = content.services.get_mut("vastai").expect("Vast's");
+            service.is_active = service_runs;
+        });
+        let ran = scene.setup();
+        ran.says(says);
+        assert!(!ran.text().contains("as a snap"), "{}", ran.text());
+    }
+}
+
+/// Vast's installer calls apt, which would finish `nvidia-docker2` with NVIDIA's packages over a
+/// toolkit that the host built.
+#[test]
+fn vasts_installer_does_not_finish_a_package_over_the_hosts_toolkit() {
+    for has_runtime in [true, false] {
+        let scene = without_vast();
+        scene.host.change(|content| {
+            let mut package = content.packages["wget"].clone();
+            package.is_whole = false;
+            content
+                .packages
+                .insert("nvidia-docker2".to_owned(), package);
+            if has_runtime {
+                let ready = SimulatedHost::ready().content();
+                let runtime = "/usr/bin/nvidia-container-runtime";
+                let program = ready.items[runtime].clone();
+                content.items.insert(runtime.to_owned(), program);
+            }
+        });
+        let stopped = scene.setup();
+        assert_eq!(stopped.exit, Exit::Attention, "{}", stopped.text());
+        stopped.says(match has_runtime {
+            true => {
+                "install-vast: NVIDIA's container toolkit is not whole. Only in part there: \
+                     nvidia-docker2"
+            }
+            false => "install-vast: the package nvidia-docker2 is installed only in part",
+        });
+        let names_it = stopped.text().contains("--configure");
+        assert_eq!(names_it, !has_runtime, "{}", stopped.text());
+        assert_eq!(scene.host.ran(), [""; 0]);
+        assert_eq!(scene.host.calls(), [""; 0]);
+    }
+}
+
 /// Vast's installer calls apt, which would finish a cut driver over the one that the host
 /// installed since. An uninstall has forgotten by then that the step of the driver began.
 #[test]

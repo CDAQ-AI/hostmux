@@ -15,7 +15,9 @@ use crate::engine::change::Change;
 use crate::engine::host::{Found, HostError, Look};
 use crate::engine::installer::{Installer, Proof};
 use crate::engine::{Phase, Probe, Step, work};
-use crate::recipe::base::{is_begun, needs_x86_64, no_docker_unseen, no_half, signed_source_of};
+use crate::recipe::base::{
+    is_begun, needs_x86_64, no_docker_unseen, no_half, no_snap, signed_source_of,
+};
 use crate::recipe::{Choice, Install};
 use crate::secret::Secret;
 
@@ -394,6 +396,8 @@ fn probe(
             ));
         }
     }
+    // Also beside a `docker` that is there: that one says nothing of the snap's containers.
+    no_snap(look)?;
     // Vast's installer calls apt, which finishes whatever is there in part.
     let packages = look.packages().map_err(unknown)?;
     no_half(look, &packages)?;
