@@ -185,22 +185,68 @@ fn wait(
     bounds: Bounds,
 ) -> io::Result<(ExitStatus, bool)> {
     let until = Instant::now() + limit;
-    let too_long = |output: &File| output.metadata().is_ok_and(|it| it.len() > bounds.written);
-    if let Some(status) = ended_by(child, until, || too_long(output))? {
+    let too_much = |output: &File, most| output.metadata().is_ok_and(|it| it.len() > most);
+    if let Some(status) = ended_by(child, until, || too_much(output, bounds.written))? {
         return Ok((status, false));
     }
-    // Its number is its own until it was waited for, so nobody else is hit.
-    for signal in [Signal::SIGTERM, Signal::SIGKILL] {
-        let _ = killpg(group, signal);
-        if let Some(status) = ended_by(child, Instant::now() + bounds.grace, || false)? {
-            // Whoever of the group did not end with it.
+    // Whoever of the group still tidies up has the same time as the one that leads it. That one is
+    // not waited for before the last signal. So the group's number cannot be anybody else's.
+    let _ = killpg(group, Signal::SIGTERM);
+    let until = Instant::now() + bounds.grace;
+    let mut pause = Duration::from_millis(1);
+    let mut is_gone = is_empty(child, group)?;
+    while !is_gone {
+        let left = until.saturating_duration_since(Instant::now());
+        // The time is there to tidy up, and not to fill the disk.
+        if left.is_zero() || too_much(output, 2 * bounds.written) {
             let _ = killpg(group, Signal::SIGKILL);
-            return Ok((status, true));
+            break;
         }
+        thread::sleep(pause.min(left));
+        pause = (pause * 2).min(Duration::from_millis(500));
+        is_gone = is_empty(child, group)?;
     }
-    Err(io::Error::other(
-        "it took too long, and could not be ended either",
-    ))
+    let status = ended_by(child, Instant::now() + bounds.grace, || false)?;
+    let status = status
+        .ok_or_else(|| io::Error::other("it took too long, and could not be ended either"))?;
+    Ok((status, true))
+}
+
+/// Whether all of a group have ended, the one that leads it too, which is left as it is: as long
+/// as nobody has waited for it, its number is taken.
+#[cfg(target_os = "linux")]
+fn is_empty(child: &Child, group: Pid) -> io::Result<bool> {
+    use nix::sys::wait::{Id, WaitPidFlag, WaitStatus, waitid};
+    debug_assert_eq!(u32::try_from(group.as_raw()).ok(), Some(child.id()));
+    let only_look = WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT;
+    match waitid(Id::Pid(group), only_look) {
+        Ok(WaitStatus::StillAlive) | Err(nix::errno::Errno::EINTR) => return Ok(false),
+        Ok(_) => {}
+        Err(error) => return Err(error.into()),
+    }
+    // One that cannot be read is no reason to cut the time of the others short.
+    let Ok(all) = fs::read_dir("/proc") else {
+        return Ok(false);
+    };
+    let group = group.to_string();
+    let runs = |stat: &str| {
+        let mut words = stat.rsplit_once(')')?.1.split_ascii_whitespace();
+        let (state, of) = (words.next()?, words.nth(1)?);
+        Some(of == group && !matches!(state, "Z" | "X"))
+    };
+    Ok(!all.flatten().any(|entry| {
+        let is_number = entry.file_name().as_encoded_bytes()[0].is_ascii_digit();
+        let stat = is_number.then(|| fs::read(entry.path().join("stat")).ok());
+        let stat = stat.flatten().unwrap_or_default();
+        runs(&String::from_utf8_lossy(&stat)).unwrap_or(false)
+    }))
+}
+
+/// The same where tests run and hostmux does not. There is no look at it there that leaves it as it
+/// is, so this waits for it. Its number stays taken as long as somebody is in the group.
+#[cfg(not(target_os = "linux"))]
+fn is_empty(child: &mut Child, group: Pid) -> io::Result<bool> {
+    Ok(child.try_wait()?.is_some() && killpg(group, None).is_err())
 }
 
 fn ended_by(
