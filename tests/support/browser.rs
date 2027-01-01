@@ -556,9 +556,14 @@ pub fn is_for_everyone(browser: &mut Browser, name: &str) {
             browser.look_as(width, media);
             let faults = browser.eval(FAULTS);
             assert_eq!(faults, json!([]), "{name}, {look}, {width}");
-            // A phone makes room for what is too wide, and says that this is its width.
+            // A phone makes room for what is too wide, and says that this is its width. Where a
+            // scrollbar takes some of the window, the page is narrower than that.
             let wide = browser.eval("document.documentElement.scrollWidth");
-            assert_eq!(wide, width, "{name}, {look}: it is scrolled sideways");
+            let fits = wide.as_u64().is_some_and(|wide| wide <= u64::from(width));
+            assert!(
+                fits,
+                "{name}, {look}, {width}: it is scrolled sideways, {wide} wide"
+            );
             if [320, 390, 1280].contains(&width) {
                 browser.picture(&format!("{name}-{look}-{width}"));
             }
