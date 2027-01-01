@@ -96,6 +96,18 @@ pub struct Trouble {
     pub is_known: bool,
 }
 
+impl Trouble {
+    /// The same as sentences.
+    #[must_use]
+    pub fn in_words(&self) -> String {
+        let why = self.why.trim_end_matches('.');
+        match self.is_known {
+            true => format!("{why}."),
+            false => format!("This cannot be told: {why}."),
+        }
+    }
+}
+
 /// What is on the machine.
 #[derive(Clone, Debug)]
 pub struct OnMachine {
@@ -428,6 +440,8 @@ struct Seen {
     to_revoke: Vec<String>,
     /// What the coordinator has not said, if nothing was missing.
     unread: Option<String>,
+    /// Why the plan could not be done any more after the yes, and what comes next.
+    in_the_way: Vec<String>,
     /// What the host does next, if only a part of setup was done.
     next: Option<String>,
     rehearsal: Option<(Shown, Vec<String>)>,
@@ -488,6 +502,20 @@ impl Progress {
         locked(&self.0).unread = why;
     }
 
+    /// The plan that the host said yes to cannot be done any more. At a terminal that is in the
+    /// plan, which is not on the page any more once a run has ended.
+    pub(super) fn cannot_be_done(&self, survey: &Survey) {
+        let troubles = troubles(survey);
+        let next = match troubles.iter().any(|it| it.is_known) {
+            true => "Put this right. Then look at the plan as it is now, and say yes to that one.",
+            false => {
+                "Look at the plan as it is now, and say yes to that one if nothing is in its way."
+            }
+        };
+        let whys = troubles.iter().map(Trouble::in_words);
+        locked(&self.0).in_the_way = whys.chain([next.to_owned()]).collect();
+    }
+
     pub(super) fn names_keys(&self, to_revoke: Vec<String>) {
         locked(&self.0).to_revoke = to_revoke;
     }
@@ -523,6 +551,7 @@ impl Progress {
             (false, false, _) => Ended::NotBegun,
         };
         let last = seen.begun.checked_sub(1);
+        trouble.append(&mut seen.in_the_way);
         trouble.extend(seen.unread.take().map(|why| format!("{why}.")));
         let is_at_listing = last.is_some_and(|last| seen.listings.contains(&last));
         seen.end = Some(End {

@@ -36,6 +36,7 @@ use crate::engine::record::{Left, Record, State};
 use crate::engine::{Phase, Probe, Step};
 use crate::machine::{Container, Inventory, Machine, MachineError, Reading};
 use crate::recipe::base::is_begun;
+use crate::recipe::start::SETTINGS_ANEW;
 use crate::secret::Secret;
 use crate::service;
 
@@ -270,6 +271,26 @@ fn blocked<T>(why: impl Into<String>) -> Result<T, Trouble> {
     Err(Trouble::Blocked(why.into()))
 }
 
+/// Why Vast cannot be asked. What the host does then depends on what they are about to do.
+const NO_KEY_FILE: &str = "the file with the coordinator's key is not there";
+const NOT_IN_SETTINGS: &str = "the coordinator's settings do not give Vast's number for this \
+                               machine and the file with the key";
+
+/// The same for a host who goes on with Vast, with what puts it right. Whoever removes Vast is
+/// told something else, where that is said.
+fn with_way_on(trouble: Trouble) -> Trouble {
+    match trouble {
+        Trouble::Blocked(why) if why == NO_KEY_FILE => {
+            Trouble::Blocked(format!("{why}. Run `{SETUP_AGAIN}` again, with the key"))
+        }
+        Trouble::Blocked(why) if why == NOT_IN_SETTINGS => Trouble::Blocked(format!(
+            "{why}. They are in {}. {SETTINGS_ANEW}",
+            service::SETTINGS
+        )),
+        other => other,
+    }
+}
+
 /// Vast's number for this machine: what its own software wrote down, or else what
 /// the host says.
 fn number(look: &dyn Look, choice: Option<&Choice>) -> Result<u64, Trouble> {
@@ -382,7 +403,7 @@ fn still_there(look: &dyn Look) -> Result<Probe, Trouble> {
 fn read_key(look: &dyn Look, path: &str) -> Result<Secret, Trouble> {
     let text = match look.find(path)? {
         Found::File(file) => String::from_utf8(file.bytes).unwrap_or_default(),
-        _ => return blocked("the file with the coordinator's key is not there"),
+        _ => return blocked(NO_KEY_FILE),
     };
     Secret::new(&text)
         .map_err(|why| Trouble::Blocked(format!("the file with the coordinator's key: {why}")))
@@ -1024,10 +1045,7 @@ impl VastRecipe {
         let machine = setting.get("machine").and_then(Value::as_u64);
         let file = setting.get("key_file").and_then(Value::as_str);
         let (Some(machine), Some(file)) = (machine, file) else {
-            return blocked(
-                "the coordinator's settings do not give Vast's number for this machine and the \
-                 file with the key",
-            );
+            return blocked(NOT_IN_SETTINGS);
         };
         self.session(machine, &read_key(look, file)?)
     }
@@ -1035,7 +1053,7 @@ impl VastRecipe {
     /// Reads what a renter would find. A listing that was just made shows no offer
     /// for some seconds, so it is looked for a few times.
     fn answer(&self, setting: &Value, look: &dyn Look) -> Result<Answer, Trouble> {
-        let session = self.session_of(setting, look)?;
+        let session = self.session_of(setting, look).map_err(with_way_on)?;
         let shown = session.vast.shown()?;
         let mut answer = Answer {
             name: NAME.to_owned(),

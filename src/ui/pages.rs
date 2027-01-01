@@ -751,15 +751,8 @@ pub(super) fn choice(
 /// What is in the way, each with what to do.
 fn in_the_way(troubles: &[Trouble]) -> Html {
     let lines = troubles.iter().map(|it| {
-        let text = match it.is_known {
-            true => sentence_case(&it.why),
-            false => format!("This cannot be told: {}", it.why),
-        };
         let step = (!it.step.is_empty()).then(|| el("small", &[], format!(" ({})", it.step)));
-        Html::from([
-            said(&format!("{}.", text.trim_end_matches('.'))),
-            step.into(),
-        ])
+        Html::from([said(&sentence_case(&it.in_words())), step.into()])
     });
     list("troubles", lines)
 }

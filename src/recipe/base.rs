@@ -77,6 +77,9 @@ const BESIDE_ANY: &[&str] = &[
     "docker-compose-v2",
     "docker-doc",
 ];
+/// NVIDIA's older package for Docker. It stands beside the toolkit and needs its packages, so to
+/// finish it can put them over a toolkit that is from none.
+const DOCKER2: &str = "nvidia-docker2";
 /// What the driver in use says if it is not the packages'.
 const OTHER_VERSION: &str = "a driver in use of another version than these packages";
 /// Where a Docker is that no package of Docker's brought.
@@ -232,6 +235,10 @@ fn probe(look: &dyn Look, what: What, is_begun: bool) -> Result<Probe, Probe> {
     let is_cut = is_begun && !own.is_empty();
     no_half(look, &there)?;
     if !is_program_there {
+        // Alone it is no Docker, and Kubernetes uses it too. So a snap is the only one here.
+        if what == What::Docker && own == ["containerd.io"] {
+            no_snap(look)?;
+        }
         no_second(look, what, &there, &[])?;
     }
     if is_cut && !is_done {
@@ -319,11 +326,29 @@ pub(super) fn no_half(look: &dyn Look, there: &BTreeMap<String, Package>) -> Res
     for what in [What::Driver, What::Docker, What::Toolkit] {
         no_second(look, what, there, &halves)?;
     }
+    let what = What::Toolkit;
+    let is_from_older = is_there(look, what).map_err(unknown(what.title()))? && has_runtime(there);
+    if halves.contains(&DOCKER2) && !is_from_older {
+        let parts = parts_of(there, |name| is_part_of(what, name) || name == DOCKER2);
+        let others = of_others(look, what, there, &parts)?;
+        if !others.is_empty() {
+            return blocked(unclear(what, &parts, &others, &[DOCKER2]));
+        }
+    }
     blocked(format!(
         "the package {first} is installed only in part, by whoever was stopped there. `sudo dpkg \
          --configure -a` goes on with it, and `sudo apt-get install --fix-broken` helps if that does \
          not. Then run this again"
     ))
+}
+
+/// Whether the toolkit that is there is one that has its runtime in its main package, as NVIDIA's
+/// have from 1.6 to 1.10. Before and after that it is in another one.
+fn has_runtime(there: &BTreeMap<String, Package>) -> bool {
+    let version = there.get("nvidia-container-toolkit").map(|it| &it.version);
+    let rest = version.and_then(|it| it.strip_prefix("1."));
+    let minor = rest.and_then(|it| it.split('.').next()?.parse().ok());
+    minor.is_some_and(|minor: u32| (6..=10).contains(&minor))
 }
 
 /// Whether a package is a part of a driver of NVIDIA's that this step does not bring.
@@ -591,8 +616,8 @@ fn driver_fits(look: &dyn Look, there: &[&str], is_cut: bool) -> Result<(), Prob
     }
 }
 
-/// Whether no other Docker is there, or a part of one.
-fn docker_fits(look: &dyn Look, there: &[&str], is_cut: bool) -> Result<(), Probe> {
+/// Whether Docker is not there as a snap.
+fn no_snap(look: &dyn Look) -> Result<(), Probe> {
     for path in ["/snap/docker", "/snap/bin/docker"] {
         if look.about(path).map_err(unknown(path))?.is_some() {
             return blocked(
@@ -601,6 +626,12 @@ fn docker_fits(look: &dyn Look, there: &[&str], is_cut: bool) -> Result<(), Prob
             );
         }
     }
+    Ok(())
+}
+
+/// Whether no other Docker is there, or a part of one.
+fn docker_fits(look: &dyn Look, there: &[&str], is_cut: bool) -> Result<(), Probe> {
+    no_snap(look)?;
     let others: Vec<&str> = there
         .iter()
         .filter(|name| OTHER_DOCKERS.contains(name))

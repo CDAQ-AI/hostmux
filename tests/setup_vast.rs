@@ -682,6 +682,41 @@ fn verify_says_what_a_renter_can_do_and_whose_move_it_is() {
     assert_eq!(log.iter().filter(changes).count(), 0, "{log:?}");
 }
 
+/// Without the key's file, or without what the settings say of Vast, the host is told what to do,
+/// and that leads on.
+#[test]
+fn verify_says_what_to_do_if_vast_cannot_be_asked() {
+    type Case = (fn(&mut Content), &'static str, &'static str, fn(&Scene));
+    let cases: [Case; 2] = [
+        (
+            |content| drop(content.items.remove(KEY_FILE)),
+            "the file with the coordinator's key is not there",
+            "Run `hostmux setup` again, with the key",
+            sets_up_again,
+        ),
+        (
+            |content| replace(content, SETTINGS, "\"key_file\"", "\"no_file\""),
+            "the coordinator's settings do not give Vast's number",
+            "move the file away first",
+            moves_the_settings_away,
+        ),
+    ];
+    for (breaks, why, next, leads_on) in cases {
+        let scene = Scene::new();
+        scene.is_set_up("later");
+        scene.host.change(breaks);
+        let (exit, answer) = scene.verify();
+        assert_eq!(exit, Exit::Attention, "{answer}");
+        let wait = &answer["marketplaces"][0]["waits"][0];
+        assert_eq!(wait["who"], "you", "{answer}");
+        let what = wait["what"].as_str().expect("what it waits for");
+        assert!(what.contains(why) && what.contains(next), "{what}");
+        leads_on(&scene);
+        let (_, answer) = scene.verify();
+        assert!(!answer.to_string().contains(why), "{answer}");
+    }
+}
+
 #[test]
 fn verify_tells_that_the_coordinator_does_not_run() {
     let scene = Scene::new();
@@ -768,6 +803,20 @@ fn an_uninstall_says_that_it_cannot_tell_and_still_goes() {
     scene.is_set_up("later");
     let run = scene.run(UNINSTALL);
     assert_eq!(run.exit, Exit::Ok, "{}", run.text());
+}
+
+/// Who takes Vast away is told to look for blocks there, and not to connect it again.
+#[test]
+fn an_uninstall_without_the_key_sends_nobody_back_to_setup() {
+    let scene = Scene::new();
+    scene.is_set_up("later");
+    let host = &scene.host;
+    host.change(|content| drop(content.items.remove(KEY_FILE)));
+    for args in [&["uninstall", "--dry-run"][..], UNINSTALL] {
+        let run = scene.run(args);
+        run.says("the file with the coordinator's key is not there. Look for instances of yours");
+        assert!(!run.text().contains("with the key"), "{}", run.text());
+    }
 }
 
 /// Wherever an uninstall stops, the next one still names the block, or it had been

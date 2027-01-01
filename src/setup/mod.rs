@@ -960,7 +960,10 @@ fn plan(
     }
     Ok(match standing {
         Standing::Ready => Ok(survey),
-        standing => Err(exit_of(standing)),
+        standing => {
+            options.tell(|progress| progress.cannot_be_done(&survey));
+            Err(exit_of(standing))
+        }
     })
 }
 
