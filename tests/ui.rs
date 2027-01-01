@@ -20,7 +20,7 @@ use hostmux::digest::{for_browser, hmac};
 use hostmux::engine::change::Change;
 use hostmux::engine::host::Look;
 use hostmux::engine::record::{Row, State};
-use hostmux::engine::simulated::{Fault, Item};
+use hostmux::engine::simulated::{Fault, Item, SimulatedHost};
 use hostmux::recipe::Kit;
 use hostmux::setup::page::{Form, Wizard};
 use hostmux::ui::{Ended, Limits};
@@ -670,6 +670,39 @@ fn a_machine_that_changed_after_the_yes_is_left_alone() {
     assert_eq!(end.headline(), "Nothing was changed");
     end.says("The plan changed since you read it");
     assert_eq!(machine.calls().len(), calls);
+}
+
+/// If the plan cannot be done any more in that moment, the page says why, and what comes next.
+#[test]
+fn a_plan_that_cannot_be_done_after_the_yes_is_told_with_its_reason() {
+    type Prepares = fn(&SimulatedHost);
+    let cases: [(Prepares, &str, &str); 2] = [
+        (
+            |machine| machine.put("/usr/lib/os-release", "ID=debian\nVERSION_ID=\"12\"\n"),
+            "hostmux needs Ubuntu 22.04 or 24.04",
+            "Put this right. Then look at the plan as it is now, and say yes to that one",
+        ),
+        (
+            |machine| machine.break_down("nvidia-smi"),
+            "This cannot be told: the GPUs cannot be read: nvidia-smi does not answer",
+            "Look at the plan as it is now, and say yes to that one if nothing is in its way",
+        ),
+    ];
+    for (prepares, why, next) in cases {
+        let machine = host();
+        let page = Page::opened(&machine, kit(false));
+        let review = answered(&page);
+        prepares(&machine);
+        let reply = page.form("/review", &consent(&review).pairs());
+        assert_eq!(reply.status, 303, "{}", reply.whole_text());
+        let end = page.run_ends();
+        assert_eq!(end.headline(), "Nothing was changed");
+        end.says("The plan was not done, for this reason")
+            .says(why)
+            .says(next)
+            .says("See the plan as it is now");
+        assert!(machine.calls().is_empty(), "{:?}", machine.calls());
+    }
 }
 
 /// No key is in an answer, in what is printed, in the record or anywhere but in its own file,
