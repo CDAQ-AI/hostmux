@@ -15,7 +15,7 @@ use crate::engine::change::Change;
 use crate::engine::host::{Found, HostError, Look};
 use crate::engine::installer::{Installer, Proof};
 use crate::engine::{Phase, Probe, Step, work};
-use crate::recipe::base::{is_begun, needs_x86_64, no_docker_unseen, signed_source_of};
+use crate::recipe::base::{is_begun, needs_x86_64, no_docker_unseen, no_half, signed_source_of};
 use crate::recipe::{Choice, Install};
 use crate::secret::Secret;
 
@@ -394,6 +394,9 @@ fn probe(
             ));
         }
     }
+    // Vast's installer calls apt, which finishes whatever is there in part.
+    let packages = look.packages().map_err(unknown)?;
+    no_half(look, &packages)?;
     if look.about(MOVED_ASIDE).map_err(unknown)?.is_some() {
         return blocked(format!(
             "an earlier run of Vast's installer moved Docker's files to {MOVED_ASIDE} and did not \
@@ -409,7 +412,6 @@ fn probe(
              apt-get install python3 python3-requests wget curl lsb-release`, and run setup again"
         ));
     }
-    let packages = look.packages().map_err(unknown)?;
     if !packages.contains_key("python3-requests") {
         return blocked(
             "Vast's installer needs Python's `requests`. Install it with `sudo apt-get install \

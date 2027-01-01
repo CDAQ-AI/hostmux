@@ -303,7 +303,7 @@ fn is_part_of(what: What, by: By, name: &str) -> bool {
 
 /// Whether no package is there only in part. The command that finishes one is named only if it
 /// does not put a second driver, Docker or toolkit over another.
-fn no_half(look: &dyn Look, there: &BTreeMap<String, Package>) -> Result<(), Probe> {
+pub(super) fn no_half(look: &dyn Look, there: &BTreeMap<String, Package>) -> Result<(), Probe> {
     let mut halves = there.iter().filter(|(_, it)| !it.is_whole);
     let Some((first, _)) = halves.next() else {
         return Ok(());

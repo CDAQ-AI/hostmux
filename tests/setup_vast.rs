@@ -29,7 +29,7 @@ use hostmux::coordinator::drift::Finding;
 use hostmux::engine::change::Change;
 use hostmux::engine::host::{Act, FileAt, Look};
 use hostmux::engine::record::State;
-use hostmux::engine::simulated::{Content, Fault, Item, SimulatedHost};
+use hostmux::engine::simulated::{Apt, Content, Fault, Item, SimulatedHost};
 use hostmux::machine::long::Ended;
 use hostmux::names::Class;
 use hostmux::recipe::vast::{KEY_FILE, NUMBER_FILE, VastRecipe};
@@ -4098,6 +4098,96 @@ fn vasts_installer_does_not_run_over_a_docker_that_is_not_seen() {
         stopped.says("a Docker runs here, or did since this machine started");
         assert_eq!(scene.host.calls(), [""; 0]);
     }
+}
+
+/// Vast's installer calls apt, which would finish a cut driver over the one that the host
+/// installed since. An uninstall has forgotten by then that the step of the driver began.
+#[test]
+fn vasts_installer_does_not_finish_a_cut_driver_over_the_hosts_own() {
+    let offer = "This is Vast's installer as it came from";
+    let version = "/proc/driver/nvidia/version";
+    let cut = || {
+        let scene = without_vast();
+        let host = &scene.host;
+        let text = host.text("/answers").expect("the answers");
+        let both = "accept_installs: [install-driver, install-vast]";
+        host.put(
+            "/answers",
+            &text.replace("accept_installs: [install-vast]", both),
+        );
+        host.uninstall_command("nvidia-smi");
+        host.change(|content| drop(content.items.remove(version)));
+        host.set_apt(Apt {
+            stops_early: true,
+            ..Apt::default()
+        });
+        assert_eq!(scene.setup().exit, Exit::Failed);
+        host.set_apt(Apt::default());
+        host.change(|content| {
+            let mut package = content.packages["wget"].clone();
+            package.is_whole = false;
+            content
+                .packages
+                .insert("nvidia-dkms-open".to_owned(), package);
+            content.commands.insert("nvidia-uninstall".to_owned());
+        });
+        host.put(version, "NVRM version: NVIDIA  8.0  Release\n");
+        host.restart();
+        assert_eq!(scene.run(UNINSTALL).exit, Exit::Ok);
+        host.restart();
+        let before = host.content();
+        for args in [DRY, support::SETUP] {
+            let ran = scene.run(args);
+            assert_eq!(ran.exit, Exit::Attention, "{}", ran.text());
+            ran.says("install-vast: the package nvidia-dkms-open is installed only in part");
+            ran.says("is here from somebody else too, or a part of it");
+            ran.says("`sudo apt-get remove libnvidia-compute nvidia-dkms-open`");
+            for not in [offer, "--configure", "--fix-broken", "--reinstall"] {
+                assert!(!ran.text().contains(not), "{not}: {}", ran.text());
+            }
+        }
+        support::assert_same(&host.content(), &before, "nothing is changed");
+        assert_eq!(host.ran(), [""; 0]);
+        scene
+    };
+
+    // The cut packages go, and the host's driver stays.
+    let scene = cut();
+    scene.host.change(|content| {
+        for name in ["libnvidia-compute", "nvidia-dkms-open"] {
+            content.packages.remove(name);
+        }
+    });
+    scene.host.restart();
+    scene.setup().says("This part of setup is done");
+    assert_ne!(scene.host.ran(), [""; 0]);
+    let in_use = scene.host.text(version).expect("a driver");
+    assert!(in_use.contains("8.0"), "{in_use}");
+
+    // Or the host's own goes, and the packages are finished.
+    let scene = cut();
+    scene.host.uninstall_command("nvidia-uninstall");
+    scene.host.reboot();
+    let ran = scene.setup();
+    ran.says("`sudo dpkg --configure -a` goes on with it");
+    assert!(!ran.text().contains(offer), "{}", ran.text());
+    scene.host.change(|content| {
+        for package in content.packages.values_mut() {
+            package.is_whole = true;
+        }
+    });
+    scene.host.restart();
+    scene.setup().says("This part of setup is done");
+
+    // Where Vast's software works there is nothing to run, and nothing in the way.
+    let scene = works_after_all();
+    scene.host.put(SERVICES_LOG, "sending 1\n");
+    scene.host.change(|content| {
+        let package = content.packages.get_mut("wget").expect("it");
+        package.is_whole = false;
+    });
+    scene.setup().says("This part of setup is done");
+    assert_eq!(installs(&scene), Some(State::Done));
 }
 
 /// Only `C.` and a number is a renter's by its name, and only what began can be forgotten.

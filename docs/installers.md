@@ -28,7 +28,7 @@ What comes later needs what comes first, so setup goes in parts. Each part has i
 
 If a part is cut off, or a step fails, run setup again. It looks at what is there now, and goes on or takes what you installed since. A package that was left half installed is named, with the command that finishes it.
 
-**If a driver, a Docker or a toolkit of your own is beside such a package, do not finish the package,** also if apt or dpkg says so: that would put it over yours. This happens, for example, if the module of `install-driver` could not be built and you ran NVIDIA's `.run` file after that. Setup then names no such command and says what to do:
+**If a driver, a Docker or a toolkit of your own is beside such a package, do not finish the package,** also if apt or dpkg says so: that would put it over yours. This happens, for example, if the module of `install-driver` could not be built and you ran NVIDIA's `.run` file after that. Setup then names no such command, does not offer Vast's installer either, because that calls apt too, and says what to do:
 
 1. Wait until no renter and nothing else that you need runs on the machine.
 2. Take all packages of the cut installation away with the one `sudo apt-get remove` that setup shows. If only some go, apt finishes the others.
