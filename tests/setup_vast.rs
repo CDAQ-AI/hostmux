@@ -4139,10 +4139,18 @@ fn vasts_installer_does_not_finish_a_cut_driver_over_the_hosts_own() {
         for args in [DRY, support::SETUP] {
             let ran = scene.run(args);
             assert_eq!(ran.exit, Exit::Attention, "{}", ran.text());
-            ran.says("install-vast: the package nvidia-dkms-open is installed only in part");
-            ran.says("is here from somebody else too, or a part of it");
-            ran.says("`sudo apt-get remove libnvidia-compute nvidia-dkms-open`");
-            for not in [offer, "--configure", "--fix-broken", "--reinstall"] {
+            ran.says(
+                "install-vast: NVIDIA's driver is not whole. Only in part there: nvidia-dkms-open",
+            );
+            ran.says("once no renter is on this machine");
+            for not in [
+                offer,
+                "remove",
+                "purge",
+                "--configure",
+                "--fix-broken",
+                "--reinstall",
+            ] {
                 assert!(!ran.text().contains(not), "{not}: {}", ran.text());
             }
         }
@@ -4448,6 +4456,17 @@ fn vasts_installer_does_not_run_during_its_self_test() {
         assert!(!ran.text().contains("as it came from"), "{}", ran.text());
         assert_eq!(scene.host.calls(), [""; 0]);
     }
+    // Nor is anything else advised, such as to have apt finish a package.
+    let half = |is_whole| {
+        scene.host.change(|content| {
+            content.packages.get_mut("wget").expect("it").is_whole = is_whole;
+        });
+    };
+    half(false);
+    let ran = scene.setup();
+    ran.says("Vast's self-test still runs, as process 4300");
+    assert!(!ran.text().contains("--configure"), "{}", ran.text());
+    half(true);
     ends(&scene);
     scene.setup().says("This part of setup is done");
 

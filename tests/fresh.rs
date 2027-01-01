@@ -1187,10 +1187,32 @@ const fn step_of(what: What) -> &'static str {
 }
 
 const NOT_OVER: &str = "so it installs nothing over it";
-const TWICE: &str = "is here from somebody else too, or a part of it";
+const TWICE: &str =
+    "so it installs nothing. To finish these packages can put them over the other one";
 const AGAIN: &str = "install --reinstall";
-/// What finishes or repairs packages.
-const FINISHES: [&str; 3] = ["--configure", "--fix-broken", "--reinstall"];
+const RESTART: &str = "So first start the machine again, once no renter is on it, and run setup";
+/// What finishes, repairs or takes away packages.
+const COMMANDS: [&str; 5] = [
+    "remove",
+    "purge",
+    "--configure",
+    "--fix-broken",
+    "--reinstall",
+];
+
+/// Where two can be there, hostmux names no command for either, and thinks of renters.
+fn leaves_it_to_the_host(ran: &Run, when: &str) {
+    let text = ran.text();
+    assert_eq!(ran.exit, Exit::Attention, "{when}: {text}");
+    assert!(text.contains(TWICE), "{when}: {text}");
+    assert!(
+        text.contains("once no renter is on this machine"),
+        "{when}: {text}"
+    );
+    for not in COMMANDS {
+        assert!(!text.contains(not), "{when}, {not}: {text}");
+    }
+}
 const CORE: &[&str] = &["docker-ce", "docker-ce-cli", "containerd.io"];
 const OF_TOOLKIT: &[&str] = &[
     "nvidia-container-toolkit",
@@ -1289,7 +1311,7 @@ const STATES: &[Row] = {
             true,
             None,
             &["nvidia-uninstall"],
-            Stops(NOT_OVER),
+            Stops(TWICE),
             Takes,
         ),
         (
@@ -1341,7 +1363,7 @@ const STATES: &[Row] = {
             false,
             None,
             &["nvidia-uninstall"],
-            Stops(NOT_OVER),
+            Stops(TWICE),
             Stops(TWICE),
         ),
         // From Ubuntu's packages, or from others of NVIDIA's.
@@ -1382,8 +1404,19 @@ const STATES: &[Row] = {
             false,
             None,
             &[],
-            Stops(NOT_OVER),
-            PART,
+            Stops(TWICE),
+            Stops(TWICE),
+        ),
+        // Neither is from this step, and the program is gone.
+        (
+            Driver,
+            &[],
+            &["nvidia-dkms-570"],
+            false,
+            None,
+            &["nvidia-uninstall"],
+            Stops(TWICE),
+            Stops(TWICE),
         ),
         // What helps to choose a driver is none.
         (
@@ -1534,6 +1567,16 @@ const STATES: &[Row] = {
             Stops(NOT_OVER),
             Takes,
         ),
+        (
+            Docker,
+            &[],
+            &["docker.io"],
+            false,
+            None,
+            &["/usr/local/bin/dockerd"],
+            Stops(TWICE),
+            Stops(TWICE),
+        ),
         (Toolkit, &[], &[], false, None, &[], Installs, Installs),
         (
             Toolkit,
@@ -1576,7 +1619,7 @@ const STATES: &[Row] = {
             true,
             None,
             &[],
-            Stops(NOT_OVER),
+            Installs,
             Takes,
         ),
         (
@@ -1586,7 +1629,7 @@ const STATES: &[Row] = {
             true,
             None,
             &[],
-            Stops(NOT_OVER),
+            Installs,
             Takes,
         ),
         (
@@ -1606,8 +1649,8 @@ const STATES: &[Row] = {
             false,
             None,
             &["nvidia-container-runtime"],
-            Stops(NOT_OVER),
-            ELSEWHERE,
+            Stops(TWICE),
+            Stops(TWICE),
         ),
     ]
 };
@@ -1670,16 +1713,25 @@ fn a_begun_step_is_no_licence_to_install_over_what_is_there() {
                         for name in own.iter().chain(*others) {
                             ran.says(name.trim_end_matches('!'));
                         }
-                        let says = "start the machine again, because a driver that was taken away stays in use";
-                        assert_eq!(ran.text().contains(says), *what == What::Driver, "{when}");
-                        assert!(!FINISHES.iter().any(|it| ran.text().contains(it)), "{when}");
+                        // The driver in use can be all that speaks for a second one.
+                        let is_alone = *what == What::Driver
+                            && in_use.is_some_and(|it| it != "9.1")
+                            && others.is_empty()
+                            && marks.is_empty();
+                        assert_eq!(ran.text().contains(RESTART), is_alone, "{when}");
+                        let commands = COMMANDS.iter();
+                        let mut named = commands.filter(|it| ran.text().contains(**it));
+                        assert_eq!(named.next(), None, "{when}: {}", ran.text());
+                    }
+                    if *why == TWICE {
+                        leaves_it_to_the_host(&ran, &when);
                     }
                     if *why == NOT_OVER {
                         // One of the ways on, to its end.
                         let forgets =
                             "run `sudo hostmux uninstall`, which forgets that this step began";
-                        let is_half = own.iter().any(|name| name.ends_with('!'));
-                        assert_eq!(ran.text().contains(forgets), !is_half, "{when}");
+                        ran.says(forgets);
+                        ran.says("A driver stays in use until the machine starts again");
                         assert_eq!(run(&host, &kit, UNINSTALL).exit, Exit::Ok, "{when}");
                         run(&host, &kit, SETUP);
                         assert!(!host.calls().iter().any(|call| installs(&call)), "{when}");
@@ -1779,18 +1831,13 @@ fn nobody_is_told_to_finish_a_cut_driver_over_their_own() {
         host.restart();
         host
     };
-    let names = "libnvidia-compute nvidia-dkms-open";
     let is_safe = |host: &SimulatedHost| {
         let before = apart_from_record(host);
         let ran = run(host, &kit, SETUP);
-        assert_eq!(ran.exit, Exit::Attention, "{}", ran.text());
-        assert!(
-            !FINISHES.iter().any(|it| ran.text().contains(it)),
-            "{}",
-            ran.text()
+        leaves_it_to_the_host(&ran, "a cut driver");
+        ran.says(
+            "Only in part there: nvidia-dkms-open. dpkg has libnvidia-compute, nvidia-dkms-open",
         );
-        ran.says(&format!("one command: `sudo apt-get remove {names}`"));
-        ran.says("NVIDIA's `.run` installer once more");
         assert_same(&apart_from_record(host), &before, "nothing is changed");
         ran
     };
@@ -1813,18 +1860,13 @@ fn nobody_is_told_to_finish_a_cut_driver_over_their_own() {
         );
     };
 
-    // The packages are taken away, before or after an uninstall, which nobody asked for.
+    // The host takes the packages away, before or after an uninstall, which nobody asked for.
     for is_uninstalled in [false, true] {
         let host = cut();
-        let ran = is_safe(&host);
-        assert!(
-            !ran.text().contains("run `sudo hostmux uninstall`"),
-            "{}",
-            ran.text()
-        );
+        is_safe(&host).says("`nvidia-uninstall`, which NVIDIA's own `.run` installer leaves");
         if is_uninstalled {
             assert_eq!(run(&host, &kit, UNINSTALL).exit, Exit::Ok);
-            is_safe(&host).says(TWICE);
+            is_safe(&host);
         }
         take_away(&host);
         keeps(&host);
@@ -1848,8 +1890,7 @@ fn nobody_is_told_to_finish_a_cut_driver_over_their_own() {
     // the driver is still in use.
     let host = cut();
     host.uninstall_command("nvidia-uninstall");
-    is_safe(&host)
-        .says("start the machine again, because a driver that was taken away stays in use");
+    is_safe(&host).says(RESTART);
     host.change(|content| {
         content.commands.remove("nvidia-smi");
         content.items.remove("/proc/driver/nvidia/version");
@@ -1900,7 +1941,6 @@ fn a_package_in_part_beside_another_is_never_to_be_finished() {
             &[],
             What::Driver,
         ),
-        (What::Toolkit, &[], &["nvidia-docker2!"], &[], What::Driver),
     ] {
         for is_begun in [true, false] {
             let there = There {
@@ -1915,15 +1955,9 @@ fn a_package_in_part_beside_another_is_never_to_be_finished() {
             let name = own.iter().chain(others).next().expect("one");
             let name = name.trim_end_matches('!');
             let ran = run(&host, &kit, SETUP);
-            let when = format!("{name}, begun: {is_begun}: {}", ran.text());
-            assert_eq!(ran.exit, Exit::Attention, "{when}");
-            assert!(ran.text().contains(TWICE), "{when}");
-            assert!(
-                ran.text()
-                    .contains(&format!("`sudo apt-get remove {name}`")),
-                "{when}"
-            );
-            assert!(!FINISHES.iter().any(|it| ran.text().contains(it)), "{when}");
+            let when = format!("{name}, begun: {is_begun}");
+            leaves_it_to_the_host(&ran, &when);
+            ran.says(&format!("Only in part there: {name}."));
             assert!(!installs(&host, missing), "{when}");
             // They are taken away, and the other one stays.
             host.change(|content| drop(content.packages.remove(name)));
@@ -1967,4 +2001,133 @@ fn docker_is_not_installed_over_somebody_elses_containerd() {
             assert_eq!(installs(&host, What::Docker), !is_in_the_way, "{when}");
         }
     }
+}
+
+fn add_package(host: &SimulatedHost, name: &str, version: &str) {
+    host.change(|content| {
+        let mut package = content.packages["wget"].clone();
+        package.version = version.to_owned();
+        package.is_whole = !name.ends_with('!');
+        let name = name.trim_end_matches('!').to_owned();
+        content.packages.insert(name, package);
+    });
+}
+
+/// A driver whose upgrade was cut is one driver. The old one is in use until the machine starts
+/// again, and then the packages are to be finished.
+#[test]
+fn one_driver_whose_upgrade_was_cut_is_not_called_two() {
+    let kit = kit();
+    for names in [
+        [
+            "libnvidia-compute-570",
+            "nvidia-dkms-570!",
+            "nvidia-driver-570!",
+        ],
+        ["libnvidia-compute", "nvidia-dkms-open!", "nvidia-open!"],
+    ] {
+        let there = There {
+            own: &[],
+            others: &[],
+            has_program: true,
+            in_use: Some("570.86"),
+            marks: &[],
+        };
+        let host = with(&kit, What::Driver, &there, false);
+        lose(&host, What::Docker);
+        for name in names {
+            add_package(&host, name, "570.133-0ubuntu1");
+        }
+        let ran = run(&host, &kit, SETUP);
+        leaves_it_to_the_host(&ran, names[0]);
+        ran.says("most often an installation or an upgrade that waits for a restart");
+        ran.says(RESTART);
+        host.put(
+            "/proc/driver/nvidia/version",
+            "NVRM version: NVIDIA  570.133  Release\n",
+        );
+        host.restart();
+        let ran = run(&host, &kit, SETUP);
+        ran.says("`sudo dpkg --configure -a` goes on with it");
+        assert!(!ran.text().contains(RESTART), "{}", ran.text());
+    }
+}
+
+/// What usually stands beside another's Docker or toolkit says nothing of a second one. Nor do
+/// the program and the service of the very packages.
+#[test]
+fn packages_that_stand_together_are_one() {
+    let kit = kit();
+    for (what, own, others, missing) in [
+        (
+            What::Docker,
+            &[][..],
+            &["docker.io!", "containerd", "runc"][..],
+            What::Toolkit,
+        ),
+        (
+            What::Docker,
+            &["docker-compose-plugin"],
+            &["docker.io!", "containerd", "runc"],
+            What::Toolkit,
+        ),
+        (
+            What::Docker,
+            &["docker-buildx-plugin!"],
+            &["docker.io", "containerd", "runc"],
+            What::Toolkit,
+        ),
+        (
+            What::Docker,
+            &["docker-ce!", "docker-ce-cli", "containerd.io"],
+            &["docker-compose"],
+            What::Toolkit,
+        ),
+        (
+            What::Toolkit,
+            &["nvidia-container-toolkit!", "nvidia-container-toolkit-base"],
+            &["nvidia-docker2"],
+            What::Docker,
+        ),
+        (
+            What::Toolkit,
+            OF_TOOLKIT,
+            &["nvidia-container-runtime!"],
+            What::Docker,
+        ),
+        (
+            What::Toolkit,
+            OF_TOOLKIT,
+            &["nvidia-docker2!"],
+            What::Docker,
+        ),
+    ] {
+        let there = There {
+            own,
+            others,
+            has_program: true,
+            in_use: (what == What::Docker).then_some(""),
+            marks: &[],
+        };
+        let host = with(&kit, what, &there, false);
+        lose(&host, missing);
+        let ran = run(&host, &kit, SETUP);
+        let when = format!("{own:?} {others:?}: {}", ran.text());
+        assert!(
+            ran.text().contains("`sudo dpkg --configure -a` goes on"),
+            "{when}"
+        );
+        assert!(!ran.text().contains(TWICE), "{when}");
+    }
+}
+
+/// Who takes a driver of the `.run` installer away has it in use until the machine starts again.
+#[test]
+fn a_restart_is_named_with_the_uninstaller_of_a_driver() {
+    let host = fresh();
+    host.change(|content| {
+        content.commands.insert("nvidia-uninstall".to_owned());
+    });
+    let ran = run(&host, &kit(), SETUP);
+    ran.says("Take it away with `sudo nvidia-uninstall` and start the machine again");
 }

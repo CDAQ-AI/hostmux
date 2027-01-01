@@ -28,14 +28,9 @@ What comes later needs what comes first, so setup goes in parts. Each part has i
 
 If a part is cut off, or a step fails, run setup again. It looks at what is there now, and goes on or takes what you installed since. A package that was left half installed is named, with the command that finishes it.
 
-**If a driver, a Docker or a toolkit of your own is beside such a package, do not finish the package,** also if apt or dpkg says so: that would put it over yours. This happens, for example, if the module of `install-driver` could not be built and you ran NVIDIA's `.run` file after that. Setup then names no such command, does not offer Vast's installer either, because that calls apt too, and says what to do:
+**If something speaks for a second driver, Docker or toolkit beside such a package,** hostmux cannot know which one your machine uses. This happens, for example, if the module of `install-driver` could not be built and you ran NVIDIA's `.run` file after that. Setup then installs nothing, does not offer Vast's installer either, and names what it found and no command. To finish the packages can put them over the other one, and to take them away can take the only one. Decide with the instructions of whoever made them, once no renter is on the machine, and run setup again.
 
-1. Wait until no renter and nothing else that you need runs on the machine.
-2. Take all packages of the cut installation away with the one `sudo apt-get remove` that setup shows. If only some go, apt finishes the others.
-3. Look whether yours still works. Both can have put files in the same places, so NVIDIA's `.run` installer may have to run once more.
-4. Run setup again. It takes what works.
-
-If you take a driver of yours away instead, start the machine again after it. The driver stays in use until then.
+If all that speaks for a second driver is that another version is in use, it is most often an installation or an upgrade that waits for a restart. Start the machine again once no renter is on it, and run setup, which says what is next.
 
 ## NVIDIA's driver, Docker and the toolkit
 

@@ -68,8 +68,17 @@ const DRIVERS: &[&str] = &[
 const NO_DRIVERS: &[&str] = &["nvidia-driver-assistant", "nvidia-driver-pinning-"];
 /// What NVIDIA's own `.run` installer leaves for its end, and no package has.
 const RUN_FILES: &str = "nvidia-uninstall";
-/// The packages of others that are NVIDIA's container toolkit under an older name.
-const OTHER_TOOLKITS: &[&str] = &["nvidia-container-runtime", "nvidia-docker2"];
+/// The packages that usually stand beside another's Docker, and so say nothing of a second one.
+const BESIDE_ANY: &[&str] = &[
+    "docker-buildx",
+    "docker-buildx-plugin",
+    "docker-compose",
+    "docker-compose-plugin",
+    "docker-compose-v2",
+    "docker-doc",
+];
+/// What the driver in use says if it is not the packages'.
+const OTHER_VERSION: &str = "a driver in use of another version than these packages";
 /// Where a Docker is that no package of Docker's brought.
 const OTHER_PLACES: &[&str] = &[
     "/snap/docker",
@@ -210,8 +219,7 @@ fn probe(look: &dyn Look, what: What, is_begun: bool) -> Result<Probe, Probe> {
     }
     let there = look.packages().map_err(unknown("the packages"))?;
     let is_program_there = is_there(look, what).map_err(unknown(title))?;
-    let is_own = |name: &&String| what.is_own(name);
-    let own: Vec<&str> = there.keys().filter(is_own).map(String::as_str).collect();
+    let own = parts_of(&there, |name| is_part_of(what, name));
     // A step that was begun is no licence. What is on the machine now is the host's, unless dpkg
     // has a part of what this step installs, and nothing says that somebody else was here since.
     let needed = match what {
@@ -222,23 +230,21 @@ fn probe(look: &dyn Look, what: What, is_begun: bool) -> Result<Probe, Probe> {
     let is_whole = |name: &&str| there.get(*name).is_some_and(|it| it.is_whole);
     let is_done = is_program_there && needed.iter().all(is_whole);
     let is_cut = is_begun && !own.is_empty();
+    no_half(look, &there)?;
+    if !is_program_there {
+        no_second(look, what, &there, &[])?;
+    }
     if is_cut && !is_done {
-        let others = of_others(look, what, &there, By::This)?;
+        let others = of_others(look, what, &there, &own)?;
         if !others.is_empty() {
-            let is_half = own.iter().any(|name| !is_whole(name));
-            return blocked(cannot_tell(what, &own, &others, is_half));
+            return blocked(cannot_tell(title, &own, &others));
         }
     }
-    no_half(look, &there)?;
     let has_all = needed.iter().all(|name| there.contains_key(*name));
     if is_program_there && (has_all || !is_cut) {
         return Ok(Probe::Satisfied);
     }
     if has_all {
-        let others = of_others(look, what, &there, By::This)?;
-        if !others.is_empty() {
-            return blocked(there_twice(what, &own, &others, None));
-        }
         return blocked(format!(
             "dpkg says that {title} is installed, and its program is not there. `sudo apt-get \
              install --reinstall {}` puts it back",
@@ -282,45 +288,36 @@ const fn package_of(what: What) -> &'static str {
     }
 }
 
-/// Whose packages of one of the three are looked at.
-#[derive(Clone, Copy)]
-enum By {
-    /// The ones that its step installs.
-    This,
-    /// Those of others, such as Ubuntu's.
-    Others,
+/// Whether a package is a part of one of the three that its step installs.
+fn is_part_of(what: What, name: &str) -> bool {
+    what.is_own(name) && !BESIDE_ANY.contains(&name)
 }
 
-/// Whether a package is a part of one of the three, from this source.
-fn is_part_of(what: What, by: By, name: &str) -> bool {
-    match (by, what) {
-        (By::This, _) => what.is_own(name),
-        (By::Others, What::Driver) => is_another_driver(name),
-        (By::Others, What::Docker) => OTHER_DOCKERS.contains(&name),
-        (By::Others, What::Toolkit) => OTHER_TOOLKITS.contains(&name),
-    }
+/// Whether a package is a part of one of the three from somebody else, such as Ubuntu.
+fn is_part_of_another(what: What, name: &str) -> bool {
+    let is_it = match what {
+        What::Driver => is_another_driver(name),
+        What::Docker => OTHER_DOCKERS.contains(&name),
+        // `nvidia-docker2` and the older `nvidia-container-runtime` stand beside NVIDIA's own.
+        What::Toolkit => false,
+    };
+    is_it && !BESIDE_ANY.contains(&name)
 }
 
-/// Whether no package is there only in part. The command that finishes one is named only if it
-/// does not put a second driver, Docker or toolkit over another.
+fn parts_of(there: &BTreeMap<String, Package>, is_it: impl Fn(&str) -> bool) -> Vec<&str> {
+    let names = there.keys().map(String::as_str);
+    names.filter(|name| is_it(name)).collect()
+}
+
+/// Whether no package is there only in part. The command that finishes one is named only if
+/// nothing says that there is a second driver, Docker or toolkit, which it could go over.
 pub(super) fn no_half(look: &dyn Look, there: &BTreeMap<String, Package>) -> Result<(), Probe> {
-    let mut halves = there.iter().filter(|(_, it)| !it.is_whole);
-    let Some((first, _)) = halves.next() else {
+    let halves = parts_of(there, |name| !there[name].is_whole);
+    let Some(first) = halves.first() else {
         return Ok(());
     };
     for what in [What::Driver, What::Docker, What::Toolkit] {
-        for by in [By::This, By::Others] {
-            let parts = there.iter().filter(|(name, _)| is_part_of(what, by, name));
-            let parts: Vec<(&String, &Package)> = parts.collect();
-            let Some((half, _)) = parts.iter().find(|(_, it)| !it.is_whole) else {
-                continue;
-            };
-            let others = of_others(look, what, there, by)?;
-            if !others.is_empty() {
-                let names: Vec<&str> = parts.iter().map(|(name, _)| name.as_str()).collect();
-                return blocked(there_twice(what, &names, &others, Some(half)));
-            }
-        }
+        no_second(look, what, there, &halves)?;
     }
     blocked(format!(
         "the package {first} is installed only in part, by whoever was stopped there. `sudo dpkg \
@@ -335,27 +332,45 @@ fn is_another_driver(name: &str) -> bool {
     begins(DRIVERS) && !begins(NO_DRIVERS) && !What::Driver.is_own(name)
 }
 
+/// Whether nothing speaks for a second one beside the packages of one of the three. Asked if its
+/// program is gone, or if these packages are there only in part, of which one can be its own.
+fn no_second(
+    look: &dyn Look,
+    what: What,
+    there: &BTreeMap<String, Package>,
+    halves: &[&str],
+) -> Result<(), Probe> {
+    for is_it in [is_part_of, is_part_of_another] {
+        let parts = parts_of(there, |name| is_it(what, name));
+        let of_it = parts_of(there, |name| {
+            parts.contains(&name) && halves.contains(&name)
+        });
+        if parts.is_empty() || (of_it.is_empty() && !halves.is_empty()) {
+            continue;
+        }
+        let others = of_others(look, what, there, &parts)?;
+        if !others.is_empty() {
+            return blocked(unclear(what, &parts, &others, &of_it));
+        }
+    }
+    Ok(())
+}
+
 /// What says that one of the three, or a part of it, is there beside these packages of it.
 /// Asked only where dpkg has some of them.
 fn of_others(
     look: &dyn Look,
     what: What,
     there: &BTreeMap<String, Package>,
-    by: By,
+    mine: &[&str],
 ) -> Result<Vec<String>, Probe> {
-    let is_mine = |name: &str| is_part_of(what, by, name);
-    let is_another = |name: &&String| match by {
-        By::This => is_part_of(what, By::Others, name),
-        By::Others => is_part_of(what, By::This, name),
+    let is_another = |name: &str| {
+        (is_part_of(what, name) || is_part_of_another(what, name)) && !mine.contains(&name)
     };
-    let packages = there.keys().filter(is_another);
+    let packages = parts_of(there, is_another).into_iter();
     let mut others: Vec<String> = packages.map(|it| format!("the package {it}")).collect();
     let is_program_there = is_there(look, what).map_err(unknown(what.title()))?;
-    // Whether one of these packages has it.
-    let has = |names: [&str; 2]| {
-        let mut names = names.iter();
-        names.any(|name| is_mine(name) && there.contains_key(*name))
-    };
+    let has = |names: &[&str]| names.iter().any(|name| there.contains_key(*name));
     match what {
         What::Driver => {
             if look.has_command(RUN_FILES) {
@@ -366,16 +381,15 @@ fn of_others(
             let in_use = look.find(DRIVER_IN_USE).map_err(unknown(DRIVER_IN_USE))?;
             if let Found::File(file) = in_use {
                 let text = String::from_utf8_lossy(&file.bytes);
-                let mut mine = there.iter().filter(|(name, _)| is_mine(name));
+                let mut mine = mine.iter().filter_map(|name| there.get(*name));
                 // Of `1:620.70.10-1ubuntu1` the driver itself says the middle.
-                let is_in_use = |(_, package): (&String, &Package)| {
+                let is_in_use = |package: &Package| {
                     let version = package.version.rsplit(':').next().unwrap_or_default();
                     let version = version.split('-').next().unwrap_or_default();
                     text.split_ascii_whitespace().any(|word| word == version)
                 };
                 if !mine.any(is_in_use) {
-                    others
-                        .push("a driver in use of another version than these packages".to_owned());
+                    others.push(OTHER_VERSION.to_owned());
                 }
             }
         }
@@ -385,11 +399,11 @@ fn of_others(
                     others.push((*path).to_owned());
                 }
             }
-            if is_program_there && !has(["docker-ce-cli", "docker.io"]) {
+            if is_program_there && !has(&["docker-ce-cli", "docker.io", "podman-docker"]) {
                 others.push("a `docker` that is not from these packages".to_owned());
             }
             let service = look.service("docker").map_err(unknown("Docker"))?;
-            if service.is_active && !has(["docker-ce", "docker.io"]) {
+            if service.is_active && !has(&["docker-ce", "docker.io"]) {
                 others.push("a service `docker` that is not from these packages".to_owned());
             }
         }
@@ -398,7 +412,7 @@ fn of_others(
                 others.push("an `nvidia-container-runtime` in another place".to_owned());
             }
             if is_program_there
-                && !has(["nvidia-container-toolkit-base", "nvidia-container-runtime"])
+                && !has(&["nvidia-container-toolkit-base", "nvidia-container-runtime"])
             {
                 others.push(format!(
                     "a {RUNTIME_PROGRAM} that is not from these packages"
@@ -409,77 +423,50 @@ fn of_others(
     Ok(others)
 }
 
-/// What a host does who took a driver away, or nothing for the other two.
-const fn after_it(what: What) -> &'static str {
-    match what {
-        What::Driver => {
-            ", and start the machine again, because a driver that was taken away stays in use until \
-             then"
+/// What comes first if nothing but the driver in use speaks for a second one.
+fn restart_first(others: &[String]) -> &'static str {
+    match others == [OTHER_VERSION] {
+        true => {
+            " That is most often an installation or an upgrade that waits for a restart. So first \
+             start the machine again, once no renter is on it, and run setup, which says what is \
+             next. If it says the same again:"
         }
-        What::Docker | What::Toolkit => "",
+        false => "",
     }
 }
 
-/// How the host takes these packages away and keeps the other one. All of them go at once,
-/// because apt finishes those that are left. Settings stay, and so do Docker's files.
-fn keeps_the_other(what: What, names: &[&str]) -> String {
+/// Why nothing is installed where one of the three is not whole and something speaks for a second
+/// one. hostmux cannot know which of them is the host's, so it names no command for either.
+fn unclear(what: What, names: &[&str], others: &[String], halves: &[&str]) -> String {
     let title = what.title();
-    let example = match what {
-        What::Driver => ", for example with NVIDIA's `.run` installer once more",
-        What::Docker | What::Toolkit => "",
+    let why = match halves {
+        [] => "Its program is not there".to_owned(),
+        _ => format!("Only in part there: {}", halves.join(", ")),
     };
     format!(
-        "Do not finish or repair these packages, also if apt or dpkg says so: that would put them \
-         over the other one. If the other one is to stay, take all of them away with one command: \
-         `sudo apt-get remove {names}`. If apt says that dpkg was interrupted, `sudo dpkg --remove \
-         {names}` does it. Wait with that until no renter and nothing else that you need runs here, \
-         because it can stop containers and what uses the GPUs. It can also take files that the other \
-         one needs, so {title} may have to be installed again after it{example}",
-        names = names.join(" ")
-    )
-}
-
-/// Why nothing is installed where one of the three is there twice, and a package of it is only
-/// there in part or its program is gone.
-fn there_twice(what: What, names: &[&str], others: &[String], half: Option<&str>) -> String {
-    let title = what.title();
-    let why = match half {
-        Some(half) => format!("the package {half} is installed only in part"),
-        None => format!("dpkg says that {title} is installed, and its program is not there"),
-    };
-    format!(
-        "{why}, and {title} is here from somebody else too, or a part of it. The packages are {}. Not \
-         from them is {}. {}. Then run setup again. If these packages are to stay, take the other one \
-         away as its maker says, once nothing and nobody uses it{}. Then run setup again, which says \
-         what they need",
+        "{title} is not whole. {why}. dpkg has {}. Not from these packages: {}.{} hostmux cannot \
+         tell which one this machine uses, so it installs nothing. To finish these packages can put \
+         them over the other one, and to take them away can take the only one. Decide with the \
+         instructions of whoever made them, once no renter is on this machine. Then run setup again",
         names.join(", "),
         others.join(", "),
-        keeps_the_other(what, names),
-        after_it(what)
+        restart_first(others)
     )
 }
 
 /// Why nothing is installed where two were at work, and how the host goes on.
-fn cannot_tell(what: What, own: &[&str], others: &[String], is_half: bool) -> String {
-    let title = what.title();
-    // Without its packages the step is as if it had never begun.
-    let stays = match is_half {
-        true => format!("{}. Then run setup again", keeps_the_other(what, own)),
-        false => format!(
-            "If {title} works and is to stay as it is, run `sudo hostmux uninstall`, which forgets \
-             that this step began and leaves {title} and every container, and then setup, which makes \
-             hostmux's own changes again"
-        ),
-    };
+fn cannot_tell(title: &str, own: &[&str], others: &[String]) -> String {
     format!(
         "an earlier run of this step was stopped, and somebody else installed {title} too, or a \
-         part of it. Of this step's packages there are {}. Not from this step is {}. hostmux \
-         cannot tell which of the two is in use, so it installs nothing over it. {stays}. If this \
-         step is to go on, take the other one away as its maker says, once nothing and nobody uses \
-         it{}. Then run setup again",
+         part of it. Of this step's packages there are {}. Not from this step: {}.{} hostmux cannot \
+         tell which of the two is in use, so it installs nothing over it. If {title} works and is to \
+         stay as it is, run `sudo hostmux uninstall`, which forgets that this step began and leaves \
+         {title} and every container, and then setup, which makes hostmux's own changes again. If \
+         this step is to go on, take the other one away as its maker says, once nothing and nobody \
+         uses it. A driver stays in use until the machine starts again. Then run setup again",
         own.join(", "),
         others.join(", "),
-        after_it(what)
+        restart_first(others)
     )
 }
 
