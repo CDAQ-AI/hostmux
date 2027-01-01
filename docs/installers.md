@@ -10,7 +10,7 @@ On a machine that lacks NVIDIA's driver, Docker, NVIDIA's container toolkit or V
 - **You say yes to each by itself.** At a terminal you type `yes` for each step that installs, and then for the plan. With [an answers file](setup.md#answers-from-a-file) you name each step in `accept_installs`. Without that nothing is installed, and `--yes` alone does not say it.
 - **You see it first.** The plan has every command that hostmux runs, each file that it writes, each key by its fingerprint, and what becomes of the machine.
 - **What is there stays as it is.** hostmux never replaces, upgrades or removes a driver, a Docker or a toolkit that it finds. If only a part of one is there, or one in another form, it stops and says so.
-- **That a step was begun is no licence.** If a step fails and you install the driver, Docker, the toolkit or Vast's software yourself, setup takes what works, also from a `.run` file, from Ubuntu's packages or from an archive. It goes on with an installation of its own that was cut only if dpkg has some of its packages and nothing points to somebody else's. If it finds both, it cannot tell which one is in use, so it installs nothing and names your ways on.
+- **That a step was begun is no licence.** If a step fails and you install the driver, Docker, the toolkit or Vast's software yourself, setup takes what works, also from a `.run` file, from Ubuntu's packages or from an archive. It goes on with an installation of its own that was cut only if dpkg has some of its packages and nothing points to somebody else's. If it finds both, it cannot tell which one is in use, so it installs nothing and names what it found. It names your ways on too, unless [a package is there only in part or the program is gone](#in-which-order).
 - **It looks at Docker's containers and at no others.** It does not see those of Kubernetes in containerd, of Podman, or of a Docker that a user runs without root. If a service `containerd` runs that is not from Docker's package, `install-docker` stops. It does not stop beside `containerd.io` without Docker, and does not look for containers in it.
 - **It decides nothing from half an answer.** If apt says more than hostmux reads, or something is a link that hostmux would have to follow, it stops and says so.
 - **It never starts the machine again.** After the driver it stops and tells you to.
@@ -94,7 +94,7 @@ DEBIAN_FRONTEND=noninteractive python3 install <your install_command> --ports <f
 
 hostmux fetches the installer from `console.vast.ai` when it makes the plan, and on the page of `hostmux ui` again for each new plan, so also for `check` and `--dry-run` with answers that choose Vast. Vast sends that on to its store at `s3.amazonaws.com/public.vast.ai`, and hostmux goes nowhere else. Your key is not sent with it. Vast does not sign the file. So hostmux can tell where it came from and that it is the one in the plan, and not that it is harmless.
 
-It may take 90 minutes. Then hostmux ends it.
+It may take 90 minutes. Then hostmux asks it and the programs that it started to end, and after 30 seconds ends those of its process group that are left.
 
 **Its status does not say whether it worked,** so hostmux says so only if all of this is true: it ended with status 0, it said `finish` as its last step, Vast gave the machine a number, `docker` is there, and the services `docker` and `vastai` run, for which hostmux waits up to a minute. If something of that is missing, hostmux says what, and the step counts as begun and not as done. Setup then offers Vast's installer again, with a new yes. **It never does so where Vast's software runs or has reached Vast before:**
 
@@ -107,7 +107,7 @@ With all of it running:
 - If Vast's service says in the first or the last megabyte of its log that it sends, which is the installer's own last test, the step is done.
 - If not, hostmux says that it cannot tell, and names your ways on. Wait some minutes and run setup again. Or, if Vast's console shows the machine as one that works, run `sudo hostmux uninstall`, which forgets that the installer began, and then setup. Or, if nobody rents it, run Vast's command yourself.
 
-**Never remove a renter's container.** Vast names them `C.` and a number. Vast's installer is not run beside any container of Docker's, running or not, and setup says so. [Other containers](#the-rules-it-keeps) hostmux does not see, and Vast's installer changes the settings of containerd too: do not choose Vast on a machine that has some. That is no reason to take one away: wait until the renters have gone.
+**Never remove a renter's container.** Vast names them `C.` and a number. Vast's installer is not run beside any container of Docker's, running or not, and setup says so. That is no reason to take one away: wait until the renters have gone. [Other containers](#the-rules-it-keeps) hostmux does not see, and Vast's installer changes the settings of containerd too: do not choose Vast on a machine that has some.
 
 - Vast's installer moves what Docker had to `/var/lib/docker-temporarily-renamed` for a while. If a run that failed left it there, setup stops and asks you to look at it first.
 - If you go on without Vast after that, setup reminds you of those files. Images, containers and volumes in them are not in Docker any more.
