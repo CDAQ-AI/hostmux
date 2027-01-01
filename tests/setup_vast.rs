@@ -4207,6 +4207,41 @@ fn vasts_installer_does_not_run_beside_docker_as_a_snap() {
     assert_eq!(installs(&scene), Some(State::Done));
 }
 
+/// Vast's installer calls apt, which would finish `nvidia-docker2` with NVIDIA's packages over a
+/// toolkit that the host built.
+#[test]
+fn vasts_installer_does_not_finish_a_package_over_the_hosts_toolkit() {
+    for has_runtime in [true, false] {
+        let scene = without_vast();
+        scene.host.change(|content| {
+            let mut package = content.packages["wget"].clone();
+            package.is_whole = false;
+            content
+                .packages
+                .insert("nvidia-docker2".to_owned(), package);
+            if has_runtime {
+                let ready = SimulatedHost::ready().content();
+                let runtime = "/usr/bin/nvidia-container-runtime";
+                let program = ready.items[runtime].clone();
+                content.items.insert(runtime.to_owned(), program);
+            }
+        });
+        let stopped = scene.setup();
+        assert_eq!(stopped.exit, Exit::Attention, "{}", stopped.text());
+        stopped.says(match has_runtime {
+            true => {
+                "install-vast: NVIDIA's container toolkit is not whole. Only in part there: \
+                     nvidia-docker2"
+            }
+            false => "install-vast: the package nvidia-docker2 is installed only in part",
+        });
+        let names_it = stopped.text().contains("--configure");
+        assert_eq!(names_it, !has_runtime, "{}", stopped.text());
+        assert_eq!(scene.host.ran(), [""; 0]);
+        assert_eq!(scene.host.calls(), [""; 0]);
+    }
+}
+
 /// Vast's installer calls apt, which would finish a cut driver over the one that the host
 /// installed since. An uninstall has forgotten by then that the step of the driver began.
 #[test]
