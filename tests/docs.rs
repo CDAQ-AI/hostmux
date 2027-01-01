@@ -840,7 +840,9 @@ fn the_page_on_risks_has_every_risk_as_setup_shows_it() {
     let kit = Kit::of_this_build();
     let risks: Vec<_> = kit.marketplaces.iter().flat_map(|it| &it.risks).collect();
     assert!(risks.len() >= 3);
-    assert_eq!(page.matches("\n### `").count(), risks.len());
+    assert_eq!(page.matches("\n### `").count(), risks.len() + 1);
+    let two = &kit.two_watched;
+    assert!(page.contains(&format!("### `{}`\n\n{}\n", two.id, two.says)));
     for risk in risks {
         let part = page.split_once(&format!("### `{}`\n", risk.id));
         let (_, part) = part.unwrap_or_else(|| panic!("{} is missing", risk.id));

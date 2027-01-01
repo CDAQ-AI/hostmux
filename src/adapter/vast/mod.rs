@@ -40,7 +40,6 @@ mod client;
 #[cfg(feature = "usage")]
 mod earnings;
 mod installer;
-mod key;
 #[cfg(feature = "vast-listing")]
 mod listing;
 mod memory;
@@ -64,12 +63,12 @@ use client::{Call, Client, LONGEST_PAUSE, Limit, Silence};
 #[cfg(feature = "usage")]
 pub use earnings::{EarningsReader, PERMISSION as EARNINGS_PERMISSION};
 pub use installer::fetch_installer;
-pub use key::{Key, Others};
 #[cfg(feature = "vast-listing")]
 pub use listing::Lister;
 use memory::Memory;
 pub use probe::{KeyReport, MOVED, Verdict};
 
+pub use super::key::{Key, Others};
 use super::{Adapter, AdapterError, Block, KeyFile, Observation, Options, Scope};
 use crate::clock::{Clock, SystemClock};
 use crate::machine::{Gpu, Inventory, MachineError, RealMachine, SystemExec};

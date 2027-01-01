@@ -91,7 +91,7 @@ What you changed in Vast's console since is not noticed if hostmux does not read
 
 1. The listing comes last, when the coordinator runs.
 2. hostmux looks at the machine on Vast once more. If a value that Vast shows is not the one in the plan any more, it sends nothing.
-3. It looks who holds a GPU here. While another marketplace's renter has one, it sends nothing: neither a new listing nor new values, which can open one that had ended. Someone can still get a GPU between this look and the request. Then the new listing offers it on Vast until the coordinator has blocked it there, after its next look.
+3. It looks who holds a GPU here. While another marketplace's renter has one, also on a marketplace that hostmux only watches, it sends nothing: neither a new listing nor new values, which can open one that had ended. Someone can still get a GPU between this look and the request. Then the new listing offers it on Vast until the coordinator has blocked it there, after its next look.
 4. It sends the listing once.
 5. It says that the listing is there only when Vast shows its price, minimum bid and end date as you gave them, and none of the other values differently. `vol_size` and the fewest GPUs that a renter can take are not among what hostmux reads there, so it cannot check them. If Vast says that it took the values and shows another one, setup names it and exits with `1`.
 

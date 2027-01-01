@@ -15,6 +15,8 @@ mod start;
 mod tests;
 #[cfg(feature = "vast")]
 pub mod vast;
+#[cfg(feature = "vast")]
+mod watched;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -496,6 +498,11 @@ pub trait Recipe: Send + Sync {
         None
     }
 
+    /// Whether hostmux watches it from outside. Its agent does not ask before a renter comes.
+    fn is_watched(&self) -> bool {
+        false
+    }
+
     /// Whether a block there takes all of the machine that is free, because it cannot be told
     /// which GPU is meant.
     fn is_blocked_whole(&self) -> bool {
@@ -543,6 +550,28 @@ pub trait Recipe: Send + Sync {
     }
 }
 
+/// What it can cost to have two marketplaces that do not ask. It is no marketplace's own risk, so
+/// it names none.
+fn two_watched() -> Risk {
+    Risk {
+        id: TWO_WATCHED.to_owned(),
+        marketplace: "more than one marketplace".to_owned(),
+        says: "You chose more than one marketplace that rents out this machine without asking \
+               hostmux first. hostmux looks every few seconds who rents on each, and blocks the \
+               others once it has seen a renter. Until then somebody can rent there too, and a \
+               GPU then has two renters. hostmux cannot prevent that. It tells you at once, or \
+               that it cannot tell, if a marketplace does not say which GPUs it rented out. It \
+               ends neither rental, and lets nobody else in. You have to end one of the two, which can \
+               cost you a refund and your standing on that marketplace."
+            .to_owned(),
+        source: None,
+        only_on_demand_first: false,
+    }
+}
+
+/// The id of that risk.
+pub const TWO_WATCHED: &str = "two-watched";
+
 /// What a build of hostmux can set up.
 pub struct Kit {
     /// The list, with the state that each marketplace has in this build.
@@ -554,6 +583,8 @@ pub struct Kit {
     /// The marketplaces that could be chosen if this build was not made without
     /// them.
     pub left_out: BTreeSet<String>,
+    /// What it can cost to watch more than one.
+    pub two_watched: Risk,
     /// Where this build finds a newer one, or why it can use none.
     pub releases: Result<Place, String>,
 }
@@ -598,6 +629,7 @@ impl Kit {
             recipes,
             can_displace: cfg!(feature = "priority"),
             left_out,
+            two_watched: two_watched(),
             // Only the build itself knows the real ones. A kit that is made up never asks them.
             releases: Err("this kit knows no releases".to_owned()),
         }
@@ -896,7 +928,15 @@ impl Kit {
         let connected = self.connected(choices);
         connected
             .flat_map(|(entry, ..)| entry.risks.iter().filter(is_on))
+            .chain(self.risk_of_two(choices))
             .collect()
+    }
+
+    /// The risk of two that are watched, if these choices have as many.
+    #[must_use]
+    pub fn risk_of_two(&self, choices: &Choices) -> Option<&Risk> {
+        let watched = self.connected(choices).filter(|(_, it, _)| it.is_watched());
+        (watched.count() > 1).then_some(&self.two_watched)
     }
 
     /// What the installers of marketplaces that are not chosen left. See [`Recipe::left_aside`].

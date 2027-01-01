@@ -9,7 +9,7 @@ use crate::engine::host::{Found, Look};
 use crate::machine::Gpu;
 use crate::recipe::list::{Entry, Kind, State};
 use crate::recipe::{
-    Advanced, Amount, Choice, Choices, KeySource, Kit, ListingChoice, Priority, Recipe,
+    Advanced, Amount, Choice, Choices, KeySource, Kit, ListingChoice, Priority, Recipe, TWO_WATCHED,
 };
 use crate::secret::Secret;
 use crate::yaml::{self, Node, Wrong};
@@ -92,7 +92,7 @@ pub fn read(text: &str, kit: &Kit) -> Result<Choices, Wrong> {
             .collect();
         for risk in risks.list("`accept_risks`")? {
             let id = risk.text("a risk")?;
-            if !known.contains(id) {
+            if !known.contains(id) && id != TWO_WATCHED {
                 return Err(risk.wrong("this is not the id of a risk that this build knows"));
             }
             choices.accepted_risks.insert(id.to_owned());

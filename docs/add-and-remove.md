@@ -14,7 +14,7 @@ They are tested on a simulated machine and against a double of Vast. An earlier 
 
 ## Add
 
-`add` asks what setup asks, about this marketplace alone: its key, its listing, whether to rehearse, and a `yes` for each of its risks. Then it does the marketplace's steps, as [Setup](setup.md) describes them. The coordinator starts again with its new settings and keeps every hold.
+`add` asks what setup asks, about this marketplace alone: its key, its listing, whether to rehearse, and a `yes` for each of its risks. If it is the second marketplace that rents without asking hostmux, that is [one more risk](risks.md#two-watched). Then it does the marketplace's steps, as [Setup](setup.md) describes them. The coordinator starts again with its new settings and keeps every hold.
 
 - **It changes no listing that is there.** `keep` leaves it, `create` makes one where there is none, and for new values there is `hostmux list`. A build that cannot list, as a release, shows what to enter instead, for both.
 - **While another marketplace's renter has a GPU, or one is kept, it makes no listing.** Answer `later`, and make the listing with `hostmux list` once they have gone.

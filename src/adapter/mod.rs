@@ -6,6 +6,8 @@
 //! that another hold still needs.
 
 pub mod fake;
+#[cfg(feature = "vast")]
+mod key;
 #[cfg(test)]
 mod tests;
 #[cfg(feature = "vast")]

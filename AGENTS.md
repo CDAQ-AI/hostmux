@@ -24,7 +24,7 @@ hostmux shares one GPU host across several rental marketplaces, with one renter 
 | `src/engine/` | Setup's engine: steps, the plan, every change and its undo, the record, and a simulated machine for tests. `change.rs` is the one place that changes a machine. | A marketplace's name. A probe that is given more than `Look` |
 | `src/engine/packages.rs`, `src/engine/installer.rs`, `src/engine/work.rs` | The two changes that install: packages from their publisher's own source, and a run of a marketplace's own installer. The keys of the sources are in `packaging/apt-keys/` | A copy of an installer. A command that is made from a host's text |
 | `src/recipe/base.rs`, `src/recipe/vast/install.rs` | What setup offers to install, and what is in the way of it. `docs/installers.md` tells the host | |
-| `src/recipe/` | The machine's own steps, what a marketplace's recipe is, and Vast's. Reads `marketplaces.yaml`. | Anything that changes the machine. A marketplace's name or address in another one's recipe |
+| `src/recipe/` | The machine's own steps, what a marketplace's recipe is, and Vast's. What the watched ones share is in `watched.rs`. Reads `marketplaces.yaml`. | Anything that changes the machine. A marketplace's name or address in another one's recipe |
 | `src/release/` | A release's version, its signed list, how one is fetched, and how its program is run from memory | A decision about the machine. A key that is not in `packaging/release-keys.pem` |
 | `src/web.rs` | The HTTPS client that each marketplace's own client is made from, and how it looks up a name | An address |
 | `src/threads.rs` | How a thread is started that nobody waits for | |

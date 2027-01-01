@@ -353,6 +353,7 @@ fn a_recipe_reaches_only_its_own_marketplace() {
         "mod.rs",
         "start.rs",
         "tests.rs",
+        "watched.rs",
     ];
     let own = known.filter(|name| name.ends_with(".rs") && !shared.contains(&name.as_str()));
     assert_eq!(own.count(), count, "a recipe that is not looked at here");

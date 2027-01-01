@@ -53,7 +53,7 @@ A marketplace's agent that leaves before its request is granted gets nothing, be
 
 The rule is first come, first served. A watched marketplace wins a tie only because its rental cannot be undone.
 
-Two watched marketplaces can both rent in the seconds before the coordinator blocks the second, because neither asks first. hostmux cannot remove that window. It keeps it short, tells you at once if it happens, and says so plainly when you choose two watched marketplaces. The lasting fix is for marketplaces to cooperate through the local interface, which is why the interface is open.
+Two watched marketplaces can both rent in the seconds before the coordinator blocks the second, because neither asks first. hostmux cannot remove that window. It keeps it short, tells you at once if it happens, ends neither rental, and lets no third renter in. When you choose two watched marketplaces, setup and `add` say so and ask for a [`yes` to that alone](risks.md#two-watched). The lasting fix is for marketplaces to cooperate through the local interface, which is why the interface is open.
 
 ## Priority between renters
 

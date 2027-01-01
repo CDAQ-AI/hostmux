@@ -64,7 +64,7 @@ use crate::recipe::list::{Entry, Kind, Risk, State};
 use crate::recipe::machine::{self, NAME};
 use crate::recipe::{
     Advanced, At, ByHand, Choice, Choices, Kit, ListingChoice, Priority, Recipe, SETTINGS_ANEW,
-    Setting, Standing,
+    Setting, Standing, TWO_WATCHED,
 };
 use crate::recipe::{asking, base};
 use crate::release::Version;
@@ -297,14 +297,32 @@ fn needs_own_yes(step: &Planned) -> bool {
 }
 
 /// The risks that a run brings. One that only installs brings those of the marketplaces whose
-/// own software it installs.
-fn risks_of<'a>(kit: &'a Kit, choices: &'a Choices, plan: &Plan, is_part: bool) -> Vec<&'a Risk> {
+/// own software it installs. One that is about one marketplace also brings what comes of having it
+/// beside those that are connected.
+fn risks_of<'a>(
+    kit: &'a Kit,
+    task: &Task,
+    choices: &'a Choices,
+    plan: &Plan,
+    is_part: bool,
+) -> Vec<&'a Risk> {
+    let is_watched = |name: &str| kit.recipe(name).is_some_and(|it| it.is_watched());
     let mut risks = kit.risks(choices);
+    if let Task::One(_) = task {
+        let is_about_one = choices.chosen.keys().any(|name| is_watched(name));
+        let two = kit.risk_of_two(&task.whole(choices));
+        risks.extend(two.filter(|_| is_about_one));
+    }
     if is_part {
         let steps = plan.steps.iter().filter(|it| it.phase == Phase::Install);
         let names = steps.filter_map(|it| it.marketplace.as_deref());
         let entries: Vec<&Entry> = names.filter_map(|name| kit.entry(name)).collect();
-        risks.retain(|risk| entries.iter().any(|entry| entry.risks.contains(risk)));
+        // Its software can put the machine on offer before the rest of setup.
+        let has_watched = entries.iter().any(|entry| is_watched(&entry.name));
+        risks.retain(|risk| {
+            (has_watched && risk.id == TWO_WATCHED)
+                || entries.iter().any(|entry| entry.risks.contains(risk))
+        });
     }
     risks
 }
@@ -367,7 +385,7 @@ fn survey(
     if !plan.is_blocked() && !plan.is_unknown() {
         plan.hold_back(look, &|look, changes| kit.comes_up(look, changes));
     }
-    let risks = risks_of(kit, &choices, &plan, is_part).into_iter();
+    let risks = risks_of(kit, task, &choices, &plan, is_part).into_iter();
     let risks = risks.map(|risk| risk.id.clone());
     let installs = plan.steps.iter().filter(|it| needs_own_yes(it));
     let installs = installs.map(|it| it.id.clone());
@@ -553,7 +571,7 @@ impl Survey {
 
     /// The risks that the run brings.
     fn risks<'a>(&'a self, kit: &'a Kit) -> Vec<&'a Risk> {
-        risks_of(kit, &self.choices, &self.plan, self.is_part)
+        risks_of(kit, &self.task, &self.choices, &self.plan, self.is_part)
     }
 
     /// The listings that the run makes or keeps.
@@ -1845,7 +1863,7 @@ impl Market for Shop<'_> {
         // The coordinator sees new offers only at its next look. That goes for new
         // values too: they can open a listing that offered nothing, as one that ended.
         let may_send = || {
-            nobody_holds(&|name| self.0.has_recipe(name), look).map_err(|why| {
+            nobody_else(&offer.marketplace, &|name| self.0.has_recipe(name), look).map_err(|why| {
                 NotMade::Refused(format!(
                     "this could offer a GPU that someone has, so it was not sent. {}",
                     why.trim_end_matches('.')
@@ -1984,6 +2002,33 @@ fn nobody_holds(is_known: &dyn Fn(&str) -> bool, look: &dyn Look) -> Result<(), 
     match holds.is_empty() {
         true => Ok(()),
         false => Err(format!("A hold is live: {}.{way_out}", holds.join("; "))),
+    }
+}
+
+/// The same for a listing on `marketplace`, which could offer what a renter of another one has. A
+/// marketplace that does not ask is no holder, so the coordinator's last look says who rents there.
+fn nobody_else(
+    marketplace: &str,
+    is_known: &dyn Fn(&str) -> bool,
+    look: &dyn Look,
+) -> Result<(), String> {
+    nobody_holds(is_known, look)?;
+    let book = book_of(look);
+    let book =
+        book.map_err(|(_, why)| format!("Whether someone has a GPU cannot be told: {why}."))?;
+    let mut others = book.rentals.iter();
+    match others.find(|it| it.marketplace.as_str() != marketplace) {
+        None => Ok(()),
+        Some(it) if it.unplaced => Err(format!(
+            "Somebody rents a part of this machine on {} since {}, and it does not say which GPUs.",
+            it.marketplace, it.since
+        )),
+        Some(it) => Err(format!(
+            "A renter of {} has {} since {}.",
+            it.marketplace,
+            it.gpu.as_str(),
+            it.since
+        )),
     }
 }
 

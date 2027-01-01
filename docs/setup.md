@@ -155,7 +155,7 @@ accept_installs:         # each step that installs, by its name
 | `rehearse` | Whether setup shows at its end that sharing works, by a [rehearsal](how-it-works.md#whether-sharing-works-here). Not again on a machine on which one has passed. After a hold that ended well it is still offered |
 | `installer_may_report` | Whether CDAQ's installer may report its steps to CDAQ |
 | `look_for_newer_version` | Whether `status` may [ask GitHub for a newer version](upgrade.md#whether-there-is-a-newer-version). Without `true` it does not |
-| `accept_risks` | The risks that you accept. A run that meets another one changes nothing and shows it |
+| `accept_risks` | The risks that you accept, `two-watched` too if you choose two marketplaces that do not ask. A run that meets another one changes nothing and shows it |
 | `accept_installs` | The steps that may [install something](#a-fresh-machine). A run that needs another one changes nothing and shows it. A step that is not needed may be there |
 
 **No build uses `installer_may_report` yet.** It is read and checked, and nothing acts on it. `look_for_newer_version` does something only in a build that can fetch a release. Vast is known only to a build made with `--features vast`.

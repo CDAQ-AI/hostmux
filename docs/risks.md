@@ -8,6 +8,14 @@ A build that cannot connect a marketplace yet shows its risks and does not ask y
 
 On a machine without their software, setup can also run installers. What each does to the machine is no marketplace's rule, so it is not here: [What setup installs](installers.md) has it, and each needs a yes of its own too.
 
+## More than one marketplace that does not ask
+
+Asked once two of the marketplaces that you chose are ones that hostmux [watches](how-it-works.md#the-parts), whichever they are.
+
+### `two-watched`
+
+You chose more than one marketplace that rents out this machine without asking hostmux first. hostmux looks every few seconds who rents on each, and blocks the others once it has seen a renter. Until then somebody can rent there too, and a GPU then has two renters. hostmux cannot prevent that. It tells you at once, or that it cannot tell, if a marketplace does not say which GPUs it rented out. It ends neither rental, and lets nobody else in. You have to end one of the two, which can cost you a refund and your standing on that marketplace.
+
 ## CDAQ
 
 None. CDAQ's agent asks hostmux before it starts a renter.

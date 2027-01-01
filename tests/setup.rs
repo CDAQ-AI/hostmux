@@ -10,11 +10,12 @@ mod support;
 use std::collections::BTreeSet;
 
 use hostmux::clock::ManualClock;
+use hostmux::engine::Step;
 use hostmux::engine::change::Change;
 use hostmux::engine::host::{Act, Reload};
 use hostmux::engine::record::{DIRECTORY, FILE, State};
 use hostmux::engine::simulated::{Content, DOCKER, Fault, Item, SimulatedHost};
-use hostmux::recipe::Kit;
+use hostmux::recipe::{At, Choices, Kit, Recipe, Setting};
 use hostmux::{Exit, FIRST_SCREEN_CREDIT};
 use serde_json::{Value, json};
 use support::*;
@@ -1079,6 +1080,84 @@ fn a_risk_that_the_answers_leave_out_stops_the_run_before_any_change() {
         json["risks"][1],
         json!({ "id": "alpha-paused", "accepted": false })
     );
+}
+
+/// A second marketplace that is watched, or whose agent asks.
+struct Second {
+    is_watched: bool,
+}
+
+impl Recipe for Second {
+    fn marketplace(&self) -> Option<&str> {
+        Some("beta")
+    }
+
+    fn steps(&self, _: &Choices, _: At<'_>) -> Vec<Step> {
+        Vec::new()
+    }
+
+    fn setting(&self, _: &Choices, _: At<'_>) -> Option<Setting> {
+        Some(match self.is_watched {
+            true => Setting::Watched(json!({ "marketplace": "beta", "machine": 2 })),
+            false => Setting::Cooperating(json!({ "marketplace": "beta", "uid": 1000 })),
+        })
+    }
+
+    fn is_watched(&self) -> bool {
+        self.is_watched
+    }
+}
+
+/// Two marketplaces that do not ask can rent one GPU at once. The host says yes to that by
+/// itself, and only if there are two.
+#[test]
+fn two_marketplaces_that_do_not_ask_take_a_yes_of_their_own() {
+    let answers = ANSWERS.replace("prices:", "  beta: { listing: later }\nprices:");
+    for (is_watched, second) in [(true, "beta"), (false, "beta"), (true, "none")] {
+        let kit = kit_with(false, vec![Box::new(Second { is_watched })]);
+        let host = host();
+        host.put(
+            "/answers",
+            if second == "beta" { &answers } else { ANSWERS },
+        );
+        let before = host.content();
+        let ran = run(&host, &kit, SETUP);
+        let is_asked = is_watched && second == "beta";
+        assert_eq!(ran.text().contains("Risk two-watched"), is_asked);
+        if !is_asked {
+            assert_eq!(ran.exit, Exit::Ok, "{}", ran.text());
+            continue;
+        }
+        assert_eq!(ran.exit, Exit::Attention);
+        ran.says("a GPU then has two renters. hostmux cannot prevent that.");
+        assert_same(&host.content(), &before, "the risk is open");
+
+        // At a terminal it is a question of its own, and another word than `yes` is a no.
+        for (word, exit) in [("no", Exit::Attention), ("yes", Exit::Ok)] {
+            let host = support::host();
+            let typed = [
+                "alpha beta",
+                "create",
+                "2027-03-01",
+                "0.10",
+                "0.42",
+                "later",
+                "",
+                "",
+                "yes",
+                word,
+                "yes",
+            ];
+            let ran = run_typing(&host, &kit, &["setup"], &typed);
+            assert_eq!(ran.exit, exit, "{}", ran.text());
+            assert_eq!(host.text(SETTINGS).is_some(), word == "yes");
+        }
+
+        let accepted = answers.replace("[alpha-reliability]", "[alpha-reliability, two-watched]");
+        host.put("/answers", &accepted);
+        let ran = run(&host, &kit, SETUP);
+        assert_eq!(ran.exit, Exit::Ok, "{}", ran.text());
+    }
 }
 
 /// The lines someone types for the same answers as the file's.

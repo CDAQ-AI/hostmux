@@ -24,7 +24,7 @@ It is open source, it runs on your own machine, and your marketplace keys never 
 
 A GPU listed on one marketplace earns nothing while that marketplace has no renter for it. Listing it on a second marketplace by hand risks a double booking, and a double booking is charged to the host.
 
-hostmux removes that risk. It keeps one answer to the question "who holds this GPU?" and acts on it everywhere, in seconds.
+hostmux removes that risk. It keeps one answer to the question "who holds this GPU?" and acts on it everywhere, in seconds. Between two marketplaces that both rent without asking first, [those seconds stay](docs/how-it-works.md#who-holds-a-gpu), and setup says so before you choose them.
 
 ## How it works
 
