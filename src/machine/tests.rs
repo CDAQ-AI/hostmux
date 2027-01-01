@@ -254,6 +254,10 @@ fn a_bare_command_gets_nothing_of_the_callers_environment() {
 
 /// Runs a script as an installer is run, in a directory of its own.
 fn long(script: &str, limit: Duration) -> (TempDir, Ended) {
+    long_within(script, limit, SHORT)
+}
+
+fn long_within(script: &str, limit: Duration, bounds: Bounds) -> (TempDir, Ended) {
     let temp = TempDir::new();
     let args = ["-c".to_owned(), script.to_owned(), "a-key".to_owned()];
     let long = Long {
@@ -264,7 +268,7 @@ fn long(script: &str, limit: Duration) -> (TempDir, Ended) {
         is_apart: false,
         log: None,
     };
-    let ended = run_within(&long, temp.path(), SHORT);
+    let ended = run_within(&long, temp.path(), bounds);
     (temp, ended.expect("it ran"))
 }
 
@@ -323,6 +327,105 @@ fn a_program_that_hangs_is_stopped_with_its_children() {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
+}
+
+/// The one that leads the group can end at the first signal, while what it started still tidies
+/// up. That has the same time, and nobody waits longer than it takes.
+#[test]
+fn what_a_program_started_has_time_to_end_too() {
+    let child = "trap 'sleep 1; echo tidy; exit 1' TERM; echo ready; while :; do sleep 0.01; done";
+    let bounds = Bounds {
+        grace: Duration::from_secs(40),
+        ..SHORT
+    };
+    // A busy computer may take longer to come to the trap than the first of them.
+    let limits = [300, 3_000, 15_000].map(Duration::from_millis);
+    let mut runs = limits.into_iter().map(|limit| {
+        let script = format!("({child}) & wait");
+        let start = Instant::now();
+        let ended = long_within(&script, limit, bounds).1;
+        (ended, start.elapsed().saturating_sub(limit))
+    });
+    let (ended, took) = runs
+        .find(|(ended, _)| !ended.output.is_empty())
+        .expect("one that came to its trap");
+    assert!(ended.is_stopped && !ended.is_good());
+    assert!(ended.output.contains("tidy\n"), "{}", ended.output);
+    assert!(took < Duration::from_secs(30), "{took:?}");
+}
+
+/// One that was stopped has failed, whatever it says of itself.
+#[test]
+fn a_program_that_was_stopped_and_ends_well_has_failed() {
+    let script = "trap 'exit 0' TERM; echo ready; while :; do sleep 0.01; done";
+    let limits = [300, 3_000, 15_000].map(Duration::from_millis);
+    let mut runs = limits.into_iter().map(|limit| long(script, limit).1);
+    let ended = runs.find(|ended| !ended.output.is_empty());
+    let ended = ended.expect("one that came to its trap");
+    assert_eq!((ended.status, ended.is_stopped), (Some(0), true));
+    assert!(!ended.is_good());
+}
+
+/// The time to tidy up is none to fill the disk.
+#[test]
+fn a_program_that_writes_on_while_it_tidies_up_is_ended() {
+    let writes = "while :; do echo more; sleep 0.01; done";
+    let script = format!("trap '{writes}' TERM; echo ready; while :; do sleep 0.01; done");
+    let bounds = Bounds {
+        grace: Duration::from_secs(40),
+        written: 20,
+        ..SHORT
+    };
+    let limits = [300, 3_000, 15_000].map(Duration::from_millis);
+    let mut runs = limits.into_iter().map(|limit| {
+        let start = Instant::now();
+        let ended = long_within(&script, limit, bounds).1;
+        (ended, start.elapsed().saturating_sub(limit))
+    });
+    let (ended, took) = runs
+        .find(|(ended, _)| ended.output.contains("more"))
+        .expect("one that came to its trap");
+    assert!(ended.is_stopped && ended.status.is_none(), "{ended:?}");
+    assert!(took < Duration::from_secs(30), "{took:?}");
+}
+
+/// If nobody can tell how the one that leads a group ended, the others do not go on. It ends by a
+/// signal here that has no name.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_group_that_cannot_be_looked_at_is_ended() {
+    let child = "trap '' TERM; echo ready > child; exec sleep 60";
+    let script = format!(
+        "({child}) & echo $! > number; trap 'kill -34 $$' TERM; until [ -s child ]; do sleep \
+         0.01; done; echo > ready; while :; do sleep 0.01; done"
+    );
+    let args = ["-c".to_owned(), script];
+    for limit in [300, 3_000, 15_000].map(Duration::from_millis) {
+        let temp = TempDir::new();
+        let long = Long {
+            program: "/bin/sh",
+            args: &args,
+            variables: &[],
+            limit,
+            is_apart: false,
+            log: None,
+        };
+        let ended = run_within(&long, temp.path(), SHORT);
+        if !temp.path().join("ready").exists() {
+            continue;
+        }
+        assert!(ended.is_err(), "{ended:?}");
+        let number = std::fs::read_to_string(temp.path().join("number")).expect("its number");
+        let stat = format!("/proc/{}/stat", number.trim());
+        let runs = || std::fs::read_to_string(&stat).is_ok_and(|it| !it.contains(") Z "));
+        let until = Instant::now() + Duration::from_secs(20);
+        while runs() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!runs(), "it goes on");
+        return;
+    }
+    panic!("it never came to its trap");
 }
 
 /// Nobody waits for what an installer leaves behind, and it is said that it is there.
