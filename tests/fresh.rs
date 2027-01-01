@@ -1580,6 +1580,17 @@ const STATES: &[Row] = {
             Stops("as a snap"),
             Stops("as a snap"),
         ),
+        // Alone that is no Docker: Kubernetes uses it too. So the snap is the only one.
+        (
+            Docker,
+            &["containerd.io"],
+            &[],
+            false,
+            None,
+            &["/snap/docker"],
+            Stops("as a snap"),
+            Stops("as a snap"),
+        ),
         (
             Docker,
             &["docker-ce-cli"],
@@ -1966,6 +1977,8 @@ fn a_package_in_part_beside_another_is_never_to_be_finished() {
             &[],
             What::Driver,
         ),
+        // It needs NVIDIA's packages, which would come over what the host built.
+        (What::Toolkit, &[], &["nvidia-docker2!"], &[], What::Driver),
     ] {
         for is_begun in [true, false] {
             let there = There {
