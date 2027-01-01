@@ -617,7 +617,7 @@ fn driver_fits(look: &dyn Look, there: &[&str], is_cut: bool) -> Result<(), Prob
 }
 
 /// Whether Docker is not there as a snap.
-fn no_snap(look: &dyn Look) -> Result<(), Probe> {
+pub(super) fn no_snap(look: &dyn Look) -> Result<(), Probe> {
     for path in ["/snap/docker", "/snap/bin/docker"] {
         if look.about(path).map_err(unknown(path))?.is_some() {
             return blocked(
