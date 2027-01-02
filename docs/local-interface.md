@@ -61,7 +61,7 @@ An error has a `code`, which does not change, and a `message` for a person. The 
 
 ## How long to wait
 
-A grant asks every marketplace, one after another, and waits its turn behind other requests. It takes seconds where a marketplace shows a block at once. Vast shows late whom a new block paused, so the first grant there takes 15 to 40 seconds. Set these timeouts:
+A grant asks every marketplace, one after another, and waits its turn behind other requests. It takes seconds where a marketplace shows a block at once. Vast shows late whom a new block paused, so the first grant there takes 15 to 40 seconds. On Lium a pause has to show for 12 seconds, so the first grant beside it takes some 15 seconds. Set these timeouts:
 
 | Operation | Timeout |
 | --- | --- |
