@@ -14,6 +14,7 @@ use super::{
     Options, REHEARSAL, Survey, Task, answers, book_of, can_install, change_machine, is_installed,
     key_of, needs_own_yes, preselected, show, survey, verify,
 };
+use crate::adapter;
 use crate::cli::{Exit, Session};
 use crate::clock::Clock;
 use crate::engine::change::{Change, Keys};
@@ -922,8 +923,7 @@ impl<'a> Wizard<'a> {
 
     /// What this marketplace tells its machines apart by.
     fn machine_kind(&self, name: &str) -> MachineKind {
-        let recipe = self.kit.recipe(name);
-        recipe.map_or(MachineKind::Number, Recipe::machine_kind)
+        adapter::machine_kind(name)
     }
 
     /// What the chosen marketplaces need. Those that need nothing are left out.

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use nix::pty::openpty;
 use nix::sys::termios::{LocalFlags, SetArg, tcgetattr, tcsetattr};
 
-use super::answers::{date, price};
+use super::answers::{self, date, price};
 use super::person::{ask_unseen, put_back, read_line, read_unseen, remember};
 use super::{absolute, options};
 
@@ -168,4 +168,27 @@ fn a_path_is_made_absolute_and_plain() {
     assert_eq!(absolute("/a/./b/../c").expect("a path"), "/a/c");
     assert_eq!(absolute("/../../a").expect("a path"), "/a");
     assert!(absolute("a").expect("a path").ends_with("/a"));
+}
+
+/// A build without a marketplace still knows what its `machine` is, and refuses the marketplace for
+/// what is true of it.
+#[test]
+fn a_build_without_lium_takes_its_node_id_and_says_what_is_missing() {
+    let list = include_str!("../../marketplaces.yaml");
+    let list = crate::recipe::list::read(list).expect("the list");
+    let kit = super::Kit::new(list, |_| false, Vec::new());
+    let read = |machine: &str| {
+        let text = format!(
+            "format: 1\nmarketplaces:\n  lium:\n    listing: keep\n    machine: {machine}\n"
+        );
+        answers::read(&text, &kit).map_err(|why| why.to_string())
+    };
+    let choices = read("0a1b2c3d-0000-4000-8000-000000000001").expect("answers");
+    let why = super::not_in_this_build(&kit, &choices).expect("a reason");
+    assert!(
+        why.contains("Lium") && why.contains("made without it"),
+        "{why}"
+    );
+    let why = read("7").expect_err("a number is no ID");
+    assert!(why.contains("the marketplace's ID"), "{why}");
 }

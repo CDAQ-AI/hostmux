@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::adapter;
 use crate::engine::host::{Found, Look};
 use crate::machine::Gpu;
 use crate::names::MachineKind;
@@ -159,7 +160,8 @@ fn choice(entry: &Entry, recipe: Option<&dyn Recipe>, node: &Node) -> Result<Cho
         });
     }
     if let Some(node) = fields.get("machine") {
-        let kind = recipe.map_or(MachineKind::Number, Recipe::machine_kind);
+        // A build without its recipe still says of it what is true.
+        let kind = adapter::machine_kind(&entry.name);
         let number = kind.typed(node.text("`machine`")?);
         choice.machine = Some(number.ok_or_else(|| node.wrong(machine(kind)))?);
     }
