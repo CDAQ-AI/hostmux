@@ -8,8 +8,10 @@
 #[cfg(feature = "clore")]
 pub mod clore;
 pub mod fake;
-#[cfg(any(feature = "vast", feature = "clore"))]
+#[cfg(any(feature = "vast", feature = "clore", feature = "lium"))]
 mod key;
+#[cfg(feature = "lium")]
+pub mod lium;
 #[cfg(test)]
 mod tests;
 #[cfg(feature = "vast")]
@@ -22,12 +24,17 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::names::{Class, GpuId, Marketplace};
+use crate::names::{Class, GpuId, MachineId, MachineKind, Marketplace};
 
 /// Every address on a network that an adapter may reach, with the marketplace
 /// it belongs to. A test sweeps the coordinator and the adapters and fails on
 /// any other. A build without an adapter does not reach its address.
-pub const DESTINATIONS: &[(&str, &str)] = &[("vast", "console.vast.ai"), ("clore", "api.clore.ai")];
+pub const DESTINATIONS: &[(&str, &str)] = &[
+    ("vast", "console.vast.ai"),
+    ("clore", "api.clore.ai"),
+    ("lium", "provider-api.lium.io"),
+    ("lium", "lium.io"),
+];
 
 /// How much of a machine a marketplace can be blocked on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,8 +84,8 @@ pub struct Observation {
 
 /// Renters who have some of these GPUs, and nobody says which.
 ///
-/// The coordinator compares the count with the GPUs that others surely have. It does not add up
-/// the counts of two marketplaces that both do not say which. There is only one such marketplace.
+/// The coordinator compares the count with the GPUs that others surely have, and the counts of all
+/// the marketplaces that do not say which with the GPUs that are left to them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Somewhere {
     /// The GPUs that it could be.
@@ -166,6 +173,9 @@ pub const CALL_LIMIT: Duration = Duration::from_secs(40);
 /// - **Any order.** The first call after a start may be an `unblock` with
 ///   nothing to keep, on a marketplace with no block at all. Every call may
 ///   come again.
+/// - **No answer twice.** The coordinator counts a renter as gone once two looks leave them out. An
+///   adapter that does not ask at each look gives an answer again only if an earlier one, a tick
+///   before it, said the same, and never after [`Adapter::ask_anew`].
 /// - **In time.** Every call returns within [`CALL_LIMIT`], whatever the
 ///   marketplace does. One that takes longer fails.
 pub trait Adapter: Send + Sync {
@@ -182,6 +192,15 @@ pub trait Adapter: Send + Sync {
     ///
     /// Says what is wrong. No hold is granted while it does.
     fn health(&self) -> Result<(), AdapterError>;
+
+    /// Nothing that the marketplace said before this moment counts any more. Who asks it at each
+    /// look does nothing here. It changes nothing, and waits for nothing.
+    fn ask_anew(&self) {}
+
+    /// Whether the last look went by an answer from before it. Nobody is granted a hold on one.
+    fn has_kept(&self) -> bool {
+        false
+    }
 
     /// Reads the marketplace's blocks on this machine and then its rentals. It
     /// changes nothing.
@@ -236,8 +255,8 @@ pub trait Adapter: Send + Sync {
 /// What the settings say about one watched marketplace.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct Options {
-    /// The marketplace's own number for this machine.
-    pub machine: Option<u64>,
+    /// The marketplace's own number or ID for this machine.
+    pub machine: Option<MachineId>,
     /// The file that holds the coordinator's key, and nothing else.
     pub key_file: Option<PathBuf>,
     /// Whether the host's earnings there are read.
@@ -247,6 +266,9 @@ pub struct Options {
     /// The coordinator's directory. It is not a setting of the marketplace's.
     #[serde(skip)]
     pub state_directory: Option<PathBuf>,
+    /// The coordinator watches no other marketplace. This is no setting either.
+    #[serde(skip)]
+    pub is_alone: bool,
 }
 
 /// More than any key is long.
@@ -290,6 +312,16 @@ impl KeyFile {
     }
 }
 
+/// What the settings have as the `machine` of a marketplace, whether this build has its adapter or
+/// not.
+#[must_use]
+pub fn machine_kind(marketplace: &str) -> MachineKind {
+    match marketplace {
+        "lium" => MachineKind::Node,
+        _ => MachineKind::Number,
+    }
+}
+
 /// The adapter for a marketplace, if this build has one.
 ///
 /// # Errors
@@ -305,6 +337,8 @@ pub fn find(
         vast::NAME => Some(vast::Vast::from_options(options).map(|vast| Box::new(vast) as _)),
         #[cfg(feature = "clore")]
         clore::NAME => Some(clore::Clore::from_options(options).map(|it| Box::new(it) as _)),
+        #[cfg(feature = "lium")]
+        lium::NAME => Some(lium::Lium::from_options(options).map(|it| Box::new(it) as _)),
         _ => {
             // Only an adapter has a use for them.
             let _ = options;

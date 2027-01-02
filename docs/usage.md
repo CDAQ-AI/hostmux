@@ -125,6 +125,7 @@ It shows its plan first, with the permission that the key needs, and changes not
 | --- | --- | --- |
 | Vast | Vast reports it for each day, split into GPUs, storage and traffic, with what it owes your account. [Nothing is estimated.](marketplaces/vast.md#earnings) | `billing_read` |
 | Clore.ai | Clore.ai does not report it. The coordinator [estimates it](marketplaces/clore.md#earnings): what each renter pays for a day, for the time that they were there, less the published fee. Always marked `~`. [In one currency](marketplaces/clore.md#earnings): the days on which renters paid in another have no figure, and `usage` says how many they are | Nothing more: the coordinator's key is enough |
+| Lium | [Each day's rentals, adjustments and idle pay](marketplaces/lium.md#earnings) of this node in one sum, in dollars, and the payments to your account. A day whose idle pay Lium does not know yet has no figure | Nothing more: the coordinator's key is enough. Lium gives the figures only to accounts that were made with an e-mail address or Google |
 
 hostmux cannot read what was earned on any other marketplace yet. Its hours are counted all the same, and `usage` and the page say that no earnings are read there.
 

@@ -243,7 +243,8 @@ pub struct DoubleBookingView {
 pub struct TooManyRentedView {
     /// The marketplace.
     pub marketplace: Marketplace,
-    /// The GPUs that others have. At least one of them is the one.
+    /// The GPUs that others have. At least one of them is the one. Where others do not say either
+    /// which they have, these are all that it could be.
     pub gpus: Vec<GpuId>,
 }
 

@@ -220,7 +220,8 @@ pub enum Alert {
     TooManyRented {
         /// The marketplace.
         marketplace: Marketplace,
-        /// The GPUs that somebody else has, at least one of them with a renter of it.
+        /// The GPUs that somebody else has, at least one of them with a renter of it. Where
+        /// another one does not say either, all that it could be.
         gpus: Vec<GpuId>,
     },
     /// Something is wrong with this marketplace, and holds are refused because of it.
@@ -777,6 +778,15 @@ impl Coordinator {
         self.settle(&mut desk);
     }
 
+    /// The same for somebody who is about to be given a GPU or to give one back: no marketplace's
+    /// answer from before counts.
+    fn look_anew(&self, desk: &mut Desk) -> Seen {
+        for adapter in &self.parts.adapters {
+            adapter.ask_anew();
+        }
+        self.look(desk)
+    }
+
     /// Reads everything. This is slow, so the state is not locked meanwhile.
     fn look(&self, desk: &mut Desk) -> Seen {
         let since = self.parts.clock.elapsed();
@@ -1144,6 +1154,7 @@ impl Coordinator {
                 found.push((Alert::Notice { marketplace, text }, is_seen));
             }
         }
+        found.extend(self.find_too_many_together(state));
         // A hold that leaves too few is met, whoever has the other GPUs.
         for (adapter, counted) in self.parts.adapters.iter().zip(&state.counted) {
             let marketplace = adapter.marketplace();
@@ -1168,6 +1179,61 @@ impl Coordinator {
             }
         }
         found
+    }
+
+    /// The same for all those together who do not say which GPUs their renters have: what each of
+    /// them counts may fit, and the sum not. The last of them is named, which has renters on more
+    /// GPUs than the others leave it.
+    fn find_too_many_together(&self, state: &State) -> Option<(Alert, bool)> {
+        let counted = self.parts.adapters.iter().zip(&state.counted);
+        let counted = counted.filter_map(|(it, counted)| Some((it.marketplace(), (*counted)?)));
+        let of = |name: &Marketplace| {
+            let name = name.clone();
+            state
+                .book
+                .rentals
+                .iter()
+                .filter(move |it| it.marketplace == name)
+        };
+        let silent: Vec<_> = counted
+            .filter(|(name, _)| of(name).any(|it| it.unplaced))
+            .collect();
+        let (last, _) = silent.last().filter(|_| silent.len() > 1)?;
+        let is_silent = |name: &Marketplace| silent.iter().any(|(it, _)| *it == name);
+        let could_be: BTreeSet<&GpuId> = silent
+            .iter()
+            .flat_map(|(name, _)| of(name).map(|it| &it.gpu))
+            .collect();
+        // Whoever else surely has one of them leaves one less.
+        let holds = state.book.holds.iter();
+        let holds = holds.filter(|hold| hold.has_someone() && !is_silent(&hold.marketplace));
+        let held = holds.flat_map(|hold| hold.gpus.iter().map(|gpu| (gpu, true)));
+        let rented = state.book.rentals.iter();
+        let rented = rented.filter(|it| !it.unplaced && !is_silent(&it.marketplace));
+        let rented = rented.map(|it| (&it.gpu, it.is_shown()));
+        let others: BTreeSet<(&GpuId, bool)> = held
+            .chain(rented)
+            .filter(|(gpu, _)| could_be.contains(gpu))
+            .collect();
+        let has = |only_shown: bool| {
+            let others = others
+                .iter()
+                .filter(|(_, is_shown)| *is_shown || !only_shown);
+            others.map(|(gpu, _)| gpu).collect::<BTreeSet<_>>().len()
+        };
+        let count: usize = silent.iter().map(|(_, it)| it.count).sum();
+        if count + has(false) <= could_be.len() {
+            return None;
+        }
+        let latest: usize = silent.iter().map(|(_, it)| it.latest).sum();
+        let is_answer = |name: &Marketplace| of(name).any(|it| it.unplaced && !it.missed);
+        let is_seen =
+            silent.iter().all(|(name, _)| is_answer(name)) && latest + has(true) > could_be.len();
+        let alert = Alert::TooManyRented {
+            marketplace: (*last).clone(),
+            gpus: could_be.into_iter().cloned().collect(),
+        };
+        Some((alert, is_seen))
     }
 
     /// Tells the host of each GPU that has gone while someone has it: once when
@@ -1402,7 +1468,7 @@ impl Coordinator {
         }
 
         // Step 1: refuse if any of the GPUs is held or in use.
-        let seen = self.look(&mut desk);
+        let seen = self.look_anew(&mut desk);
         let admitted = {
             let mut state = self.state();
             self.absorb(&desk, &mut state, &seen);
@@ -1436,9 +1502,16 @@ impl Coordinator {
         // is missing there: this hold is not granted without it.
         desk.hurry();
         self.settle(&mut desk);
+        let mut is_anew = true;
         loop {
-            // Step 3: read again what they report and what is running.
-            let seen = self.look(&mut desk);
+            // Step 3: read again what they report and what is running. Who waits for a renter to go
+            // looks often, and a marketplace may keep its answer meanwhile. None that is kept grants
+            // anything.
+            let seen = match std::mem::take(&mut is_anew) {
+                true => self.look_anew(&mut desk),
+                false => self.look(&mut desk),
+            };
+            let has_kept = self.parts.adapters.iter().any(|it| it.has_kept());
             // Step 4: grant, or undo.
             let verdict = {
                 let mut state = self.state();
@@ -1464,6 +1537,10 @@ impl Coordinator {
                             false => Refusal::BlockUnconfirmed,
                         })
                     }
+                    Verdict::Clear if has_kept => {
+                        is_anew = true;
+                        Verdict::Waiting
+                    }
                     Verdict::Clear => match self.grant(&mut state, &id) {
                         Ok(view) => Verdict::Granted(view),
                         Err(refusal) => Verdict::Refused(refusal),
@@ -1480,6 +1557,7 @@ impl Coordinator {
                     self.undo(&mut desk, &id, refusal);
                     return Err(refusal);
                 }
+                Verdict::Clear | Verdict::Waiting if is_anew => continue,
                 Verdict::Clear | Verdict::Waiting => {}
             }
             if !displaces {
@@ -1869,7 +1947,7 @@ impl Coordinator {
         releasable(&self.state(), caller, id, outcome)?;
         // A renter who came since the last tick counts, and so does what the
         // marketplaces report now. One that does not answer stops no release.
-        let seen = self.look(&mut desk);
+        let seen = self.look_anew(&mut desk);
         let released = {
             let mut state = self.state();
             self.absorb(&desk, &mut state, &seen);
@@ -1923,7 +2001,7 @@ impl Coordinator {
                 .map(|adapter| Need::of(&state, adapter.marketplace(), adapter.scope()))
                 .collect()
         };
-        let seen = self.look(desk);
+        let seen = self.look_anew(desk);
         let end = self.end_of(hold, &seen, &needs);
         let proof = match (rehearsal, end, outcome) {
             (true, End::Wrong, _) | (true, _, Some(Outcome::Failed)) => Some(Proof::Failed),

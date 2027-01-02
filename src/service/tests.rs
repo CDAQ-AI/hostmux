@@ -1,7 +1,7 @@
 use std::io;
 use std::sync::Arc;
 
-use super::{Fault, SETTINGS, SOCKET, STATE_DIRECTORY, parts, read_settings};
+use super::{Fault, SETTINGS, SOCKET, STATE_DIRECTORY, parts, read_settings, read_settings_with};
 use crate::coordinator::book::{Book, Storage};
 use crate::coordinator::drift::Finding;
 use crate::coordinator::{Alert, Alerts, Caller, Priority};
@@ -100,6 +100,42 @@ fn a_marketplace_this_build_cannot_watch_stops_the_start() {
             "adapter for the marketplace in entry 1 of `watched`".to_owned()
         ))
     );
+}
+
+/// Each marketplace has one kind of ID for a machine, and the other kind stops the start. So it is
+/// in every build, whatever adapters that has.
+#[test]
+fn each_marketplace_has_its_own_kind_of_machine() {
+    let node = r#""0a1b2c3d-0000-4000-8000-000000000001""#;
+    let number = "is not a whole number";
+    let id = "is not the marketplace's ID for a machine";
+    for (name, machine, why) in [
+        ("vast", node, Some(number)),
+        ("clore", node, Some(number)),
+        ("vast", r#""7""#, Some(number)),
+        ("vast", "7", None),
+        ("clore", "7", None),
+        ("lium", "7", Some(id)),
+        ("lium", r#""7""#, Some(id)),
+        ("lium", node, None),
+    ] {
+        // Whichever of the two comes first.
+        for text in [
+            format!(r#"{{"marketplace":"{name}","machine":{machine}}}"#),
+            format!(r#"{{"machine":{machine},"marketplace":"{name}"}}"#),
+        ] {
+            let text = format!(r#"{{"format":1,"watched":[{text}]}}"#);
+            let said = match read_settings(&text) {
+                Err(Fault::Wrong(why) | Fault::NotBuilt(why)) => why,
+                Ok(_) => panic!("no adapter starts without a key"),
+            };
+            let what = "`machine` in an entry of `watched`";
+            match why {
+                Some(why) => assert!(said.contains(what) && said.contains(why), "{said}"),
+                None => assert!(!said.contains(what), "{said}"),
+            }
+        }
+    }
 }
 
 /// Vast's options are read, and a key file that is not there stops the start.
@@ -322,4 +358,21 @@ fn the_checks_say_whom_each_step_serves() {
             .iter()
             .all(|check| matches!((check.probe)(), Finding::Unclear(_)))
     );
+}
+
+/// Only an adapter with no other one beside it may ask its marketplace less often.
+#[test]
+fn an_adapter_is_told_whether_it_is_the_only_one() {
+    for (watched, expected) in [(r#""a""#, vec![true]), (r#""a","b""#, vec![false, false])] {
+        let text = format!(
+            r#"{{"format":1,"cooperating":[{{"marketplace":"c","uid":5}}],"watched":[{watched}]}}"#
+        );
+        let seen = std::cell::RefCell::new(Vec::new());
+        let read = read_settings_with(&text, &|_, options| {
+            seen.borrow_mut().push(options.is_alone);
+            Some(Ok(()))
+        });
+        assert!(read.is_ok());
+        assert_eq!(seen.into_inner(), expected);
+    }
 }

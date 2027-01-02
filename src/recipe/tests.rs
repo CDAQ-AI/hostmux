@@ -247,3 +247,16 @@ fn a_look_again_tells_the_three_answers_apart() {
     host.break_down("/etc/passwd");
     assert!(matches!(user.look(&host), Finding::Unclear(_)));
 }
+
+/// What setup takes for a marketplace's machine is what the coordinator's settings have.
+#[test]
+fn a_recipe_and_the_settings_have_the_same_kind_of_machine() {
+    let kit = Kit::of_this_build();
+    for entry in &kit.marketplaces {
+        let Some(recipe) = kit.recipe(&entry.name) else {
+            continue;
+        };
+        let kind = crate::adapter::machine_kind(&entry.name);
+        assert_eq!(recipe.machine_kind(), kind, "{}", entry.name);
+    }
+}

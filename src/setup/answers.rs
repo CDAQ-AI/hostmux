@@ -5,8 +5,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::adapter;
 use crate::engine::host::{Found, Look};
 use crate::machine::Gpu;
+use crate::names::MachineKind;
 use crate::recipe::list::{Entry, Kind, State};
 use crate::recipe::{
     Advanced, Amount, Choice, Choices, KeySource, Kit, ListingChoice, Priority, Recipe, TWO_WATCHED,
@@ -158,8 +160,10 @@ fn choice(entry: &Entry, recipe: Option<&dyn Recipe>, node: &Node) -> Result<Cho
         });
     }
     if let Some(node) = fields.get("machine") {
-        let number = machine(node.text("`machine`")?);
-        choice.machine = Some(number.ok_or_else(|| node.wrong(MACHINE))?);
+        // A build without its recipe still says of it what is true.
+        let kind = adapter::machine_kind(&entry.name);
+        let number = kind.typed(node.text("`machine`")?);
+        choice.machine = Some(number.ok_or_else(|| node.wrong(machine(kind)))?);
     }
     if let Some(node) = fields.get("ports") {
         let range = ports(node.text("`ports`")?);
@@ -257,13 +261,16 @@ fn date_of(node: &Node) -> Result<String, Wrong> {
     date(text).ok_or_else(|| node.wrong(DATE))
 }
 
-/// What a marketplace's number for a machine looks like.
-pub const MACHINE: &str = "`machine` is the marketplace's number for this machine, above 0";
-
-/// That number, if it is one.
+/// What a marketplace's number for a machine looks like, or its ID.
 #[must_use]
-pub fn machine(text: &str) -> Option<u64> {
-    text.trim().parse().ok().filter(|number| *number > 0)
+pub const fn machine(kind: MachineKind) -> &'static str {
+    match kind {
+        MachineKind::Number => "`machine` is the marketplace's number for this machine, above 0",
+        MachineKind::Node => {
+            "`machine` is the marketplace's ID for this machine, such as \
+             00000000-0000-4000-8000-000000000000"
+        }
+    }
 }
 
 /// What a range of ports looks like.

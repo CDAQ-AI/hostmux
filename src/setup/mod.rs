@@ -1148,8 +1148,12 @@ fn ask_one(
     // One that is connected has its entry already, with the number.
     let mut choice = choices.chosen.remove(&entry.name).unwrap_or_default();
     if choice.machine.is_none() && recipe.asks_for_number(look) {
-        let question = format!("{title}'s number for this machine, which its console shows?");
-        let machine = ask_until(session, &question, answers::MACHINE, answers::machine)?;
+        let kind = recipe.machine_kind();
+        let called = kind.called();
+        let question = format!("{title}'s {called} for this machine, which its console shows?");
+        let machine = ask_until(session, &question, answers::machine(kind), |text| {
+            kind.typed(text)
+        })?;
         if machine.is_none() {
             return left();
         }

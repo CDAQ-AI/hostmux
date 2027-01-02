@@ -11,13 +11,15 @@ pub(crate) mod base;
 pub mod clore;
 pub(crate) mod goes_by;
 pub mod list;
+#[cfg(feature = "lium")]
+pub mod lium;
 pub mod machine;
 mod start;
 #[cfg(test)]
 mod tests;
 #[cfg(feature = "vast")]
 pub mod vast;
-#[cfg(any(feature = "vast", feature = "clore"))]
+#[cfg(any(feature = "vast", feature = "clore", feature = "lium"))]
 mod watched;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,6 +40,7 @@ use crate::engine::host::{Found, Look};
 use crate::engine::listing::{NotMade, Offer, Term};
 use crate::engine::record::{Listing, Record};
 use crate::engine::{Phase, Probe, Read, Step};
+use crate::names::{MachineId, MachineKind};
 use crate::release::Place;
 use crate::secret::Secret;
 use crate::service;
@@ -128,8 +131,8 @@ impl std::fmt::Debug for KeySource {
 pub struct Choice {
     /// Its listing.
     pub listing: Option<ListingChoice>,
-    /// The marketplace's number for this machine, if the host gave it.
-    pub machine: Option<u64>,
+    /// The marketplace's number or ID for this machine, if the host gave it.
+    pub machine: Option<MachineId>,
     /// The first and the last of the ports that its own installer is given.
     pub ports: Option<(u16, u16)>,
     /// What the host commits to, by name.
@@ -448,6 +451,12 @@ pub trait Recipe: Send + Sync {
     #[cfg(feature = "usage")]
     fn earnings(&self) -> Option<ReadsEarnings> {
         None
+    }
+
+    /// What the marketplace tells its machines apart by. The settings of the coordinator have the
+    /// same: [`crate::adapter::machine_kind`].
+    fn machine_kind(&self) -> MachineKind {
+        MachineKind::Number
     }
 
     /// Whether the host has to say which machine this is.
@@ -1025,6 +1034,8 @@ fn recipes() -> Vec<Box<dyn Recipe>> {
         Box::new(vast::VastRecipe::of_this_build()),
         #[cfg(feature = "clore")]
         Box::new(clore::CloreRecipe::of_this_build()),
+        #[cfg(feature = "lium")]
+        Box::new(lium::LiumRecipe::of_this_build()),
     ]
 }
 
@@ -1054,5 +1065,11 @@ fn listing(entry: &Entry, recipe: &dyn Recipe, choice: &Choice) -> Option<Listin
 /// The build setting of each marketplace. One without a setting is in every
 /// build.
 fn is_in_this_build(name: &str) -> bool {
-    (name != "vast" || cfg!(feature = "vast")) && (name != "clore" || cfg!(feature = "clore"))
+    let settings = [
+        ("vast", cfg!(feature = "vast")),
+        ("clore", cfg!(feature = "clore")),
+        ("lium", cfg!(feature = "lium")),
+    ];
+    let mut settings = settings.iter();
+    settings.all(|(it, is_in)| *it != name || *is_in)
 }

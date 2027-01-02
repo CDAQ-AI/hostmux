@@ -938,6 +938,7 @@ fn the_questions_come_in_their_order() {
         assert!(list.field(&format!("of:{name}")).is_none(), "{name}");
     }
     list.says("Coming soon").says("Gamma");
+    list.says("This build cannot connect these yet");
     let wrong = [
         ("listing:alpha", "create"),
         ("price:0", "free"),

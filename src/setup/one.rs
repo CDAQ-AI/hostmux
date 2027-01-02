@@ -15,11 +15,13 @@ use super::{
     LEFT, Options, Survey, Verb, ask_one, ask_rehearsal, attention, exit_of, nobody_else, show,
     survey,
 };
+use crate::adapter;
 use crate::cli::{Exit, Session};
 use crate::engine::change::{Change, Keys};
 use crate::engine::host::Look;
 use crate::engine::record::{Record, State as Written};
 use crate::engine::{Phase, Probe, Step};
+use crate::names::MachineId;
 use crate::recipe::goes_by::GoesBy;
 use crate::recipe::list::{Entry, State};
 use crate::recipe::machine::NAME;
@@ -364,9 +366,10 @@ impl One {
                 .recipe(&self.name)
                 .is_some_and(|recipe| recipe.asks_for_number(look));
             if let (true, None, Some(Setting::Watched(entry) | Setting::Cooperating(entry))) =
-                (is_asked, choice.machine, &choice.setting)
+                (is_asked, &choice.machine, &choice.setting)
             {
-                choice.machine = entry.get("machine").and_then(Value::as_u64);
+                choice.machine = MachineId::of_entry(entry)
+                    .filter(|it| adapter::machine_kind(&self.name).has(it));
             }
         }
         Choices {

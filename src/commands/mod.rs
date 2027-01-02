@@ -165,8 +165,9 @@ The answers file is YAML. Only `format` and `marketplaces` are always needed:
   accept_risks: []                  # each risk by its id
   accept_installs: []               # each step that installs something, by its name
 
-`machine`, beside `listing`, is for a marketplace's number for this machine that setup
-cannot find, as on Clore.ai. docs/marketplaces/clore.md has the other values there.
+`machine`, beside `listing`, is for a marketplace's number or ID for this machine that
+setup cannot find, as on Clore.ai and Lium. Their pages in docs/marketplaces have the
+other values there.
 `installer_may_report` is read and does nothing in this build. With
 `look_for_newer_version: true`, `status` asks GitHub each time whether there is a newer
 version, in a build that can fetch one. `hostmux check --json` says of each marketplace

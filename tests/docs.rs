@@ -460,6 +460,32 @@ fn the_page_on_clore_says_what_the_adapter_does() {
     assert!(read("docs/setup.md").contains("| `install-clore` |"));
 }
 
+#[cfg(feature = "lium")]
+#[test]
+fn the_page_on_lium_says_what_the_adapter_does() {
+    let page = read("docs/marketplaces/lium.md");
+    let (_, table) = page.split_once("<!-- calls:start -->").expect("the start");
+    let (table, _) = table.split_once("<!-- calls:end -->").expect("the end");
+    let rows: Vec<&str> = table
+        .lines()
+        .filter(|line| line.starts_with("| `"))
+        .collect();
+    let expected: Vec<String> = hostmux::adapter::lium::CALLS
+        .iter()
+        .map(|(method, path, purpose)| format!("| `{method} {path}` | {purpose} |"))
+        .collect();
+    assert_eq!(rows, expected);
+    for says in [
+        "only Lium and its renters may use the node's GPUs",
+        "breaks this rule as it is written",
+        "never hides another rental, process, container or marketplace from Lium's checks",
+        hostmux::adapter::lium::NOTE,
+        "It has not yet run against Lium itself",
+    ] {
+        assert!(page.contains(says), "{says}");
+    }
+}
+
 /// The one call for earnings is in the page's table, with the permission and the key for it. So
 /// is what the page on usage says of each option.
 #[cfg(all(feature = "vast", feature = "usage"))]
@@ -865,6 +891,7 @@ fn the_documents_hide_no_power_and_claim_no_permission() {
         "marketplaces.yaml",
         "docs/marketplaces/vast.md",
         "docs/marketplaces/clore.md",
+        "docs/marketplaces/lium.md",
     ] {
         assert!(!read(page).contains("own rule"), "{page}");
     }

@@ -117,10 +117,10 @@ impl Scene {
     fn kit(&self) -> Kit {
         let text = include_str!("../marketplaces.yaml");
         let recipe = VastRecipe::new(&self.vast.address(), self.clock.clone(), Pace::default());
-        // As in a release, which is made without Clore.ai.
+        // As in a release, which is made without Clore.ai and Lium.
         let mut kit = Kit::new(
             list::read(text).expect("the list"),
-            |name| name != "clore",
+            |name| !["clore", "lium"].contains(&name),
             vec![Box::new(recipe)],
         );
         // Every build asks the same questions here.
@@ -333,9 +333,18 @@ fn the_page_offers_what_this_build_connects() {
     let text = list.text();
     let later = text.split_once("Coming soon").expect("the others").1;
     assert!(later.contains("CDAQ") && !later.contains("Vast"), "{later}");
-    assert!(later.contains("Clore.ai"), "{later}");
+    assert!(
+        later.contains("Clore.ai") && later.contains("Lium"),
+        "{later}"
+    );
     list.says("nobody can rent the others on Vast");
-    // The page has as few words with the real list. Clore.ai takes seven of them.
+    // Why is said once, and each that comes later takes its name alone. So the page has as few
+    // words with the real list.
+    assert!(
+        later.contains("This build cannot connect these yet"),
+        "{later}"
+    );
+    assert!(!later.contains("made without"), "{later}");
     let main = list.body.split_once("<main").expect("the content").1;
     let main = format!("<main{}", main.split_once("</main>").expect("its end").0);
     let words = page::words(&main, false);
@@ -583,8 +592,13 @@ fn the_machines_number_is_the_softwares_or_the_hosts() {
     run.says("marketplaces.vast.machine");
     scene.host.put("/answers", &with("4100"));
     assert_eq!(scene.run(DRY).exit, Exit::Ok);
-    scene.host.put("/answers", &with("0"));
-    assert_eq!(scene.run(DRY).exit, Exit::Failed);
+    // Another marketplace's kind of ID is as little a number of Vast's as 0 is.
+    for other in ["0", "0a1b2c3d-0000-4000-8000-000000000001"] {
+        scene.host.put("/answers", &with(other));
+        let run = scene.run(DRY);
+        assert_eq!(run.exit, Exit::Failed);
+        run.says("`machine` is the marketplace's number for this machine, above 0");
+    }
     // A file that cannot be understood is no number.
     scene.host.put(NUMBER_FILE, "41 00");
     scene.host.put("/answers", &with("4100"));

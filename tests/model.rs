@@ -64,9 +64,15 @@ fn set_up(seed: u64) -> Play {
     let mut dice = Dice::new(seed);
     let gpus = 1 + u32::try_from(dice.roll(4)).expect("a small number");
     let markets = 1 + dice.roll(3);
-    let scopes: Vec<Scope> = (0..markets)
+    let mut scopes: Vec<Scope> = (0..markets)
         .map(|_| [Scope::Gpu, Scope::Gpu, Scope::Machine][dice.roll(3)])
         .collect();
+    // Two that both do not say which GPU is rented: what they count is only too much together.
+    let mut two = Dice::new(seed.rotate_left(8) ^ 0x3C6E_F372);
+    let are_two_quiet = markets > 1 && two.once_in(4);
+    if are_two_quiet {
+        scopes[..2].fill(Scope::Machine);
+    }
     // Few things go wrong in one history, so that each fault is seen alone too.
     let mut some = |rates: &[usize]| match dice.roll(3) {
         0 => rates[dice.roll(rates.len())],
@@ -85,8 +91,9 @@ fn set_up(seed: u64) -> Play {
     let priority = PRIORITIES[dice.roll(PRIORITIES.len())];
     let stage = Arc::new(Stage::new(seed, gpus, &scopes, rates));
     let mut quiet = Dice::new(seed.rotate_left(48) ^ 0x1F83_D9AB);
-    for (market, scope) in stage.markets.iter().zip(&scopes) {
-        if *scope == Scope::Machine && quiet.once_in(2) {
+    for (index, (market, scope)) in stage.markets.iter().zip(&scopes).enumerate() {
+        let is_quiet = *scope == Scope::Machine && quiet.once_in(2);
+        if is_quiet || (are_two_quiet && index < 2) {
             market.keep_quiet(&stage.gpus.iter().cloned().collect());
         }
     }

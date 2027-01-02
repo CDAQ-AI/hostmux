@@ -42,6 +42,8 @@ pub struct Faults {
     /// GPUs that the marketplace blocks along with any other, and cannot let
     /// go on their own.
     pub blocks_too: BTreeSet<GpuId>,
+    /// It says what it said last, until somebody asks it anew.
+    pub keeps_answers: bool,
 }
 
 type Hook = Box<dyn FnOnce(&FakeAdapter) + Send>;
@@ -60,6 +62,9 @@ struct Inner {
     /// Those of which it says so all the same, as by a container that runs there.
     names: BTreeSet<GpuId>,
     notices: Vec<String>,
+    /// What it said last, and whether that was from before.
+    said: Option<Said>,
+    has_kept: bool,
     faults: Faults,
     calls: Vec<Call>,
     before_block: VecDeque<Hook>,
@@ -282,6 +287,14 @@ impl Adapter for FakeAdapter {
         self.scope
     }
 
+    fn ask_anew(&self) {
+        self.inner().said = None;
+    }
+
+    fn has_kept(&self) -> bool {
+        self.inner().has_kept
+    }
+
     fn health(&self) -> Result<(), AdapterError> {
         answer(self.inner().faults.health.as_ref())
     }
@@ -295,8 +308,13 @@ impl Adapter for FakeAdapter {
         if let Some(hook) = hook {
             hook(self);
         }
-        let (rentals, somewhere, blocked) = self.say(self.rentals(), blocked);
+        let said = self.say(self.rentals(), blocked);
         let mut inner = self.inner();
+        let kept = inner.said.take().filter(|_| inner.faults.keeps_answers);
+        inner.has_kept = kept.is_some();
+        let said = kept.unwrap_or(said);
+        inner.said = Some(said.clone());
+        let (rentals, somewhere, blocked) = said;
         Ok(Observation {
             rentals,
             somewhere,

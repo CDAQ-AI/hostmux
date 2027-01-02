@@ -673,7 +673,9 @@ components:
               marketplace: { $ref: "#/components/schemas/Marketplace" }
               gpus:
                 type: array
-                description: The GPUs that others have. At least one of them is taken twice.
+                description: |
+                  The GPUs that others have, or can have if those do not say which either. At
+                  least one of them is taken twice.
                 items: { $ref: "#/components/schemas/GpuId" }
         machine_error:
           type: [string, "null"]

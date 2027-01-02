@@ -1154,6 +1154,115 @@ fn a_renter_of_a_part_is_a_double_booking_only_if_it_must_be_one() {
         .expect("released");
 }
 
+/// Two marketplaces that both do not say which. What each counts fits, and the sum does not.
+#[test]
+fn two_who_do_not_say_which_are_counted_together() {
+    let world = World::new(3, &[Scope::Machine, Scope::Machine, Scope::Gpu]);
+    let all = world.gpus(&[0, 1, 2]);
+    world.markets[0].keep_quiet(&all);
+    world.markets[1].keep_quiet(&all);
+    let mut coordinator = world.start();
+    let rent = |market: usize, slot| {
+        world.markets[market].rent_through_a_block(&world.gpu(slot), Class::OnDemand);
+    };
+    let nobody_is_given_one = |coordinator: &Coordinator| {
+        for slot in 0..3 {
+            let asked = coordinator.create_hold(&cdaq(), &world.request("x", &[slot]));
+            assert_eq!(refusal(asked), Refusal::GpuHeld);
+        }
+        assert_eq!(world.markets[2].blocked(), all);
+    };
+    rent(0, 0);
+    rent(1, 1);
+    rent(1, 2);
+    for _ in 0..2 {
+        tick_later(&world, &coordinator);
+    }
+    // Three fit on three.
+    assert_eq!(coordinator.report().too_many_rented, []);
+    assert_eq!(world.alerts.take(), []);
+    nobody_is_given_one(&coordinator);
+
+    rent(0, 1);
+    for _ in 0..3 {
+        tick_later(&world, &coordinator);
+    }
+    let told = Alert::TooManyRented {
+        marketplace: name("watched-2"),
+        gpus: all.iter().cloned().collect(),
+    };
+    assert_eq!(world.alerts.take(), std::slice::from_ref(&told));
+    let many = json!([{ "marketplace": "watched-2", "gpus": all }]);
+    assert_eq!(json!(coordinator.report().too_many_rented), many);
+    nobody_is_given_one(&coordinator);
+    // One look that counts fewer takes nothing back.
+    world.markets[0].finish(&world.gpu(1));
+    tick_later(&world, &coordinator);
+    assert_eq!(json!(coordinator.report().too_many_rented), many);
+    tick_later(&world, &coordinator);
+    assert_eq!(coordinator.report().too_many_rented, []);
+    assert_eq!(world.alerts.take(), []);
+    nobody_is_given_one(&coordinator);
+
+    // A third one who does say leaves them one less.
+    world.markets[2].rent_through_a_block(&world.gpu(0), Class::OnDemand);
+    tick_later(&world, &coordinator);
+    assert!(world.alerts.take().contains(&told));
+    // After a restart it is told once both have answered.
+    world.markets[0].fault(|faults| faults.observe = unreachable());
+    coordinator = world.start();
+    coordinator.tick();
+    assert!(!world.alerts.take().contains(&told));
+    world.markets[0].fault(|faults| faults.observe = None);
+    tick_later(&world, &coordinator);
+    assert!(world.alerts.take().contains(&told));
+}
+
+/// Only what the last answers show is told. What an earlier one showed is kept for one look, and
+/// together with a new renter it can come to more than there ever was.
+#[test]
+fn a_renter_who_left_as_another_came_is_not_one_too_many() {
+    type Move<'a> = (&'a [usize], &'a [(usize, usize)], &'a [usize]);
+    let moves: [Move; 2] = [
+        // One of two leaves the first, and the second gets another one.
+        (&[1], &[(1, 1)], &[]),
+        // All leave the first. The second has too many beside the third, and the first no part.
+        (&[0, 1], &[(1, 1), (2, 0), (2, 1)], &[0, 1]),
+    ];
+    for (gone, come, beside) in moves {
+        let world = World::new(3, &[Scope::Machine, Scope::Machine, Scope::Gpu]);
+        let all = world.gpus(&[0, 1, 2]);
+        world.markets[0].keep_quiet(&all);
+        world.markets[1].keep_quiet(&all);
+        let coordinator = world.start();
+        let rent = |market: usize, slot| {
+            world.markets[market].rent_through_a_block(&world.gpu(slot), Class::OnDemand);
+        };
+        rent(0, 0);
+        rent(0, 1);
+        rent(1, 2);
+        for _ in 0..2 {
+            tick_later(&world, &coordinator);
+        }
+        assert_eq!(world.alerts.take(), []);
+
+        for slot in gone {
+            world.markets[0].finish(&world.gpu(*slot));
+        }
+        for (market, slot) in come {
+            rent(*market, *slot);
+        }
+        tick_later(&world, &coordinator);
+        let mut told = world.alerts.take();
+        told.retain(|alert| matches!(alert, Alert::TooManyRented { .. }));
+        let alone = (!beside.is_empty()).then(|| Alert::TooManyRented {
+            marketplace: name("watched-2"),
+            gpus: world.gpus(beside).into_iter().collect(),
+        });
+        assert_eq!(told, Vec::from_iter(alone));
+    }
+}
+
 /// A marketplace that says at times which GPU a renter has, and at times does not.
 #[test]
 fn a_double_booking_stays_until_two_looks_did_not_show_it() {
@@ -2230,6 +2339,31 @@ mod displacing {
         assert_eq!(hold.since.to_string(), "2026-01-01T00:00:02Z");
         assert_eq!(world.disk.book().holds.len(), 1);
         assert_eq!(world.markets[0].blocked(), world.gpus(&[0]));
+    }
+
+    /// Who waits looks often, and what a marketplace said before that may be kept meanwhile. That
+    /// grants nothing.
+    #[test]
+    fn nobody_who_waited_is_granted_a_hold_on_a_kept_answer() {
+        for comes_back in [false, true] {
+            let world = world(1);
+            let coordinator = world.start();
+            let (market, gpu) = (world.markets[0].clone(), world.gpu(0));
+            assert!(market.rent(&gpu, Class::Interruptible));
+            world.machine.start_process(&gpu);
+            let machine = world.machine.clone();
+            let renting = market.clone();
+            // It said that the renter has gone, and only their process is still there.
+            world.clock.during_sleep(move || {
+                renting.fault(|faults| faults.keeps_answers = true);
+                if comes_back {
+                    renting.rent_through_a_block(&gpu, Class::OnDemand);
+                }
+                machine.stop_process(&gpu);
+            });
+            let asked = coordinator.create_hold(&cdaq(), &patient(&world, "a", &[0]));
+            assert_eq!(asked.is_err(), comes_back, "{asked:?}");
+        }
     }
 
     #[test]

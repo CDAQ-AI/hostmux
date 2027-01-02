@@ -1632,7 +1632,7 @@ fn a_listing_that_is_kept_is_named_at_the_end_and_never_ended() {
 }
 
 /// The product's own kit, in every build: CDAQ, which it cannot connect yet, and
-/// Vast and Clore.ai, each if it has the adapter.
+/// Vast, Clore.ai and Lium, each if it has the adapter.
 #[test]
 fn the_products_own_list_and_plan() {
     let kit = Kit::of_this_build();
@@ -1650,6 +1650,11 @@ fn the_products_own_list_and_plan() {
         run.says("3. [ ] Clore.ai risk clore-key");
     } else {
         run.says("3. [ ] Clore.ai. Clore.ai is coming soon and cannot be chosen yet");
+    }
+    if cfg!(feature = "lium") {
+        run.says("risk lium-gpu-use: Lium: \"only Lium and its renters may use the node's GPUs.");
+    } else {
+        run.says("4. [ ] Lium. Lium is coming soon and cannot be chosen yet");
     }
     let json = support::run(&host, &kit, &["check", "--json"]);
     assert_eq!(json.out.lines().count(), 1);

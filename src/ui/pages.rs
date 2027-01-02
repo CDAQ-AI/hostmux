@@ -914,9 +914,10 @@ pub(super) fn words(row: &Row) -> Html {
     ])
 }
 
-/// The marketplaces that cannot be connected, in two groups.
+/// The marketplaces that cannot be connected, in two groups. What is so for each one that comes
+/// later is said once, so that the page stays short however many there are.
 pub(super) fn others(rows: &[Row]) -> Html {
-    let group = |id: &str, title: &str, never_shares: bool| {
+    let group = |id: &str, title: &str, says: Option<&str>, never_shares: bool| {
         let rows = rows.iter().filter(|row| !row.can_be_chosen);
         let rows = rows.filter(|row| row.never_shares == never_shares);
         let rows: Vec<Html> = rows.map(words).collect();
@@ -924,13 +925,23 @@ pub(super) fn others(rows: &[Row]) -> Html {
             el(
                 "section",
                 &[("aria-labelledby", id)],
-                Html::from([el("h2", &[("id", id)], title), list("later", rows)]),
+                Html::from([
+                    el("h2", &[("id", id)], title),
+                    says.map(|says| el("p", &[("class", "hint")], says)).into(),
+                    list("later", rows),
+                ]),
             )
         })
     };
     Html::from([
-        group("later", "Coming soon", false).into(),
-        group("never", "Cannot share a machine", true).into(),
+        group(
+            "later",
+            "Coming soon",
+            Some("This build cannot connect these yet."),
+            false,
+        )
+        .into(),
+        group("never", "Cannot share a machine", None, true).into(),
     ])
 }
 
@@ -980,18 +991,22 @@ fn marketplaces(rows: &[Row], asked: &Asked<'_>) -> Page {
 fn keys(all: &[KeysOf], asked: &Asked<'_>) -> Page {
     let titles: Vec<&str> = all.iter().map(|it| it.title.as_str()).collect();
     let parts = all.iter().map(|it| {
-        let number = it.machine.as_ref().map(|(name, value)| {
+        let number = it.machine.as_ref().map(|machine| {
             field(
                 Field {
-                    name,
-                    label: "Its number for this machine",
-                    says: Html::from(format!("{}'s console shows it.", it.title)),
-                    value: asked.value(name, value),
+                    name: &machine.field,
+                    label: &format!("Its {} for this machine", machine.name),
+                    says: told(&machine.says),
+                    value: asked.value(&machine.field, &machine.value),
                     kind: "text",
-                    mode: "numeric",
+                    mode: if machine.name == "number" {
+                        "numeric"
+                    } else {
+                        ""
+                    },
                     unit: "",
                 },
-                asked.wrong(name),
+                asked.wrong(&machine.field),
             )
         });
         let ports = it.ports.as_ref().map(|ports| {

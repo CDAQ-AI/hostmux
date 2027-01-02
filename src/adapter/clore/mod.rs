@@ -50,7 +50,7 @@ pub use super::key::{Key, Others};
 use super::{Adapter, AdapterError, Block, KeyFile, Observation, Options, Scope, Somewhere};
 use crate::clock::{Clock, SystemClock};
 use crate::machine::{Inventory, Machine, MachineError, RealMachine, SystemExec};
-use crate::names::{Class, GpuId, Marketplace};
+use crate::names::{Class, GpuId, MachineId, Marketplace};
 
 /// The marketplace's name in the settings.
 pub const NAME: &str = "clore";
@@ -337,9 +337,10 @@ impl Clore {
         options: &Options,
         read: impl Fn(&Path) -> Result<Key, String>,
     ) -> Result<Self, String> {
-        let server = options
-            .machine
-            .ok_or("the settings do not give Clore.ai's number for this server, as \"machine\"")?;
+        let server =
+            options.machine.as_ref().and_then(MachineId::number).ok_or(
+                "the settings do not give Clore.ai's number for this server, as \"machine\"",
+            )?;
         let file = options
             .key_file
             .as_ref()

@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 #[cfg(feature = "usage")]
 use super::ReadsEarnings;
 use super::watched::{
-    self, NoMachine, Trouble, blocked, key_there, read_key, setting_now, step, still_there,
-    with_way_on,
+    self, NoMachine, Trouble, blocked, kept_at, key_there, read_key, setting_now, step,
+    still_there, with_way_on,
 };
 use super::{
     Advanced, Amount, Answer, At, Choice, Choices, Existing, Install, Kept, ListingChoice, Offers,
@@ -28,12 +28,12 @@ use crate::adapter::clore::{
 };
 use crate::clock::{Clock, SystemClock};
 use crate::engine::change::{Change, NAME as USER};
-use crate::engine::host::{Found, Look};
+use crate::engine::host::Look;
 use crate::engine::listing::{NotMade, Offer, Term};
 use crate::engine::record::{Record, State};
 use crate::engine::{Phase, Probe, Step};
+use crate::names::MachineId;
 use crate::secret::Secret;
-use crate::service;
 
 /// The directory of Clore.ai's software.
 const SOFTWARE: &str = "/opt/clore-hosting";
@@ -157,7 +157,7 @@ fn number(look: &dyn Look, record: &Record, choice: &Choice) -> Result<u64, Trou
         let entry = setting_now(look, record, NAME)?;
         Ok(entry.and_then(|it| it.get("machine").and_then(Value::as_u64)))
     };
-    let number = match choice.machine {
+    let number = match choice.machine.as_ref().and_then(MachineId::number) {
         Some(number) => Some(number),
         None => watched()?,
     };
@@ -173,13 +173,7 @@ fn number(look: &dyn Look, record: &Record, choice: &Choice) -> Result<u64, Trou
 /// Whether hostmux wrote down that it hid the server. It does that before it asks for it, and
 /// takes the note away once the server shows again.
 fn has_note(look: &dyn Look) -> Result<Option<String>, Trouble> {
-    let settings = match look.find(service::SETTINGS)? {
-        Found::File(file) => serde_json::from_slice::<Value>(&file.bytes).unwrap_or_default(),
-        _ => Value::Null,
-    };
-    let directory = settings.get("state_directory").and_then(Value::as_str);
-    let directory = directory.unwrap_or(service::STATE_DIRECTORY);
-    let path = format!("{}/{NOTE}", directory.trim_end_matches('/'));
+    let path = kept_at(look, NOTE)?;
     Ok(look.about(&path)?.is_some().then_some(path))
 }
 
@@ -482,7 +476,7 @@ impl CloreRecipe {
         Ok(Probe::Needed(vec![Change::Listing(Offer {
             marketplace: NAME.to_owned(),
             title: TITLE.to_owned(),
-            machine: there.server,
+            machine: there.server.into(),
             was: shown(&there.seen),
             terms,
         })]))
@@ -619,7 +613,10 @@ impl CloreRecipe {
         let refused = |trouble: Trouble| NotMade::Refused(trouble.why());
         let lacks = |what: &str| NotMade::Refused(format!("{what} is not at hand"));
         let record = Record::read(at.look).map_err(|error| NotMade::Refused(error.to_string()))?;
-        let server = offer.machine;
+        let server = offer
+            .machine
+            .number()
+            .ok_or_else(|| lacks("the server's number"))?;
         let key = self.key(at, &record).map_err(refused)?;
         let key = key.ok_or_else(|| lacks("the key"))?;
         let terms = from_terms(&offer.terms).ok_or_else(|| lacks("a whole listing"))?;
@@ -679,8 +676,9 @@ fn untold(trouble: Trouble) -> Answer {
 }
 
 fn machine_step(choice: Option<Choice>) -> Step {
-    let known =
-        choice.map(|choice| move |look: &dyn Look, record: &Record| number(look, record, &choice));
+    let known = choice.map(|choice| {
+        move |look: &dyn Look, record: &Record| number(look, record, &choice).map(Into::into)
+    });
     watched::machine_step(NAME, TITLE, known)
 }
 
