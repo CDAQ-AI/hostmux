@@ -1215,6 +1215,8 @@ struct Teller {
     about: &'static str,
     is_reported: bool,
     says: Mutex<Box<dyn FnMut(Day, Day) -> Said + Send>>,
+    /// How often it was told to forget what it counted itself.
+    forgot: AtomicU64,
 }
 
 impl Earnings for Teller {
@@ -1232,6 +1234,10 @@ impl Earnings for Teller {
 
     fn read(&self, first: Day, last: Day) -> Said {
         self.says.lock().expect("the test")(first, last)
+    }
+
+    fn forget(&self) {
+        self.forgot.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -1277,6 +1283,7 @@ fn till_about(
         about,
         is_reported,
         says: Mutex::new(Box::new(says)),
+        forgot: AtomicU64::new(0),
     };
     let clock: Arc<dyn Clock> = clock.clone();
     Till::new(directory.to_owned(), clock, vec![Arc::new(teller)])
@@ -1583,6 +1590,30 @@ fn a_clock_that_begins_anew_at_each_start_does_not_ask_at_each() {
         }
     }
     assert_eq!(asked.load(Ordering::SeqCst), 1);
+}
+
+/// One that counts for itself would otherwise write again what the host cleared.
+#[test]
+fn who_counts_for_itself_is_told_to_forget_it_when_all_is_cleared() {
+    let directory = TempDir::new();
+    let teller = Arc::new(Teller {
+        marketplace: name("vast"),
+        about: "one",
+        is_reported: false,
+        says: Mutex::new(Box::new(|_, last| {
+            Ok(statement(&[(last, "1")], Source::Estimated))
+        })),
+        forgot: AtomicU64::new(0),
+    });
+    let clock = Arc::new(ManualClock::default());
+    let till = Till::new(directory.path().to_owned(), clock, vec![teller.clone()]);
+    till.look();
+    assert!(till.kept()[0].statement.is_some());
+    assert_eq!(teller.forgot.load(Ordering::Relaxed), 0);
+    till.clear_with(|| super::clear(directory.path()))
+        .expect("cleared");
+    assert_eq!(teller.forgot.load(Ordering::Relaxed), 1);
+    assert_eq!(till.kept()[0].statement, None);
 }
 
 /// The answer to a question that was asked before the host cleared everything is not kept.

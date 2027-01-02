@@ -9,13 +9,14 @@ mod support;
 
 use std::collections::BTreeSet;
 
+use hostmux::adapter::Options;
 use hostmux::clock::ManualClock;
 use hostmux::engine::Step;
 use hostmux::engine::change::Change;
 use hostmux::engine::host::{Act, Reload};
 use hostmux::engine::record::{DIRECTORY, FILE, State};
 use hostmux::engine::simulated::{Content, DOCKER, Fault, Item, SimulatedHost};
-use hostmux::recipe::{At, Choices, Kit, Recipe, Setting};
+use hostmux::recipe::{At, Choices, Kit, ReadsKey, Recipe, Setting, list};
 use hostmux::{Exit, FIRST_SCREEN_CREDIT};
 use serde_json::{Value, json};
 use support::*;
@@ -1084,12 +1085,13 @@ fn a_risk_that_the_answers_leave_out_stops_the_run_before_any_change() {
 
 /// A second marketplace that is watched, or whose agent asks.
 struct Second {
+    name: &'static str,
     is_watched: bool,
 }
 
 impl Recipe for Second {
     fn marketplace(&self) -> Option<&str> {
-        Some("beta")
+        Some(self.name)
     }
 
     fn steps(&self, _: &Choices, _: At<'_>) -> Vec<Step> {
@@ -1098,13 +1100,17 @@ impl Recipe for Second {
 
     fn setting(&self, _: &Choices, _: At<'_>) -> Option<Setting> {
         Some(match self.is_watched {
-            true => Setting::Watched(json!({ "marketplace": "beta", "machine": 2 })),
-            false => Setting::Cooperating(json!({ "marketplace": "beta", "uid": 1000 })),
+            true => Setting::Watched(json!({ "marketplace": self.name, "machine": 2 })),
+            false => Setting::Cooperating(json!({ "marketplace": self.name, "uid": 1000 })),
         })
     }
 
     fn is_watched(&self) -> bool {
         self.is_watched
+    }
+
+    fn can_be_watched(&self, _: &Options, _: ReadsKey<'_>) -> Option<Result<(), String>> {
+        self.is_watched.then_some(Ok(()))
     }
 }
 
@@ -1114,7 +1120,11 @@ impl Recipe for Second {
 fn two_marketplaces_that_do_not_ask_take_a_yes_of_their_own() {
     let answers = ANSWERS.replace("prices:", "  beta: { listing: later }\nprices:");
     for (is_watched, second) in [(true, "beta"), (false, "beta"), (true, "none")] {
-        let kit = kit_with(false, vec![Box::new(Second { is_watched })]);
+        let beta = Second {
+            name: "beta",
+            is_watched,
+        };
+        let kit = kit_with(false, vec![Box::new(beta)]);
         let host = host();
         host.put(
             "/answers",
@@ -1157,6 +1167,37 @@ fn two_marketplaces_that_do_not_ask_take_a_yes_of_their_own() {
         host.put("/answers", &accepted);
         let ran = run(&host, &kit, SETUP);
         assert_eq!(ran.exit, Exit::Ok, "{}", ran.text());
+    }
+}
+
+/// Whoever has said yes to two is asked again for a third one that does not ask, and not for one
+/// whose agent does.
+#[test]
+fn one_that_asks_beside_two_that_do_not_takes_no_yes_to_them() {
+    const ADD: &[&str] = &["add", "gamma", "--answers", "/answers", "--yes"];
+    let ready = "state: ready\n    ends_at: Gamma's console";
+    let list = LIST.replace("state: coming_soon", ready);
+    for is_watched in [false, true] {
+        let others = [("beta", true), ("gamma", is_watched)];
+        let mut recipes: Vec<Box<dyn Recipe>> = vec![Box::new(Alpha { is_final: false })];
+        for (name, is_watched) in others {
+            recipes.push(Box::new(Second { name, is_watched }));
+        }
+        let list = list::read(&list).expect("the list");
+        let kit = Kit::new(list, |name| name != "epsilon", recipes);
+        let host = host();
+        let both = ANSWERS
+            .replace("prices:", "  beta: { listing: later }\nprices:")
+            .replace("[alpha-reliability]", "[alpha-reliability, two-watched]");
+        host.put("/answers", &both);
+        set_up(&host, &kit);
+        let gamma = "format: 1\nmarketplaces:\n  gamma: { listing: later }\n";
+        host.put("/answers", gamma);
+        let added = run(&host, &kit, ADD);
+        let says = added.text();
+        assert_eq!(says.contains("Risk two-watched"), is_watched, "{says}");
+        let exit = [Exit::Ok, Exit::Attention][usize::from(is_watched)];
+        assert_eq!(added.exit, exit, "{says}");
     }
 }
 

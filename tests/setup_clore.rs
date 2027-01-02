@@ -286,6 +286,24 @@ fn what_cannot_be_watched_is_refused_before_anything_changes() {
         .says("`marketplaces.clore.machine`");
 }
 
+/// A key that setup wrote is used before one that is given, so the host has to take it away.
+#[test]
+fn a_key_that_clore_refuses_later_comes_with_what_to_do() {
+    let scene = Scene::new();
+    scene.setup("later", Exit::Ok);
+    scene.host.change(|content| {
+        let Some(Item::File(key)) = content.items.get_mut(KEY_FILE) else {
+            panic!("the key");
+        };
+        key.bytes = b"another-key-0000".to_vec();
+    });
+    scene.refuses(
+        "later",
+        Exit::Attention,
+        "Then remove /etc/hostmux/clore.key and run setup again with the new key",
+    );
+}
+
 /// The price of two GPUs for a day, and nothing that the host did not say.
 #[test]
 fn a_listing_is_made_with_the_values_of_the_plan_and_no_others() {
