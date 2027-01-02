@@ -335,7 +335,13 @@ fn the_page_offers_what_this_build_connects() {
     assert!(later.contains("CDAQ") && !later.contains("Vast"), "{later}");
     assert!(later.contains("Clore.ai"), "{later}");
     list.says("nobody can rent the others on Vast");
-    // The page has as few words with the real list. Clore.ai takes seven of them.
+    // Why is said once, and each that comes later takes its name alone. So the page has as few
+    // words with the real list.
+    assert!(
+        later.contains("This build cannot connect these yet"),
+        "{later}"
+    );
+    assert!(!later.contains("made without"), "{later}");
     let main = list.body.split_once("<main").expect("the content").1;
     let main = format!("<main{}", main.split_once("</main>").expect("its end").0);
     let words = page::words(&main, false);

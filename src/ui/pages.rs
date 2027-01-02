@@ -914,9 +914,10 @@ pub(super) fn words(row: &Row) -> Html {
     ])
 }
 
-/// The marketplaces that cannot be connected, in two groups.
+/// The marketplaces that cannot be connected, in two groups. What is so for each one that comes
+/// later is said once, so that the page stays short however many there are.
 pub(super) fn others(rows: &[Row]) -> Html {
-    let group = |id: &str, title: &str, never_shares: bool| {
+    let group = |id: &str, title: &str, says: Option<&str>, never_shares: bool| {
         let rows = rows.iter().filter(|row| !row.can_be_chosen);
         let rows = rows.filter(|row| row.never_shares == never_shares);
         let rows: Vec<Html> = rows.map(words).collect();
@@ -924,13 +925,23 @@ pub(super) fn others(rows: &[Row]) -> Html {
             el(
                 "section",
                 &[("aria-labelledby", id)],
-                Html::from([el("h2", &[("id", id)], title), list("later", rows)]),
+                Html::from([
+                    el("h2", &[("id", id)], title),
+                    says.map(|says| el("p", &[("class", "hint")], says)).into(),
+                    list("later", rows),
+                ]),
             )
         })
     };
     Html::from([
-        group("later", "Coming soon", false).into(),
-        group("never", "Cannot share a machine", true).into(),
+        group(
+            "later",
+            "Coming soon",
+            Some("This build cannot connect these yet."),
+            false,
+        )
+        .into(),
+        group("never", "Cannot share a machine", None, true).into(),
     ])
 }
 

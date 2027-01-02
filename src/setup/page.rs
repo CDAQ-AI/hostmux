@@ -788,7 +788,9 @@ impl<'a> Wizard<'a> {
             let can_be_chosen = self.can_be_chosen(entry);
             let says = match (entry.state, recipe) {
                 (State::Ready, Some(recipe)) => recipe.beside_its_name().map(str::to_owned),
-                (State::Ready, None) => Some("This build cannot connect it yet".to_owned()),
+                // The heading of those that come later says that this build cannot connect them.
+                (State::Ready, None) => None,
+                _ if self.kit.left_out.contains(&entry.name) => None,
                 // Its heading says that it cannot be chosen.
                 _ => entry.reason.clone(),
             };
