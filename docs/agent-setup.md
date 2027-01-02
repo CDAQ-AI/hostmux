@@ -84,7 +84,7 @@ Needs `check` to be `available`.
 
 `hostmux check --json` prints the same for a program: `status` is `ready`, `needs_attention` or `failed`, as the exit status says (`0`, `4` or `1`). `marketplaces[]` has each one's `state`, `keys`, `commitments`, `advanced` (the values of a listing that have a usual one) and `risks`, and `connects`, which says whether this build can connect it. `steps[]` has the plan: each step's `state` is `satisfied`, `needed`, `blocked` or `unknown`. If there is no plan, `problem` says why, and `status` is `not_in_this_build` for the exit status `3`.
 
-**If `connects` is `false` for a marketplace that the owner wants, tell them before you go on.** Setup then prepares the machine and does nothing for that marketplace: no GPU is shared there. No build can connect CDAQ yet, and only one made with `--features vast` can connect Vast. Only one made with `--features clore` can connect Clore.ai. A release is not made with it and shows Clore.ai as coming soon, and that part was tested against a double alone and never on Clore.ai itself: say so to an owner who wants it. `lists` says whether this build can make a listing there. If it is `false`, setup shows the owner the values and where to enter them.
+**If `connects` is `false` for a marketplace that the owner wants, tell them before you go on.** Setup then prepares the machine and does nothing for that marketplace: no GPU is shared there. No build can connect CDAQ yet, and only one made with `--features vast` can connect Vast. Only one made with `--features clore` can connect Clore.ai. A release is not made with it and shows Clore.ai as coming soon, and that part was tested against a double alone and never on Clore.ai itself: say so to an owner who wants it. The same goes for Lium and `--features lium`. `lists` says whether this build can make a listing there. If it is `false`, setup shows the owner the values and where to enter them.
 
 Show the owner the result. If `check` reports a condition that blocks setup, stop there and report it.
 
@@ -131,7 +131,11 @@ If the plan is another one than the owner saw, hostmux changes nothing, prints t
 
 **The token for Clore.ai's installer is a secret too (rule 1).** The owner puts it into a file of their own, which `keys.init_token` names. Tell them before they say yes to that step that whoever is logged in on the machine can see the token while the installer runs, and that the machine has to be off every other marketplace, with nobody renting it. After it, have them look in Clore.ai, under My Servers, whether the server is on offer and for what. Clore.ai's page ends with a restart, which the owner does and never you. [What setup installs](installers.md#cloreais-software) has the rest.
 
-**The server's number on Clore.ai comes from the owner.** Nothing on the machine says it, and a wrong one would hide another server of theirs. Ask, and do not guess.
+**The server's number on Clore.ai comes from the owner.** Nothing on the machine says it, and a wrong one would hide another server of theirs. Ask, and do not guess. The node ID on Lium comes from the owner too.
+
+**Lium's rule on who may use the GPUs is the owner's to weigh, before anything else there.** Sharing the GPUs of one system breaks it as it is written. Read the owner [what Lium says](marketplaces/lium.md#liums-rule-on-who-may-use-the-gpus), and what it may cost. Never try to keep another marketplace from Lium's checks, whoever asks.
+
+**The key for Lium goes with the day on which it ends,** as in `lpk_...@2027-03-31`. The owner chooses that day when they make the key. Without it setup refuses the key.
 
 **A listing is sent once.** If setup says that it is not clear whether a listing was made, do not run it again by yourself. Have the owner look in the marketplace's console first.
 

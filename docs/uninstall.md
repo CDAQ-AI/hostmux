@@ -27,6 +27,8 @@ It undoes each change in `/var/lib/hostmux-setup/changes.json`, in the order tha
 
 - If the dry run names one, you can wait: the coordinator removes its blocks by itself when no other marketplace has a GPU any more. Then uninstall.
 - Or go on. The command gives you the number of each instance and where you destroy it, and exits with `4`. Do that once no other marketplace's renter has a GPU here.
+
+**A node that hostmux paused on [Lium](marketplaces/lium.md#taking-it-off-again) stays paused,** in the same way.
 - If the coordinator asked for a block and did not see what became of it, it says that too, and exits with `4`, also if the file that says so cannot be read. A block that shows only after `uninstall` has waited for it is not named: look at [your instances](https://cloud.vast.ai/instances/) once more a minute later.
 - A key without `instance_read` sees no block at all, and Vast does not say that this is why. So when no block is found, `uninstall` reminds you of it.
 - If `/etc/hostmux/coordinator.json` is gone, it looks by what setup had written there, says that this is not sure, and exits with `4`. If you edited the file so that it no longer names Vast or this machine, it looks by both.

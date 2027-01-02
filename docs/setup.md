@@ -2,7 +2,7 @@
 
 How to prepare a machine with hostmux, what each step does, and what to do when one stops. [How to undo it](uninstall.md) and [what sharing risks](risks.md) have pages of their own.
 
-**What a build can do.** Every build prepares the machine and starts the coordinator. One made with `--features vast` also connects [Vast](marketplaces/vast.md), and with `--features vast,vast-listing` it can make your [listing](listing.md) there. No build can connect CDAQ yet: you can choose it, and setup says that nothing was done for it. So no GPU is shared with CDAQ yet. One made with `--features clore` connects [Clore.ai](marketplaces/clore.md) and can make your listing there. That is tested against a double of Clore.ai alone, and was never tried on Clore.ai itself. A release is not made with it, and shows Clore.ai as coming soon. Connecting Vast is tested against a double of Vast. An earlier build also connected Vast itself on one real host with one GPU, and [blocked the GPU and saw renters there](marketplaces/vast.md#what-was-seen-on-a-real-host).
+**What a build can do.** Every build prepares the machine and starts the coordinator. One made with `--features vast` also connects [Vast](marketplaces/vast.md), and with `--features vast,vast-listing` it can make your [listing](listing.md) there. No build can connect CDAQ yet: you can choose it, and setup says that nothing was done for it. So no GPU is shared with CDAQ yet. One made with `--features clore` connects [Clore.ai](marketplaces/clore.md) and can make your listing there. That is tested against a double of Clore.ai alone, and was never tried on Clore.ai itself. One made with `--features lium` does the same for [Lium](marketplaces/lium.md), where it can change your price, and that was never tried on Lium itself either. A release is made without both, and shows them as coming soon. Connecting Vast is tested against a double of Vast. An earlier build also connected Vast itself on one real host with one GPU, and [blocked the GPU and saw renters there](marketplaces/vast.md#what-was-seen-on-a-real-host).
 
 ## Before you start
 
@@ -67,7 +67,7 @@ If you would rather install it yourself, do that, and run setup then, also after
 | `vast-key` | Asks Vast what the coordinator's key can do, and refuses one that can list or price, or that cannot block. Then writes it to `/etc/hostmux/vast.key`, which only `hostmux` can read. A run that finds the key there checks it again. To give the coordinator another key, remove that file and run setup. Setup asks you to if Vast refuses the key, if it can do too much or too little, or if the file belongs to another user or others may read it |
 | `vast-listing` | Makes, changes or keeps your listing. A build that cannot list shows what to enter instead. [Listing](listing.md) has every value. It comes last, when the coordinator runs, and cannot be undone |
 
-The steps for Clore.ai are on [its own page](marketplaces/clore.md#connecting-it).
+The steps for Clore.ai are on [its own page](marketplaces/clore.md#connecting-it), and so are [those for Lium](marketplaces/lium.md#connecting-it).
 
 At its end, setup says for each marketplace whether the machine can be rented there now, as `hostmux verify` does. Then comes the rehearsal, if you asked for one. A rehearsal that fails or cannot tell gives setup's exit status, `4` or `1`. What was set up stays.
 
@@ -161,7 +161,7 @@ accept_installs:         # each step that installs, by its name
 | `accept_risks` | The risks that you accept, `two-watched` too if you choose two marketplaces that do not ask. A run that meets another one changes nothing and shows it |
 | `accept_installs` | The steps that may [install something](#a-fresh-machine). A run that needs another one changes nothing and shows it. A step that is not needed may be there |
 
-**No build uses `installer_may_report` yet.** It is read and checked, and nothing acts on it. `look_for_newer_version` does something only in a build that can fetch a release. Vast is known only to a build made with `--features vast`, and Clore.ai only to one made with `--features clore`.
+**No build uses `installer_may_report` yet.** It is read and checked, and nothing acts on it. `look_for_newer_version` does something only in a build that can fetch a release. Vast is known only to a build made with `--features vast`, and Clore.ai only to one made with `--features clore`, and Lium only to one made with `--features lium`.
 
 **The keys are read before the plan,** also in a dry run and in `check --answers`, because Vast has to say what a key can do and what is listed. That takes some seconds. Nothing is written to Vast by it.
 

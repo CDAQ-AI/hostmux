@@ -11,13 +11,15 @@ pub(crate) mod base;
 pub mod clore;
 pub(crate) mod goes_by;
 pub mod list;
+#[cfg(feature = "lium")]
+pub mod lium;
 pub mod machine;
 mod start;
 #[cfg(test)]
 mod tests;
 #[cfg(feature = "vast")]
 pub mod vast;
-#[cfg(any(feature = "vast", feature = "clore"))]
+#[cfg(any(feature = "vast", feature = "clore", feature = "lium"))]
 mod watched;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1031,6 +1033,8 @@ fn recipes() -> Vec<Box<dyn Recipe>> {
         Box::new(vast::VastRecipe::of_this_build()),
         #[cfg(feature = "clore")]
         Box::new(clore::CloreRecipe::of_this_build()),
+        #[cfg(feature = "lium")]
+        Box::new(lium::LiumRecipe::of_this_build()),
     ]
 }
 
@@ -1060,5 +1064,11 @@ fn listing(entry: &Entry, recipe: &dyn Recipe, choice: &Choice) -> Option<Listin
 /// The build setting of each marketplace. One without a setting is in every
 /// build.
 fn is_in_this_build(name: &str) -> bool {
-    (name != "vast" || cfg!(feature = "vast")) && (name != "clore" || cfg!(feature = "clore"))
+    let settings = [
+        ("vast", cfg!(feature = "vast")),
+        ("clore", cfg!(feature = "clore")),
+        ("lium", cfg!(feature = "lium")),
+    ];
+    let mut settings = settings.iter();
+    settings.all(|(it, is_in)| *it != name || *is_in)
 }

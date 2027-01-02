@@ -65,6 +65,7 @@ More in [How it works](docs/how-it-works.md).
 | Usage | [Which marketplace rented your GPUs and when](docs/usage.md), with earnings where a marketplace reports them (`usage`) | Built for the terminal and the web page, tested on a simulated machine and against a double of Vast. Not in the first release. In a build only if you ask for it |
 | Fresh machines | [Setup also installs](docs/installers.md) NVIDIA's driver, Docker, the container toolkit and Vast's own software where they are missing, and Clore.ai's in a build that connects it | Built, tested on a simulated machine with doubles of the installers. Not tried on a real fresh machine yet. CDAQ's software is not part of it |
 | A second watched marketplace | [Clore.ai](docs/marketplaces/clore.md): seeing rentals, hiding the server, listing and an estimate of earnings | Built from Clore.ai's documents and tested against a double of it alone. It has never run on Clore.ai itself. Not in the first release. In a build only if you ask for it |
+| A third watched marketplace | [Lium](docs/marketplaces/lium.md): seeing rentals, pausing the node, its price and the earnings that Lium reports | Built from Lium's documents and tested against a double of it alone. It has never run on Lium itself. Sharing one system breaks [Lium's rule on who may use the GPUs](docs/marketplaces/lium.md#liums-rule-on-who-may-use-the-gpus) as it is written. Not in the first release. In a build only if you ask for it |
 | More marketplaces | Each one after its own test on a real machine | Planned |
 | Windows | hostmux on Windows hosts | Planned |
 
@@ -75,7 +76,8 @@ More in [How it works](docs/how-it-works.md).
 | [CDAQ](https://www.cdaq.ai) | Cooperates: CDAQ's agent asks hostmux before it starts a renter | In the first release |
 | [Vast](docs/marketplaces/vast.md) | Watched: hostmux sees its rentals and blocks it from outside | In the first release |
 | [Clore.ai](docs/marketplaces/clore.md) | Watched: hostmux sees its rentals and hides the whole server there | Coming soon. Built, tested against a double alone, and never tried on Clore.ai itself |
-| Five more | Each must first pass a test on a real machine that shows it can share one | Coming soon |
+| [Lium](docs/marketplaces/lium.md) | Watched: hostmux sees its rentals and pauses the whole node there | Coming soon. Built, tested against a double alone, and never tried on Lium itself |
+| Four more | Each must first pass a test on a real machine that shows it can share one | Coming soon |
 
 A marketplace is named here once support for it is being built. To ask for one, open a [marketplace request](https://github.com/CDAQ-AI/hostmux/issues/new?template=marketplace.yml).
 
@@ -195,6 +197,7 @@ If you host GPUs, [cdaq.ai/host](https://www.cdaq.ai/host) says what selling on 
 - [Risks](docs/risks.md): what sharing can cost you on each marketplace
 - [Vast](docs/marketplaces/vast.md): what hostmux does on your Vast account, the key it needs and the risks
 - [Clore.ai](docs/marketplaces/clore.md): the same for Clore.ai, and what its documents leave open
+- [Lium](docs/marketplaces/lium.md): the same for Lium, with its rule on who may use the GPUs
 - [The local interface](docs/local-interface.md): how a marketplace's own agent asks for GPUs
 - [Guide for AI agents](docs/agent-setup.md): setting hostmux up on a host's behalf
 - [Contributing](CONTRIBUTING.md): building, testing and sending a change

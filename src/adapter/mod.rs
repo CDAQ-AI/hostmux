@@ -8,8 +8,10 @@
 #[cfg(feature = "clore")]
 pub mod clore;
 pub mod fake;
-#[cfg(any(feature = "vast", feature = "clore"))]
+#[cfg(any(feature = "vast", feature = "clore", feature = "lium"))]
 mod key;
+#[cfg(feature = "lium")]
+pub mod lium;
 #[cfg(test)]
 mod tests;
 #[cfg(feature = "vast")]
@@ -27,7 +29,12 @@ use crate::names::{Class, GpuId, MachineId, Marketplace};
 /// Every address on a network that an adapter may reach, with the marketplace
 /// it belongs to. A test sweeps the coordinator and the adapters and fails on
 /// any other. A build without an adapter does not reach its address.
-pub const DESTINATIONS: &[(&str, &str)] = &[("vast", "console.vast.ai"), ("clore", "api.clore.ai")];
+pub const DESTINATIONS: &[(&str, &str)] = &[
+    ("vast", "console.vast.ai"),
+    ("clore", "api.clore.ai"),
+    ("lium", "provider-api.lium.io"),
+    ("lium", "lium.io"),
+];
 
 /// How much of a machine a marketplace can be blocked on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -305,6 +312,8 @@ pub fn find(
         vast::NAME => Some(vast::Vast::from_options(options).map(|vast| Box::new(vast) as _)),
         #[cfg(feature = "clore")]
         clore::NAME => Some(clore::Clore::from_options(options).map(|it| Box::new(it) as _)),
+        #[cfg(feature = "lium")]
+        lium::NAME => Some(lium::Lium::from_options(options).map(|it| Box::new(it) as _)),
         _ => {
             // Only an adapter has a use for them.
             let _ = options;

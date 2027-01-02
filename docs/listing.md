@@ -1,6 +1,6 @@
 # Listing
 
-How setup handles your listing on a marketplace, what it sends, and what `hostmux verify` tells you afterwards. This page is about [Vast](marketplaces/vast.md). On [Clore.ai](marketplaces/clore.md#your-listing) the four answers are the same and the values are others, so its own page has them.
+How setup handles your listing on a marketplace, what it sends, and what `hostmux verify` tells you afterwards. This page is about [Vast](marketplaces/vast.md). On [Clore.ai](marketplaces/clore.md#your-listing) the four answers are the same and the values are others, so its own page has them. On [Lium](marketplaces/lium.md#your-price) a node has only a price.
 
 **Making and changing a listing is tested against a double of Vast, and was done on Vast itself for one machine with one GPU.** An earlier build made a listing there and changed its price for disk while a renter had the GPU, and gave it a later end date while nobody was there. It was a build with the call that lists, which a release [leaves out](#a-build-that-lists-nowhere). hostmux changed no price for the GPU and no minimum bid there, and no discount or price for traffic was set. [What was seen](marketplaces/vast.md#what-was-seen-on-a-real-host) has the rest. Look at the listing in Vast's console after hostmux made one.
 

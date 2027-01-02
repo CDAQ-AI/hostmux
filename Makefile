@@ -4,23 +4,25 @@
 MSRV := $(shell sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml).0
 
 # The option to displace a renter can be left out of a build, and so can the
-# adapters for Vast and Clore.ai, from Vast's the call that lists, `upgrade` and `usage`. Clippy,
-# which also compiles, sees all seven builds. Every test runs in the smallest and in the largest,
+# adapters for Vast, Clore.ai and Lium, from Vast's the call that lists, `upgrade` and `usage`. Clippy,
+# which also compiles, sees all eight builds. Every test runs in the smallest and in the largest,
 # and in the others those that such a build changes. The one with Vast's adapter alone is the one
 # that must list nothing.
 PRIORITY := --features priority
 VAST := --features vast
 CLORE := --features clore
+LIUM := --features lium
 UPGRADE := --features upgrade
 USAGE := --features usage
-FULL := --features priority,vast,vast-listing,clore,upgrade,usage
+FULL := --features priority,vast,vast-listing,clore,lium,upgrade,usage
 
-# The seven builds, and the tests that run in each. `.github/workflows/ci.yml` names the same.
-SETS := none priority vast clore upgrade usage full
+# The eight builds, and the tests that run in each. `.github/workflows/ci.yml` names the same.
+SETS := none priority vast clore lium upgrade usage full
 FEATURES_none :=
 FEATURES_priority := $(PRIORITY)
 FEATURES_vast := $(VAST)
 FEATURES_clore := $(CLORE)
+FEATURES_lium := $(LIUM)
 FEATURES_upgrade := $(UPGRADE)
 FEATURES_usage := $(USAGE)
 FEATURES_full := $(FULL)
@@ -28,6 +30,7 @@ TESTS_none := --workspace
 TESTS_priority := --workspace
 TESTS_vast := --lib --bins --test adapters --test service --test vast --test vast_model --test setup_vast --test one --test rehearsal --test rehearsal_cases --test docs
 TESTS_clore := --lib --bins --test adapters --test clore --test setup_clore --test service --test docs --test destinations
+TESTS_lium := --lib --bins --test adapters --test lium --test setup_lium --test service --test docs --test destinations
 TESTS_upgrade := --lib --bins --test upgrade --test docs --test destinations
 TESTS_usage := --lib --bins --test usage --test usage_page --test ui --test desk --test local_interface --test destinations --test docs
 TESTS_full := --workspace

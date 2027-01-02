@@ -28,7 +28,12 @@ pub mod threads;
 pub mod ui;
 #[cfg(feature = "usage")]
 pub mod usage;
-#[cfg(any(feature = "vast", feature = "clore", feature = "upgrade"))]
+#[cfg(any(
+    feature = "vast",
+    feature = "clore",
+    feature = "lium",
+    feature = "upgrade"
+))]
 mod web;
 pub mod yaml;
 

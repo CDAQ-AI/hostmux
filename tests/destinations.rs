@@ -22,6 +22,10 @@ const PRINTED: &[(&str, &str)] = &[
     ("src/recipe/clore/install.rs", "://docs.clore.ai"),
     // A program that Clore.ai's installer needs. hostmux looks whether it is there.
     ("src/recipe/clore/install.rs", "curl"),
+    ("src/adapter/lium/mod.rs", "://provider.lium.io"),
+    ("src/adapter/lium/pass.rs", "://provider.lium.io"),
+    ("src/recipe/lium.rs", "://docs.lium.io"),
+    ("src/recipe/lium.rs", "://provider.lium.io"),
     ("src/recipe/vast.rs", "://cloud.vast.ai"),
     ("src/recipe/vast.rs", "://docs.vast.ai"),
     ("src/recipe/vast/install.rs", "://cloud.vast.ai"),
@@ -126,6 +130,12 @@ const CLIENTS: &[(&str, &str)] = &[
     ("src/adapter/clore/client.rs", "ureq"),
     ("src/adapter/clore/client.rs", "://api.clore.ai"),
     ("src/adapter/mod.rs", "api.clore.ai"),
+    ("src/adapter/lium/client.rs", "ureq"),
+    ("src/adapter/lium/client.rs", "://provider-api.lium.io"),
+    ("src/adapter/mod.rs", "provider-api.lium.io"),
+    // Lium's limits of prices, which it publishes on its page. No key goes there.
+    ("src/adapter/lium/client.rs", "://lium.io"),
+    ("src/adapter/mod.rs", "lium.io"),
     // Clore.ai's own installer, where its documents have it.
     ("src/adapter/clore/installer.rs", "ureq"),
     ("src/adapter/clore/installer.rs", "://gitlab.com"),
@@ -319,14 +329,14 @@ fn the_page_is_served_on_loopback_alone() {
 fn a_recipe_reaches_only_its_own_marketplace() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let recipes = root.join("src/recipe");
-    let names = ["vast", "cdaq", "clore"];
+    let names = ["vast", "cdaq", "clore", "lium"];
     let mut count = 0;
     for name in names {
         let Ok(text) = fs::read_to_string(recipes.join(format!("{name}.rs"))) else {
             continue;
         };
         count += 1;
-        let own = format!("{name}.ai");
+        let own = format!("{name}.{}", if name == "lium" { "io" } else { "ai" });
         for reaches in found(&text) {
             let is_link = reaches.starts_with("://");
             assert!(!is_link || reaches.ends_with(&own), "{name}: {reaches}");

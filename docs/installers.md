@@ -1,6 +1,6 @@
 # What setup installs
 
-On a machine that lacks NVIDIA's driver, Docker, NVIDIA's container toolkit or Vast's own software, `hostmux setup` offers to install what is missing. A build made with `--features clore`, which a release is not, does the same for Clore.ai's. This page says what that is, what each installer does to the machine, in its publisher's words, and how it goes away again.
+On a machine that lacks NVIDIA's driver, Docker, NVIDIA's container toolkit or Vast's own software, `hostmux setup` offers to install what is missing. A build made with `--features clore`, which a release is not, does the same for Clore.ai's. This page says what that is, what each installer does to the machine, in its publisher's words, and how it goes away again. **For Lium setup installs nothing:** Lium's installer puts the node on offer in the same run, so [you run it](marketplaces/lium.md#connecting-it).
 
 > [!WARNING]
 > **None of this has run on a real fresh machine yet.** It is tested on a simulated machine, with doubles of the installers and the package sources. It changes a machine more than anything else that hostmux does, and hostmux cannot undo it. Do not try it first on a machine that you need.

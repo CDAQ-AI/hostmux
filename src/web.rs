@@ -1,4 +1,4 @@
-//! The one HTTPS client, which the clients of Vast and of Clore.ai and the fetch of a release are
+//! The one HTTPS client, which the clients of Vast, of Clore.ai and of Lium and the fetch of a release are
 //! made from.
 
 #[cfg(test)]
@@ -51,7 +51,7 @@ fn trusted() -> Result<Vec<Certificate<'static>>, String> {
     deprecated,
     reason = "rustls prefers a provider with post-quantum key exchange, whose C library needs \
               cmake to build. ring is still maintained, and Vast and GitHub accept it. Whether \
-              Clore.ai does was not tried"
+              Clore.ai and Lium do was not tried"
 )]
 pub(crate) fn cryptography() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())

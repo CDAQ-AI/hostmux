@@ -62,6 +62,7 @@ fn a_build_has_only_the_adapters_it_was_made_with() {
     assert!(find("watched").is_none());
     assert_eq!(find("vast").is_some(), cfg!(feature = "vast"));
     assert_eq!(find("clore").is_some(), cfg!(feature = "clore"));
+    assert_eq!(find("lium").is_some(), cfg!(feature = "lium"));
 }
 
 /// The coordinator at its start, and whoever asks beforehand whether it would start, take a

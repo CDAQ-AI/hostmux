@@ -179,7 +179,7 @@ pub(super) fn read_key(look: &dyn Look, path: &str) -> Result<Secret, Trouble> {
 }
 
 /// Where the coordinator keeps a file of this name.
-#[cfg(feature = "clore")]
+#[cfg(any(feature = "clore", feature = "lium"))]
 pub(super) fn kept_at(look: &dyn Look, file: &str) -> Result<String, Trouble> {
     let settings = match look.find(service::SETTINGS)? {
         Found::File(file) => serde_json::from_slice::<Value>(&file.bytes).unwrap_or_default(),

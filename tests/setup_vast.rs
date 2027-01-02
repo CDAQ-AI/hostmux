@@ -117,10 +117,10 @@ impl Scene {
     fn kit(&self) -> Kit {
         let text = include_str!("../marketplaces.yaml");
         let recipe = VastRecipe::new(&self.vast.address(), self.clock.clone(), Pace::default());
-        // As in a release, which is made without Clore.ai.
+        // As in a release, which is made without Clore.ai and Lium.
         let mut kit = Kit::new(
             list::read(text).expect("the list"),
-            |name| name != "clore",
+            |name| !["clore", "lium"].contains(&name),
             vec![Box::new(recipe)],
         );
         // Every build asks the same questions here.
@@ -333,7 +333,10 @@ fn the_page_offers_what_this_build_connects() {
     let text = list.text();
     let later = text.split_once("Coming soon").expect("the others").1;
     assert!(later.contains("CDAQ") && !later.contains("Vast"), "{later}");
-    assert!(later.contains("Clore.ai"), "{later}");
+    assert!(
+        later.contains("Clore.ai") && later.contains("Lium"),
+        "{later}"
+    );
     list.says("nobody can rent the others on Vast");
     // Why is said once, and each that comes later takes its name alone. So the page has as few
     // words with the real list.

@@ -71,3 +71,25 @@ Source: <https://docs.clore.ai/for-hosts/api.md>
 While the server is hidden for another marketplace's renter, a rental on Clore.ai that is to renew itself is not renewed, and ends with its term. Clore.ai names that "server_unlisted". The renter loses the server, and you lose the renter.
 
 Source: <https://docs.clore.ai/for-hosts/api.md>
+
+## Lium
+
+What hostmux does there is on [its own page](marketplaces/lium.md).
+
+### `lium-gpu-use`
+
+Lium: "only Lium and its renters may use the node's GPUs. Anything else on the GPU fails the check, and a failing node is not paid." And: "On one operating system the node uses every GPU it shows, so the other platform's GPUs cannot stay on the same OS." To share the GPUs of one system between Lium and another marketplace breaks this rule as it is written. Lium's checks look for processes on the GPUs that are not its renters' and for memory in use that nobody accounts for, and their published code says that they look for other marketplaces. So another marketplace's renter can cost the node its score, its pay or its place on Lium. Lium does not say that a pause changes any of this. hostmux hides nothing from these checks and times nothing by them.
+
+Source: <https://docs.lium.io/providers/nodes/quickstart#requirements>
+
+### `lium-key`
+
+Lium has no key that can only pause a node. The least that can has the scope price, which can also change the price of each of your nodes, and hostmux needs the scope read beside it, which shows your earnings and the addresses that Lium pays to. Whoever gets root on this machine has the key. It ends on the day that you chose, after 90 days if you chose none. From then on hostmux can pause nothing there and gives no GPU to anybody, on any marketplace, until you give it a new one. It tells you from 14 days before.
+
+Source: <https://provider-api.lium.io/docs>
+
+### `lium-paused`
+
+While another marketplace's renter has a GPU, hostmux pauses new rentals of the whole node on Lium. Lium: "The node earns no idle pay while the pause is active, nor at the validator's first check after you resume it." The other way round, Lium's own Default Job uses the GPUs of an idle node, and hostmux gives a GPU in use to no marketplace that asks for it. To share an idle node with one you choose Lium's Miner Empty Job in its place, and then it "earns no unrented incentive".
+
+Source: <https://docs.lium.io/providers/portal/managing-nodes#pausing-new-rentals>
