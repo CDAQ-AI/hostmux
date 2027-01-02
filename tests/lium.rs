@@ -668,20 +668,31 @@ fn a_pause_that_cannot_be_written_down_is_not_forgotten() {
     let host = Host::new(1);
     let adapter = host.adapter();
     let way = host.note.with_extension("json.new");
-    let blocks = way.clone();
-    // Right after the look, the first note is written. So the way is barred from the pause on.
-    host.lium.fault(|it| it.latency = SECOND);
-    host.lium.after_node(move |lium| {
-        lium.after_node(|_| {});
-        drop(blocks);
-    });
-    adapter.block(&held(&[0])).expect("a block");
-    fs::create_dir(&way).expect("a directory");
-    assert!(error(adapter.unblock(&Block::default())).contains("cannot be written"));
+    let barred = way.clone();
+    host.lium
+        .after_change(move |_| fs::create_dir(barred).expect("a directory"));
+    assert!(error(adapter.block(&held(&[0]))).contains("cannot be written"));
     assert!(host.lium.is_paused());
+    assert!(error(adapter.observe()).contains("cannot be written"));
     fs::remove_dir(&way).expect("it goes");
     adapter.unblock(&Block::default()).expect("resumed");
-    assert!(!host.lium.is_paused());
+    assert!(!host.lium.is_paused() && !host.note.exists());
+}
+
+/// Lium says yes to the end of a pause, and still shows it. So it is not over.
+#[test]
+fn a_pause_is_over_only_once_lium_shows_that() {
+    let host = Host::new(1);
+    let adapter = host.adapter();
+    adapter.block(&held(&[0])).expect("a block");
+    host.lium.fault(|it| it.ignores = true);
+    let start = host.clock.elapsed();
+    assert!(error(adapter.unblock(&Block::default())).contains("still shows"));
+    assert!(host.clock.elapsed() - start < CALL_LIMIT);
+    assert!(host.note.exists());
+    host.lium.fault(|it| it.ignores = false);
+    adapter.unblock(&Block::default()).expect("resumed");
+    assert!(!host.lium.is_paused() && !host.note.exists());
 }
 
 /// No node is paused that hostmux could not resume.

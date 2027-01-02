@@ -140,6 +140,7 @@ struct State {
     sent: Vec<Value>,
     unknown: Vec<String>,
     after_node: Option<Step>,
+    after_change: Option<Step>,
 }
 
 /// The double. Dropping it ends its server.
@@ -199,6 +200,7 @@ impl Server {
                 sent: Vec::new(),
                 unknown: Vec::new(),
                 after_node: None,
+                after_change: None,
             }),
         });
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("a free port");
@@ -366,6 +368,11 @@ impl Double {
         self.state().after_node = Some(Box::new(step));
     }
 
+    /// Runs this right after the next change was made, and before it is answered.
+    pub fn after_change(&self, step: impl FnOnce(&Self) + Send + 'static) {
+        self.state().after_change = Some(Box::new(step));
+    }
+
     /// Answers one request, and says whether the connection stays.
     fn serve(&self, reader: &mut BufReader<TcpStream>) -> std::io::Result<bool> {
         let mut line = String::new();
@@ -487,7 +494,13 @@ impl Double {
                     let status = if can_read { 403 } else { 401 };
                     return Some(error(status, "forbidden"));
                 }
-                self.set(&mut state, (method, what), query, body)
+                let reply = self.set(&mut state, (method, what), query, body);
+                let step = state.after_change.take();
+                drop(state);
+                if let Some(step) = step {
+                    step(self);
+                }
+                reply
             }
             _ => {
                 state.unknown.push(format!("{method} {target}"));
