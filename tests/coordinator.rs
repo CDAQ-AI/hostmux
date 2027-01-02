@@ -1154,6 +1154,70 @@ fn a_renter_of_a_part_is_a_double_booking_only_if_it_must_be_one() {
         .expect("released");
 }
 
+/// Two marketplaces that both do not say which. What each counts fits, and the sum does not.
+#[test]
+fn two_who_do_not_say_which_are_counted_together() {
+    let world = World::new(3, &[Scope::Machine, Scope::Machine, Scope::Gpu]);
+    let all = world.gpus(&[0, 1, 2]);
+    world.markets[0].keep_quiet(&all);
+    world.markets[1].keep_quiet(&all);
+    let mut coordinator = world.start();
+    let rent = |market: usize, slot| {
+        world.markets[market].rent_through_a_block(&world.gpu(slot), Class::OnDemand);
+    };
+    let nobody_is_given_one = |coordinator: &Coordinator| {
+        for slot in 0..3 {
+            let asked = coordinator.create_hold(&cdaq(), &world.request("x", &[slot]));
+            assert_eq!(refusal(asked), Refusal::GpuHeld);
+        }
+        assert_eq!(world.markets[2].blocked(), all);
+    };
+    rent(0, 0);
+    rent(1, 1);
+    rent(1, 2);
+    for _ in 0..2 {
+        tick_later(&world, &coordinator);
+    }
+    // Three fit on three.
+    assert_eq!(coordinator.report().too_many_rented, []);
+    assert_eq!(world.alerts.take(), []);
+    nobody_is_given_one(&coordinator);
+
+    rent(0, 1);
+    for _ in 0..3 {
+        tick_later(&world, &coordinator);
+    }
+    let told = Alert::TooManyRented {
+        marketplace: name("watched-2"),
+        gpus: all.iter().cloned().collect(),
+    };
+    assert_eq!(world.alerts.take(), std::slice::from_ref(&told));
+    let many = json!([{ "marketplace": "watched-2", "gpus": all }]);
+    assert_eq!(json!(coordinator.report().too_many_rented), many);
+    nobody_is_given_one(&coordinator);
+    // One look that counts fewer takes nothing back.
+    world.markets[0].finish(&world.gpu(1));
+    tick_later(&world, &coordinator);
+    assert_eq!(json!(coordinator.report().too_many_rented), many);
+    tick_later(&world, &coordinator);
+    assert_eq!(coordinator.report().too_many_rented, []);
+    assert_eq!(world.alerts.take(), []);
+    nobody_is_given_one(&coordinator);
+
+    // A third one who does say leaves them one less.
+    world.markets[2].rent_through_a_block(&world.gpu(0), Class::OnDemand);
+    tick_later(&world, &coordinator);
+    assert!(world.alerts.take().contains(&told));
+    // After a restart it is told once both have answered.
+    world.markets[0].fault(|faults| faults.observe = unreachable());
+    coordinator = world.start();
+    coordinator.tick();
+    assert!(!world.alerts.take().contains(&told));
+    world.markets[0].fault(|faults| faults.observe = None);
+    tick_later(&world, &coordinator);
+    assert!(world.alerts.take().contains(&told));
+}
+
 /// A marketplace that says at times which GPU a renter has, and at times does not.
 #[test]
 fn a_double_booking_stays_until_two_looks_did_not_show_it() {

@@ -220,7 +220,8 @@ pub enum Alert {
     TooManyRented {
         /// The marketplace.
         marketplace: Marketplace,
-        /// The GPUs that somebody else has, at least one of them with a renter of it.
+        /// The GPUs that somebody else has, at least one of them with a renter of it. Where
+        /// another one does not say either, all that it could be.
         gpus: Vec<GpuId>,
     },
     /// Something is wrong with this marketplace, and holds are refused because of it.
@@ -1144,6 +1145,7 @@ impl Coordinator {
                 found.push((Alert::Notice { marketplace, text }, is_seen));
             }
         }
+        found.extend(self.find_too_many_together(state));
         // A hold that leaves too few is met, whoever has the other GPUs.
         for (adapter, counted) in self.parts.adapters.iter().zip(&state.counted) {
             let marketplace = adapter.marketplace();
@@ -1168,6 +1170,61 @@ impl Coordinator {
             }
         }
         found
+    }
+
+    /// The same for all those together who do not say which GPUs their renters have: what each of
+    /// them counts may fit, and the sum not. The last of them is named, which has renters on more
+    /// GPUs than the others leave it.
+    fn find_too_many_together(&self, state: &State) -> Option<(Alert, bool)> {
+        let counted = self.parts.adapters.iter().zip(&state.counted);
+        let counted = counted.filter_map(|(it, counted)| Some((it.marketplace(), (*counted)?)));
+        let of = |name: &Marketplace| {
+            let name = name.clone();
+            state
+                .book
+                .rentals
+                .iter()
+                .filter(move |it| it.marketplace == name)
+        };
+        let silent: Vec<_> = counted
+            .filter(|(name, _)| of(name).any(|it| it.unplaced))
+            .collect();
+        let (last, _) = silent.last().filter(|_| silent.len() > 1)?;
+        let is_silent = |name: &Marketplace| silent.iter().any(|(it, _)| *it == name);
+        let could_be: BTreeSet<&GpuId> = silent
+            .iter()
+            .flat_map(|(name, _)| of(name).map(|it| &it.gpu))
+            .collect();
+        // Whoever else surely has one of them leaves one less.
+        let holds = state.book.holds.iter();
+        let holds = holds.filter(|hold| hold.has_someone() && !is_silent(&hold.marketplace));
+        let held = holds.flat_map(|hold| hold.gpus.iter().map(|gpu| (gpu, true)));
+        let rented = state.book.rentals.iter();
+        let rented = rented.filter(|it| !it.unplaced && !is_silent(&it.marketplace));
+        let rented = rented.map(|it| (&it.gpu, it.is_shown()));
+        let others: BTreeSet<(&GpuId, bool)> = held
+            .chain(rented)
+            .filter(|(gpu, _)| could_be.contains(gpu))
+            .collect();
+        let has = |only_shown: bool| {
+            let others = others
+                .iter()
+                .filter(|(_, is_shown)| *is_shown || !only_shown);
+            others.map(|(gpu, _)| gpu).collect::<BTreeSet<_>>().len()
+        };
+        let count: usize = silent.iter().map(|(_, it)| it.count).sum();
+        if count + has(false) <= could_be.len() {
+            return None;
+        }
+        let latest: usize = silent.iter().map(|(_, it)| it.latest).sum();
+        let is_answer = |name: &Marketplace| of(name).any(|it| it.unplaced && !it.missed);
+        let is_seen =
+            silent.iter().all(|(name, _)| is_answer(name)) && latest + has(true) > could_be.len();
+        let alert = Alert::TooManyRented {
+            marketplace: (*last).clone(),
+            gpus: could_be.into_iter().cloned().collect(),
+        };
+        Some((alert, is_seen))
     }
 
     /// Tells the host of each GPU that has gone while someone has it: once when

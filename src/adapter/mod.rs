@@ -84,8 +84,8 @@ pub struct Observation {
 
 /// Renters who have some of these GPUs, and nobody says which.
 ///
-/// The coordinator compares the count with the GPUs that others surely have. It does not add up
-/// the counts of two marketplaces that both do not say which. There is only one such marketplace.
+/// The coordinator compares the count with the GPUs that others surely have, and the counts of all
+/// the marketplaces that do not say which with the GPUs that are left to them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Somewhere {
     /// The GPUs that it could be.
