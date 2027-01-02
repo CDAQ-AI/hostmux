@@ -1,4 +1,4 @@
-use super::{GpuId, MachineId, Marketplace, NodeId, Reference};
+use super::{GpuId, MachineId, MachineKind, Marketplace, NodeId, Reference};
 
 #[test]
 fn names_are_checked_when_they_are_made() {
@@ -51,4 +51,10 @@ fn a_machines_id_is_a_number_or_a_uuid() {
         assert!(MachineId::typed(bad).is_none(), "{bad}");
     }
     assert!(NodeId::try_from(node.to_uppercase()).is_err());
+    for (kind, good, bad) in [
+        (MachineKind::Number, "12", node),
+        (MachineKind::Node, node, "12"),
+    ] {
+        assert!(kind.typed(good).is_some() && kind.typed(bad).is_none());
+    }
 }

@@ -102,6 +102,42 @@ fn a_marketplace_this_build_cannot_watch_stops_the_start() {
     );
 }
 
+/// Each marketplace has one kind of ID for a machine, and the other kind stops the start. So it is
+/// in every build, whatever adapters that has.
+#[test]
+fn each_marketplace_has_its_own_kind_of_machine() {
+    let node = r#""0a1b2c3d-0000-4000-8000-000000000001""#;
+    let number = "is not a whole number";
+    let id = "is not the marketplace's ID for a machine";
+    for (name, machine, why) in [
+        ("vast", node, Some(number)),
+        ("clore", node, Some(number)),
+        ("vast", r#""7""#, Some(number)),
+        ("vast", "7", None),
+        ("clore", "7", None),
+        ("lium", "7", Some(id)),
+        ("lium", r#""7""#, Some(id)),
+        ("lium", node, None),
+    ] {
+        // Whichever of the two comes first.
+        for text in [
+            format!(r#"{{"marketplace":"{name}","machine":{machine}}}"#),
+            format!(r#"{{"machine":{machine},"marketplace":"{name}"}}"#),
+        ] {
+            let text = format!(r#"{{"format":1,"watched":[{text}]}}"#);
+            let said = match read_settings(&text) {
+                Err(Fault::Wrong(why) | Fault::NotBuilt(why)) => why,
+                Ok(_) => panic!("no adapter starts without a key"),
+            };
+            let what = "`machine` in an entry of `watched`";
+            match why {
+                Some(why) => assert!(said.contains(what) && said.contains(why), "{said}"),
+                None => assert!(!said.contains(what), "{said}"),
+            }
+        }
+    }
+}
+
 /// Vast's options are read, and a key file that is not there stops the start.
 #[cfg(feature = "vast")]
 #[test]

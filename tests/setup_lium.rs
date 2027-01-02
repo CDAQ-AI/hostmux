@@ -237,8 +237,8 @@ fn what_cannot_be_watched_is_refused_before_anything_changes() {
                 let text = it.host.text("/answers").expect("the answers");
                 it.host.put("/answers", &text.replace(NODE, "1234"));
             },
-            Exit::Attention,
-            "nothing on this machine says which node it is",
+            Exit::Failed,
+            "`machine` is the marketplace's ID for this machine",
         ),
         (
             |it| {
@@ -513,7 +513,7 @@ fn a_node_that_hostmux_paused_stays_paused_and_is_named_when_hostmux_goes() {
 fn a_person_is_asked_for_everything_that_is_sent() {
     let scene = Scene::new();
     let lines = [
-        "lium", "1x", NODE, "change", "2.5", "", "yes", "yes", "yes", "yes", "yes",
+        "lium", "1x", "1234", NODE, "change", "2.5", "", "yes", "yes", "yes", "yes", "yes",
     ];
     let person = Typist {
         is_there: true,
@@ -537,6 +537,12 @@ fn the_page_asks_for_the_same_values() {
     page.goes_on("/marketplaces", &[("of:lium", "yes")], "/keys");
     page.get("/keys").says("node ID");
     let key = format!("{KEY}@{LAST_DAY}");
+    let number = [
+        ("machine:lium", "1234"),
+        ("key:lium:coordinator", key.as_str()),
+    ];
+    page.form("/keys", &number)
+        .says("This has to be an ID such as");
     let keys = [
         ("machine:lium", NODE),
         ("key:lium:coordinator", key.as_str()),

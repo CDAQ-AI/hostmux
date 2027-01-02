@@ -20,7 +20,7 @@ use crate::engine::change::{Change, Keys};
 use crate::engine::host::{Act, Found, Look};
 use crate::engine::record::{self, Record, RecordError};
 use crate::engine::{Phase, Plan, Probe};
-use crate::names::MachineId;
+use crate::names::MachineKind;
 use crate::recipe::list::{Entry, Kind, Risk, State};
 use crate::recipe::{
     Advanced, Answer, At, ByHand, Choice, Choices, Existing, Kit, ListingChoice, Priority, Recipe,
@@ -920,11 +920,10 @@ impl<'a> Wizard<'a> {
         })
     }
 
-    /// How this marketplace calls the number or ID that it has for a machine.
-    fn called(&self, name: &str) -> &'static str {
-        self.kit
-            .recipe(name)
-            .map_or("number", |it| it.number_is_called())
+    /// What this marketplace tells its machines apart by.
+    fn machine_kind(&self, name: &str) -> MachineKind {
+        let recipe = self.kit.recipe(name);
+        recipe.map_or(MachineKind::Number, Recipe::machine_kind)
     }
 
     /// What the chosen marketplaces need. Those that need nothing are left out.
@@ -936,7 +935,7 @@ impl<'a> Wizard<'a> {
             let is_asked = answers.unnumbered.contains(name) || choice.machine.is_some();
             let machine = is_asked.then(|| ValueField {
                 field: format!("machine:{name}"),
-                name: self.called(name).to_owned(),
+                name: self.machine_kind(name).called().to_owned(),
                 says: format!("{}'s console shows it.", entry.title),
                 value: choice
                     .machine
@@ -1000,15 +999,20 @@ impl<'a> Wizard<'a> {
             let name = &entry.name;
             let field = format!("machine:{name}");
             if let Some(text) = form.get(&field).filter(|text| !text.trim().is_empty()) {
-                match MachineId::typed(text) {
-                    Some(number) => numbers.push((name.clone(), number)),
-                    None => wrongs.push(wrong(
+                let kind = self.machine_kind(name);
+                match (kind.typed(text), kind) {
+                    (Some(number), _) => numbers.push((name.clone(), number)),
+                    (None, MachineKind::Number) => {
+                        wrongs.push(wrong(field, "This has to be a number above 0"));
+                    }
+                    (None, MachineKind::Node) => wrongs.push(wrong(
                         field,
-                        "This has to be a number above 0, or an ID as the marketplace shows it",
+                        "This has to be an ID such as 00000000-0000-4000-8000-000000000000",
                     )),
                 }
             } else if answers.unnumbered.contains(name) {
-                wrongs.push(wrong(field, "This number is needed"));
+                let what = self.machine_kind(name).called();
+                wrongs.push(wrong(field, format!("This {what} is needed")));
             }
         }
         let mut ranges = Vec::new();
@@ -1417,7 +1421,7 @@ impl<'a> Wizard<'a> {
             let name = &entry.name;
             let mut lines = of_step(Some(name));
             if answers.unnumbered.contains(name) {
-                let what = self.called(name);
+                let what = self.machine_kind(name).called();
                 lines.push(line(&format!("Needs its {what} for this machine"), true));
             }
             let mut needed = answers.needed.iter();

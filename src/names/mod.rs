@@ -135,7 +135,42 @@ name!(
     }
 );
 
-/// How a marketplace calls one machine. Each has one of the two kinds.
+/// What a marketplace tells its machines apart by. Each has one of the two kinds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MachineKind {
+    /// A number above 0.
+    Number,
+    /// An ID, which is a UUID.
+    Node,
+}
+
+impl MachineKind {
+    /// What a host calls it.
+    #[must_use]
+    pub const fn called(self) -> &'static str {
+        match self {
+            Self::Number => "number",
+            Self::Node => "node ID",
+        }
+    }
+
+    /// What a host typed, if it is one of this kind.
+    #[must_use]
+    pub fn typed(self, text: &str) -> Option<MachineId> {
+        MachineId::typed(text).filter(|id| self.has(id))
+    }
+
+    /// Whether this one is of this kind.
+    #[must_use]
+    pub const fn has(self, id: &MachineId) -> bool {
+        matches!(
+            (self, id),
+            (Self::Number, MachineId::Number(_)) | (Self::Node, MachineId::Node(_))
+        )
+    }
+}
+
+/// How a marketplace calls one machine, in either of the two kinds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum MachineId {
@@ -146,9 +181,9 @@ pub enum MachineId {
 }
 
 impl MachineId {
-    /// What a host typed, if it is either. A number is above 0.
-    #[must_use]
-    pub fn typed(text: &str) -> Option<Self> {
+    /// What a host typed, if it is either. A number is above 0. Which one a marketplace has is
+    /// [`MachineKind`]'s to say.
+    fn typed(text: &str) -> Option<Self> {
         let text = text.trim();
         let number = text.parse().ok().filter(|number| *number > 0);
         let node = || NodeId::try_from(text.to_ascii_lowercase()).ok();

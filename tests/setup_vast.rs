@@ -592,8 +592,13 @@ fn the_machines_number_is_the_softwares_or_the_hosts() {
     run.says("marketplaces.vast.machine");
     scene.host.put("/answers", &with("4100"));
     assert_eq!(scene.run(DRY).exit, Exit::Ok);
-    scene.host.put("/answers", &with("0"));
-    assert_eq!(scene.run(DRY).exit, Exit::Failed);
+    // Another marketplace's kind of ID is as little a number of Vast's as 0 is.
+    for other in ["0", "0a1b2c3d-0000-4000-8000-000000000001"] {
+        scene.host.put("/answers", &with(other));
+        let run = scene.run(DRY);
+        assert_eq!(run.exit, Exit::Failed);
+        run.says("`machine` is the marketplace's number for this machine, above 0");
+    }
     // A file that cannot be understood is no number.
     scene.host.put(NUMBER_FILE, "41 00");
     scene.host.put("/answers", &with("4100"));

@@ -15,6 +15,7 @@ use super::{
     LEFT, Options, Survey, Verb, ask_one, ask_rehearsal, attention, exit_of, nobody_else, show,
     survey,
 };
+use crate::adapter;
 use crate::cli::{Exit, Session};
 use crate::engine::change::{Change, Keys};
 use crate::engine::host::Look;
@@ -367,7 +368,8 @@ impl One {
             if let (true, None, Some(Setting::Watched(entry) | Setting::Cooperating(entry))) =
                 (is_asked, &choice.machine, &choice.setting)
             {
-                choice.machine = MachineId::of_entry(entry);
+                choice.machine = MachineId::of_entry(entry)
+                    .filter(|it| adapter::machine_kind(&self.name).has(it));
             }
         }
         Choices {

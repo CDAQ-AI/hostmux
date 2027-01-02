@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::names::{Class, GpuId, MachineId, Marketplace};
+use crate::names::{Class, GpuId, MachineId, MachineKind, Marketplace};
 
 /// Every address on a network that an adapter may reach, with the marketplace
 /// it belongs to. A test sweeps the coordinator and the adapters and fails on
@@ -294,6 +294,16 @@ impl KeyFile {
         let text = std::str::from_utf8(&self.bytes[..longest]);
         text.map(str::to_owned)
             .map_err(|_| "it is not text".to_owned())
+    }
+}
+
+/// What the settings have as the `machine` of a marketplace, whether this build has its adapter or
+/// not.
+#[must_use]
+pub fn machine_kind(marketplace: &str) -> MachineKind {
+    match marketplace {
+        "lium" => MachineKind::Node,
+        _ => MachineKind::Number,
     }
 }
 

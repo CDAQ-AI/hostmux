@@ -31,7 +31,7 @@ use crate::engine::host::{Found, Look};
 use crate::engine::listing::{NotMade, Offer, Term};
 use crate::engine::record::{Record, State};
 use crate::engine::{Phase, Probe, Step};
-use crate::names::{GpuId, MachineId, NodeId};
+use crate::names::{GpuId, MachineId, MachineKind, NodeId};
 use crate::secret::Secret;
 
 /// Where the coordinator's key is kept, with the day on which it ends.
@@ -706,8 +706,8 @@ impl Recipe for LiumRecipe {
         is_missing.then_some(COORDINATOR)
     }
 
-    fn number_is_called(&self) -> &'static str {
-        "node ID"
+    fn machine_kind(&self) -> MachineKind {
+        MachineKind::Node
     }
 
     fn asks_for_number(&self, look: &dyn Look) -> bool {

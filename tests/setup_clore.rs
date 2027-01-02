@@ -198,6 +198,18 @@ fn the_key_is_connected_and_the_coordinator_is_told() {
     scene.is(SETUP, Exit::Ok);
     assert!(before == scene.host.content());
     assert!(scene.clore.sent().is_empty(), "setup changed the server");
+    // Another marketplace's kind of ID is no number, and is not passed over for the one that the
+    // settings have.
+    let other = answers("keep").replace(
+        &format!("machine: {SERVER}"),
+        "machine: 0a1b2c3d-0000-4000-8000-000000000001",
+    );
+    scene.host.put("/answers", &other);
+    let before = scene.host.content();
+    scene
+        .is(SETUP, Exit::Failed)
+        .says("`machine` is the marketplace's number for this machine, above 0");
+    assert!(before == scene.host.content());
     // Each of its risks takes a yes of its own.
     let text = answers("keep").replace("clore-key, ", "");
     let scene = Scene::new();
@@ -723,6 +735,12 @@ fn the_page_asks_for_the_same_values() {
         ("machine:clore", server.as_str()),
         ("key:clore:coordinator", KEY),
     ];
+    let other = [
+        ("machine:clore", "0a1b2c3d-0000-4000-8000-000000000001"),
+        ("key:clore:coordinator", KEY),
+    ];
+    page.form("/keys", &other)
+        .says("This has to be a number above 0");
     page.goes_on("/keys", &keys, "/price");
     page.get("/price").says("You have no listing there");
     let values = |hours: &'static str| {

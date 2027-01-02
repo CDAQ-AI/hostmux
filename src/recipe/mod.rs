@@ -40,7 +40,7 @@ use crate::engine::host::{Found, Look};
 use crate::engine::listing::{NotMade, Offer, Term};
 use crate::engine::record::{Listing, Record};
 use crate::engine::{Phase, Probe, Read, Step};
-use crate::names::MachineId;
+use crate::names::{MachineId, MachineKind};
 use crate::release::Place;
 use crate::secret::Secret;
 use crate::service;
@@ -453,9 +453,10 @@ pub trait Recipe: Send + Sync {
         None
     }
 
-    /// What the marketplace calls what it tells its machines apart by.
-    fn number_is_called(&self) -> &'static str {
-        "number"
+    /// What the marketplace tells its machines apart by. The settings of the coordinator have the
+    /// same: [`crate::adapter::machine_kind`].
+    fn machine_kind(&self) -> MachineKind {
+        MachineKind::Number
     }
 
     /// Whether the host has to say which machine this is.

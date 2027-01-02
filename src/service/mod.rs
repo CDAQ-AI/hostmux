@@ -28,7 +28,7 @@ use crate::digest::sha256;
 use crate::engine::host::Look;
 use crate::local::{self, Limits, Server};
 use crate::machine::{RealMachine, SystemExec};
-use crate::names::{Marketplace, REHEARSAL_HOLDER};
+use crate::names::{MachineId, MachineKind, Marketplace, REHEARSAL_HOLDER};
 use crate::threads;
 #[cfg(feature = "usage")]
 use crate::usage::Usage;
@@ -183,6 +183,7 @@ impl<'de> Deserialize<'de> for Watched {
             D::Error::custom(format!("`{field}` in an entry of `watched` is not {what}"))
         };
         let (mut marketplace, mut options) = (None, Options::default());
+        let mut machine = None;
         for (field, value) in fields {
             match field.as_str() {
                 "marketplace" => {
@@ -191,9 +192,7 @@ impl<'de> Deserialize<'de> for Watched {
                         Some(name.map_err(|_| wrong("marketplace", "a marketplace's name"))?);
                 }
                 "machine" => {
-                    let machine = serde_json::from_value(value).ok();
-                    let what = "a marketplace's whole number or ID for a machine";
-                    options.machine = Some(machine.ok_or_else(|| wrong("machine", what))?);
+                    machine = Some(serde_json::from_value::<MachineId>(value).ok());
                 }
                 "key_file" => {
                     let path = value.as_str().map(PathBuf::from);
@@ -218,8 +217,17 @@ impl<'de> Deserialize<'de> for Watched {
                 }
             }
         }
-        let marketplace = marketplace
+        let marketplace: Marketplace = marketplace
             .ok_or_else(|| D::Error::custom("an entry of `watched` has no `marketplace`"))?;
+        if let Some(machine) = machine {
+            let kind = adapter::machine_kind(marketplace.as_str());
+            let what = match kind {
+                MachineKind::Number => "a whole number",
+                MachineKind::Node => "the marketplace's ID for a machine, a UUID in lowercase",
+            };
+            let machine = machine.filter(|machine| kind.has(machine));
+            options.machine = Some(machine.ok_or_else(|| wrong("machine", what))?);
+        }
         Ok(Self(marketplace, options))
     }
 }
