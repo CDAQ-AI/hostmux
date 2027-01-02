@@ -201,6 +201,8 @@ pub struct ValueField {
     pub value: String,
     /// It is a date.
     pub is_date: bool,
+    /// It is dollars.
+    pub is_price: bool,
 }
 
 /// What a host can say about a listing.
@@ -941,6 +943,7 @@ impl<'a> Wizard<'a> {
                     .map(|(first, last)| format!("{first}-{last}"))
                     .unwrap_or_default(),
                 is_date: false,
+                is_price: false,
             });
             KeysOf {
                 title: entry.title.clone(),
@@ -1062,6 +1065,7 @@ impl<'a> Wizard<'a> {
                     .cloned()
                     .unwrap_or_default(),
                 is_date: it.kind == Kind::Date,
+                is_price: it.kind == Kind::Price,
             });
             let advanced = match recipe.can_list() {
                 true => recipe.advanced(),
@@ -1087,6 +1091,7 @@ impl<'a> Wizard<'a> {
                         ),
                         value: choice.advanced.get(it.name).cloned().unwrap_or_default(),
                         is_date: false,
+                        is_price: false,
                     })
                     .collect(),
             }
@@ -1102,6 +1107,7 @@ impl<'a> Wizard<'a> {
                     says: String::new(),
                     value: choices.prices.get(model).cloned().unwrap_or_default(),
                     is_date: false,
+                    is_price: true,
                 })
                 .collect(),
         }
@@ -1145,6 +1151,7 @@ impl<'a> Wizard<'a> {
                     let (value, rule) = match it.kind {
                         Kind::Date => (answers::date(text), answers::DATE),
                         Kind::Price => (answers::price(text), answers::PRICE),
+                        Kind::Hours => (answers::hours(text), answers::HOURS),
                     };
                     match value {
                         Some(value) => drop(choice.commitments.insert(it.name.clone(), value)),

@@ -14,7 +14,7 @@ use hostmux::usage::Usage;
 use hostmux::usage::earnings::Earnings;
 use serde_json::{Value, json};
 
-use crate::served::{self, kit, ready, serve};
+use crate::served::{self, kit, ready};
 use crate::support::{Run, Typist, run_at};
 use crate::temp::TempDir;
 use crate::world::{World, cdaq, tick_later};
@@ -54,17 +54,16 @@ impl Scene {
         scene
     }
 
-    /// Has the simulated machine ask the coordinator at a socket of its own.
+    /// Has the simulated machine ask the coordinator at a socket of its own. A page that is open
+    /// asks at any moment, so nothing else answers in between.
     pub fn serve(&self) {
-        serve(&self.host, &self.coordinator);
+        let digest = served::name_marketplaces(&self.host);
         let socket = self.directory.path().join(format!("{:p}", self.usage));
         let listener = local::bind(&socket).expect("a socket");
         let me = nix::unistd::geteuid().as_raw();
         let callers = BTreeMap::from([(me, Caller::Host)]);
         let server = Server::new(self.coordinator.clone(), callers, Limits::default());
         hostmux::threads::start("test", move || server.serve(&listener)).expect("a thread");
-        let text = self.host.text(served::SETTINGS).expect("the settings");
-        let digest = hostmux::digest::sha256(text.as_bytes());
         self.host
             .set_coordinator(Some(Arc::new(move |method, path, body| {
                 let (status, mut answer) = client::ask(&socket, method, path, body)?;

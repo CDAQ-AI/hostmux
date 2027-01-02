@@ -117,9 +117,10 @@ impl Scene {
     fn kit(&self) -> Kit {
         let text = include_str!("../marketplaces.yaml");
         let recipe = VastRecipe::new(&self.vast.address(), self.clock.clone(), Pace::default());
+        // As in a release, which is made without Clore.ai.
         let mut kit = Kit::new(
             list::read(text).expect("the list"),
-            |_| true,
+            |name| name != "clore",
             vec![Box::new(recipe)],
         );
         // Every build asks the same questions here.
@@ -332,14 +333,14 @@ fn the_page_offers_what_this_build_connects() {
     let text = list.text();
     let later = text.split_once("Coming soon").expect("the others").1;
     assert!(later.contains("CDAQ") && !later.contains("Vast"), "{later}");
+    assert!(later.contains("Clore.ai"), "{later}");
     list.says("nobody can rent the others on Vast");
-    // The page has as few words with the real list, with room for a sentence of another recipe
-    // before anybody has to look at the limit of 70.
+    // The page has as few words with the real list. Clore.ai takes seven of them.
     let main = list.body.split_once("<main").expect("the content").1;
     let main = format!("<main{}", main.split_once("</main>").expect("its end").0);
     let words = page::words(&main, false);
     let count = words.split_whitespace().count();
-    assert!(count <= 64, "{count} words: {words}");
+    assert!(count <= 70, "{count} words: {words}");
     // Its risks are there for whoever opens them.
     for id in ["fail verification", "reliability score"] {
         list.says(id);
@@ -815,6 +816,22 @@ fn an_uninstall_without_the_key_sends_nobody_back_to_setup() {
     for args in [&["uninstall", "--dry-run"][..], UNINSTALL] {
         let run = scene.run(args);
         run.says("the file with the coordinator's key is not there. Look for instances of yours");
+        assert!(!run.text().contains("with the key"), "{}", run.text());
+    }
+}
+
+#[test]
+fn a_remove_without_the_key_sends_nobody_back_to_setup() {
+    let scene = Scene::new();
+    scene.is_set_up("later");
+    let host = &scene.host;
+    host.change(|content| drop(content.items.remove(KEY_FILE)));
+    for args in [
+        &["remove", "vast", "--dry-run"][..],
+        &["remove", "vast", "--yes"],
+    ] {
+        let run = scene.run(args);
+        run.says("cannot be told: the file with the coordinator's key is not there");
         assert!(!run.text().contains("with the key"), "{}", run.text());
     }
 }

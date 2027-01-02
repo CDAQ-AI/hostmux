@@ -230,7 +230,8 @@ fn of(picture: &Picture, kit: &Kit, now: Timestamp) -> Glance {
     let nothing = Value::Null;
     let report = picture.report.as_ref().unwrap_or(&nothing);
     let gpus = report["gpus"].is_array().then(|| list(&report["gpus"]));
-    let twice = list(&report["double_bookings"]);
+    let mut twice = list(&report["double_bookings"]);
+    twice.extend(list(&report["too_many_rented"]));
     let marketplaces = picture.marketplaces.iter().map(|it| {
         let name = text(&it["marketplace"]);
         let cells = gpus.iter().flatten();
@@ -336,6 +337,10 @@ fn tenure(kit: &Kit, gpu: &Value, twice: &[Value]) -> (Tenant, String, Option<Ti
         let says = "Double booking: two renters are on it";
         return (Tenant::Untold, says.to_owned(), None);
     }
+    if twice.iter().any(|it| could_be(it, gpu)) {
+        let says = "Not sure: this GPU or another one is taken twice";
+        return (Tenant::Untold, says.to_owned(), None);
+    }
     if gpu["holder"].is_null() {
         return match gpu["available"] == true {
             true => (Tenant::Nobody, "Idle".to_owned(), time(&gpu["idle_since"])),
@@ -352,6 +357,11 @@ fn tenure(kit: &Kit, gpu: &Value, twice: &[Value]) -> (Tenant, String, Option<Ti
         Stage::Taken => (Tenant::Kept, format!("Being taken for {who}"), since),
         Stage::Kept => (Tenant::Kept, format!("Kept for {who}, no renter"), since),
     }
+}
+
+/// Whether this is a GPU that could be the one of a double booking, and nobody says which is.
+fn could_be(booked: &Value, gpu: &Value) -> bool {
+    list(&booked["gpus"]).contains(&gpu["id"])
 }
 
 /// How far whoever has a GPU has come with it.
@@ -393,7 +403,8 @@ fn named(gpu: &Value) -> String {
 fn headline(picture: &Picture, kit: &Kit, gpus: Option<&[Value]>) -> String {
     let nothing = Value::Null;
     let report = picture.report.as_ref().unwrap_or(&nothing);
-    if !list(&report["double_bookings"]).is_empty() {
+    let mut twice = ["double_bookings", "too_many_rented"].iter();
+    if twice.any(|field| !list(&report[*field]).is_empty()) {
         return "DOUBLE BOOKING: two renters are on one GPU".to_owned();
     }
     let has_settings = !picture.marketplaces.is_empty() || picture.runs == Some(true);
@@ -471,6 +482,13 @@ fn cell(
     if twice.iter().any(|it| is_booked(&it)) {
         let says = "Renters of two marketplaces are on this GPU";
         return Cell::of(Has::Twice, "Double booking", says);
+    }
+    if twice
+        .iter()
+        .any(|it| it["marketplace"] == *name && could_be(it, gpu))
+    {
+        let says = "It rented out more GPUs than others have left, and does not say which";
+        return Cell::of(Has::Untold, "Not sure", says);
     }
     let holds = list(&gpu["holds"]);
     let is_rented = gpu["rented"] == true;
@@ -788,6 +806,7 @@ mod tests {
         let taken = "Being taken for two";
         let not_sure = "Not sure: a renter came during a rehearsal";
         let twice = "Double booking: two renters are on it";
+        let many = json!([{ "marketplace": "one", "gpus": ["gpu-0", "gpu-1"] }]);
         let there = "Being blocked";
         for (gpu, booked, cells_say, tenant, who, is_timed) in [
             (
@@ -941,6 +960,15 @@ mod tests {
                 ["Double booking"; 2],
                 Tenant::Untold,
                 twice,
+                false,
+            ),
+            // Or one of several.
+            (
+                two("renter", "granted"),
+                &many,
+                ["Not sure", "Rented"],
+                Tenant::Untold,
+                "Not sure: this GPU or another one is taken twice",
                 false,
             ),
             // Another GPU has the two.

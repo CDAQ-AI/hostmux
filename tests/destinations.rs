@@ -16,6 +16,12 @@ const PRINTED: &[(&str, &str)] = &[
     ("src/commands/mod.rs", "://github.com"),
     ("src/lib.rs", "://github.com"),
     ("src/lib.rs", "://www.cdaq.ai"),
+    ("src/adapter/clore/earnings.rs", "://docs.clore.ai"),
+    ("src/recipe/clore.rs", "://clore.ai"),
+    ("src/recipe/clore.rs", "://docs.clore.ai"),
+    ("src/recipe/clore/install.rs", "://docs.clore.ai"),
+    // A program that Clore.ai's installer needs. hostmux looks whether it is there.
+    ("src/recipe/clore/install.rs", "curl"),
     ("src/recipe/vast.rs", "://cloud.vast.ai"),
     ("src/recipe/vast.rs", "://docs.vast.ai"),
     ("src/recipe/vast/install.rs", "://cloud.vast.ai"),
@@ -55,6 +61,8 @@ const NAMES: &[(&str, &str)] = &[
     ("src/commands/mod.rs", "0.42"),
     ("src/commands/mod.rs", "0.10"),
     ("src/recipe/vast.rs", "0.4"),
+    // The least that Clore.ai takes for a day.
+    ("src/recipe/clore.rs", "0.1"),
     // Names of packages, versions and files.
     ("src/recipe/base.rs", "docker.io"),
     ("src/recipe/base.rs", "containerd.io"),
@@ -71,6 +79,10 @@ const NAMES: &[(&str, &str)] = &[
     ("src/recipe/machine.rs", "io.containerd"),
     ("src/engine/simulated.rs", "io.containerd.runc.v2"),
 ];
+
+/// A marketplace's name for people, which reads like its site. An address in this code is never
+/// written so, and one with a scheme, a port or a path is found all the same.
+const TITLE: &str = "Clore.ai";
 
 /// Ways to reach a network.
 const CONNECTIONS: &[&str] = &[
@@ -111,6 +123,12 @@ const CLIENTS: &[(&str, &str)] = &[
     ("src/adapter/vast/client.rs", "ureq"),
     ("src/adapter/vast/client.rs", "://console.vast.ai"),
     ("src/adapter/mod.rs", "console.vast.ai"),
+    ("src/adapter/clore/client.rs", "ureq"),
+    ("src/adapter/clore/client.rs", "://api.clore.ai"),
+    ("src/adapter/mod.rs", "api.clore.ai"),
+    // Clore.ai's own installer, where its documents have it.
+    ("src/adapter/clore/installer.rs", "ureq"),
+    ("src/adapter/clore/installer.rs", "://gitlab.com"),
     // Vast's own installer. The address in Vast's console sends whoever asks on to Vast's store.
     ("src/adapter/vast/installer.rs", "ureq"),
     ("src/adapter/vast/installer.rs", "://s3.amazonaws.com"),
@@ -213,7 +231,7 @@ fn found(text: &str) -> Vec<String> {
             // Three numbers are a version. Four are an address.
             let is_version =
                 labels.len() == 3 && labels.iter().all(|label| label.parse::<u32>().is_ok());
-            if is_host && !is_file && !is_version {
+            if is_host && !is_file && !is_version && host != TITLE {
                 found.push(host.to_owned());
             }
         }
@@ -299,8 +317,9 @@ fn the_page_is_served_on_loopback_alone() {
 /// address but its own, and no adapter but its own.
 #[test]
 fn a_recipe_reaches_only_its_own_marketplace() {
-    let recipes = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/recipe");
-    let names = ["vast", "cdaq"];
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let recipes = root.join("src/recipe");
+    let names = ["vast", "cdaq", "clore"];
     let mut count = 0;
     for name in names {
         let Ok(text) = fs::read_to_string(recipes.join(format!("{name}.rs"))) else {
@@ -353,6 +372,7 @@ fn a_recipe_reaches_only_its_own_marketplace() {
         "mod.rs",
         "start.rs",
         "tests.rs",
+        "watched.rs",
     ];
     let own = known.filter(|name| name.ends_with(".rs") && !shared.contains(&name.as_str()));
     assert_eq!(own.count(), count, "a recipe that is not looked at here");

@@ -7,6 +7,8 @@
 
 pub(crate) mod asking;
 pub(crate) mod base;
+#[cfg(feature = "clore")]
+pub mod clore;
 pub(crate) mod goes_by;
 pub mod list;
 pub mod machine;
@@ -15,6 +17,8 @@ mod start;
 mod tests;
 #[cfg(feature = "vast")]
 pub mod vast;
+#[cfg(any(feature = "vast", feature = "clore"))]
+mod watched;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -82,6 +86,8 @@ pub enum Amount {
     Fraction,
     /// Whole gigabytes.
     Gigabytes,
+    /// 1 if it is so, and 0 if not.
+    Switch,
 }
 
 /// A value of a listing that has a usual one, which the host can replace.
@@ -496,9 +502,19 @@ pub trait Recipe: Send + Sync {
         None
     }
 
+    /// Whether hostmux watches it from outside. Its agent does not ask before a renter comes.
+    fn is_watched(&self) -> bool {
+        false
+    }
+
     /// Whether a block there takes all of the machine that is free, because it cannot be told
     /// which GPU is meant.
     fn is_blocked_whole(&self) -> bool {
+        false
+    }
+
+    /// Whether a block there takes the listing itself away, so that there is none to end meanwhile.
+    fn is_hidden_by_a_block(&self) -> bool {
         false
     }
 
@@ -526,6 +542,14 @@ pub trait Recipe: Send + Sync {
         Err("this build cannot end blocks there".to_owned())
     }
 
+    /// What a host looks for there if hostmux cannot tell whether a block of its own is left, to be
+    /// read after "Look there ".
+    fn what_to_look_for(&self) -> String {
+        "for instances of yours whose label begins with hostmux-. Once no other marketplace's \
+         renter has a GPU here, destroy them. Until then nobody can rent a GPU that they have"
+            .to_owned()
+    }
+
     /// What hostmux made there that stays when it goes, for the host. `is_after` says
     /// that the coordinator has stopped, so that whatever it did last is waited for.
     /// It changes nothing.
@@ -543,6 +567,28 @@ pub trait Recipe: Send + Sync {
     }
 }
 
+/// What it can cost to have two marketplaces that do not ask. It is no marketplace's own risk, so
+/// it names none.
+fn two_watched() -> Risk {
+    Risk {
+        id: TWO_WATCHED.to_owned(),
+        marketplace: "more than one marketplace".to_owned(),
+        says: "You chose more than one marketplace that rents out this machine without asking \
+               hostmux first. hostmux looks every few seconds who rents on each, and blocks the \
+               others once it has seen a renter. Until then somebody can rent there too, and a \
+               GPU then has two renters. hostmux cannot prevent that. It tells you at once, or \
+               that it cannot tell, if a marketplace does not say which GPUs it rented out. It \
+               ends neither rental, and lets nobody else in. You have to end one of the two, which can \
+               cost you a refund and your standing on that marketplace."
+            .to_owned(),
+        source: None,
+        only_on_demand_first: false,
+    }
+}
+
+/// The id of that risk.
+pub const TWO_WATCHED: &str = "two-watched";
+
 /// What a build of hostmux can set up.
 pub struct Kit {
     /// The list, with the state that each marketplace has in this build.
@@ -554,6 +600,8 @@ pub struct Kit {
     /// The marketplaces that could be chosen if this build was not made without
     /// them.
     pub left_out: BTreeSet<String>,
+    /// What it can cost to watch more than one.
+    pub two_watched: Risk,
     /// Where this build finds a newer one, or why it can use none.
     pub releases: Result<Place, String>,
 }
@@ -598,6 +646,7 @@ impl Kit {
             recipes,
             can_displace: cfg!(feature = "priority"),
             left_out,
+            two_watched: two_watched(),
             // Only the build itself knows the real ones. A kit that is made up never asks them.
             releases: Err("this kit knows no releases".to_owned()),
         }
@@ -726,19 +775,24 @@ impl Kit {
 
     /// The steps of the part of setup that installs software, if any is missing: the machine's
     /// own base first, and once that is there, what the chosen marketplaces need of their own.
-    /// The rest of setup can be planned only after it, so it is a run by itself.
+    /// The rest of setup can be planned only after it, so it is a run by itself. One marketplace's
+    /// installer is run at a time: each can start Docker again and leave something that goes on.
     #[must_use]
     pub fn part(&self, choices: &Choices, at: At<'_>) -> Option<Vec<Step>> {
         let record = Record::read(at.look).unwrap_or_default();
         let mut theirs = Vec::new();
+        let mut there = BTreeSet::new();
         let mut needs_runtime = false;
         for (entry, recipe, _) in self.connected(choices) {
             needs_runtime |= entry.needs_runtime;
-            let install = recipe.install(choices, at);
-            theirs
-                .extend(install.filter(|it| !it.is_there || base::is_begun(&record, &it.step.id)));
+            match recipe.install(choices, at) {
+                Some(it) if !it.is_there || base::is_begun(&record, &it.step.id) => theirs.push(it),
+                Some(_) => drop(there.insert(entry.name.as_str())),
+                None => {}
+            }
         }
         let is_brought = theirs.iter().any(|it| it.brings_docker);
+        theirs.truncate(1);
         let base = base::steps(at.look, &record, is_brought, needs_runtime);
         if base.is_empty() && theirs.is_empty() {
             return None;
@@ -748,6 +802,10 @@ impl Kit {
         steps.retain(|step| {
             BEFORE_AN_INSTALL.contains(&step.id.as_str())
                 || (has_base && step.id == machine::DRIVER_STEP)
+                // What one that is there already does now can be in the way of the next one.
+                || (has_base
+                    && step.phase == Phase::PreFlight
+                    && step.marketplace.as_deref().is_some_and(|it| there.contains(it)))
         });
         match has_base {
             true => steps.extend(theirs.into_iter().map(|it| it.step)),
@@ -896,7 +954,15 @@ impl Kit {
         let connected = self.connected(choices);
         connected
             .flat_map(|(entry, ..)| entry.risks.iter().filter(is_on))
+            .chain(self.risk_of_two(choices))
             .collect()
+    }
+
+    /// The risk of two that are watched, if these choices have as many.
+    #[must_use]
+    pub fn risk_of_two(&self, choices: &Choices) -> Option<&Risk> {
+        let watched = self.connected(choices).filter(|(_, it, _)| it.is_watched());
+        (watched.count() > 1).then_some(&self.two_watched)
     }
 
     /// What the installers of marketplaces that are not chosen left. See [`Recipe::left_aside`].
@@ -957,6 +1023,8 @@ fn recipes() -> Vec<Box<dyn Recipe>> {
     vec![
         #[cfg(feature = "vast")]
         Box::new(vast::VastRecipe::of_this_build()),
+        #[cfg(feature = "clore")]
+        Box::new(clore::CloreRecipe::of_this_build()),
     ]
 }
 
@@ -986,5 +1054,5 @@ fn listing(entry: &Entry, recipe: &dyn Recipe, choice: &Choice) -> Option<Listin
 /// The build setting of each marketplace. One without a setting is in every
 /// build.
 fn is_in_this_build(name: &str) -> bool {
-    name != "vast" || cfg!(feature = "vast")
+    (name != "vast" || cfg!(feature = "vast")) && (name != "clore" || cfg!(feature = "clore"))
 }

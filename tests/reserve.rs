@@ -724,6 +724,23 @@ fn a_gpu_that_is_booked_twice_is_not_kept() {
     assert_eq!(scene.kept("beta"), [1]);
     let two = &["reserve", "beta", "2", "--yes"];
     scene.refuses(two, Exit::Attention, "1 of this machine's 2 GPUs");
+
+    // Nor is one that could be such a GPU.
+    let scene = Scene::new(3, Scope::Machine);
+    let gpus = [0, 1, 2].map(|at| scene.gpu(at));
+    scene.alpha.keep_quiet(&gpus.iter().cloned().collect());
+    for at in [0, 1] {
+        assert!(scene.beta_gets(&format!("lease-{at}"), at));
+    }
+    for gpu in &gpus[..2] {
+        scene.alpha.rent_through_a_block(gpu, Class::OnDemand);
+    }
+    scene.tick();
+    let report = scene.coordinator().report();
+    assert_eq!(report.double_bookings, []);
+    assert_eq!(report.too_many_rented[0].gpus.len(), 2);
+    let one = &["reserve", "beta", "1", "--yes"];
+    scene.refuses(one, Exit::Attention, "0 of this machine's 3 GPUs");
 }
 
 /// While the coordinator makes the blocks for such a hold, it is neither kept nor free.

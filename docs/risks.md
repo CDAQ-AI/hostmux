@@ -8,6 +8,14 @@ A build that cannot connect a marketplace yet shows its risks and does not ask y
 
 On a machine without their software, setup can also run installers. What each does to the machine is no marketplace's rule, so it is not here: [What setup installs](installers.md) has it, and each needs a yes of its own too.
 
+## More than one marketplace that does not ask
+
+Asked once two of the marketplaces that you chose are ones that hostmux [watches](how-it-works.md#the-parts), whichever they are.
+
+### `two-watched`
+
+You chose more than one marketplace that rents out this machine without asking hostmux first. hostmux looks every few seconds who rents on each, and blocks the others once it has seen a renter. Until then somebody can rent there too, and a GPU then has two renters. hostmux cannot prevent that. It tells you at once, or that it cannot tell, if a marketplace does not say which GPUs it rented out. It ends neither rental, and lets nobody else in. You have to end one of the two, which can cost you a refund and your standing on that marketplace.
+
 ## CDAQ
 
 None. CDAQ's agent asks hostmux before it starts a renter.
@@ -35,3 +43,31 @@ Only with the priority `on_demand_first`.
 With this priority, hostmux makes an on-demand rental of your own machine on Vast when an on-demand renter of another marketplace wants a GPU that an interruptible renter on Vast has. Vast pauses an interruptible renter when an on-demand rental takes their GPU. Their work stops until the GPU is free again, and Vast may count an instance that does not start again against the machine. Whether Vast's rules allow such a rental for this purpose, hostmux does not know.
 
 Source: <https://docs.vast.ai/host/hosting-overview>
+
+## Clore.ai
+
+What hostmux does there is on [its own page](marketplaces/clore.md).
+
+### `clore-key`
+
+Clore.ai says of its API keys that one "grants full access to your account via the API". There is none that can do less. So the key that the coordinator keeps on this machine, to hide the server, can also change your prices, and do whatever else the API does with your account. hostmux makes three calls with it, and its page on Clore.ai names them. Whoever gets root on this machine has the key.
+
+Source: <https://docs.clore.ai/help/faq.md>
+
+### `clore-whole-listing`
+
+Clore.ai has no call that only hides a server. hostmux sends the whole listing each time, with your prices as it read them just before. It hides no server whose listing it does not understand, compares the prices afterwards, and alerts you if they are others. Clore.ai does not say whether a currency that you turned off still shows its price. If it does, hostmux turns that currency on with the first hold, at that price, and cannot notice it. Clear the price of each currency that you do not take before you say yes. What the call does to settings that it does not name, such as overclocking or the rental of single GPUs, Clore.ai does not say.
+
+Source: <https://docs.clore.ai/for-hosts/api.md>
+
+### `clore-part`
+
+If a part of your server is rented on Clore.ai, Clore.ai says how many GPUs that is and not which. hostmux does not guess. So your other GPUs go to nobody else, on no marketplace, until nobody rents any of the server there. Meanwhile only Clore.ai can rent them out, and it cannot either while hostmux has the server hidden for another marketplace's renter. To avoid that, turn the rental of a part off on Clore.ai's page.
+
+Source: <https://docs.clore.ai/for-hosts/api.md>
+
+### `clore-renewals`
+
+While the server is hidden for another marketplace's renter, a rental on Clore.ai that is to renew itself is not renewed, and ends with its term. Clore.ai names that "server_unlisted". The renter loses the server, and you lose the renter.
+
+Source: <https://docs.clore.ai/for-hosts/api.md>

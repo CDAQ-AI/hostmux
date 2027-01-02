@@ -146,6 +146,10 @@ impl Recipe for Alpha {
         steps
     }
 
+    fn is_watched(&self) -> bool {
+        true
+    }
+
     fn can_be_watched(&self, options: &Options, read: ReadsKey<'_>) -> Option<Result<(), String>> {
         let file = options.key_file.as_ref()?;
         Some(read(file).map(drop))

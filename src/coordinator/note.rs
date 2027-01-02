@@ -53,6 +53,9 @@ impl Note {
                 gpu = Some(on.clone());
                 ("double_booking", marketplaces.to_vec())
             }
+            Alert::TooManyRented { marketplace, .. } => {
+                ("double_booking", vec![marketplace.clone()])
+            }
             Alert::Unhealthy {
                 marketplace, error, ..
             } => {

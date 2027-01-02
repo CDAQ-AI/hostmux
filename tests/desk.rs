@@ -256,6 +256,26 @@ fn a_double_booking_is_the_headline() {
     assert_eq!(twice.count(), 2, "{words:?}");
 }
 
+/// The same if it is not known on which one.
+#[test]
+fn a_double_booking_that_only_the_number_shows_is_the_headline() {
+    let (host, world) = (ready(), World::new(2, &[Scope::Machine]));
+    world.markets[0].keep_quiet(&world.gpus(&[0, 1]));
+    let coordinator = world.start();
+    let request = world.request("one", &[0, 1]);
+    coordinator.create_hold(&cdaq(), &request).expect("a hold");
+    world.markets[0].rent_through_a_block(&world.gpu(0), hostmux::names::Class::OnDemand);
+    tick_later(&world, &coordinator);
+    let shown = page_of(&host, &world, &coordinator).get("/status");
+    assert_eq!(
+        shown.headline(),
+        "DOUBLE BOOKING: two renters are on one GPU"
+    );
+    let words = grid(&shown).concat();
+    let unsure = words.iter().filter(|word| *word == "Not sure");
+    assert_eq!(unsure.count(), 2, "{words:?}");
+}
+
 /// However many pages are open, the coordinator is asked once for all of them.
 #[test]
 fn many_pages_ask_the_coordinator_once() {

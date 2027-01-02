@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use super::{Adapter, AdapterError, Block, Observation, Scope};
+use super::{Adapter, AdapterError, Block, Observation, Scope, Somewhere};
 use crate::names::{Class, GpuId, Marketplace};
 
 /// A call the coordinator made.
@@ -55,6 +55,10 @@ struct Inner {
     busy: BTreeSet<GpuId>,
     off_market: bool,
     unsettled: bool,
+    /// The GPUs of a machine of which it does not say which ones are rented.
+    keeps_quiet: Option<BTreeSet<GpuId>>,
+    /// Those of which it says so all the same, as by a container that runs there.
+    names: BTreeSet<GpuId>,
     notices: Vec<String>,
     faults: Faults,
     calls: Vec<Call>,
@@ -62,6 +66,9 @@ struct Inner {
     after_block: VecDeque<Hook>,
     inside_observe: VecDeque<Hook>,
 }
+
+/// What a marketplace says of who rents and of what is blocked.
+pub type Said = (BTreeMap<GpuId, Class>, Option<Somewhere>, BTreeSet<GpuId>);
 
 /// The marketplace.
 pub struct FakeAdapter {
@@ -114,6 +121,55 @@ impl FakeAdapter {
             inner.paused.insert(gpu.clone());
             inner.blocked.insert(gpu);
         }
+    }
+
+    /// From now on it says how many of these GPUs are rented, and not which, unless all are.
+    /// Like a marketplace that hides a whole machine, it then reports a rented GPU as blocked too
+    /// once all others are.
+    pub fn keep_quiet(&self, gpus: &BTreeSet<GpuId>) {
+        self.inner().keeps_quiet = Some(gpus.clone());
+    }
+
+    /// Whether it does not say which GPUs are rented.
+    pub fn is_quiet(&self) -> bool {
+        self.inner().keeps_quiet.is_some()
+    }
+
+    /// From now on it says of this GPU whether a renter has it, or does not.
+    pub fn name(&self, gpu: &GpuId, is_named: bool) {
+        let names = &mut self.inner().names;
+        match is_named {
+            true => names.insert(gpu.clone()),
+            false => names.remove(gpu),
+        };
+    }
+
+    /// What it says if these are its renters and its blocks.
+    pub fn say(&self, rentals: BTreeMap<GpuId, Class>, mut blocked: BTreeSet<GpuId>) -> Said {
+        let inner = self.inner();
+        let among = inner.keeps_quiet.as_ref();
+        let among = among.filter(|all| (1..all.len()).contains(&rentals.len()));
+        let Some(among) = among.cloned() else {
+            return (rentals, None, blocked);
+        };
+        let is_named = |gpu: &GpuId| inner.names.contains(gpu) && rentals.contains_key(gpu);
+        let is_taken = |gpu: &GpuId| blocked.contains(gpu) || rentals.contains_key(gpu);
+        if among.iter().all(is_taken) {
+            blocked.extend(among.iter().filter(|gpu| !is_named(gpu)).cloned());
+        }
+        let is_interruptible = rentals.values().all(|it| *it == Class::Interruptible);
+        let somewhere = Somewhere {
+            among,
+            count: rentals.len(),
+            class: match is_interruptible {
+                true => Class::Interruptible,
+                false => Class::OnDemand,
+            },
+        };
+        let named = rentals
+            .into_iter()
+            .filter(|(gpu, _)| inner.names.contains(gpu));
+        (named.collect(), Some(somewhere), blocked)
     }
 
     /// The next observation has this to say.
@@ -239,9 +295,11 @@ impl Adapter for FakeAdapter {
         if let Some(hook) = hook {
             hook(self);
         }
+        let (rentals, somewhere, blocked) = self.say(self.rentals(), blocked);
         let mut inner = self.inner();
         Ok(Observation {
-            rentals: inner.rentals.clone(),
+            rentals,
+            somewhere,
             blocked,
             busy: inner.busy.clone(),
             off_market: inner.off_market && inner.rentals.is_empty(),

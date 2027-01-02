@@ -377,7 +377,7 @@ impl Files {
 }
 
 /// Makes the directory, for this process's user alone.
-fn make(directory: &Path) -> io::Result<()> {
+pub(crate) fn make(directory: &Path) -> io::Result<()> {
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -433,5 +433,5 @@ fn is_ours(name: &str) -> bool {
     let is_month = first
         .strip_suffix(".jsonl")
         .is_some_and(|month| Month::try_from(month.to_owned()).is_ok());
-    is_month || first == record::RUNNING || earnings::is_kept(first)
+    is_month || first == record::RUNNING || earnings::is_kept(first) || earnings::is_counted(first)
 }

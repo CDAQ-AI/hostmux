@@ -66,6 +66,8 @@ struct Document<'a> {
     /// The steps that could not be looked at.
     unclear: &'a [Value],
     double_bookings: &'a [Value],
+    /// The double bookings of which nobody knows the GPU.
+    too_many_rented: &'a [Value],
     /// The last alerts.
     alerts: &'a [Value],
     /// The host's own command for alerts.
@@ -185,6 +187,7 @@ pub fn status(args: &[&str], kit: &Kit, session: &mut Session<'_>) -> io::Result
             repairs: &picture.repairs,
             unclear: &picture.unclear,
             double_bookings: &list(&report["double_bookings"]),
+            too_many_rented: &list(&report["too_many_rented"]),
             alerts: &list(&report["alerts"]),
             alert_command: picture.alert_command,
         };
@@ -434,10 +437,18 @@ impl Picture {
             .is_array()
             .then(|| holds.map(|hold| with_age(hold, now)).collect());
         for booked in list(&report["double_bookings"]) {
+            let who = names(kit, &booked["marketplaces"]);
+            let gpu = text(&booked["gpu"]);
+            let why = format!("DOUBLE BOOKING: {gpu} has a renter of {who}");
+            self.note(attention, why);
+        }
+        for many in list(&report["too_many_rented"]) {
+            let who = title(kit, &text(&many["marketplace"]));
+            let gpus: Vec<String> = list(&many["gpus"]).iter().map(text).collect();
             let why = format!(
-                "DOUBLE BOOKING: {} has a renter of {}",
-                text(&booked["gpu"]),
-                names(kit, &booked["marketplaces"])
+                "DOUBLE BOOKING: {who} rented out more GPUs than others have left, and does not \
+                 say which. So at least one of these is taken twice: {}",
+                gpus.join(", ")
             );
             self.note(attention, why);
         }

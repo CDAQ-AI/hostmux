@@ -84,6 +84,12 @@ fn set_up(seed: u64) -> Play {
         .collect();
     let priority = PRIORITIES[dice.roll(PRIORITIES.len())];
     let stage = Arc::new(Stage::new(seed, gpus, &scopes, rates));
+    let mut quiet = Dice::new(seed.rotate_left(48) ^ 0x1F83_D9AB);
+    for (market, scope) in stage.markets.iter().zip(&scopes) {
+        if *scope == Scope::Machine && quiet.once_in(2) {
+            market.keep_quiet(&stage.gpus.iter().cloned().collect());
+        }
+    }
     let mut drift = Dice::new(seed.rotate_left(32) ^ 0x5DEE_CE66);
     if drift.once_in(50) {
         stage.set_hanging();
@@ -111,7 +117,7 @@ fn event(stage: &Stage, dice: &mut Dice, machine_fails: bool, disk_fails: bool) 
     let gpu = stage.gpus[dice.roll(stage.gpus.len())].clone();
     let market = &stage.markets[index];
     let one = Gpus::from([gpu.clone()]);
-    let what = match dice.roll(20) {
+    let what = match dice.roll(22) {
         0..=3 => {
             let class = [Class::OnDemand, Class::Interruptible][dice.roll(2)];
             return stage.rent(index, &gpu, class);
@@ -189,6 +195,12 @@ fn event(stage: &Stage, dice: &mut Dice, machine_fails: bool, disk_fails: bool) 
             let is_off = is_empty && dice.once_in(2);
             market.set_off_market(is_off);
             ["is on the market with", "is off the market with"][usize::from(is_off)]
+        }
+        20 | 21 => {
+            // It matters only where a marketplace does not say which GPUs are rented.
+            let is_named = dice.once_in(2);
+            market.name(&gpu, is_named);
+            ["does not say who has", "says who has"][usize::from(is_named)]
         }
         _ => return,
     };
@@ -596,7 +608,10 @@ impl Play {
         // One whose renter is paused is theirs again first.
         let is_owed = |gpu: &GpuId| {
             let mut markets = stage.markets.iter();
-            markets.any(|market| market.paused().contains(gpu))
+            markets.any(|market| {
+                let paused = market.paused();
+                paused.contains(gpu) || (market.is_quiet() && !paused.is_empty())
+            })
         };
         let mut free = stage.gpus.iter().filter(|gpu| stage.is_free(gpu));
         let free = free.find(|gpu| !is_owed(gpu)).cloned();

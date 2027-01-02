@@ -24,7 +24,7 @@ It is open source, it runs on your own machine, and your marketplace keys never 
 
 A GPU listed on one marketplace earns nothing while that marketplace has no renter for it. Listing it on a second marketplace by hand risks a double booking, and a double booking is charged to the host.
 
-hostmux removes that risk. It keeps one answer to the question "who holds this GPU?" and acts on it everywhere, in seconds.
+hostmux removes that risk. It keeps one answer to the question "who holds this GPU?" and acts on it everywhere, in seconds. Between two marketplaces that both rent without asking first, [those seconds stay](docs/how-it-works.md#who-holds-a-gpu), and setup says so before you choose them.
 
 ## How it works
 
@@ -63,7 +63,8 @@ More in [How it works](docs/how-it-works.md).
 | **First release** | Signed releases, an installer, and [`upgrade`](docs/upgrade.md) | Built, tested against a double of the releases page. An earlier build has run on one real host with a test key, `upgrade` also while a hold stood. No release has been made |
 | Web page | [Setup, status and every later change in a browser](docs/web.md), served from your machine (`ui`) | Built, tested in a browser on a simulated machine |
 | Usage | [Which marketplace rented your GPUs and when](docs/usage.md), with earnings where a marketplace reports them (`usage`) | Built for the terminal and the web page, tested on a simulated machine and against a double of Vast. Not in the first release. In a build only if you ask for it |
-| Fresh machines | [Setup also installs](docs/installers.md) NVIDIA's driver, Docker, the container toolkit and Vast's own software where they are missing | Built, tested on a simulated machine with doubles of the installers. Not tried on a real fresh machine yet. CDAQ's software is not part of it |
+| Fresh machines | [Setup also installs](docs/installers.md) NVIDIA's driver, Docker, the container toolkit and Vast's own software where they are missing, and Clore.ai's in a build that connects it | Built, tested on a simulated machine with doubles of the installers. Not tried on a real fresh machine yet. CDAQ's software is not part of it |
+| A second watched marketplace | [Clore.ai](docs/marketplaces/clore.md): seeing rentals, hiding the server, listing and an estimate of earnings | Built from Clore.ai's documents and tested against a double of it alone. It has never run on Clore.ai itself. Not in the first release. In a build only if you ask for it |
 | More marketplaces | Each one after its own test on a real machine | Planned |
 | Windows | hostmux on Windows hosts | Planned |
 
@@ -73,6 +74,7 @@ More in [How it works](docs/how-it-works.md).
 | --- | --- | --- |
 | [CDAQ](https://www.cdaq.ai) | Cooperates: CDAQ's agent asks hostmux before it starts a renter | In the first release |
 | [Vast](docs/marketplaces/vast.md) | Watched: hostmux sees its rentals and blocks it from outside | In the first release |
+| [Clore.ai](docs/marketplaces/clore.md) | Watched: hostmux sees its rentals and hides the whole server there | Coming soon. Built, tested against a double alone, and never tried on Clore.ai itself |
 | Five more | Each must first pass a test on a real machine that shows it can share one | Coming soon |
 
 A marketplace is named here once support for it is being built. To ask for one, open a [marketplace request](https://github.com/CDAQ-AI/hostmux/issues/new?template=marketplace.yml).
@@ -192,6 +194,7 @@ If you host GPUs, [cdaq.ai/host](https://www.cdaq.ai/host) says what selling on 
 - [Uninstalling](docs/uninstall.md): what is undone and what is left
 - [Risks](docs/risks.md): what sharing can cost you on each marketplace
 - [Vast](docs/marketplaces/vast.md): what hostmux does on your Vast account, the key it needs and the risks
+- [Clore.ai](docs/marketplaces/clore.md): the same for Clore.ai, and what its documents leave open
 - [The local interface](docs/local-interface.md): how a marketplace's own agent asks for GPUs
 - [Guide for AI agents](docs/agent-setup.md): setting hostmux up on a host's behalf
 - [Contributing](CONTRIBUTING.md): building, testing and sending a change

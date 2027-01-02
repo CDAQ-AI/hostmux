@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::answers::cannot_choose;
 use super::repair::{own_settings, seen};
 use super::{
-    LEFT, Options, Survey, Verb, ask_one, ask_rehearsal, attention, exit_of, nobody_holds, show,
+    LEFT, Options, Survey, Verb, ask_one, ask_rehearsal, attention, exit_of, nobody_else, show,
     survey,
 };
 use crate::cli::{Exit, Session};
@@ -495,9 +495,10 @@ fn guarded_by_holds(step: Step, verb: Verb, name: String, kit: &Kit) -> Step {
     Step {
         probe: Box::new(move |look, record| {
             let found = probe(look, record);
-            let (Probe::Needed(_), Err(why)) =
-                (&found, nobody_holds(&|name| known.contains(name), look))
-            else {
+            let (Probe::Needed(_), Err(why)) = (
+                &found,
+                nobody_else(&name, &|name| known.contains(name), look),
+            ) else {
                 return found;
             };
             let how = match verb {

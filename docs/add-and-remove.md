@@ -14,7 +14,7 @@ They are tested on a simulated machine and against a double of Vast. An earlier 
 
 ## Add
 
-`add` asks what setup asks, about this marketplace alone: its key, its listing, whether to rehearse, and a `yes` for each of its risks. Then it does the marketplace's steps, as [Setup](setup.md) describes them. The coordinator starts again with its new settings and keeps every hold.
+`add` asks what setup asks, about this marketplace alone: its key, its listing, whether to rehearse, and a `yes` for each of its risks. If it is the second marketplace that rents without asking hostmux, that is [one more risk](risks.md#two-watched). Then it does the marketplace's steps, as [Setup](setup.md) describes them. The coordinator starts again with its new settings and keeps every hold.
 
 - **It changes no listing that is there.** `keep` leaves it, `create` makes one where there is none, and for new values there is `hostmux list`. A build that cannot list, as a release, shows what to enter instead, for both.
 - **While another marketplace's renter has a GPU, or one is kept, it makes no listing.** Answer `later`, and make the listing with `hostmux list` once they have gone.
@@ -63,6 +63,8 @@ It also says so if the key is there and nothing says any more which machine it w
 **If somebody changed who can read the key's file or whose it is,** hostmux does not delete it. `remove` ends the blocks, names the file and exits with `4`. Delete that file yourself then. Until you do, `repair` and `status` name it. If `remove` could not see whether blocks are left, it asks you to run it once more after that. Until then `add` and `setup` do not connect the marketplace as another machine.
 
 **If the coordinator's settings are gone,** `remove` does nothing and says what writes them again. If they did not name the marketplace any more and something may be left there, that is `hostmux setup` without it, and then `remove`. `hostmux uninstall` works as well, and takes all of hostmux away.
+
+**On Clore.ai a block is your server, hidden.** hostmux [does not make it available](marketplaces/clore.md#taking-it-off-again) when it is removed. While it has the server hidden for another marketplace, `remove` refuses, and you run it again later.
 
 The runtime `nvidia-stock`, which setup adds to Docker for some marketplaces, stays until [`hostmux uninstall`](uninstall.md). A key without `instance_read` shows hostmux no block on Vast, and Vast does not say so. `remove` reminds you of it.
 

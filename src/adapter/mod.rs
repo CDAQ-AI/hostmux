@@ -5,7 +5,11 @@
 //! again after a failure or a restart, and one hold's end cannot unblock a GPU
 //! that another hold still needs.
 
+#[cfg(feature = "clore")]
+pub mod clore;
 pub mod fake;
+#[cfg(any(feature = "vast", feature = "clore"))]
+mod key;
 #[cfg(test)]
 mod tests;
 #[cfg(feature = "vast")]
@@ -23,7 +27,7 @@ use crate::names::{Class, GpuId, Marketplace};
 /// Every address on a network that an adapter may reach, with the marketplace
 /// it belongs to. A test sweeps the coordinator and the adapters and fails on
 /// any other. A build without an adapter does not reach its address.
-pub const DESTINATIONS: &[(&str, &str)] = &[("vast", "console.vast.ai")];
+pub const DESTINATIONS: &[(&str, &str)] = &[("vast", "console.vast.ai"), ("clore", "api.clore.ai")];
 
 /// How much of a machine a marketplace can be blocked on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +45,9 @@ pub struct Observation {
     /// The GPUs a renter there has now, with the kind of renter. The host's
     /// own instances and renters that are paused are left out.
     pub rentals: BTreeMap<GpuId, Class>,
+    /// Renters there of whom the marketplace does not say which GPUs they have. Those that are
+    /// known all the same are in `rentals` too.
+    pub somewhere: Option<Somewhere>,
     /// Every GPU that the marketplace itself confirms it cannot rent because of
     /// a block this adapter made, now or in an earlier run. Never what was
     /// merely asked for.
@@ -66,6 +73,20 @@ pub struct Observation {
     pub wrong: Option<AdapterError>,
     /// What the host is to be told once. It stops nothing.
     pub notices: Vec<String>,
+}
+
+/// Renters who have some of these GPUs, and nobody says which.
+///
+/// The coordinator compares the count with the GPUs that others surely have. It does not add up
+/// the counts of two marketplaces that both do not say which. There is only one such marketplace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Somewhere {
+    /// The GPUs that it could be.
+    pub among: BTreeSet<GpuId>,
+    /// How many of them have a renter, at the least.
+    pub count: usize,
+    /// The kind of renter.
+    pub class: Class,
 }
 
 /// Everything that must be blocked on one marketplace.
@@ -198,6 +219,12 @@ pub trait Adapter: Send + Sync {
     /// The coordinator asks again, and grants nothing meanwhile.
     fn unblock(&self, keep: &Block) -> Result<(), AdapterError>;
 
+    /// Whether an interruptible renter there can be made to leave at all. Nobody waits for one who
+    /// cannot.
+    fn can_displace(&self) -> bool {
+        true
+    }
+
     /// What reads the host's earnings there, if the host turned that on. It is asked on another
     /// thread, and nothing above ever waits for it.
     #[cfg(feature = "usage")]
@@ -276,6 +303,8 @@ pub fn find(
     match marketplace.as_str() {
         #[cfg(feature = "vast")]
         vast::NAME => Some(vast::Vast::from_options(options).map(|vast| Box::new(vast) as _)),
+        #[cfg(feature = "clore")]
+        clore::NAME => Some(clore::Clore::from_options(options).map(|it| Box::new(it) as _)),
         _ => {
             // Only an adapter has a use for them.
             let _ = options;

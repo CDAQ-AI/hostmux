@@ -2,11 +2,11 @@
 
 How to prepare a machine with hostmux, what each step does, and what to do when one stops. [How to undo it](uninstall.md) and [what sharing risks](risks.md) have pages of their own.
 
-**What a build can do.** Every build prepares the machine and starts the coordinator. One made with `--features vast` also connects [Vast](marketplaces/vast.md), and with `--features vast,vast-listing` it can make your [listing](listing.md) there. No build can connect CDAQ yet: you can choose it, and setup says that nothing was done for it. So no GPU is shared between two marketplaces yet. Connecting Vast is tested against a double of Vast. An earlier build also connected Vast itself on one real host with one GPU, and [blocked the GPU and saw renters there](marketplaces/vast.md#what-was-seen-on-a-real-host).
+**What a build can do.** Every build prepares the machine and starts the coordinator. One made with `--features vast` also connects [Vast](marketplaces/vast.md), and with `--features vast,vast-listing` it can make your [listing](listing.md) there. No build can connect CDAQ yet: you can choose it, and setup says that nothing was done for it. So no GPU is shared with CDAQ yet. One made with `--features clore` connects [Clore.ai](marketplaces/clore.md) and can make your listing there. That is tested against a double of Clore.ai alone, and was never tried on Clore.ai itself. A release is not made with it, and shows Clore.ai as coming soon. Connecting Vast is tested against a double of Vast. An earlier build also connected Vast itself on one real host with one GPU, and [blocked the GPU and saw renters there](marketplaces/vast.md#what-was-seen-on-a-real-host).
 
 ## Before you start
 
-- Ubuntu 22.04 or 24.04. If NVIDIA's driver, Docker, NVIDIA's container toolkit or Vast's own software is missing, setup [offers to install it](#a-fresh-machine). If Docker is there, it has to run as the system's service, not from a snap and not without root.
+- Ubuntu 22.04 or 24.04. If NVIDIA's driver, Docker, NVIDIA's container toolkit or Vast's own software is missing, setup [offers to install it](#a-fresh-machine), and Clore.ai's in a build that connects it. If Docker is there, it has to run as the system's service, not from a snap and not without root.
 - 1 GB free for hostmux's records.
 - The program at `/usr/local/bin/hostmux`, owned by root. The coordinator is started from there, so nobody else may be able to change it, or any directory that it is in.
 
@@ -44,6 +44,7 @@ If something is missing that the rest needs, setup first does a part that only i
 | `install-docker` | Installs Docker from Docker's package source |
 | `install-toolkit` | Installs NVIDIA's container toolkit from NVIDIA's package source |
 | `install-vast` | Runs Vast's own installer, with the command that Vast's console gives you, if you chose Vast. It changes Docker's storage and your disks, and Vast's self-test [lists the machine](installers.md#vasts-self-test-lists-your-machine) for a time after it |
+| `install-clore` | Runs [Clore.ai's own installer](installers.md#cloreais-software), with the token of a new server, if you chose Clore.ai in a build that connects it. It comes in a part of its own, after Vast's |
 
 Each needs a `yes` of its own. Such a part ends with the exit status `4`, because something is left: run the same command again, with the same answers, for the next part. It asks for a price, a listing and the marketplace's other keys only once the machine is that far.
 
@@ -65,6 +66,8 @@ If you would rather install it yourself, do that, and run setup then, also after
 | `vast-self-test` | Looks whether Vast's self-test runs, which Vast's installer starts. It [lists the machine and ends the listing again](installers.md#vasts-self-test-lists-your-machine), so setup stops until it has ended. It changes nothing |
 | `vast-key` | Asks Vast what the coordinator's key can do, and refuses one that can list or price, or that cannot block. Then writes it to `/etc/hostmux/vast.key`, which only `hostmux` can read. A run that finds the key there checks it again. To give the coordinator another key, remove that file and run setup. Setup asks you to if Vast refuses the key, if it can do too much or too little, or if the file belongs to another user or others may read it |
 | `vast-listing` | Makes, changes or keeps your listing. A build that cannot list shows what to enter instead. [Listing](listing.md) has every value. It comes last, when the coordinator runs, and cannot be undone |
+
+The steps for Clore.ai are on [its own page](marketplaces/clore.md#connecting-it).
 
 At its end, setup says for each marketplace whether the machine can be rented there now, as `hostmux verify` does. Then comes the rehearsal, if you asked for one. A rehearsal that fails or cannot tell gives setup's exit status, `4` or `1`. What was set up stays.
 
@@ -155,10 +158,10 @@ accept_installs:         # each step that installs, by its name
 | `rehearse` | Whether setup shows at its end that sharing works, by a [rehearsal](how-it-works.md#whether-sharing-works-here). Not again on a machine on which one has passed. After a hold that ended well it is still offered |
 | `installer_may_report` | Whether CDAQ's installer may report its steps to CDAQ |
 | `look_for_newer_version` | Whether `status` may [ask GitHub for a newer version](upgrade.md#whether-there-is-a-newer-version). Without `true` it does not |
-| `accept_risks` | The risks that you accept. A run that meets another one changes nothing and shows it |
+| `accept_risks` | The risks that you accept, `two-watched` too if you choose two marketplaces that do not ask. A run that meets another one changes nothing and shows it |
 | `accept_installs` | The steps that may [install something](#a-fresh-machine). A run that needs another one changes nothing and shows it. A step that is not needed may be there |
 
-**No build uses `installer_may_report` yet.** It is read and checked, and nothing acts on it. `look_for_newer_version` does something only in a build that can fetch a release. Vast is known only to a build made with `--features vast`.
+**No build uses `installer_may_report` yet.** It is read and checked, and nothing acts on it. `look_for_newer_version` does something only in a build that can fetch a release. Vast is known only to a build made with `--features vast`, and Clore.ai only to one made with `--features clore`.
 
 **The keys are read before the plan,** also in a dry run and in `check --answers`, because Vast has to say what a key can do and what is listed. That takes some seconds. Nothing is written to Vast by it.
 

@@ -1038,7 +1038,9 @@ impl Double {
             match name.to_ascii_lowercase().as_str() {
                 "content-length" => length = value.trim().parse().unwrap_or(0),
                 "authorization" => {
-                    key = value.trim().trim_start_matches("Bearer ").to_owned();
+                    // In any other form it is no key, and still one that was sent.
+                    let bearer = value.trim().strip_prefix("Bearer ");
+                    key = bearer.unwrap_or("no bearer key").to_owned();
                 }
                 _ => {}
             }

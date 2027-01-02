@@ -423,6 +423,43 @@ fn the_page_on_vast_says_what_the_adapter_does() {
     assert!(page.contains(&key), "the page does not show the key {key}");
 }
 
+#[cfg(feature = "clore")]
+#[test]
+fn the_page_on_clore_says_what_the_adapter_does() {
+    let page = read("docs/marketplaces/clore.md");
+    let (_, table) = page.split_once("<!-- calls:start -->").expect("the start");
+    let (table, _) = table.split_once("<!-- calls:end -->").expect("the end");
+    let rows: Vec<&str> = table
+        .lines()
+        .filter(|line| line.starts_with("| `"))
+        .collect();
+    let expected: Vec<String> = hostmux::adapter::clore::CALLS
+        .iter()
+        .map(|(method, path, purpose)| format!("| `{method} {path}` | {purpose} |"))
+        .collect();
+    assert_eq!(rows, expected);
+    // What setup asks for there, and what its installer is.
+    let kit = Kit::of_this_build();
+    let listed = kit.marketplaces.iter().find(|it| it.name == "clore");
+    let asked = listed.expect("it is listed").commitments.iter();
+    let asked = asked.map(|it| it.name.as_str());
+    let advanced = kit.recipe("clore").expect("its recipe").advanced().iter();
+    for name in asked.chain(advanced.map(|it| it.name)) {
+        assert!(page.contains(&format!("`{name}`")), "{name}");
+    }
+    let installers = read("docs/installers.md");
+    let installer = hostmux::adapter::clore::INSTALLER;
+    let project = installer.split_once("/-/").expect("a project").0;
+    for says in [
+        format!("`gitlab.com{project}`"),
+        "bash install --init-token <your init_token>".to_owned(),
+        "no real one was run".to_owned(),
+    ] {
+        assert!(installers.contains(&says), "{says}");
+    }
+    assert!(read("docs/setup.md").contains("| `install-clore` |"));
+}
+
 /// The one call for earnings is in the page's table, with the permission and the key for it. So
 /// is what the page on usage says of each option.
 #[cfg(all(feature = "vast", feature = "usage"))]
@@ -827,6 +864,7 @@ fn the_documents_hide_no_power_and_claim_no_permission() {
         "docs/risks.md",
         "marketplaces.yaml",
         "docs/marketplaces/vast.md",
+        "docs/marketplaces/clore.md",
     ] {
         assert!(!read(page).contains("own rule"), "{page}");
     }
@@ -840,7 +878,9 @@ fn the_page_on_risks_has_every_risk_as_setup_shows_it() {
     let kit = Kit::of_this_build();
     let risks: Vec<_> = kit.marketplaces.iter().flat_map(|it| &it.risks).collect();
     assert!(risks.len() >= 3);
-    assert_eq!(page.matches("\n### `").count(), risks.len());
+    assert_eq!(page.matches("\n### `").count(), risks.len() + 1);
+    let two = &kit.two_watched;
+    assert!(page.contains(&format!("### `{}`\n\n{}\n", two.id, two.says)));
     for risk in risks {
         let part = page.split_once(&format!("### `{}`\n", risk.id));
         let (_, part) = part.unwrap_or_else(|| panic!("{} is missing", risk.id));

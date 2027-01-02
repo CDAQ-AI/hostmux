@@ -9,12 +9,14 @@ mod support;
 
 use std::collections::BTreeSet;
 
+use hostmux::adapter::Options;
 use hostmux::clock::ManualClock;
+use hostmux::engine::Step;
 use hostmux::engine::change::Change;
 use hostmux::engine::host::{Act, Reload};
 use hostmux::engine::record::{DIRECTORY, FILE, State};
 use hostmux::engine::simulated::{Content, DOCKER, Fault, Item, SimulatedHost};
-use hostmux::recipe::Kit;
+use hostmux::recipe::{At, Choices, Kit, ReadsKey, Recipe, Setting, list};
 use hostmux::{Exit, FIRST_SCREEN_CREDIT};
 use serde_json::{Value, json};
 use support::*;
@@ -1081,6 +1083,124 @@ fn a_risk_that_the_answers_leave_out_stops_the_run_before_any_change() {
     );
 }
 
+/// A second marketplace that is watched, or whose agent asks.
+struct Second {
+    name: &'static str,
+    is_watched: bool,
+}
+
+impl Recipe for Second {
+    fn marketplace(&self) -> Option<&str> {
+        Some(self.name)
+    }
+
+    fn steps(&self, _: &Choices, _: At<'_>) -> Vec<Step> {
+        Vec::new()
+    }
+
+    fn setting(&self, _: &Choices, _: At<'_>) -> Option<Setting> {
+        Some(match self.is_watched {
+            true => Setting::Watched(json!({ "marketplace": self.name, "machine": 2 })),
+            false => Setting::Cooperating(json!({ "marketplace": self.name, "uid": 1000 })),
+        })
+    }
+
+    fn is_watched(&self) -> bool {
+        self.is_watched
+    }
+
+    fn can_be_watched(&self, _: &Options, _: ReadsKey<'_>) -> Option<Result<(), String>> {
+        self.is_watched.then_some(Ok(()))
+    }
+}
+
+/// Two marketplaces that do not ask can rent one GPU at once. The host says yes to that by
+/// itself, and only if there are two.
+#[test]
+fn two_marketplaces_that_do_not_ask_take_a_yes_of_their_own() {
+    let answers = ANSWERS.replace("prices:", "  beta: { listing: later }\nprices:");
+    for (is_watched, second) in [(true, "beta"), (false, "beta"), (true, "none")] {
+        let beta = Second {
+            name: "beta",
+            is_watched,
+        };
+        let kit = kit_with(false, vec![Box::new(beta)]);
+        let host = host();
+        host.put(
+            "/answers",
+            if second == "beta" { &answers } else { ANSWERS },
+        );
+        let before = host.content();
+        let ran = run(&host, &kit, SETUP);
+        let is_asked = is_watched && second == "beta";
+        assert_eq!(ran.text().contains("Risk two-watched"), is_asked);
+        if !is_asked {
+            assert_eq!(ran.exit, Exit::Ok, "{}", ran.text());
+            continue;
+        }
+        assert_eq!(ran.exit, Exit::Attention);
+        ran.says("a GPU then has two renters. hostmux cannot prevent that.");
+        assert_same(&host.content(), &before, "the risk is open");
+
+        // At a terminal it is a question of its own, and another word than `yes` is a no.
+        for (word, exit) in [("no", Exit::Attention), ("yes", Exit::Ok)] {
+            let host = support::host();
+            let typed = [
+                "alpha beta",
+                "create",
+                "2027-03-01",
+                "0.10",
+                "0.42",
+                "later",
+                "",
+                "",
+                "yes",
+                word,
+                "yes",
+            ];
+            let ran = run_typing(&host, &kit, &["setup"], &typed);
+            assert_eq!(ran.exit, exit, "{}", ran.text());
+            assert_eq!(host.text(SETTINGS).is_some(), word == "yes");
+        }
+
+        let accepted = answers.replace("[alpha-reliability]", "[alpha-reliability, two-watched]");
+        host.put("/answers", &accepted);
+        let ran = run(&host, &kit, SETUP);
+        assert_eq!(ran.exit, Exit::Ok, "{}", ran.text());
+    }
+}
+
+/// Whoever has said yes to two is asked again for a third one that does not ask, and not for one
+/// whose agent does.
+#[test]
+fn one_that_asks_beside_two_that_do_not_takes_no_yes_to_them() {
+    const ADD: &[&str] = &["add", "gamma", "--answers", "/answers", "--yes"];
+    let ready = "state: ready\n    ends_at: Gamma's console";
+    let list = LIST.replace("state: coming_soon", ready);
+    for is_watched in [false, true] {
+        let others = [("beta", true), ("gamma", is_watched)];
+        let mut recipes: Vec<Box<dyn Recipe>> = vec![Box::new(Alpha { is_final: false })];
+        for (name, is_watched) in others {
+            recipes.push(Box::new(Second { name, is_watched }));
+        }
+        let list = list::read(&list).expect("the list");
+        let kit = Kit::new(list, |name| name != "epsilon", recipes);
+        let host = host();
+        let both = ANSWERS
+            .replace("prices:", "  beta: { listing: later }\nprices:")
+            .replace("[alpha-reliability]", "[alpha-reliability, two-watched]");
+        host.put("/answers", &both);
+        set_up(&host, &kit);
+        let gamma = "format: 1\nmarketplaces:\n  gamma: { listing: later }\n";
+        host.put("/answers", gamma);
+        let added = run(&host, &kit, ADD);
+        let says = added.text();
+        assert_eq!(says.contains("Risk two-watched"), is_watched, "{says}");
+        let exit = [Exit::Ok, Exit::Attention][usize::from(is_watched)];
+        assert_eq!(added.exit, exit, "{says}");
+    }
+}
+
 /// The lines someone types for the same answers as the file's.
 const TYPED: &[&str] = &[
     "",
@@ -1512,7 +1632,7 @@ fn a_listing_that_is_kept_is_named_at_the_end_and_never_ended() {
 }
 
 /// The product's own kit, in every build: CDAQ, which it cannot connect yet, and
-/// Vast, if it has the adapter.
+/// Vast and Clore.ai, each if it has the adapter.
 #[test]
 fn the_products_own_list_and_plan() {
     let kit = Kit::of_this_build();
@@ -1525,6 +1645,11 @@ fn the_products_own_list_and_plan() {
         run.says("2. [ ] Vast risk vast-dedicated-machines");
     } else {
         run.says("2. [ ] Vast. Vast is coming soon and cannot be chosen yet");
+    }
+    if cfg!(feature = "clore") {
+        run.says("3. [ ] Clore.ai risk clore-key");
+    } else {
+        run.says("3. [ ] Clore.ai. Clore.ai is coming soon and cannot be chosen yet");
     }
     let json = support::run(&host, &kit, &["check", "--json"]);
     assert_eq!(json.out.lines().count(), 1);

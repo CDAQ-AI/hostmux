@@ -13,9 +13,9 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::key::Key;
 use super::probe::missing_permission;
 use crate::adapter::AdapterError;
+use crate::adapter::key::Key;
 use crate::clock::Clock;
 
 /// Where Vast's API is. The key goes nowhere else.
@@ -460,7 +460,7 @@ impl Client {
         let url = format!("{}{}", self.address, call.path(self.machine));
         let body = call.body(self.machine).map(|body| body.to_string());
         let headers = [
-            ("Authorization", self.key.header()),
+            ("Authorization", format!("Bearer {}", self.key.text())),
             ("Accept", "application/json".to_owned()),
             ("Content-Type", "application/json".to_owned()),
         ];

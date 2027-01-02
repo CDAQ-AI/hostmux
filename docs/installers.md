@@ -1,6 +1,6 @@
 # What setup installs
 
-On a machine that lacks NVIDIA's driver, Docker, NVIDIA's container toolkit or Vast's own software, `hostmux setup` offers to install what is missing. This page says what that is, what each installer does to the machine, in its publisher's words, and how it goes away again.
+On a machine that lacks NVIDIA's driver, Docker, NVIDIA's container toolkit or Vast's own software, `hostmux setup` offers to install what is missing. A build made with `--features clore`, which a release is not, does the same for Clore.ai's. This page says what that is, what each installer does to the machine, in its publisher's words, and how it goes away again.
 
 > [!WARNING]
 > **None of this has run on a real fresh machine yet.** It is tested on a simulated machine, with doubles of the installers and the package sources. It changes a machine more than anything else that hostmux does, and hostmux cannot undo it. Do not try it first on a machine that you need.
@@ -21,10 +21,11 @@ On a machine that lacks NVIDIA's driver, Docker, NVIDIA's container toolkit or V
 
 What comes later needs what comes first, so setup goes in parts. Each part has its own plan, does nothing but install, and exits with `4`, because something is left: you run the same command again.
 
-1. The driver, and Docker with the toolkit. If Vast's software is missing too, only the driver: Vast's installer brings the rest.
+1. The driver, and Docker with the toolkit. If Vast's or Clore.ai's software is missing too, only the driver: their installers bring the rest.
 2. **You start the machine again** if a driver was installed. Until then setup changes nothing and says so.
 3. Vast's software, if you chose Vast.
-4. [Setup as it is on any machine](setup.md#what-it-changes).
+4. Clore.ai's software, if you chose Clore.ai. **One marketplace's installer runs at a time,** each in a part of its own. Clore.ai's waits until [Vast's self-test](#vasts-self-test-lists-your-machine) has ended.
+5. [Setup as it is on any machine](setup.md#what-it-changes).
 
 If a part is cut off, or a step fails, run setup again. It looks at what is there now, and goes on or takes what you installed since. A package that was left half installed is named, with the command that finishes it.
 
@@ -126,6 +127,38 @@ So do not list the machine before it has ended. Setup and `hostmux list` wait fo
 
 **You can always do it yourself.** Run Vast's command as its console says, and then `hostmux setup`: it finds Vast's software and goes on after it.
 
+## Clore.ai's software
+
+The step `install-clore` runs Clore.ai's own installer. hostmux keeps no copy of it and does not change it. **It was tested with a double, and no real one was run.**
+
+**What Clore.ai says of it,** on [its page](https://docs.clore.ai/for-hosts/installing-clore-hosting/installing-clore-hosting-ubuntu) as it was on 2027-01-01: it is for Ubuntu 22.04 or newer on x86-64, NVIDIA's driver has to work first, and it installs Docker and NVIDIA's container toolkit. It fetches from Docker, NVIDIA, GitHub, GitLab, Docker Hub and Clore.ai.
+
+**What Clore.ai does not say:** what it changes in the settings of a Docker that is there, whether it starts Docker again, whether it can be run twice, and whether the server is on offer right after it. So:
+
+- **Take the machine off every other marketplace before you say yes,** and wait until nobody rents it. hostmux does not run the installer beside any container of Docker's. A renter who comes while it runs could lose their work.
+- **Have no Docker that is a snap,** running or not, also beside another Docker. hostmux does not work with it, and Clore.ai's installer brings a Docker of its own. Setup stops and tells you how to remove the snap.
+- **Look in [My Servers](https://clore.ai/my-servers) right after it.** For one of its ways Clore.ai names "default settings (max rental length 300 hours, USD autopricing at $5 per server per day for on-demand and spot)".
+
+What it runs is always this, with your token:
+
+```text
+bash install --init-token <your init_token>
+```
+
+**The token is a secret, and others on the machine can see it.** Clore.ai documents no way to give it but as an argument. So while the installer runs, whoever is logged in can read it in the list of processes, as with Clore.ai's own command. hostmux writes it nowhere, and takes it out of the last lines that it shows if the installer fails. Of a whole command that you give, it takes the token and nothing else. It refuses Clore.ai's command for many machines at once, because that holds more than one server's token.
+
+hostmux fetches the installer from `gitlab.com/cloreai-public/hosting-agent-installer`, where Clore.ai's own command gets it, and follows no redirect. Its SHA-256 is in the plan. Clore.ai does not sign the file, and it fetches more programs, which the SHA-256 does not cover.
+
+It may take 90 minutes. Then hostmux ends it as it ends [Vast's](#vasts-software), with those of the programs that it started that are still in its process group. **Its status does not say whether it worked,** so the step is done only if it ended with status 0, `/opt/clore-hosting/client/auth` is there, `docker` is there, and the services `docker` and `clore-hosting` run.
+
+**It is never run over what is there.** If `/opt/clore-hosting` exists:
+
+- If all of that is true, or you put the software there yourself and the machine is registered, setup goes on.
+- If hostmux's own run was not seen to end well, setup names what is missing. Clore.ai's page ends with a restart of the machine, so that comes first, once nobody rents it here or elsewhere. Then run setup again.
+- If the software is there and the machine is not registered, you finish it as Clore.ai's page says.
+
+**You can always do it yourself.** Follow Clore.ai's page, and then run `hostmux setup`.
+
 ## CDAQ's software
 
 Setup does not install it. No build can connect CDAQ yet.
@@ -140,3 +173,4 @@ Setup does not install it. No build can connect CDAQ yet.
 | Docker | `sudo apt-get purge docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras` and `sudo rm /etc/apt/sources.list.d/docker.list /etc/apt/keyrings/docker.asc`. Images and containers stay until you delete `/var/lib/docker` and `/var/lib/containerd` |
 | The toolkit | `sudo apt-get purge nvidia-container-toolkit nvidia-container-toolkit-base libnvidia-container-tools libnvidia-container1` and `sudo rm /etc/apt/sources.list.d/nvidia-container-toolkit.list /usr/share/keyrings/nvidia-container-toolkit-keyring.asc` |
 | Vast's software | [Vast's own script](https://docs.vast.ai/host/hosting-overview), under "Uninstalling". **Never run it while a renter is on the machine:** wait until Vast's console shows that nobody rents it. What became of the disks and of `/etc/fstab` is yours to put back |
+| Clore.ai's software | Clore.ai documents no removal, only [how to disable its services](https://docs.clore.ai/for-hosts/installing-clore-hosting/installing-clore-hosting-ubuntu) and Docker's. Its own is `clore-hosting.service`, and it is off after `sudo systemctl disable clore-hosting.service` and a restart. **Never do that while a renter is on the machine:** wait until My Servers shows that nobody rents it |

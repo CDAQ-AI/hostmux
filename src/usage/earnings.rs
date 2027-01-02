@@ -27,6 +27,9 @@ use crate::names::Marketplace;
 const FORMAT: u32 = 1;
 /// The start of the kept file's name. The marketplace's follows.
 const FILE: &str = "earnings-";
+/// The start of the name of the file in which an adapter counts what renters pay, where the
+/// marketplace does not say what was earned. The marketplace's follows.
+pub const PAID: &str = "paid-";
 /// How often a marketplace is asked at most.
 pub const HOUR: Duration = Duration::from_secs(3600);
 /// The longest pause after it refused several times.
@@ -127,6 +130,10 @@ pub trait Earnings: Send + Sync {
     ///
     /// Says why there is nothing.
     fn read(&self, first: Day, last: Day) -> Result<Statement, NoStatement>;
+
+    /// Forgets what it counted itself, if it did, because the host clears everything. Its file goes
+    /// with the others.
+    fn forget(&self) {}
 }
 
 /// The last attempt, if it failed.
@@ -161,8 +168,17 @@ pub struct Kept {
 
 /// Whether a file of this name is one of these.
 pub(super) fn is_kept(name: &str) -> bool {
+    is_of(name, FILE)
+}
+
+/// Whether a file of this name is one in which an adapter counts.
+pub(super) fn is_counted(name: &str) -> bool {
+    is_of(name, PAID)
+}
+
+fn is_of(name: &str, start: &str) -> bool {
     let marketplace = name
-        .strip_prefix(FILE)
+        .strip_prefix(start)
         .and_then(|rest| rest.strip_suffix(".json"));
     marketplace.is_some_and(|name| Marketplace::try_from(name).is_ok())
 }
@@ -331,6 +347,7 @@ impl Till {
     pub(crate) fn clear_with<T>(&self, remove: impl FnOnce() -> T) -> T {
         let mut asked = self.asked();
         for it in asked.iter_mut() {
+            it.reader.forget();
             it.kept = nothing(&*it.reader);
         }
         remove()

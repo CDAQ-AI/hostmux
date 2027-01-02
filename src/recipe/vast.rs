@@ -28,15 +28,19 @@ use crate::adapter::vast::{
 };
 use crate::clock::{Clock, SystemClock, Timestamp};
 use crate::engine::change::{Change, NAME as USER};
-use crate::engine::host::{Found, HostError, Kind, Look, user};
+use crate::engine::host::{Found, Look};
 use crate::engine::listing::Term;
 #[cfg(feature = "vast-listing")]
 use crate::engine::listing::{NotMade, Offer};
-use crate::engine::record::{Left, Record, State};
+use crate::engine::record::{Record, State};
 use crate::engine::{Phase, Probe, Step};
 use crate::machine::{Container, Inventory, Machine, MachineError, Reading};
 use crate::recipe::base::is_begun;
-use crate::recipe::start::SETTINGS_ANEW;
+#[cfg(feature = "usage")]
+use crate::recipe::watched::reads_earnings;
+use crate::recipe::watched::{
+    self, NoMachine, Trouble, blocked, key_there, read_key, step, still_there, with_way_on,
+};
 use crate::secret::Secret;
 use crate::service;
 
@@ -171,20 +175,6 @@ pub struct VastRecipe {
     listers: Arc<Mutex<Vec<KnownLister>>>,
 }
 
-/// Setup reads this machine by itself, and asks the adapter for nothing that has
-/// to do with it.
-struct NoMachine;
-
-impl Machine for NoMachine {
-    fn read(&self) -> Result<Reading, MachineError> {
-        Err(MachineError("setup does not read it here".to_owned()))
-    }
-
-    fn containers(&self) -> Result<Inventory, MachineError> {
-        Err(MachineError("setup does not read them here".to_owned()))
-    }
-}
-
 /// This machine as it was read once: what ends blocks has to know its GPUs and what runs on
 /// them.
 struct AsRead(Reading, Vec<Container>);
@@ -218,25 +208,6 @@ impl Clone for VastRecipe {
     }
 }
 
-/// Why something about Vast cannot be done or told.
-enum Trouble {
-    /// The host has to do something.
-    Blocked(String),
-    /// The key is refused, or can do too much or too little: another one is needed.
-    Key(String),
-    /// Nobody can tell now.
-    Unknown(String),
-}
-
-impl From<Trouble> for Probe {
-    fn from(trouble: Trouble) -> Self {
-        match trouble {
-            Trouble::Blocked(why) | Trouble::Key(why) => Self::Blocked(why),
-            Trouble::Unknown(why) => Self::Unknown(why),
-        }
-    }
-}
-
 impl From<AdapterError> for Trouble {
     fn from(error: AdapterError) -> Self {
         let why = format!("{TITLE}: {error}");
@@ -253,43 +224,9 @@ impl From<AdapterError> for Trouble {
     }
 }
 
-impl From<HostError> for Trouble {
-    fn from(error: HostError) -> Self {
-        Self::Unknown(error.0)
-    }
-}
-
-impl Trouble {
-    fn why(self) -> String {
-        match self {
-            Self::Blocked(why) | Self::Key(why) | Self::Unknown(why) => why,
-        }
-    }
-}
-
-fn blocked<T>(why: impl Into<String>) -> Result<T, Trouble> {
-    Err(Trouble::Blocked(why.into()))
-}
-
-/// Why Vast cannot be asked. What the host does then depends on what they are about to do.
-const NO_KEY_FILE: &str = "the file with the coordinator's key is not there";
+/// Said if the coordinator's settings do not say whom to ask, and about what.
 const NOT_IN_SETTINGS: &str = "the coordinator's settings do not give Vast's number for this \
                                machine and the file with the key";
-
-/// The same for a host who goes on with Vast, with what puts it right. Whoever removes Vast is
-/// told something else, where that is said.
-fn with_way_on(trouble: Trouble) -> Trouble {
-    match trouble {
-        Trouble::Blocked(why) if why == NO_KEY_FILE => {
-            Trouble::Blocked(format!("{why}. Run `{SETUP_AGAIN}` again, with the key"))
-        }
-        Trouble::Blocked(why) if why == NOT_IN_SETTINGS => Trouble::Blocked(format!(
-            "{why}. They are in {}. {SETTINGS_ANEW}",
-            service::SETTINGS
-        )),
-        other => other,
-    }
-}
 
 /// Vast's number for this machine: what its own software wrote down, or else what
 /// the host says.
@@ -324,89 +261,6 @@ fn number(look: &dyn Look, choice: Option<&Choice>) -> Result<u64, Trouble> {
              give it as `marketplaces.vast.machine` in the answers"
         )),
     }
-}
-
-/// What the coordinator's settings say of Vast: as they are now, or as setup wrote
-/// them if they are gone. Its blocks do not go with the file.
-fn setting_now(look: &dyn Look, record: &Record) -> Result<Option<Value>, Trouble> {
-    let entries = match look.find(service::SETTINGS)? {
-        // One that cannot be understood is not setup's, and its own step says so.
-        Found::File(file) => service::entries(&file.bytes),
-        Found::Nothing => {
-            let text = record.settled_text(service::SETTINGS);
-            service::entries(text.unwrap_or("{}").as_bytes())
-        }
-        _ => return Ok(None),
-    };
-    let mut entries = entries.unwrap_or_default().into_iter();
-    Ok(entries.find(|it| it.name == NAME).map(|it| it.entry))
-}
-
-/// Whether the coordinator's settings have it read the host's earnings on Vast.
-#[cfg(feature = "usage")]
-fn reads_earnings(look: &dyn Look) -> bool {
-    let record = Record::read(look).unwrap_or_default();
-    let entry = setting_now(look, &record).ok().flatten();
-    entry.is_some_and(|entry| entry["earnings"] == json!(true))
-}
-
-/// Setup's own key file, if it is there. An error if what is there is no use.
-fn key_there(look: &dyn Look, record: &Record) -> Result<Option<Secret>, Trouble> {
-    match look.about(KEY_FILE)? {
-        None => return Ok(None),
-        Some(_) if !record.has_key_at(KEY_FILE) => {
-            return blocked(format!(
-                "{KEY_FILE} is there, and setup did not write it. Move it away if nothing needs it"
-            ));
-        }
-        Some(it) => {
-            let owner = user(look, USER)?.map(|user| user.uid);
-            if it.kind != Kind::File || it.mode & 0o077 != 0 || Some(it.uid) != owner {
-                return blocked(format!(
-                    "{KEY_FILE} is not as setup wrote it. The coordinator needs it as a file that \
-                     belongs to {USER} and that nobody else can read. Remove it and run setup again"
-                ));
-            }
-        }
-    }
-    read_key(look, KEY_FILE).map(Some)
-}
-
-/// Whether the coordinator's key is still as setup wrote it, by the file alone. What the
-/// key can do is Vast's to say, and Vast is not asked. Setup is what writes it again: it
-/// needs the key, and asks Vast what it can do.
-fn still_there(look: &dyn Look) -> Result<Probe, Trouble> {
-    let again = "Run `hostmux setup` again, with the key";
-    let Some(it) = look.about(KEY_FILE)? else {
-        return blocked(format!("{KEY_FILE} is not there. {again}"));
-    };
-    let owner = user(look, USER)?.map(|user| user.uid);
-    if owner.is_none() && it.kind == Kind::File && it.mode & 0o077 == 0 {
-        // Nobody else has seen it.
-        return blocked(format!(
-            "the user {USER}, whom {KEY_FILE} belongs to, is not there. `hostmux repair` makes the \
-             user, and says then whether the file has to be written again"
-        ));
-    }
-    if it.kind != Kind::File || it.mode & 0o077 != 0 || Some(it.uid) != owner {
-        return blocked(format!(
-            "{KEY_FILE} is not as setup wrote it, as a file that belongs to {USER} and that nobody \
-             else can read. Others may have the key: make a new one, remove the file, and run \
-             `hostmux setup` again with it"
-        ));
-    }
-    read_key(look, KEY_FILE)?;
-    Ok(Probe::Satisfied)
-}
-
-/// Reads a key's file. What it holds is in no message.
-fn read_key(look: &dyn Look, path: &str) -> Result<Secret, Trouble> {
-    let text = match look.find(path)? {
-        Found::File(file) => String::from_utf8(file.bytes).unwrap_or_default(),
-        _ => return blocked(NO_KEY_FILE),
-    };
-    Secret::new(&text)
-        .map_err(|why| Trouble::Blocked(format!("the file with the coordinator's key: {why}")))
 }
 
 /// Whether the coordinator's own file says that it asked for a block on this machine
@@ -652,86 +506,11 @@ fn in_words(terms: &[Term]) -> String {
     .join(", ")
 }
 
-fn step(
-    id: &str,
-    phase: Phase,
-    says: &str,
-    probe: impl Fn(&dyn Look, &Record) -> Result<Probe, Trouble> + 'static,
-) -> Step {
-    Step {
-        id: id.to_owned(),
-        marketplace: Some(NAME.to_owned()),
-        phase,
-        says: says.to_owned(),
-        risks: Vec::new(),
-        cannot_be_undone: None,
-        listing: None,
-        probe: Box::new(move |look, record| probe(look, record).unwrap_or_else(Probe::from)),
-    }
-}
-
-/// Said if blocks may be left, and which machine they are on is not known.
-fn unknown_before() -> Trouble {
-    Trouble::Blocked(format!(
-        "an earlier `remove` of Vast did not come to its end, and nothing says any more on which \
-         machine there hostmux may have left blocks. Run `hostmux remove {NAME}` first, at a \
-         terminal, and do what it says. It names what to look for on Vast"
-    ))
-}
-
-/// The step that looks whether what the coordinator watches on Vast now is what the
-/// answers say. Without it, its blocks on what it no longer watches would stay, and
-/// nobody would be told.
+/// The step that looks whether the coordinator watches this machine there, or none if Vast is not
+/// chosen.
 fn machine_step(choice: Option<Choice>) -> Step {
-    let says = match choice {
-        Some(_) => "This machine is on Vast, and its number there is known",
-        None => "The coordinator does not watch Vast, which is not chosen",
-    };
-    step(
-        "vast-machine",
-        Phase::PreFlight,
-        says,
-        move |look, record| {
-            let first = "Run `hostmux uninstall` first, which names the blocks that hostmux may have \
-                     left there, and then setup";
-            // Who may not read the settings is told so at the step that writes them.
-            let watched = match setting_now(look, record) {
-                Ok(watched) => watched.map(|entry| entry.get("machine").and_then(Value::as_u64)),
-                Err(_) if choice.is_none() => None,
-                Err(error) => return Err(error),
-            };
-            let Some(choice) = &choice else {
-                return match watched {
-                    None => Ok(Probe::Satisfied),
-                    Some(_) => blocked(format!(
-                        "the coordinator watches Vast, and the answers leave it out. {first}"
-                    )),
-                };
-            };
-            let number = number(look, Some(choice))?;
-            match watched {
-                None => match record.left_on(NAME) {
-                    Left::Nowhere => Ok(Probe::Satisfied),
-                    Left::At(entry) => match entry.get("machine").and_then(Value::as_u64) {
-                        Some(before) if before == number => Ok(Probe::Satisfied),
-                        Some(before) => blocked(format!(
-                            "hostmux may have left blocks on machine {before} on Vast, which the \
-                             settings do not name any more, and this is machine {number}. Run \
-                             `hostmux remove {NAME}` first, which ends them, or says what to look \
-                             for on Vast if it cannot"
-                        )),
-                        None => Err(unknown_before()),
-                    },
-                    Left::Unknown => Err(unknown_before()),
-                },
-                Some(Some(watched)) if watched != number => blocked(format!(
-                    "the coordinator watches machine {watched} on Vast, and this is machine {number}. \
-                 {first}"
-                )),
-                Some(_) => Ok(Probe::Satisfied),
-            }
-        },
-    )
+    let known = choice.map(|choice| move |look: &dyn Look, _: &Record| number(look, Some(&choice)));
+    watched::machine_step(NAME, TITLE, known)
 }
 
 impl VastRecipe {
@@ -834,13 +613,13 @@ impl VastRecipe {
     fn key(&self, at: At<'_>, record: &Record) -> Result<Option<Secret>, Trouble> {
         at.keys.values().for_each(|key| self.hide(key));
         let given = at.keys.get(&(NAME.to_owned(), COORDINATOR.to_owned()));
-        Ok(key_there(at.look, record)?.or_else(|| given.cloned()))
+        Ok(key_there(at.look, record, KEY_FILE)?.or_else(|| given.cloned()))
     }
 
     /// Whether the coordinator's key is there or can be written.
     fn probe_key(&self, choice: &Choice, at: At<'_>, record: &Record) -> Result<Probe, Trouble> {
         let machine = number(at.look, Some(choice))?;
-        let is_there = key_there(at.look, record)?.is_some();
+        let is_there = key_there(at.look, record, KEY_FILE)?.is_some();
         if let Some(key) = self.key(at, record)? {
             self.checked(at.look, machine, &key)
                 .map_err(|trouble| match trouble {
@@ -1053,7 +832,9 @@ impl VastRecipe {
     /// Reads what a renter would find. A listing that was just made shows no offer
     /// for some seconds, so it is looked for a few times.
     fn answer(&self, setting: &Value, look: &dyn Look) -> Result<Answer, Trouble> {
-        let session = self.session_of(setting, look).map_err(with_way_on)?;
+        let session = self
+            .session_of(setting, look)
+            .map_err(|trouble| with_way_on(trouble, NOT_IN_SETTINGS))?;
         let shown = session.vast.shown()?;
         let mut answer = Answer {
             name: NAME.to_owned(),
@@ -1212,6 +993,7 @@ impl Recipe for VastRecipe {
         let given_more = !choice.advanced.is_empty();
         let mut steps = vec![machine_step(Some(choice.clone()))];
         steps.push(step(
+            NAME,
             "vast-self-test",
             Phase::PreFlight,
             "Vast's self-test, which lists this machine and ends the listing again, does not run",
@@ -1222,6 +1004,7 @@ impl Recipe for VastRecipe {
         ));
         let (recipe, keys) = (self.clone(), at.keys.clone());
         steps.push(step(
+            NAME,
             "vast-key",
             Phase::Connect,
             "Keep Vast's key for the coordinator. Vast is asked first what the key can do, and one \
@@ -1251,9 +1034,13 @@ impl Recipe for VastRecipe {
             _ => says.to_owned(),
         };
         let (recipe, keys, choices) = (self.clone(), at.keys.clone(), choices.clone());
-        let mut list = step("vast-listing", Phase::List, &says, move |look, record| {
-            recipe.probe_listing(&choices, At { look, keys: &keys }, record)
-        });
+        let mut list = step(
+            NAME,
+            "vast-listing",
+            Phase::List,
+            &says,
+            move |look, record| recipe.probe_listing(&choices, At { look, keys: &keys }, record),
+        );
         if listing.is_some_and(ListingChoice::has_values) && self.can_list() {
             list.cannot_be_undone = Some(format!(
                 "hostmux ends no listing. You do, in {MACHINES}, and a renter who is there by then \
@@ -1306,7 +1093,7 @@ impl Recipe for VastRecipe {
             phase: Phase::Connect,
             says: "Keep Vast's key for the coordinator",
             fix: SETUP_AGAIN,
-            probe: |look, _| still_there(look).unwrap_or_else(Into::into),
+            probe: |look, _| still_there(look, KEY_FILE).unwrap_or_else(Into::into),
         }]
     }
 
@@ -1325,7 +1112,7 @@ impl Recipe for VastRecipe {
         });
         // The answers do not say it, and a setup that runs again must not turn it off.
         #[cfg(feature = "usage")]
-        if reads_earnings(at.look) {
+        if reads_earnings(at.look, NAME) {
             entry["earnings"] = json!(true);
         }
         Some(Setting::Watched(entry))
@@ -1361,7 +1148,7 @@ impl Recipe for VastRecipe {
         let has = |key: &str| at.keys.contains_key(&(NAME.to_owned(), key.to_owned()));
         // What is in the way is the plan's to say.
         number(at.look, Some(choice)).ok()?;
-        if key_there(at.look, record).ok()?.is_none() && !has(COORDINATOR) {
+        if key_there(at.look, record, KEY_FILE).ok()?.is_none() && !has(COORDINATOR) {
             return Some(COORDINATOR);
         }
         let is_to_send = match choice.listing? {
@@ -1599,6 +1386,10 @@ impl Recipe for VastRecipe {
                 notes: Vec::new(),
             }
         }))
+    }
+
+    fn is_watched(&self) -> bool {
+        true
     }
 
     fn is_blocked_whole(&self) -> bool {

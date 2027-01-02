@@ -1099,7 +1099,7 @@ fn the_key_is_never_shown() {
     let said = key.clean(&format!("no\nkey {SECRET} {}", "x".repeat(500)));
     assert!(said.starts_with("no key <key> x"), "{said}");
     assert_eq!(said.chars().count(), 200);
-    assert_eq!(key.header(), format!("Bearer {SECRET}"));
+    assert_eq!(key.text(), SECRET);
     for wrong in ["", "short", "two words here", "a-key\r\nHost: elsewhere"] {
         assert!(Key::new(wrong).is_err(), "{wrong:?}");
     }

@@ -35,6 +35,7 @@ jobs:
           - test-none
           - test-priority
           - test-vast
+          - test-clore
           - test-upgrade
           - test-usage
           - test-full
@@ -79,6 +80,7 @@ jobs:
           - msrv-none
           - msrv-priority
           - msrv-vast
+          - msrv-clore
           - msrv-upgrade
           - msrv-usage
           - msrv-full

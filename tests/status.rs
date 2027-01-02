@@ -139,6 +139,30 @@ fn every_trouble_is_named_with_what_to_do() {
     assert_eq!(run.exit, Exit::Attention);
     run.says("DOUBLE BOOKING: GPU-00000000 has a renter of cdaq and watched-1");
 
+    // One that is known by the number of GPUs alone.
+    let world = World::new(2, &[Scope::Machine]);
+    world.markets[0].keep_quiet(&world.gpus(&[0, 1]));
+    let coordinator = world.start();
+    serve(&host, &coordinator);
+    for slot in [0, 1] {
+        coordinator
+            .create_hold(&cdaq(), &world.request(&format!("{slot}"), &[slot]))
+            .expect("a hold");
+    }
+    world.markets[0].rent_through_a_block(&world.gpu(0), Class::OnDemand);
+    coordinator.tick();
+    let run = status(&host, &world, &["status"]);
+    assert_eq!(run.exit, Exit::Attention);
+    run.says("DOUBLE BOOKING: watched-1 rented out more GPUs than others have left");
+    run.says("at least one of these is taken twice: GPU-00000000, GPU-00000001");
+    let document = status(&host, &world, &["status", "--json"]);
+    assert_eq!(document.exit, Exit::Attention);
+    let document: Value = serde_json::from_str(&document.out).expect("JSON");
+    assert_eq!(document["double_bookings"], json!([]));
+    let gpus = world.gpus(&[0, 1]);
+    let many = json!([{ "marketplace": "watched-1", "gpus": gpus }]);
+    assert_eq!(document["too_many_rented"], many);
+
     // A coordinator that hangs looks well until one sees how old all of it is.
     world.clock.advance(Duration::from_secs(700));
     let run = status(&host, &world, &["status"]);

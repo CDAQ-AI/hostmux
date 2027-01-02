@@ -125,7 +125,8 @@ it again.
 If NVIDIA's driver, Docker, NVIDIA's container toolkit or Vast's own software is not
 there, it offers to install it, which it cannot undo. Each needs a yes of its own. That
 part ends with 4: run setup again for what comes next. After a driver you start the
-machine again first: hostmux never does. docs/installers.md says what each one does.
+machine again first: hostmux never does. docs/installers.md says what each one does. A
+build that connects Clore.ai offers Clore.ai's software too. No release connects it yet.
 
 The answers file may belong to root or to you, and nobody else may be able to write it.
 
@@ -165,7 +166,8 @@ The answers file is YAML. Only `format` and `marketplaces` are always needed:
   accept_installs: []               # each step that installs something, by its name
 
 `machine`, beside `listing`, is for a marketplace's number for this machine that setup
-cannot find. `installer_may_report` is read and does nothing in this build. With
+cannot find, as on Clore.ai. docs/marketplaces/clore.md has the other values there.
+`installer_may_report` is read and does nothing in this build. With
 `look_for_newer_version: true`, `status` asks GitHub each time whether there is a newer
 version, in a build that can fetch one. `hostmux check --json` says of each marketplace
 whether this build `connects` it and `lists` there. Where it does not list, setup shows

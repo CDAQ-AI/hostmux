@@ -54,6 +54,8 @@ pub enum Kind {
     Date,
     /// Dollars.
     Price,
+    /// Whole hours.
+    Hours,
 }
 
 /// What a listing binds the host to.
@@ -214,7 +216,8 @@ fn entry(node: &Node) -> Result<Entry, Wrong> {
             kind: match fields.need("kind")?.text("`kind`")? {
                 "date" => Kind::Date,
                 "price" => Kind::Price,
-                _ => return Err(commitment.wrong("`kind` is date or price")),
+                "hours" => Kind::Hours,
+                _ => return Err(commitment.wrong("`kind` is date, price or hours")),
             },
             says: fields.need("says")?.text("`says`")?.to_owned(),
         });

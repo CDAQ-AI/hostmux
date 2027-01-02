@@ -1,4 +1,4 @@
-//! The coordinator's key for Vast.
+//! The coordinator's key for a watched marketplace.
 
 use std::fmt;
 use std::fs::File;
@@ -12,7 +12,7 @@ use crate::adapter::KeyFile;
 /// More than any key is long. What is read is cut there.
 const LONGEST: u64 = 4096;
 
-/// A secret. It goes into the header of a request to Vast and nowhere else.
+/// A secret. It goes into the header of a request to its marketplace and nowhere else.
 #[derive(Clone)]
 pub struct Key {
     text: String,
@@ -20,7 +20,7 @@ pub struct Key {
     others: Others,
 }
 
-/// The keys of one run of setup, shared by all that it asks Vast with.
+/// The keys of one run of setup, shared by all that it asks a marketplace with.
 pub type Others = Arc<Mutex<Vec<String>>>;
 
 impl fmt::Debug for Key {
@@ -98,9 +98,9 @@ impl Key {
         Self::new(&text).map_err(failed)
     }
 
-    /// The header that carries it.
-    pub(super) fn header(&self) -> String {
-        format!("Bearer {}", self.text)
+    /// What the header that carries it is made of.
+    pub(super) fn text(&self) -> &str {
+        &self.text
     }
 
     /// Makes a text from outside fit for a log: without this key and the others of
