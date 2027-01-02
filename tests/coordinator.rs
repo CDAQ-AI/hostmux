@@ -1218,6 +1218,51 @@ fn two_who_do_not_say_which_are_counted_together() {
     assert!(world.alerts.take().contains(&told));
 }
 
+/// Only what the last answers show is told. What an earlier one showed is kept for one look, and
+/// together with a new renter it can come to more than there ever was.
+#[test]
+fn a_renter_who_left_as_another_came_is_not_one_too_many() {
+    type Move<'a> = (&'a [usize], &'a [(usize, usize)], &'a [usize]);
+    let moves: [Move; 2] = [
+        // One of two leaves the first, and the second gets another one.
+        (&[1], &[(1, 1)], &[]),
+        // All leave the first. The second has too many beside the third, and the first no part.
+        (&[0, 1], &[(1, 1), (2, 0), (2, 1)], &[0, 1]),
+    ];
+    for (gone, come, beside) in moves {
+        let world = World::new(3, &[Scope::Machine, Scope::Machine, Scope::Gpu]);
+        let all = world.gpus(&[0, 1, 2]);
+        world.markets[0].keep_quiet(&all);
+        world.markets[1].keep_quiet(&all);
+        let coordinator = world.start();
+        let rent = |market: usize, slot| {
+            world.markets[market].rent_through_a_block(&world.gpu(slot), Class::OnDemand);
+        };
+        rent(0, 0);
+        rent(0, 1);
+        rent(1, 2);
+        for _ in 0..2 {
+            tick_later(&world, &coordinator);
+        }
+        assert_eq!(world.alerts.take(), []);
+
+        for slot in gone {
+            world.markets[0].finish(&world.gpu(*slot));
+        }
+        for (market, slot) in come {
+            rent(*market, *slot);
+        }
+        tick_later(&world, &coordinator);
+        let mut told = world.alerts.take();
+        told.retain(|alert| matches!(alert, Alert::TooManyRented { .. }));
+        let alone = (!beside.is_empty()).then(|| Alert::TooManyRented {
+            marketplace: name("watched-2"),
+            gpus: world.gpus(beside).into_iter().collect(),
+        });
+        assert_eq!(told, Vec::from_iter(alone));
+    }
+}
+
 /// A marketplace that says at times which GPU a renter has, and at times does not.
 #[test]
 fn a_double_booking_stays_until_two_looks_did_not_show_it() {
