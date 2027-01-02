@@ -49,6 +49,12 @@ Lium knows nothing about hostmux. The coordinator watches it from your machine.
 
 **If the answer to hostmux's own request is lost,** it cannot tell whether a pause that shows is its own or yours. It leaves it there and tells you to resume the node yourself. It says the same of a pause that comes later, until Lium has shown the node without one four minutes after that request.
 
+### Do not click Resume while somebody has a GPU
+
+**Do not click Resume New Rentals on Lium while another marketplace's renter has a GPU of this machine.** `hostmux status` says who has one. From your click on, anybody on Lium can rent the node, and so the GPU that the other renter uses. hostmux does not learn of the click until it asks Lium again, which can take 20 seconds, and then needs some more to pause the node anew. Whoever rented it in between stays, because hostmux ends nobody's rental, and then two renters have one GPU.
+
+A pause that hostmux knows to be its own needs no click while hostmux runs: it resumes the node itself once nobody else has a GPU any more. For any other pause, wait until then too.
+
 ### How often it asks
 
 Each time is two reads: the node, and the rentals on it. Lium calls its reads ["fine to poll every few minutes"](https://docs.lium.io/providers/portal/provider-api) and names no limit for these two.
@@ -59,7 +65,7 @@ Each time is two reads: the node, and the rentals on it. Lium calls its reads ["
 | Any other state: paused, rented, being checked, offline, a key that does not count, or another watched marketplace beside it | Every 20 seconds |
 | Somebody asks hostmux for a GPU or gives one back, a pause begins or ends, or a container of Lium's comes or goes | At once, whatever was said before |
 
-- **Every 20 seconds is more often than Lium's "every few minutes".** Beside another watched marketplace that is the time in which a renter on each can get the same GPU. While the node is paused, it is the time until hostmux sees that somebody lifted the pause.
+- **Every 20 seconds is more often than Lium's "every few minutes".** Beside another watched marketplace that is the time in which a renter on each can get the same GPU. While the node is paused, it is the time until hostmux sees that somebody lifted the pause, and [somebody else can get a GPU](#do-not-click-resume-while-somebody-has-a-gpu) in it.
 - **For each hold Lium is asked anew** before the request is written down and again before the GPU is given, and for each release before the blocks go. With the pause and its proof, a hold on an idle node takes some five times, one more on a paused node three, a release three or four, and a request that is refused right away one. So whoever asks hostmux for a GPU again and again has it ask Lium as often. hostmux does not hold them up. It does wait if Lium answers 429, and gives nobody a GPU meanwhile, for two minutes at the most.
 - **A hold that waits for somebody to go asks no more often than the table says,** and once more when they have gone. Only a build with the option to displace a renter has such holds.
 - **An answer is kept only if Lium said the same twice,** 5 seconds apart or more. What is new is asked for again at the next look. So one answer that leaves a renter out gives their GPU to nobody, and no kept answer grants a hold.
