@@ -2341,6 +2341,31 @@ mod displacing {
         assert_eq!(world.markets[0].blocked(), world.gpus(&[0]));
     }
 
+    /// Who waits looks often, and what a marketplace said before that may be kept meanwhile. That
+    /// grants nothing.
+    #[test]
+    fn nobody_who_waited_is_granted_a_hold_on_a_kept_answer() {
+        for comes_back in [false, true] {
+            let world = world(1);
+            let coordinator = world.start();
+            let (market, gpu) = (world.markets[0].clone(), world.gpu(0));
+            assert!(market.rent(&gpu, Class::Interruptible));
+            world.machine.start_process(&gpu);
+            let machine = world.machine.clone();
+            let renting = market.clone();
+            // It said that the renter has gone, and only their process is still there.
+            world.clock.during_sleep(move || {
+                renting.fault(|faults| faults.keeps_answers = true);
+                if comes_back {
+                    renting.rent_through_a_block(&gpu, Class::OnDemand);
+                }
+                machine.stop_process(&gpu);
+            });
+            let asked = coordinator.create_hold(&cdaq(), &patient(&world, "a", &[0]));
+            assert_eq!(asked.is_err(), comes_back, "{asked:?}");
+        }
+    }
+
     #[test]
     fn a_cooperating_holder_that_does_not_give_way_keeps_its_hold() {
         let world = world(1);

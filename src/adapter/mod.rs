@@ -197,6 +197,11 @@ pub trait Adapter: Send + Sync {
     /// look does nothing here. It changes nothing, and waits for nothing.
     fn ask_anew(&self) {}
 
+    /// Whether the last look went by an answer from before it. Nobody is granted a hold on one.
+    fn has_kept(&self) -> bool {
+        false
+    }
+
     /// Reads the marketplace's blocks on this machine and then its rentals. It
     /// changes nothing.
     ///

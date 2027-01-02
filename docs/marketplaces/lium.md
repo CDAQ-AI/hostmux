@@ -44,9 +44,10 @@ Lium knows nothing about hostmux. The coordinator watches it from your machine.
 - **It blocks by pausing new rentals.** While another marketplace's renter has a GPU, nobody new can rent your node. Lium pauses a whole node and no single GPU. ["The current rental keeps running"](https://docs.lium.io/providers/portal/managing-nodes#pausing-new-rentals), and a pause has no time limit.
 - **It proves the pause before anyone gets a GPU.** Lium has to show the pause, and the node as off the market, for 12 seconds. Then hostmux reads the renters once more. A hold therefore takes some 15 seconds if the node is on offer.
 - **It resumes the node** when no other marketplace has a GPU any more, and only from a pause of its own. Lium gives each pause an ID and says whether hostmux's request made it. hostmux writes that ID down in `lium-pause.json`, and asks Lium to lift that pause and no other. Lium refuses that for any other one. An answer that does not show the pause is not taken for its end, because it can be behind: hostmux keeps the ID until Lium has said of that very pause that it is over.
+- **A pause that it lifted proves nothing any more.** hostmux keeps the IDs of the last eight, also over a restart. An answer that shows one of them again is an older one. Nobody gets a GPU on it, and you are not told that the pause is yours.
 - **A pause of yours or of Lium's stays.** hostmux tells you once, and gives the GPUs to others meanwhile if nobody rents the node.
 
-**If the answer to hostmux's own request is lost,** it cannot tell whether a pause that shows is its own or yours. It leaves it there and tells you to resume the node yourself.
+**If the answer to hostmux's own request is lost,** it cannot tell whether a pause that shows is its own or yours. It leaves it there and tells you to resume the node yourself. It says the same of a pause that comes later, until Lium has shown the node without one four minutes after that request.
 
 ### How often it asks
 
@@ -59,6 +60,8 @@ Each time is two reads: the node, and the rentals on it. Lium calls its reads ["
 | Somebody asks hostmux for a GPU or gives one back, a pause begins or ends, or a container of Lium's comes or goes | At once, whatever was said before |
 
 - **Every 20 seconds is more often than Lium's "every few minutes".** Beside another watched marketplace that is the time in which a renter on each can get the same GPU. While the node is paused, it is the time until hostmux sees that somebody lifted the pause.
+- **For each hold Lium is asked anew** before the request is written down and again before the GPU is given, and for each release before the blocks go. With the pause and its proof, a hold on an idle node takes some five times, one more on a paused node three, a release three or four, and a request that is refused right away one. So whoever asks hostmux for a GPU again and again has it ask Lium as often. hostmux does not hold them up. It does wait if Lium answers 429, and gives nobody a GPU meanwhile, for two minutes at the most.
+- **A hold that waits for somebody to go asks no more often than the table says,** and once more when they have gone. Only a build with the option to displace a renter has such holds.
 - **An answer is kept only if Lium said the same twice,** 5 seconds apart or more. What is new is asked for again at the next look. So one answer that leaves a renter out gives their GPU to nobody, and no kept answer grants a hold.
 - **In the 3 minutes,** `status` and the record of [usage](../usage.md) can show a renter late, if their container does not show on the machine. Whoever asks for the GPU meanwhile is refused all the same.
 - **If Lium asks hostmux to wait,** it waits, two minutes at the most, and gives no GPU to anybody meanwhile.
@@ -210,6 +213,7 @@ hostmux takes the careful side of each of these. It has not been seen yet which 
 | Not in the documents | What hostmux does |
 | --- | --- |
 | Whether a paused node loses score, pay or its place while another marketplace's renter uses its GPUs | Says so before your yes. It cannot know it |
+| How late a request can still take effect after its answer was lost, and by how much an answer can be behind | Counts with two minutes for each |
 | How late its answers can be after a pause | Waits until the pause has shown for 12 seconds, and then reads the renters again |
 | How soon a new rental shows, and whether its container comes first | Takes whichever comes first |
 | How the GPUs are written in its answers | Takes the driver's own identifiers, such as `GPU-...`. Anything else is no GPU of this machine, and then it connects nothing and gives no GPU to anybody |

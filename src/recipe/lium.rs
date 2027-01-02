@@ -124,7 +124,7 @@ fn note(look: &dyn Look) -> Result<Option<(String, Option<Note>)>, Trouble> {
 }
 
 /// Whether hostmux made the pause that Lium shows. One that it only asked for counts too, as long
-/// as it does not know what became of that.
+/// as it does not know what became of that, and one that it lifted, which an older answer shows.
 fn is_hostmuxs(look: &dyn Look, node: &NodeId, seen: &Seen) -> Result<bool, Trouble> {
     let Some(shown) = &seen.pause else {
         return Ok(false);
@@ -133,9 +133,12 @@ fn is_hostmuxs(look: &dyn Look, node: &NodeId, seen: &Seen) -> Result<bool, Trou
         return Ok(false);
     };
     // One that cannot be read says at least that there was a pause.
-    Ok(note.is_none_or(|note| {
-        note.node == *node && (note.state == Stage::Asking || note.pause == *shown)
-    }))
+    let is_it = |note: &Note| match note.state {
+        Stage::Asking => true,
+        Stage::Lifted => shown.as_ref().is_some_and(|it| note.lifted.contains(it)),
+        Stage::Pausing | Stage::Paused | Stage::Resuming => note.pause == *shown,
+    };
+    Ok(note.is_none_or(|note| note.node == *node && is_it(&note)))
 }
 
 /// The price as a listing.
@@ -823,13 +826,28 @@ impl Recipe for LiumRecipe {
                  it on {NODES}. {stays}"
             )
         };
-        // It is written down before the node is paused, so without it there is nothing.
-        if note(look).map_err(|it| untold(it.why()))?.is_none() {
-            return Ok(Vec::new());
-        }
+        // It is written down before the node is paused, so without it there is nothing. Nor is there
+        // once Lium said that the pause is over.
+        let has_ended = |note: &Note| note.state == Stage::Lifted && note.late.is_none();
+        let note = match note(look).map_err(|it| untold(it.why()))? {
+            None => return Ok(Vec::new()),
+            Some((_, Some(note))) if has_ended(&note) => return Ok(Vec::new()),
+            Some((_, note)) => note,
+        };
+        let is_late = note.is_some_and(|note| note.state == Stage::Lifted);
         let is_paused = || -> Result<bool, Trouble> {
             let (node, lium) = self.session_of(setting, look)?;
-            let is_paused = || is_hostmuxs(look, &node, &lium.look().map_err(trouble)?);
+            let is_paused = || {
+                let seen = lium.look().map_err(trouble)?;
+                let is_hostmuxs = is_hostmuxs(look, &node, &seen)?;
+                match seen.pause.is_some() && is_late && !is_hostmuxs {
+                    true => Err(Trouble::Unknown(
+                        "it is paused, and hostmux asked for a pause without a clear answer"
+                            .to_owned(),
+                    )),
+                    false => Ok(is_hostmuxs),
+                }
+            };
             if is_paused()? {
                 return Ok(true);
             }

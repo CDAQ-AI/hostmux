@@ -576,6 +576,40 @@ fn a_pause_that_shows_late_is_named_when_hostmux_goes() {
     assert_eq!(left().expect("an answer"), [] as [String; 0]);
 }
 
+/// hostmux asked for a pause and never learned its ID. It is named all the same. One that is over
+/// is not, and then Lium is not asked either.
+#[test]
+fn a_pause_that_was_only_asked_for_is_named_when_hostmux_goes() {
+    let scene = Scene::new();
+    scene.setup("keep", "2.5", Exit::Ok);
+    scene.lium.pause_by_hand(true);
+    let pause = scene.lium.pause_now();
+    let kit = scene.kit();
+    let recipe = kit.recipe("lium").expect("the recipe");
+    let setting = scene.settings()["watched"][0].clone();
+    let left = |more: Value| {
+        let mut text = json!({"format": 1, "node": NODE, "pause": null});
+        for (name, value) in more.as_object().expect("fields") {
+            text[name] = value.clone();
+        }
+        scene.host.put(&note(), &text.to_string());
+        recipe.leftover(&setting, &scene.host, false)
+    };
+    let late = "2026-01-01T00:02:00Z";
+    let said = left(json!({"state": "asking"})).expect("an answer");
+    assert!(
+        said.len() == 1 && said[0].contains("stay paused"),
+        "{said:?}"
+    );
+    // One that came after a lost request may be the host's own.
+    let said = left(json!({"state": "lifted", "late": late})).expect_err("no answer");
+    assert!(said.contains("cannot be told"), "{said}");
+    let before = scene.lium.log().len();
+    let over = json!({"state": "lifted", "lifted": [pause]});
+    assert_eq!(left(over).expect("an answer"), [] as [String; 0]);
+    assert_eq!(scene.lium.log().len(), before);
+}
+
 /// A person is asked for the ID by its name, the key, the listing and the price.
 #[test]
 fn a_person_is_asked_for_everything_that_is_sent() {

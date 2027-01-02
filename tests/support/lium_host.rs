@@ -88,6 +88,14 @@ impl Host {
         }
     }
 
+    /// Whether hostmux has written down a pause of its own that is not over.
+    pub fn has_pause(&self) -> bool {
+        match std::fs::read_to_string(&self.note) {
+            Ok(text) => !text.contains("\"state\":\"lifted\""),
+            Err(_) => false,
+        }
+    }
+
     /// The adapter as a new process would have it.
     pub fn adapter_with(&self, key: &str) -> Lium {
         Lium::new(Parts {
@@ -116,7 +124,7 @@ impl Host {
         let parts = coordinator::Parts {
             machine: self.lium.machine(),
             adapters,
-            cooperating: vec![name("cdaq")],
+            cooperating: vec![name("cdaq"), name("second")],
             clock: self.clock.clone(),
             storage: Box::new(SharedDisk(self.disk.clone())),
             alerts: self.alerts.clone(),

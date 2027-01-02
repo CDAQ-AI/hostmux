@@ -300,7 +300,7 @@ impl Client {
                     *self.next() = self.now() + wait.clamp(Duration::from_secs(1), LONGEST_PAUSE);
                     continue;
                 }
-                Ok(answer) => match self.judge(&answer) {
+                Ok(answer) => match self.judge(call, &answer) {
                     Ok(()) => return Ok(answer.text),
                     Err(trouble @ Trouble::Unclear(_)) => trouble,
                     Err(trouble) => return Err(trouble),
@@ -316,7 +316,7 @@ impl Client {
 
     /// Whether Lium did what it was asked. Nothing of the answer is repeated but its short name
     /// for what was wrong.
-    fn judge(&self, answer: &Answer) -> Result<(), Trouble> {
+    fn judge(&self, call: &Call, answer: &Answer) -> Result<(), Trouble> {
         let refused = |error| Err(Trouble::Refused(error));
         let status = answer.status;
         let said: Value = serde_json::from_str(&answer.text).unwrap_or_default();
@@ -341,7 +341,8 @@ impl Client {
             ))),
             401 | 403 => refused(AdapterError::Denied(why)),
             404 => refused(AdapterError::Failed(format!("{NO_SUCH_NODE}. {why}"))),
-            409 if code == "PAUSE_ID_MISMATCH" => Err(Trouble::AnotherPause),
+            // Lium documents this one alone for the end of a pause, and not where its name is.
+            409 if matches!(call, Call::Resume { .. }) => Err(Trouble::AnotherPause),
             400..=499 => refused(AdapterError::Failed(why)),
             _ => Err(Trouble::Unclear(why)),
         }

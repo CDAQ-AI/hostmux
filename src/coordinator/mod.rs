@@ -1502,9 +1502,16 @@ impl Coordinator {
         // is missing there: this hold is not granted without it.
         desk.hurry();
         self.settle(&mut desk);
+        let mut is_anew = true;
         loop {
-            // Step 3: read again what they report and what is running.
-            let seen = self.look_anew(&mut desk);
+            // Step 3: read again what they report and what is running. Who waits for a renter to go
+            // looks often, and a marketplace may keep its answer meanwhile. None that is kept grants
+            // anything.
+            let seen = match std::mem::take(&mut is_anew) {
+                true => self.look_anew(&mut desk),
+                false => self.look(&mut desk),
+            };
+            let has_kept = self.parts.adapters.iter().any(|it| it.has_kept());
             // Step 4: grant, or undo.
             let verdict = {
                 let mut state = self.state();
@@ -1530,6 +1537,10 @@ impl Coordinator {
                             false => Refusal::BlockUnconfirmed,
                         })
                     }
+                    Verdict::Clear if has_kept => {
+                        is_anew = true;
+                        Verdict::Waiting
+                    }
                     Verdict::Clear => match self.grant(&mut state, &id) {
                         Ok(view) => Verdict::Granted(view),
                         Err(refusal) => Verdict::Refused(refusal),
@@ -1546,6 +1557,7 @@ impl Coordinator {
                     self.undo(&mut desk, &id, refusal);
                     return Err(refusal);
                 }
+                Verdict::Clear | Verdict::Waiting if is_anew => continue,
                 Verdict::Clear | Verdict::Waiting => {}
             }
             if !displaces {

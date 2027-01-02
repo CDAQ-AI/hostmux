@@ -85,6 +85,11 @@ pub struct Faults {
     pub rent_lag: Duration,
     /// The next change is made, and the connection breaks before the answer.
     pub loses_answer: bool,
+    /// The next change is made only after this long, and the connection breaks before the answer.
+    pub delays: Option<Duration>,
+    /// The body of the 409 to who would lift a pause that is not there, if it is another one. Lium
+    /// documents the number and the name, and not where the name is.
+    pub mismatch: Option<Value>,
     /// Changes are taken and nothing happens.
     pub ignores: bool,
     /// Changes are refused with this status and name.
@@ -130,6 +135,12 @@ struct State {
     pause: Option<Pause>,
     /// The pause that showed before the last change, and until when it does.
     before: Option<(Option<Pause>, Duration)>,
+    /// Changes that are still to come, with when they do: a new pause, or the end of this one.
+    delayed: Vec<(Duration, Option<String>)>,
+    /// Every pause that was asked for here and not by hand.
+    asked: BTreeSet<String>,
+    /// The pauses of which hostmux was told that they are over.
+    over: Vec<String>,
     price: f64,
     tier: String,
     follows: Option<f64>,
@@ -192,6 +203,9 @@ impl Server {
                 gpus,
                 pause: None,
                 before: None,
+                delayed: Vec::new(),
+                asked: BTreeSet::new(),
+                over: Vec::new(),
                 price: 2.0,
                 tier: "secure".to_owned(),
                 follows: None,
@@ -284,11 +298,41 @@ impl State {
         let before = std::mem::replace(&mut self.pause, pause);
         self.before = Some((before, now + self.faults.lag));
     }
+
+    /// Makes a new pause, unless one is there.
+    fn pause(&mut self, now: Duration) {
+        if self.pause.is_none() {
+            self.next += 1;
+            let id = uuid(self.next);
+            self.asked.insert(id.clone());
+            self.change(Some(Pause { id, since: now }), now);
+        }
+    }
+
+    /// Makes the changes whose time has come.
+    fn catch_up(&mut self, now: Duration) {
+        let (due, later) = std::mem::take(&mut self.delayed)
+            .into_iter()
+            .partition::<Vec<_>, _>(|(at, _)| *at <= now);
+        self.delayed = later;
+        for (at, ends) in due {
+            match ends {
+                None => self.pause(at),
+                Some(id) if self.pause.as_ref().is_some_and(|it| it.id == id) => {
+                    self.change(None, at);
+                }
+                Some(_) => {}
+            }
+        }
+    }
 }
 
 impl Double {
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        let now = self.clock.elapsed();
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.catch_up(now);
+        state
     }
 
     pub fn gpu(slot: u32) -> GpuId {
@@ -332,6 +376,21 @@ impl Double {
     /// Whether new rentals are paused in truth.
     pub fn is_paused(&self) -> bool {
         self.state().pause.is_some()
+    }
+
+    /// The pause that is there in truth.
+    pub fn pause_now(&self) -> Option<String> {
+        self.state().pause.as_ref().map(|it| it.id.clone())
+    }
+
+    /// Whether this pause was asked for through the API, and not by hand.
+    pub fn was_asked_for(&self, pause: &str) -> bool {
+        self.state().asked.contains(pause)
+    }
+
+    /// The pauses of which hostmux was told that they are over, oldest first.
+    pub fn told_over(&self) -> Vec<String> {
+        self.state().over.clone()
     }
 
     /// The host pauses new rentals on Lium's page, or resumes them.
@@ -615,6 +674,11 @@ impl Double {
         }
         let now = self.clock.elapsed();
         let is_ignored = state.faults.ignores;
+        if let Some(delay) = state.faults.delays.take_if(|_| what != "update-price") {
+            let ends = query.strip_prefix("pause_id=").map(str::to_owned);
+            state.delayed.push((now + delay, ends));
+            return None;
+        }
         let reply = match (method, what) {
             ("POST", "update-price") => {
                 let price = body["price_per_gpu"].as_f64().expect("a price");
@@ -632,17 +696,22 @@ impl Double {
                             state.change(None, now);
                         }
                     }
-                    _ => return Some(error(409, "PAUSE_ID_MISMATCH")),
+                    _ => {
+                        state.over.push(asked.to_owned());
+                        let other = state.faults.mismatch.clone().map(|body| Reply(409, body));
+                        return Some(other.unwrap_or_else(|| error(409, "PAUSE_ID_MISMATCH")));
+                    }
+                }
+                if !state.faults.loses_answer {
+                    state.over.push(asked.to_owned());
                 }
                 self.node(state, NODE, true)
             }
             _ => {
                 assert!(query.is_empty(), "{query}");
                 let is_new = state.pause.is_none();
-                if is_new && !is_ignored {
-                    state.next += 1;
-                    let id = uuid(state.next);
-                    state.change(Some(Pause { id, since: now }), now);
+                if !is_ignored {
+                    state.pause(now);
                 }
                 let mut shown = self.node(state, NODE, true);
                 shown["paused_by_this_call"] = json!(is_new);

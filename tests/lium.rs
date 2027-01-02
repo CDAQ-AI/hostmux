@@ -132,7 +132,7 @@ fn a_hold_pauses_the_node_and_its_end_resumes_it() {
         .expect("released");
     assert!(!host.lium.is_paused());
     assert_eq!(host.sent(), [true, false]);
-    assert!(!host.note.exists());
+    assert!(!host.has_pause());
     assert!(host.lium.rent(1, Class::OnDemand));
     assert_eq!(host.told(), "");
 }
@@ -461,7 +461,7 @@ fn a_pause_by_the_host_stays() {
     assert!(!adapter.observe().expect("an observation").off_market);
     host.clock.advance(60 * SECOND);
     assert!(!adapter.observe().expect("an observation").off_market);
-    assert!(error(adapter.block(&block(&[1]))).contains("not by hostmux"));
+    assert!(error(adapter.block(&block(&[1]))).contains("knows to be its own"));
 }
 
 /// Nobody is given a GPU while the pause is so young that whoever came before it may not show yet.
@@ -485,7 +485,7 @@ fn a_node_counts_as_blocked_only_once_it_was_paused_for_long_enough() {
     host.lium.rent_through(&[0], Class::OnDemand);
     host.lium.pause_by_hand(true);
     assert!(!adapter.observe().expect("an observation").off_market);
-    assert!(error(adapter.block(&block(&[0]))).contains("not by hostmux"));
+    assert!(error(adapter.block(&block(&[0]))).contains("knows to be its own"));
 }
 
 /// A pause that does not take the node from the market is none.
@@ -549,7 +549,7 @@ fn a_restart_at_any_moment_leaves_no_pause_of_hostmuxs() {
                 );
                 adapter.unblock(&Block::default()).expect("resumed");
             }
-            assert!(!host.lium.is_paused() && !host.note.exists(), "{case}");
+            assert!(!host.lium.is_paused() && !host.has_pause(), "{case}");
         }
     }
 }
@@ -568,7 +568,7 @@ fn a_pause_whose_answer_was_lost_is_never_lifted() {
     assert_eq!(told.matches("cannot be told").count(), 1, "{told}");
     assert!(told.contains("Resume New Rentals"), "{told}");
     assert_eq!(host.sent(), [true]);
-    assert!(!host.note.exists());
+    assert!(!host.has_pause());
     // Nobody can rent it there, so others can.
     let hold = coordinator.create_hold(&cdaq(), &request("b", &[0]));
     let hold = hold.expect("nobody there can rent it");
@@ -583,14 +583,14 @@ fn a_pause_whose_answer_was_lost_is_never_lifted() {
     adapter.block(&held(&[0])).expect("a block");
     host.lium.fault(|it| it.loses_answer = true);
     adapter.unblock(&Block::default()).expect("resumed");
-    assert!(!host.lium.is_paused() && !host.note.exists());
+    assert!(!host.lium.is_paused() && !host.has_pause());
 }
 
 /// What Lium says of the pause decides whose it is.
 #[test]
 fn only_a_pause_that_lium_calls_hostmuxs_is_taken_for_it() {
     for (field, value, why) in [
-        ("paused_by_this_call", json!(false), "not by hostmux"),
+        ("paused_by_this_call", json!(false), "did not make"),
         ("pause_id", Value::Null, "which pause that is"),
         ("pause_id", json!("../../1"), "which pause that is"),
         ("id", json!(OTHER_NODE), "about another node"),
@@ -607,7 +607,7 @@ fn only_a_pause_that_lium_calls_hostmuxs_is_taken_for_it() {
             .expect("nothing of its own");
         assert!(host.lium.is_paused(), "{field}");
         assert_eq!(host.sent(), [true], "{field}");
-        assert!(!host.note.exists());
+        assert!(!host.has_pause());
     }
 }
 
@@ -622,12 +622,12 @@ fn another_pause_in_its_place_is_not_lifted() {
     let seen = adapter.observe().expect("an observation");
     assert!(seen.blocked.is_empty() && !seen.off_market, "{seen:?}");
     // That an answer does not show its own is no proof. Lium's word on that very pause is.
-    assert!(seen.unsettled && host.note.exists(), "{seen:?}");
+    assert!(seen.unsettled && host.has_pause(), "{seen:?}");
     adapter.unblock(&Block::default()).expect("settled");
     let seen = adapter.observe().expect("an observation");
     assert!(seen.notices[0].contains("did not make"), "{seen:?}");
     assert_eq!(seen.notices.len(), 1);
-    assert!(host.lium.is_paused() && !host.note.exists());
+    assert!(host.lium.is_paused() && !host.has_pause());
     assert_eq!(host.sent(), [true, false]);
 
     // The same while somebody has a GPU. The other pause keeps the node closed.
@@ -638,9 +638,9 @@ fn another_pause_in_its_place_is_not_lifted() {
     host.clock.advance(60 * SECOND);
     adapter.observe().expect("an observation");
     adapter.unblock(&held(&[0])).expect("nothing to do");
-    assert!(error(adapter.block(&held(&[0]))).contains("not by hostmux"));
+    assert!(error(adapter.block(&held(&[0]))).contains("did not make"));
     adapter.block(&held(&[0])).expect("the other one holds");
-    assert!(!host.note.exists() && host.lium.is_paused());
+    assert!(!host.has_pause() && host.lium.is_paused());
     let told = adapter.observe().expect("an observation").notices;
     assert!(
         told.len() == 1 && told[0].contains("did not make"),
@@ -655,7 +655,7 @@ fn another_pause_in_its_place_is_not_lifted() {
     adapter
         .unblock(&Block::default())
         .expect("its own has gone");
-    assert!(host.lium.is_paused() && !host.note.exists());
+    assert!(host.lium.is_paused() && !host.has_pause());
     assert_eq!(host.sent(), [true, false]);
 }
 
@@ -668,18 +668,18 @@ fn a_request_without_an_effect_is_told_and_asked_again() {
         .fault(|it| it.refuses = Some((403, "scope_missing")));
     let refused = adapter.block(&held(&[0]));
     assert!(matches!(&refused, Err(AdapterError::Denied(why)) if why.contains("scope_missing")));
-    assert!(!host.note.exists());
+    assert!(!host.has_pause());
     host.lium.fault(|it| {
         it.refuses = None;
         it.set_answer = Some((500, json!({})));
     });
     assert!(adapter.block(&held(&[0])).is_err());
-    assert!(host.note.exists());
+    assert!(host.has_pause());
     // Another try that is refused takes no note away.
     host.lium
         .fault(|it| it.refuses = Some((403, "scope_missing")));
     assert!(adapter.block(&held(&[0])).is_err());
-    assert!(host.note.exists());
+    assert!(host.has_pause());
     host.lium.fault(|it| it.refuses = None);
     adapter.block(&held(&[0])).expect("a block");
     assert!(host.lium.is_paused());
@@ -691,7 +691,7 @@ fn a_request_without_an_effect_is_told_and_asked_again() {
     assert!(error(adapter.block(&held(&[0]))).contains("can be rented"));
     assert!(host.clock.elapsed() - start < CALL_LIMIT);
     adapter.unblock(&Block::default()).expect("nothing to do");
-    assert!(!host.note.exists());
+    assert!(!host.has_pause());
 }
 
 /// The ID that only this process knows is not lost when it cannot be written down at once.
@@ -708,7 +708,7 @@ fn a_pause_that_cannot_be_written_down_is_not_forgotten() {
     assert!(error(adapter.observe()).contains("cannot be written"));
     fs::remove_dir(&way).expect("it goes");
     adapter.unblock(&Block::default()).expect("resumed");
-    assert!(!host.lium.is_paused() && !host.note.exists());
+    assert!(!host.lium.is_paused() && !host.has_pause());
 }
 
 /// Lium says yes to the end of a pause, and still shows it. So it is not over.
@@ -721,10 +721,10 @@ fn a_pause_is_over_only_once_lium_shows_that() {
     let start = host.clock.elapsed();
     assert!(error(adapter.unblock(&Block::default())).contains("still shows"));
     assert!(host.clock.elapsed() - start < CALL_LIMIT);
-    assert!(host.note.exists());
+    assert!(host.has_pause());
     host.lium.fault(|it| it.ignores = false);
     adapter.unblock(&Block::default()).expect("resumed");
-    assert!(!host.lium.is_paused() && !host.note.exists());
+    assert!(!host.lium.is_paused() && !host.has_pause());
 }
 
 /// No node is paused that hostmux could not resume.
@@ -750,7 +750,7 @@ fn a_damaged_note_lifts_no_pause() {
         assert!(host.lium.is_paused());
         host.lium.pause_by_hand(false);
         adapter.unblock(&Block::default()).expect("nothing to do");
-        assert!(!host.note.exists());
+        assert!(!host.has_pause());
     }
     assert_eq!(host.sent(), [] as [bool; 0]);
     // Nor does one about another node say anything of this one.
@@ -759,6 +759,14 @@ fn a_damaged_note_lifts_no_pause() {
     fs::write(&host.note, text).expect("the note");
     let seen = host.adapter().observe().expect("an observation");
     assert!(seen.wrong.is_some() && seen.blocked.is_empty(), "{seen:?}");
+    // Unless there is no pause of hostmux's on that one. Then the host's here is the host's.
+    host.adapter()
+        .unblock(&Block::default())
+        .expect_err("damaged");
+    let over = json!({"format": 1, "node": OTHER_NODE, "state": "lifted", "pause": null});
+    fs::write(&host.note, over.to_string()).expect("the note");
+    let seen = host.adapter().observe().expect("an observation");
+    assert!(seen.wrong.is_none() && seen.notices.len() == 1, "{seen:?}");
 }
 
 /// A key that ended gives nobody a GPU and lifts nothing. Renters are still seen, and their GPUs
@@ -790,7 +798,7 @@ fn a_key_ends(is_refused: bool) {
     assert!(other.blocked().contains(&Double::gpu(1)));
     drop(coordinator.release_hold(&cdaq(), &hold.id, None));
     assert!(host.lium.is_paused());
-    assert!(host.note.exists(), "what is known of the pause is kept");
+    assert!(host.has_pause(), "what is known of the pause is kept");
 
     // With a new key everything goes on.
     host.lium.finish(1);
@@ -823,7 +831,7 @@ fn a_strangers_answer_is_not_taken_for_the_owners() {
         adapter.block(&held(&[0])),
         Err(AdapterError::Denied(_))
     ));
-    assert!(!host.lium.is_paused() && !host.note.exists());
+    assert!(!host.lium.is_paused() && !host.has_pause());
 }
 
 /// The day goes with the key, and the host is told in good time, a few times.
