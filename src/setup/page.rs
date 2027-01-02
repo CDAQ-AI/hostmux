@@ -20,6 +20,7 @@ use crate::engine::change::{Change, Keys};
 use crate::engine::host::{Act, Found, Look};
 use crate::engine::record::{self, Record, RecordError};
 use crate::engine::{Phase, Plan, Probe};
+use crate::names::MachineId;
 use crate::recipe::list::{Entry, Kind, Risk, State};
 use crate::recipe::{
     Advanced, Answer, At, ByHand, Choice, Choices, Existing, Kit, ListingChoice, Priority, Recipe,
@@ -178,8 +179,8 @@ pub struct KeyField {
 pub struct KeysOf {
     /// The name that people know.
     pub title: String,
-    /// The field for its number for this machine, with what was given, if it is asked for.
-    pub machine: Option<(String, String)>,
+    /// Its number or ID for this machine, if it is asked for.
+    pub machine: Option<ValueField>,
     /// The ports for its own installer, if it is asked for them.
     pub ports: Option<ValueField>,
     /// Its keys.
@@ -917,6 +918,13 @@ impl<'a> Wizard<'a> {
         })
     }
 
+    /// How this marketplace calls the number or ID that it has for a machine.
+    fn called(&self, name: &str) -> &'static str {
+        self.kit
+            .recipe(name)
+            .map_or("number", |it| it.number_is_called())
+    }
+
     /// What the chosen marketplaces need. Those that need nothing are left out.
     #[must_use]
     pub fn keys(&self) -> Vec<KeysOf> {
@@ -924,7 +932,18 @@ impl<'a> Wizard<'a> {
         let needed = self.chosen(&answers.choices).map(|(entry, _, choice)| {
             let name = &entry.name;
             let is_asked = answers.unnumbered.contains(name) || choice.machine.is_some();
-            let number = choice.machine.map(|it| it.to_string()).unwrap_or_default();
+            let machine = is_asked.then(|| ValueField {
+                field: format!("machine:{name}"),
+                name: self.called(name).to_owned(),
+                says: format!("{}'s console shows it.", entry.title),
+                value: choice
+                    .machine
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_default(),
+                is_date: false,
+                is_price: false,
+            });
             let keys = entry.keys.iter().filter_map(|key| {
                 let is_given = answers.keys.contains_key(&(name.clone(), key.name.clone()));
                 let is_wanted = answers.wants(name, &key.name);
@@ -948,7 +967,7 @@ impl<'a> Wizard<'a> {
             KeysOf {
                 title: entry.title.clone(),
                 ports,
-                machine: is_asked.then(|| (format!("machine:{name}"), number)),
+                machine,
                 keys: keys.collect(),
                 problem: match answers.existing.get(name) {
                     Some(Err(why)) => Some(why.clone()),
@@ -979,9 +998,12 @@ impl<'a> Wizard<'a> {
             let name = &entry.name;
             let field = format!("machine:{name}");
             if let Some(text) = form.get(&field).filter(|text| !text.trim().is_empty()) {
-                match answers::machine(text) {
+                match MachineId::typed(text) {
                     Some(number) => numbers.push((name.clone(), number)),
-                    None => wrongs.push(wrong(field, "This has to be a number above 0")),
+                    None => wrongs.push(wrong(
+                        field,
+                        "This has to be a number above 0, or an ID as the marketplace shows it",
+                    )),
                 }
             } else if answers.unnumbered.contains(name) {
                 wrongs.push(wrong(field, "This number is needed"));
@@ -1393,7 +1415,8 @@ impl<'a> Wizard<'a> {
             let name = &entry.name;
             let mut lines = of_step(Some(name));
             if answers.unnumbered.contains(name) {
-                lines.push(line("Needs its number for this machine", true));
+                let what = self.called(name);
+                lines.push(line(&format!("Needs its {what} for this machine"), true));
             }
             let mut needed = answers.needed.iter();
             if answers.wanted.contains_key(name) || needed.any(|(whose, _)| whose == name) {

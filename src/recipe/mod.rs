@@ -38,6 +38,7 @@ use crate::engine::host::{Found, Look};
 use crate::engine::listing::{NotMade, Offer, Term};
 use crate::engine::record::{Listing, Record};
 use crate::engine::{Phase, Probe, Read, Step};
+use crate::names::MachineId;
 use crate::release::Place;
 use crate::secret::Secret;
 use crate::service;
@@ -128,8 +129,8 @@ impl std::fmt::Debug for KeySource {
 pub struct Choice {
     /// Its listing.
     pub listing: Option<ListingChoice>,
-    /// The marketplace's number for this machine, if the host gave it.
-    pub machine: Option<u64>,
+    /// The marketplace's number or ID for this machine, if the host gave it.
+    pub machine: Option<MachineId>,
     /// The first and the last of the ports that its own installer is given.
     pub ports: Option<(u16, u16)>,
     /// What the host commits to, by name.
@@ -448,6 +449,11 @@ pub trait Recipe: Send + Sync {
     #[cfg(feature = "usage")]
     fn earnings(&self) -> Option<ReadsEarnings> {
         None
+    }
+
+    /// What the marketplace calls what it tells its machines apart by.
+    fn number_is_called(&self) -> &'static str {
+        "number"
     }
 
     /// Whether the host has to say which machine this is.

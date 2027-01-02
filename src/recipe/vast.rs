@@ -231,7 +231,7 @@ const NOT_IN_SETTINGS: &str = "the coordinator's settings do not give Vast's num
 /// Vast's number for this machine: what its own software wrote down, or else what
 /// the host says.
 fn number(look: &dyn Look, choice: Option<&Choice>) -> Result<u64, Trouble> {
-    let given = choice.and_then(|choice| choice.machine);
+    let given = choice.and_then(|choice| choice.machine.as_ref()?.number());
     if look.about(SOFTWARE)?.is_none() {
         return blocked(
             "Vast's own software is not on this machine. `hostmux setup` runs Vast's installer, or \
@@ -453,7 +453,7 @@ fn fit(machine: u64, there: &[Term], wanted: &[Term], choice: &Choice, record: &
     }
     let mut rows = record.changes.iter().rev();
     let sent = rows.find_map(|row| match &row.change {
-        Change::Listing(offer) if offer.marketplace == NAME && offer.machine == machine => {
+        Change::Listing(offer) if offer.marketplace == NAME && offer.machine == machine.into() => {
             Some((offer, row.state))
         }
         _ => None,
@@ -509,7 +509,9 @@ fn in_words(terms: &[Term]) -> String {
 /// The step that looks whether the coordinator watches this machine there, or none if Vast is not
 /// chosen.
 fn machine_step(choice: Option<Choice>) -> Step {
-    let known = choice.map(|choice| move |look: &dyn Look, _: &Record| number(look, Some(&choice)));
+    let known = choice.map(|choice| {
+        move |look: &dyn Look, _: &Record| number(look, Some(&choice)).map(Into::into)
+    });
     watched::machine_step(NAME, TITLE, known)
 }
 
@@ -779,7 +781,7 @@ impl VastRecipe {
         Ok(Probe::Needed(vec![Change::Listing(Offer {
             marketplace: NAME.to_owned(),
             title: TITLE.to_owned(),
-            machine,
+            machine: machine.into(),
             was,
             terms,
         })]))
@@ -1271,11 +1273,11 @@ impl Recipe for VastRecipe {
         let record = Record::read(at.look).map_err(|error| NotMade::Refused(error.to_string()))?;
         let lacks = || NotMade::Refused("a key is not at hand".to_owned());
         let key = self.key(at, &record).map_err(refused)?.ok_or_else(lacks)?;
-        let session = self
-            .checked(at.look, offer.machine, &key)
-            .map_err(refused)?;
+        let no_number = || NotMade::Refused("the machine's number is not at hand".to_owned());
+        let machine = offer.machine.number().ok_or_else(no_number)?;
+        let session = self.checked(at.look, machine, &key).map_err(refused)?;
         let lister = self
-            .lister(offer.machine, at)
+            .lister(machine, at)
             .map_err(refused)?
             .ok_or_else(lacks)?;
         // Once more, right before it is sent.

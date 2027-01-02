@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use super::change::Keys;
 use super::host::Look;
+use crate::names::MachineId;
 
 /// One value of a listing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,8 +34,8 @@ pub struct Offer {
     pub marketplace: String,
     /// The name that people know.
     pub title: String,
-    /// The marketplace's number for this machine.
-    pub machine: u64,
+    /// The marketplace's number or ID for this machine.
+    pub machine: MachineId,
     /// The values of the listing that is there, as far as the marketplace shows
     /// them. `None` if there is none.
     pub was: Option<Vec<Term>>,

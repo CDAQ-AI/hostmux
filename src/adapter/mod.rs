@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::names::{Class, GpuId, Marketplace};
+use crate::names::{Class, GpuId, MachineId, Marketplace};
 
 /// Every address on a network that an adapter may reach, with the marketplace
 /// it belongs to. A test sweeps the coordinator and the adapters and fails on
@@ -236,8 +236,8 @@ pub trait Adapter: Send + Sync {
 /// What the settings say about one watched marketplace.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct Options {
-    /// The marketplace's own number for this machine.
-    pub machine: Option<u64>,
+    /// The marketplace's own number or ID for this machine.
+    pub machine: Option<MachineId>,
     /// The file that holds the coordinator's key, and nothing else.
     pub key_file: Option<PathBuf>,
     /// Whether the host's earnings there are read.

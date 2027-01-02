@@ -191,9 +191,9 @@ impl<'de> Deserialize<'de> for Watched {
                         Some(name.map_err(|_| wrong("marketplace", "a marketplace's name"))?);
                 }
                 "machine" => {
-                    let number = value.as_u64();
-                    options.machine =
-                        Some(number.ok_or_else(|| wrong("machine", "a whole number"))?);
+                    let machine = serde_json::from_value(value).ok();
+                    let what = "a marketplace's whole number or ID for a machine";
+                    options.machine = Some(machine.ok_or_else(|| wrong("machine", what))?);
                 }
                 "key_file" => {
                     let path = value.as_str().map(PathBuf::from);

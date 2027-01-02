@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::engine::host::{Found, Look};
 use crate::machine::Gpu;
+use crate::names::MachineId;
 use crate::recipe::list::{Entry, Kind, State};
 use crate::recipe::{
     Advanced, Amount, Choice, Choices, KeySource, Kit, ListingChoice, Priority, Recipe, TWO_WATCHED,
@@ -158,7 +159,7 @@ fn choice(entry: &Entry, recipe: Option<&dyn Recipe>, node: &Node) -> Result<Cho
         });
     }
     if let Some(node) = fields.get("machine") {
-        let number = machine(node.text("`machine`")?);
+        let number = MachineId::typed(node.text("`machine`")?);
         choice.machine = Some(number.ok_or_else(|| node.wrong(MACHINE))?);
     }
     if let Some(node) = fields.get("ports") {
@@ -257,14 +258,9 @@ fn date_of(node: &Node) -> Result<String, Wrong> {
     date(text).ok_or_else(|| node.wrong(DATE))
 }
 
-/// What a marketplace's number for a machine looks like.
-pub const MACHINE: &str = "`machine` is the marketplace's number for this machine, above 0";
-
-/// That number, if it is one.
-#[must_use]
-pub fn machine(text: &str) -> Option<u64> {
-    text.trim().parse().ok().filter(|number| *number > 0)
-}
+/// What a marketplace's number for a machine looks like, or its ID for one.
+pub const MACHINE: &str = "`machine` is the marketplace's number for this machine, above 0, or its \
+                           ID for it";
 
 /// What a range of ports looks like.
 pub const PORTS: &str = "`ports` is a range such as 40000-40200, from 1024 to 65535";

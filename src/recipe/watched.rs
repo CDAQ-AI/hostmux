@@ -10,6 +10,7 @@ use crate::engine::host::{Found, HostError, Kind, Look, user};
 use crate::engine::record::{Left, Record};
 use crate::engine::{Phase, Probe, Step};
 use crate::machine::{Inventory, Machine, MachineError, Reading};
+use crate::names::MachineId;
 use crate::recipe::SETUP_AGAIN;
 use crate::recipe::start::SETTINGS_ANEW;
 use crate::secret::Secret;
@@ -177,6 +178,18 @@ pub(super) fn read_key(look: &dyn Look, path: &str) -> Result<Secret, Trouble> {
         .map_err(|why| Trouble::Blocked(format!("the file with the coordinator's key: {why}")))
 }
 
+/// Where the coordinator keeps a file of this name.
+#[cfg(feature = "clore")]
+pub(super) fn kept_at(look: &dyn Look, file: &str) -> Result<String, Trouble> {
+    let settings = match look.find(service::SETTINGS)? {
+        Found::File(file) => serde_json::from_slice::<Value>(&file.bytes).unwrap_or_default(),
+        _ => Value::Null,
+    };
+    let directory = settings.get("state_directory").and_then(Value::as_str);
+    let directory = directory.unwrap_or(service::STATE_DIRECTORY);
+    Ok(format!("{}/{file}", directory.trim_end_matches('/')))
+}
+
 /// A step of a marketplace's.
 pub(super) fn step(
     marketplace: &str,
@@ -212,7 +225,7 @@ fn unknown_before(name: &str, title: &str) -> Trouble {
 pub(super) fn machine_step(
     name: &'static str,
     title: &'static str,
-    number: Option<impl Fn(&dyn Look, &Record) -> Result<u64, Trouble> + 'static>,
+    number: Option<impl Fn(&dyn Look, &Record) -> Result<MachineId, Trouble> + 'static>,
 ) -> Step {
     let says = match number {
         Some(_) => format!("This machine is on {title}, and its number there is known"),
@@ -223,7 +236,7 @@ pub(super) fn machine_step(
                      left there, and then setup";
         // Who may not read the settings is told so at the step that writes them.
         let watched = match setting_now(look, record, name) {
-            Ok(watched) => watched.map(|entry| entry.get("machine").and_then(Value::as_u64)),
+            Ok(watched) => watched.map(|entry| MachineId::of_entry(&entry)),
             Err(_) if number.is_none() => None,
             Err(error) => return Err(error),
         };
@@ -239,7 +252,7 @@ pub(super) fn machine_step(
         match watched {
             None => match record.left_on(name) {
                 Left::Nowhere => Ok(Probe::Satisfied),
-                Left::At(entry) => match entry.get("machine").and_then(Value::as_u64) {
+                Left::At(entry) => match MachineId::of_entry(&entry) {
                     Some(before) if before == number => Ok(Probe::Satisfied),
                     Some(before) => blocked(format!(
                         "hostmux may have left blocks on machine {before} on {title}, which the \

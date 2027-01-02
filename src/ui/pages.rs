@@ -980,18 +980,22 @@ fn marketplaces(rows: &[Row], asked: &Asked<'_>) -> Page {
 fn keys(all: &[KeysOf], asked: &Asked<'_>) -> Page {
     let titles: Vec<&str> = all.iter().map(|it| it.title.as_str()).collect();
     let parts = all.iter().map(|it| {
-        let number = it.machine.as_ref().map(|(name, value)| {
+        let number = it.machine.as_ref().map(|machine| {
             field(
                 Field {
-                    name,
-                    label: "Its number for this machine",
-                    says: Html::from(format!("{}'s console shows it.", it.title)),
-                    value: asked.value(name, value),
+                    name: &machine.field,
+                    label: &format!("Its {} for this machine", machine.name),
+                    says: told(&machine.says),
+                    value: asked.value(&machine.field, &machine.value),
                     kind: "text",
-                    mode: "numeric",
+                    mode: if machine.name == "number" {
+                        "numeric"
+                    } else {
+                        ""
+                    },
                     unit: "",
                 },
-                asked.wrong(name),
+                asked.wrong(&machine.field),
             )
         });
         let ports = it.ports.as_ref().map(|ports| {

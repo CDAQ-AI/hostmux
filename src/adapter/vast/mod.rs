@@ -72,7 +72,7 @@ pub use super::key::{Key, Others};
 use super::{Adapter, AdapterError, Block, KeyFile, Observation, Options, Scope};
 use crate::clock::{Clock, SystemClock};
 use crate::machine::{Gpu, Inventory, MachineError, RealMachine, SystemExec};
-use crate::names::{Class, GpuId, Marketplace};
+use crate::names::{Class, GpuId, MachineId, Marketplace};
 
 /// The marketplace's name in the settings.
 pub const NAME: &str = "vast";
@@ -393,6 +393,8 @@ impl Vast {
     ) -> Result<Self, String> {
         let machine_id = options
             .machine
+            .as_ref()
+            .and_then(MachineId::number)
             .ok_or("the settings do not give Vast's number for this machine, as \"machine\"")?;
         let file = options
             .key_file
