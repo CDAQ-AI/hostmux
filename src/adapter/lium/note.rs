@@ -22,8 +22,9 @@ use crate::names::NodeId;
 
 const FORMAT: u32 = 1;
 
-/// So many pauses that are over are known. Each took longer than an answer of Lium's does.
-const KEPT: usize = 8;
+/// So many pauses that are over are known. A hold with its release takes 12 seconds or more, so these
+/// go back further than an answer of Lium's can be behind.
+const KEPT: usize = 32;
 
 /// How far hostmux has come with a pause.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

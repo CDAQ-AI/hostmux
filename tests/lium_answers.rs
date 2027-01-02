@@ -910,6 +910,86 @@ fn a_pause_without_a_name_takes_no_known_one_away() {
     assert!(!host.lium.is_paused() && !host.has_pause());
 }
 
+/// A pause is known, one answer leaves it out, and the answer to the next request shows one from
+/// before it that is over. The known one is not taken for the host's.
+#[test]
+fn an_older_pause_takes_no_known_one_away() {
+    let host = Host::new(2);
+    let adapter = host.adapter();
+    adapter.block(&held(&[0])).expect("a block");
+    let older = host.lium.pause_now().expect("a pause");
+    adapter.unblock(&Block::default()).expect("resumed");
+    adapter.block(&held(&[0])).expect("a block");
+    let known = host.lium.pause_now().expect("a pause");
+    host.lium.fault(|it| {
+        it.fields = open().into_iter().collect();
+        it.pause_fields = [("pause_id", json!(older))].into();
+    });
+    assert!(adapter.block(&held(&[0])).is_err());
+    host.lium.fault(|it| {
+        it.fields.clear();
+        it.pause_fields.clear();
+    });
+    for _ in 0..3 {
+        host.clock.advance(20 * SECOND);
+        let seen = adapter.observe().expect("an observation");
+        assert_eq!(seen.notices, [] as [String; 0]);
+        let _ = adapter.unblock(&Block::default());
+    }
+    assert_ne!(host.lium.pause_now(), Some(known));
+}
+
+/// Lium says that hostmux made the pause and not which one it is. Nobody is told that it is not
+/// hostmux's, also not by the next process.
+#[test]
+fn a_pause_that_lium_does_not_name_is_told_as_perhaps_hostmuxs() {
+    let host = Host::new(1);
+    let adapter = host.adapter();
+    host.lium
+        .fault(|it| it.pause_fields = [("pause_id", Value::Null)].into());
+    assert!(adapter.block(&held(&[0])).is_err());
+    host.lium.fault(|it| it.pause_fields.clear());
+    for adapter in [adapter, host.adapter(), host.adapter()] {
+        host.clock.advance(200 * SECOND);
+        let told = adapter.observe().expect("an observation").notices;
+        let is_true = ["cannot be told", "may be its own"];
+        assert!(
+            told.len() == 1 && is_true.iter().any(|it| told[0].contains(it)),
+            "{told:?}"
+        );
+    }
+}
+
+/// After many holds an older answer shows the last pause that is over, or one of 32 before it.
+/// Neither is taken for the host's, and neither keeps the node closed for the next one.
+#[test]
+fn of_many_pauses_the_last_ones_are_known() {
+    for back in [1, 32] {
+        let host = Host::new(2);
+        let coordinator = host.start();
+        let mut pauses = Vec::new();
+        for count in 0..40 {
+            let ask = request(&format!("a{count}"), &[0]);
+            let hold = coordinator.create_hold(&cdaq(), &ask).expect("a hold");
+            pauses.push(host.lium.pause_now().expect("a pause"));
+            let released = coordinator.release_hold(&cdaq(), &hold.id, None);
+            released.expect("released");
+        }
+        host.told();
+        let shown = shut(&pauses[pauses.len() - back]);
+        host.lium
+            .fault(|it| it.fields = shown.into_iter().collect());
+        host.tick(&coordinator, 4);
+        let told = host.told();
+        assert!(!told.contains("not by hostmux"), "{back}: {told}");
+        let got = coordinator.create_hold(&cdaq(), &request("b", &[1]));
+        assert!(
+            got.is_err() || host.lium.is_paused(),
+            "{back}: a hold on a node that anybody can rent"
+        );
+    }
+}
+
 /// A renter came on Lium since its last answer, and the hold ends. Their GPU is opened nowhere.
 #[test]
 fn a_release_opens_no_gpu_that_lium_rented_out_since() {

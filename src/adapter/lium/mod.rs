@@ -868,7 +868,7 @@ impl Lium {
                 return Err(trouble.into());
             }
         };
-        note.late = before.late;
+        let late = std::mem::replace(&mut note.late, before.late);
         let pause = pause_id(made.pause_id);
         if made.paused_by_this_call {
             note = Note {
@@ -877,6 +877,8 @@ impl Lium {
                 ..note.over()
             };
             if note.pause.is_none() {
+                // It is hostmux's, and shows with an ID that nobody can tell from the host's.
+                note.late = late;
                 self.write(memory, &note)?;
                 return Err(failed(
                     "Lium paused the node and did not say which pause that is, so hostmux could not \
@@ -899,6 +901,8 @@ impl Lium {
         }
         if pause.as_ref().is_some_and(|it| note.lifted.contains(it)) {
             // Lium said that it is over. So this is behind, or that was not so.
+            // One that was known is lifted again if it shows again.
+            note = note.over();
             (note.state, note.pause) = (before.state, pause);
             self.resume(memory, note, until)?;
             return Err(failed(
