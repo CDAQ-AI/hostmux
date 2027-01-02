@@ -10,7 +10,7 @@
 //!
 //! - Whoever shows no key that counts is answered all the same, as a stranger, if they only read.
 //! - Each pause has an ID. Who asks for one that is there is told so, and only the one that is there
-//!   can be lifted.
+//!   can be lifted. Whoever names another one, or one while none is there, is told that it is not.
 //! - A pause leaves the running rentals alone.
 //! - Lium's own job on an idle node stops minutes after a pause.
 //! - Some errors have their name in `detail`, and some in `error`.
@@ -118,6 +118,8 @@ pub struct Faults {
     pub extra_gpus: u32,
     /// The rows of the days and of the payments.
     pub days: Value,
+    /// Lium says that it has no idle pay at hand.
+    pub has_no_idle_pay: bool,
     pub payments: Value,
 }
 
@@ -463,7 +465,10 @@ impl Double {
             }
             let (days, payments) = (state.faults.days.clone(), state.faults.payments.clone());
             let data = match what {
-                "nodes/daily" => json!({"idle_available": true, "rows": within(&days, query)}),
+                "nodes/daily" => {
+                    let is_there = !state.faults.has_no_idle_pay;
+                    json!({"idle_available": is_there, "rows": within(&days, query)})
+                }
                 "daily" => json!({"rows": [], "payments": payments}),
                 _ => {
                     state.unknown.push(format!("{method} {target}"));
@@ -622,11 +627,12 @@ impl Double {
             ("DELETE", _) => {
                 let asked = query.strip_prefix("pause_id=").expect("the pause's ID");
                 match &state.pause {
-                    Some(pause) if pause.id != asked => {
-                        return Some(error(409, "PAUSE_ID_MISMATCH"));
+                    Some(pause) if pause.id == asked => {
+                        if !is_ignored {
+                            state.change(None, now);
+                        }
                     }
-                    _ if is_ignored => {}
-                    _ => state.change(None, now),
+                    _ => return Some(error(409, "PAUSE_ID_MISMATCH")),
                 }
                 self.node(state, NODE, true)
             }

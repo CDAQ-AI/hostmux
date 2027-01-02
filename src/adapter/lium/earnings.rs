@@ -56,6 +56,9 @@ struct Row {
     adjustments_usd: f64,
     // Null as long as Lium does not know it.
     idle_usd: Option<f64>,
+    /// The idle pay is not final yet. An answer without the field says nothing of that.
+    #[serde(default)]
+    idle_settling: bool,
     rented_extra_usd: Option<f64>,
 }
 
@@ -161,7 +164,7 @@ impl Earnings for EarningsReader {
                     continue;
                 }
                 let sum = match (row.idle_usd, row.rented_extra_usd) {
-                    (Some(idle), Some(extra)) => {
+                    (Some(idle), Some(extra)) if !row.idle_settling => {
                         let parts = [row.rental_usd, row.adjustments_usd, idle, extra];
                         let parts = parts.into_iter().map(Self::amount);
                         Some(parts.sum::<Result<Amount, NoStatement>>()?)

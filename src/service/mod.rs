@@ -447,7 +447,9 @@ fn read_settings_with<A>(text: &str, make: MakesAdapter<'_, A>) -> Result<Settin
     let state_directory = file
         .state_directory
         .unwrap_or_else(|| STATE_DIRECTORY.into());
+    let is_alone = watched.len() == 1;
     for (_, options) in &mut watched {
+        options.is_alone = is_alone;
         options.state_directory = Some(state_directory.clone());
     }
     let adapters = watched

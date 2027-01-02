@@ -20,6 +20,12 @@ Read this before anything else. Lium's [requirements for a node](https://docs.li
 - **What it can cost:** the node's score, which that code sets to 0 for a check that fails so, its pay, and its place on Lium.
 - **hostmux never hides another rental, process, container or marketplace from Lium's checks, and never times anything to avoid one.** It renames nothing, stops nothing and delays nothing because of a check. What the checks look for, they find.
 
+[Lium's terms](https://lium.io/terms), in force since 29 December 2026, have these two sentences:
+
+> Documentation at docs.lium.io describes how the Service works and forms part of these Terms.
+
+> We may suspend or close an account, stop pods or remove nodes if you break these Terms, if the law or a payment provider requires it, if we suspect fraud or abuse, or if we stop offering the Service.
+
 Setup shows this risk and connects nothing without a typed `yes` to it. Whether you want to do this is for you to settle with Lium.
 
 ### The way that Lium allows
@@ -34,13 +40,28 @@ Lium knows nothing about hostmux. The coordinator watches it from your machine.
 
 - **It sees renters** in what Lium says of your node and in Lium's list of the rentals there, which name the GPUs. Everything that either one says counts. If the two do not agree, or name a GPU that this machine does not have, a renter can have any GPU, and no other marketplace gets one. A rental in any state counts, also a stopped one.
 - **It never looks into a renter's container.** It reads the names of the containers on the machine and which GPUs they were given. A container of Lium's that no rental explains keeps its GPUs from everybody.
-- **It asks every 20 seconds,** and at once when a container of Lium's comes or goes, and before and after each pause. Lium calls its reads ["fine to poll every few minutes"](https://docs.lium.io/providers/portal/provider-api), and this is more often. It names no limit for these two reads. If it asks hostmux to wait, hostmux waits, and gives no GPU to anybody meanwhile.
+- **It asks every three minutes while nothing depends on it,** and else every 20 seconds: see [How often it asks](#how-often-it-asks).
 - **It blocks by pausing new rentals.** While another marketplace's renter has a GPU, nobody new can rent your node. Lium pauses a whole node and no single GPU. ["The current rental keeps running"](https://docs.lium.io/providers/portal/managing-nodes#pausing-new-rentals), and a pause has no time limit.
 - **It proves the pause before anyone gets a GPU.** Lium has to show the pause, and the node as off the market, for 12 seconds. Then hostmux reads the renters once more. A hold therefore takes some 15 seconds if the node is on offer.
-- **It resumes the node** when no other marketplace has a GPU any more, and only from a pause of its own. Lium gives each pause an ID and says whether hostmux's request made it. hostmux writes that ID down in `lium-pause.json`, and asks Lium to lift that pause and no other. Lium refuses that for any other one.
+- **It resumes the node** when no other marketplace has a GPU any more, and only from a pause of its own. Lium gives each pause an ID and says whether hostmux's request made it. hostmux writes that ID down in `lium-pause.json`, and asks Lium to lift that pause and no other. Lium refuses that for any other one. An answer that does not show the pause is not taken for its end, because it can be behind: hostmux keeps the ID until Lium has said of that very pause that it is over.
 - **A pause of yours or of Lium's stays.** hostmux tells you once, and gives the GPUs to others meanwhile if nobody rents the node.
 
 **If the answer to hostmux's own request is lost,** it cannot tell whether a pause that shows is its own or yours. It leaves it there and tells you to resume the node yourself.
+
+### How often it asks
+
+Each time is two reads: the node, and the rentals on it. Lium calls its reads ["fine to poll every few minutes"](https://docs.lium.io/providers/portal/provider-api) and names no limit for these two.
+
+| When | How often |
+| --- | --- |
+| The node is on offer, not paused and not rented, nobody needs it paused, and Lium is the only marketplace that hostmux watches | Every 3 minutes |
+| Any other state: paused, rented, being checked, offline, a key that does not count, or another watched marketplace beside it | Every 20 seconds |
+| Somebody asks hostmux for a GPU or gives one back, a pause begins or ends, or a container of Lium's comes or goes | At once, whatever was said before |
+
+- **Every 20 seconds is more often than Lium's "every few minutes".** Beside another watched marketplace that is the time in which a renter on each can get the same GPU. While the node is paused, it is the time until hostmux sees that somebody lifted the pause.
+- **An answer is kept only if Lium said the same twice,** 5 seconds apart or more. What is new is asked for again at the next look. So one answer that leaves a renter out gives their GPU to nobody, and no kept answer grants a hold.
+- **In the 3 minutes,** `status` and the record of [usage](../usage.md) can show a renter late, if their container does not show on the machine. Whoever asks for the GPU meanwhile is refused all the same.
+- **If Lium asks hostmux to wait,** it waits, two minutes at the most, and gives no GPU to anybody meanwhile.
 
 ### Lium's own job on an idle node
 
@@ -48,7 +69,9 @@ Lium runs [a Default Job](https://docs.lium.io/providers/portal/default-jobs) on
 
 - **A marketplace that asks hostmux first is refused a GPU on which the job runs,** because something uses that GPU. hostmux does not pause the node for such a request, and ends no container of Lium's.
 - **If a marketplace that is watched has a renter already,** hostmux pauses the node. The job then stops "within about five minutes", and until then it uses the GPU beside that renter.
-- **To share an idle node with a marketplace that asks,** set the node's job to **Miner Empty Job** in the portal, under **Default Jobs**. It "runs a no-op container in place of Lium's idle jobs. The node stays rentable but earns no unrented incentive." hostmux takes such a container for one that could still compute for six minutes after it first saw it, and for an empty one after that.
+- **To share an idle node with a marketplace that asks,** set the node's job to **Miner Empty Job** in the portal, under **Default Jobs**. It "runs a no-op container in place of Lium's idle jobs. The node stays rentable but earns no unrented incentive."
+- **Even then the first three hours are refused.** Nothing in Lium's answers, and nothing in the container that hostmux reads, says which job it is. A Default Job can fetch a model first, for which Lium's page gives one of them 2 hours, and it computes only then. So hostmux takes a container of such a job for an empty one once it has been there for three hours and the GPUs are idle.
+- **That begins anew each time,** because the job's container does: after each hold or other pause, after each rental, and after hostmux itself was started again. **So after each of them a marketplace that asks gets no GPU here for three hours,** while the node stays on offer on Lium. A job of your own that Lium runs counts the same.
 
 ## What it never does
 
@@ -108,7 +131,7 @@ Make it in the portal, under [Settings](https://provider.lium.io/settings), with
 
 **No key can only pause.** The scope `price` is the least that can, and it ["opens nothing else: no node changes, payouts or account settings"](https://docs.lium.io/providers/portal/provider-api). But it can change the price of each of your nodes. Lium also names the scope `node` for a pause. That one can add, move and remove nodes, so do not tick it. With the scope `read`, whoever has the key can read your earnings and the addresses that Lium pays to.
 
-**It ends.** Lium ends a key after 90 days, or after as many as you choose under **Expires after**, 365 at most. It does not say in any answer when that is. So you give hostmux the last day with the key, as in `lpk_...@2027-03-31`. The day is kept in the key's file.
+**It ends.** Lium ends a key after 90 days, or after as many as you choose under **Expires after**, 365 at most. In no answer that a key gets does it say when that is. So you give hostmux the last day with the key, as in `lpk_...@2027-03-31`. The day is kept in the key's file, and is counted in UTC. If you give one that has passed, hostmux says that the key has ended, and goes on for as long as Lium takes the key.
 
 - hostmux tells you 14, 7, 3 and 1 days before, on the last day, and after it. `verify` says it all along from 14 days before.
 - **From the end on, no GPU goes to anybody, on any marketplace,** because hostmux could not pause the node. It still reads who rents the node, which Lium shows to everybody, and keeps the others off that renter's GPUs. A node that it had paused stays paused.
@@ -155,7 +178,7 @@ What a pause comes to in money hostmux does not know, and does not estimate.
 
 In a build with the feature `usage`, `sudo hostmux usage earnings on lium` turns them on. They are what Lium reports, in dollars: for each day the rentals of this node, adjustments, idle pay and what Lium adds for a rented node, in one sum, and Lium's payments to your account over the last 90 days. The coordinator's key is enough.
 
-- **A day whose idle pay Lium does not know yet has no figure.** That is not zero. Lium settles it about a day later.
+- **A day whose idle pay Lium does not know yet, or still settles, has no figure.** That is not zero. Lium settles it about a day later.
 - **Lium gives the figures of single nodes only to accounts that were made with an e-mail address or Google.** For another account `usage` says that it got none.
 - Of the payments hostmux keeps the day, the amount and the state, and no address or transaction.
 
@@ -192,7 +215,9 @@ hostmux takes the careful side of each of these. It has not been seen yet which 
 | How the GPUs are written in its answers | Takes the driver's own identifiers, such as `GPU-...`. Anything else is no GPU of this machine, and then it connects nothing and gives no GPU to anybody |
 | Whether a stopped rental can start again on a paused node | Counts a stopped rental as one that has its GPUs |
 | Whether a rental that ended stays in the list | Counts all that is in it. One that stays would keep its GPUs from others |
-| How often one node may be asked for | Asks every 20 seconds, and waits if Lium says so |
+| How often one node may be asked for | Asks every 3 minutes or every 20 seconds, [as it stands](#how-often-it-asks), and waits if Lium says so |
+| Which job an idle node runs, and whether its container is there while it fetches its model | Takes a container for an empty one only after three hours without load |
+| What a pause does to one that you asked for with "once the whole node is free" (`new_rentals_pause_when_free_at`) | Does not read it. hostmux's own pause could change it, so look at the node's page if you use it |
 | Whether the owner is always told `idle_pay_state`, by which hostmux knows that the key counts | Takes an answer without it for a stranger's, and gives no GPU to anybody |
 | What a new price does to a node that is paused | Changes none while hostmux has the node paused |
 

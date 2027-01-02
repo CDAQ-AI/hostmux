@@ -78,7 +78,7 @@ What hostmux does there is on [its own page](marketplaces/lium.md).
 
 ### `lium-gpu-use`
 
-Lium: "only Lium and its renters may use the node's GPUs. Anything else on the GPU fails the check, and a failing node is not paid." And: "On one operating system the node uses every GPU it shows, so the other platform's GPUs cannot stay on the same OS." To share the GPUs of one system between Lium and another marketplace breaks this rule as it is written. Lium's checks look for processes on the GPUs that are not its renters' and for memory in use that nobody accounts for, and their published code says that they look for other marketplaces. So another marketplace's renter can cost the node its score, its pay or its place on Lium. Lium does not say that a pause changes any of this. hostmux hides nothing from these checks and times nothing by them.
+Lium: "only Lium and its renters may use the node's GPUs. Anything else on the GPU fails the check, and a failing node is not paid." And: "On one operating system the node uses every GPU it shows, so the other platform's GPUs cannot stay on the same OS." To share the GPUs of one system between Lium and another marketplace breaks this rule as it is written. Lium's checks look for processes on the GPUs that are not its renters' and for memory in use that nobody accounts for, and their published code says that they look for other marketplaces. So another marketplace's renter can cost the node its score, its pay or its place on Lium. Lium does not say that a pause changes any of this. Lium's terms (https://lium.io/terms) say: "Documentation at docs.lium.io describes how the Service works and forms part of these Terms." And: "We may suspend or close an account, stop pods or remove nodes if you break these Terms". hostmux hides nothing from these checks and times nothing by them.
 
 Source: <https://docs.lium.io/providers/nodes/quickstart#requirements>
 
@@ -90,6 +90,6 @@ Source: <https://provider-api.lium.io/docs>
 
 ### `lium-paused`
 
-While another marketplace's renter has a GPU, hostmux pauses new rentals of the whole node on Lium. Lium: "The node earns no idle pay while the pause is active, nor at the validator's first check after you resume it." The other way round, Lium's own Default Job uses the GPUs of an idle node, and hostmux gives a GPU in use to no marketplace that asks for it. To share an idle node with one you choose Lium's Miner Empty Job in its place, and then it "earns no unrented incentive".
+While another marketplace's renter has a GPU, hostmux pauses new rentals of the whole node on Lium. Lium: "The node earns no idle pay while the pause is active, nor at the validator's first check after you resume it." The other way round, Lium's own Default Job uses the GPUs of an idle node, and hostmux gives a GPU in use to no marketplace that asks for it. To share an idle node with one you choose Lium's Miner Empty Job in its place, and then it "earns no unrented incentive". Also then such a marketplace gets no GPU for three hours after each pause, each rental and each start of hostmux, because hostmux cannot tell that job from one that has yet to begin.
 
 Source: <https://docs.lium.io/providers/portal/managing-nodes#pausing-new-rentals>

@@ -143,9 +143,14 @@ pub struct Pace {
     /// How long after a pause showed a renter may still show who came before it. Lium does not say
     /// how late its answers are, so this is long.
     pub settle: Duration,
-    /// How old an answer may be, as long as nothing changes on the machine and hostmux asked for
-    /// no change. Lium calls it fine to ask "every few minutes".
+    /// How far apart two answers are at the least that count as two.
+    pub apart: Duration,
+    /// How old an answer may be, as long as two said the same, nothing changes on the machine and
+    /// hostmux asked for no change.
     pub every: Duration,
+    /// The same while the node is on offer and idle, and no other marketplace is watched that a
+    /// renter there would have to be kept from. Lium calls it fine to ask "every few minutes".
+    pub idle: Duration,
 }
 
 impl Default for Pace {
@@ -155,7 +160,9 @@ impl Default for Pace {
             request: Duration::from_secs(5),
             poll: Duration::from_millis(1500),
             settle: Duration::from_secs(12),
+            apart: Duration::from_secs(5),
             every: Duration::from_secs(20),
+            idle: Duration::from_secs(180),
         }
     }
 }

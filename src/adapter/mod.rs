@@ -173,6 +173,9 @@ pub const CALL_LIMIT: Duration = Duration::from_secs(40);
 /// - **Any order.** The first call after a start may be an `unblock` with
 ///   nothing to keep, on a marketplace with no block at all. Every call may
 ///   come again.
+/// - **No answer twice.** The coordinator counts a renter as gone once two looks leave them out. An
+///   adapter that does not ask at each look gives an answer again only if an earlier one, a tick
+///   before it, said the same, and never after [`Adapter::ask_anew`].
 /// - **In time.** Every call returns within [`CALL_LIMIT`], whatever the
 ///   marketplace does. One that takes longer fails.
 pub trait Adapter: Send + Sync {
@@ -189,6 +192,10 @@ pub trait Adapter: Send + Sync {
     ///
     /// Says what is wrong. No hold is granted while it does.
     fn health(&self) -> Result<(), AdapterError>;
+
+    /// Nothing that the marketplace said before this moment counts any more. Who asks it at each
+    /// look does nothing here. It changes nothing, and waits for nothing.
+    fn ask_anew(&self) {}
 
     /// Reads the marketplace's blocks on this machine and then its rentals. It
     /// changes nothing.
@@ -254,6 +261,9 @@ pub struct Options {
     /// The coordinator's directory. It is not a setting of the marketplace's.
     #[serde(skip)]
     pub state_directory: Option<PathBuf>,
+    /// The coordinator watches no other marketplace. This is no setting either.
+    #[serde(skip)]
+    pub is_alone: bool,
 }
 
 /// More than any key is long.

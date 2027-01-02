@@ -28,6 +28,8 @@ pub struct Host {
     pub note: PathBuf,
     _directory: TempDir,
     pub priority: Priority,
+    /// The adapter is told that no other marketplace is watched.
+    pub is_alone: bool,
     /// The other marketplaces that the coordinator watches.
     pub others: Vec<Arc<FakeAdapter>>,
 }
@@ -81,6 +83,7 @@ impl Host {
             note: directory.path().join("note.json"),
             _directory: directory,
             priority: Priority::NeverDisplace,
+            is_alone: false,
             others: Vec::new(),
         }
     }
@@ -96,6 +99,7 @@ impl Host {
             clock: self.clock.clone(),
             pace: self.pace,
             note: Some(self.note.clone()),
+            is_alone: self.is_alone,
         })
         .expect("an adapter")
     }

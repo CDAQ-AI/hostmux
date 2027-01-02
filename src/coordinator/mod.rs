@@ -778,6 +778,15 @@ impl Coordinator {
         self.settle(&mut desk);
     }
 
+    /// The same for somebody who is about to be given a GPU or to give one back: no marketplace's
+    /// answer from before counts.
+    fn look_anew(&self, desk: &mut Desk) -> Seen {
+        for adapter in &self.parts.adapters {
+            adapter.ask_anew();
+        }
+        self.look(desk)
+    }
+
     /// Reads everything. This is slow, so the state is not locked meanwhile.
     fn look(&self, desk: &mut Desk) -> Seen {
         let since = self.parts.clock.elapsed();
@@ -1459,7 +1468,7 @@ impl Coordinator {
         }
 
         // Step 1: refuse if any of the GPUs is held or in use.
-        let seen = self.look(&mut desk);
+        let seen = self.look_anew(&mut desk);
         let admitted = {
             let mut state = self.state();
             self.absorb(&desk, &mut state, &seen);
@@ -1495,7 +1504,7 @@ impl Coordinator {
         self.settle(&mut desk);
         loop {
             // Step 3: read again what they report and what is running.
-            let seen = self.look(&mut desk);
+            let seen = self.look_anew(&mut desk);
             // Step 4: grant, or undo.
             let verdict = {
                 let mut state = self.state();
@@ -1926,7 +1935,7 @@ impl Coordinator {
         releasable(&self.state(), caller, id, outcome)?;
         // A renter who came since the last tick counts, and so does what the
         // marketplaces report now. One that does not answer stops no release.
-        let seen = self.look(&mut desk);
+        let seen = self.look_anew(&mut desk);
         let released = {
             let mut state = self.state();
             self.absorb(&desk, &mut state, &seen);
@@ -1980,7 +1989,7 @@ impl Coordinator {
                 .map(|adapter| Need::of(&state, adapter.marketplace(), adapter.scope()))
                 .collect()
         };
-        let seen = self.look(desk);
+        let seen = self.look_anew(desk);
         let end = self.end_of(hold, &seen, &needs);
         let proof = match (rehearsal, end, outcome) {
             (true, End::Wrong, _) | (true, _, Some(Outcome::Failed)) => Some(Proof::Failed),

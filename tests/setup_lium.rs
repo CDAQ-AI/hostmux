@@ -335,6 +335,10 @@ fn the_price_is_the_hosts_and_within_what_lium_takes() {
     );
     scene.setup("change", "0.5", Exit::Ok);
     assert_eq!(scene.lium.sent().len(), 1);
+    // Lium's soft limit is about idle pay, which such a node does not get.
+    scene.host.put("/answers", &answers("change", "3.5"));
+    let plan = scene.is(DRY, Exit::Ok);
+    assert!(!plan.text().contains("soft limit"), "{}", plan.text());
 }
 
 #[test]
@@ -393,7 +397,7 @@ fn count_looks(lium: &liumdouble::Double, looks: Arc<AtomicUsize>) {
 #[test]
 fn a_price_is_sent_only_over_the_one_that_the_plan_shows() {
     type Comes = fn(&SimulatedHost, &liumdouble::Double);
-    let cases: [(Comes, usize, &str); 3] = [
+    let cases: [(Comes, usize, &str); 4] = [
         (
             |host, _| host.put(&note(), "{}"),
             0,
@@ -406,6 +410,12 @@ fn a_price_is_sent_only_over_the_one_that_the_plan_shows() {
         ),
         (
             |_, lium| lium.price_by_hand(3.0, "secure", None),
+            1,
+            "another one than the plan shows",
+        ),
+        // The price is the same, and Lium will replace whatever is sent.
+        (
+            |_, lium| lium.price_by_hand(2.0, "secure", Some(1.0)),
             1,
             "another one than the plan shows",
         ),
@@ -484,6 +494,26 @@ fn what_it_offers_tells_hostmuxs_pause_from_the_hosts_own() {
     assert_eq!(offers(), (true, vec![], 0, 2, 0));
 }
 
+/// A key that was read before is in no message either, with its day or without.
+#[test]
+fn a_key_from_before_is_hidden_too() {
+    let scene = Scene::new();
+    scene.setup("keep", "2.5", Exit::Ok);
+    let kit = scene.kit();
+    let recipe = kit.recipe("lium").expect("the recipe");
+    let setting = scene.settings()["watched"][0].clone();
+    let offers = || recipe.offers(&setting, &scene.host).expect("it is watched");
+    offers().expect("an answer");
+    let other = file(&format!("lpk_another-key@{LAST_DAY}"));
+    scene
+        .host
+        .change(|content| drop(content.items.insert(KEY_FILE.to_owned(), other)));
+    let body = json!({"error": {"code": KEY}}).to_string();
+    scene.lium.fault(|it| it.answer = Some((400, body)));
+    let said = offers().expect_err("no answer");
+    assert!(said.contains("400") && !said.contains(KEY), "{said}");
+}
+
 /// Nothing watches it after that, so whoever takes it out is told and decides when it goes on.
 #[test]
 fn a_node_that_hostmux_paused_stays_paused_and_is_named_when_hostmux_goes() {
@@ -506,6 +536,44 @@ fn a_node_that_hostmux_paused_stays_paused_and_is_named_when_hostmux_goes() {
     scene.lium.pause_by_hand(true);
     scene.is(REMOVE, Exit::Ok);
     assert!(scene.lium.is_paused() && scene.host.text(KEY_FILE).is_none());
+}
+
+/// What is written down of a pause says whose it is. An answer that is behind does not.
+#[test]
+fn a_pause_that_shows_late_is_named_when_hostmux_goes() {
+    let scene = Scene::new();
+    scene.setup("keep", "2.5", Exit::Ok);
+    scene.lium.pause_by_hand(true);
+    let write = |pause: &str| {
+        let text = json!({"format": 1, "node": NODE, "state": "paused", "pause": pause});
+        scene.host.put(&note(), &text.to_string());
+    };
+    let kit = scene.kit();
+    let recipe = kit.recipe("lium").expect("the recipe");
+    let setting = scene.settings()["watched"][0].clone();
+    let left = || {
+        scene.lium.fault(|it| {
+            it.fields = [
+                ("new_rentals_pause_requested_at", Value::Null),
+                ("pause_id", Value::Null),
+                ("listing_state", json!("listed")),
+            ]
+            .into();
+        });
+        scene
+            .lium
+            .after_node(|lium| lium.fault(|it| it.fields.clear()));
+        recipe.leftover(&setting, &scene.host, false)
+    };
+    write("0a1b2c3d-1111-4000-8000-000000000301");
+    let said = left().expect("an answer");
+    assert!(
+        said.len() == 1 && said[0].contains("stay paused"),
+        "{said:?}"
+    );
+    // The one that is there is another one.
+    write("0a1b2c3d-1111-4000-8000-000000000299");
+    assert_eq!(left().expect("an answer"), [] as [String; 0]);
 }
 
 /// A person is asked for the ID by its name, the key, the listing and the price.

@@ -2,7 +2,8 @@
 //!
 //! Lium gives each pause an ID, and says to whoever asks for one whether this very request made
 //! it. That answer is the only proof that a pause is hostmux's. So the note is on the disk before
-//! hostmux asks, takes the ID as soon as it is there, and goes only once the pause has gone. A
+//! hostmux asks, takes the ID as soon as it is there, and goes only once Lium says of that very ID
+//! that it has gone. An answer that does not show the pause takes no note away: it can be behind. A
 //! pause whose ID is not in the note is somebody else's and is never lifted.
 
 use std::fs;
@@ -20,7 +21,10 @@ const FORMAT: u32 = 1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
-    /// It is or was about to ask for it, and nothing is proved yet.
+    /// It is or was about to ask for one, and does not know what came of that. An ID in the note is
+    /// that of an earlier pause, which may still be there.
+    Asking,
+    /// Lium made the pause, and hostmux has yet to see it for long enough.
     Pausing,
     /// Lium showed the pause, for long enough.
     Paused,
@@ -37,7 +41,7 @@ pub struct Note {
     pub node: NodeId,
     /// How far it is.
     pub state: State,
-    /// The pause's ID, once Lium said that hostmux made it.
+    /// The ID of a pause, once Lium said that hostmux made it.
     pub pause: Option<String>,
 }
 
@@ -47,7 +51,7 @@ impl Note {
         Self {
             format: FORMAT,
             node,
-            state: State::Pausing,
+            state: State::Asking,
             pause: None,
         }
     }

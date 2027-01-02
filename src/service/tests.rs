@@ -1,7 +1,7 @@
 use std::io;
 use std::sync::Arc;
 
-use super::{Fault, SETTINGS, SOCKET, STATE_DIRECTORY, parts, read_settings};
+use super::{Fault, SETTINGS, SOCKET, STATE_DIRECTORY, parts, read_settings, read_settings_with};
 use crate::coordinator::book::{Book, Storage};
 use crate::coordinator::drift::Finding;
 use crate::coordinator::{Alert, Alerts, Caller, Priority};
@@ -358,4 +358,21 @@ fn the_checks_say_whom_each_step_serves() {
             .iter()
             .all(|check| matches!((check.probe)(), Finding::Unclear(_)))
     );
+}
+
+/// Only an adapter with no other one beside it may ask its marketplace less often.
+#[test]
+fn an_adapter_is_told_whether_it_is_the_only_one() {
+    for (watched, expected) in [(r#""a""#, vec![true]), (r#""a","b""#, vec![false, false])] {
+        let text = format!(
+            r#"{{"format":1,"cooperating":[{{"marketplace":"c","uid":5}}],"watched":[{watched}]}}"#
+        );
+        let seen = std::cell::RefCell::new(Vec::new());
+        let read = read_settings_with(&text, &|_, options| {
+            seen.borrow_mut().push(options.is_alone);
+            Some(Ok(()))
+        });
+        assert!(read.is_ok());
+        assert_eq!(seen.into_inner(), expected);
+    }
 }

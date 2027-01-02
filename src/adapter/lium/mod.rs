@@ -19,6 +19,8 @@
 //!   have any, and nobody else is given one.
 //! - **Lium runs a job of its own on an idle node.** It ends after a pause, and minutes later. Until
 //!   then its GPUs are in use. hostmux ends no container of Lium's.
+//! - **A kept answer is no second one.** Lium is not asked at each look. An answer is kept only if
+//!   the one before it said the same, and never for a hold: see [`Memory::is_steady`].
 //! - **Nobody is ever displaced.**
 //!
 //! Lium looks for other users of the GPUs. hostmux hides nothing from it and times nothing by it.
@@ -31,6 +33,7 @@ mod pass;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -39,7 +42,7 @@ use serde::Deserialize;
 pub use super::key::{Key, Others};
 use super::{Adapter, AdapterError, Block, KeyFile, Observation, Options, Scope, Somewhere};
 use crate::clock::{Clock, SystemClock, Timestamp};
-use crate::machine::{Inventory, Machine, MachineError, RealMachine, SystemExec};
+use crate::machine::{Container, Inventory, Machine, MachineError, RealMachine, SystemExec};
 use crate::names::{Class, GpuId, MachineId, Marketplace, NodeId};
 pub use client::{CALLS, NO_SUCH_NODE, Pace};
 use client::{Call, Client, Trouble};
@@ -60,9 +63,10 @@ pub const IDLE_JOB: &str = "filler_";
 /// How one is that Lium tests the node with.
 const TEST: &str = "health_check_";
 
-/// How long Lium's own job can take to end after a pause: "within about five minutes". One that was
-/// there for longer and computes nothing is the empty one that a host can choose.
-const JOB_ENDS: Duration = Duration::from_secs(360);
+/// How long Lium's own job may compute nothing and still begin to. Lium's page on it has models
+/// whose first download "ends within 2 hours", and nothing in its answers or in the container tells
+/// such a job from the empty one that a host can choose. So this is longer.
+const JOB_BEGINS: Duration = Duration::from_secs(3 * 60 * 60);
 
 /// How long a request to pause that did not show its effect is still looked out for.
 const LATEST: Duration = Duration::from_secs(120);
@@ -97,6 +101,8 @@ pub struct Parts {
     pub pace: Pace,
     /// The file for the note. Without one nothing can be paused.
     pub note: Option<PathBuf>,
+    /// The coordinator watches no other marketplace.
+    pub is_alone: bool,
 }
 
 /// The adapter.
@@ -108,6 +114,9 @@ pub struct Lium {
     machine: Arc<dyn Machine>,
     shelf: Shelf,
     memory: Mutex<Memory>,
+    is_alone: bool,
+    /// No answer from before now counts any more.
+    is_anew: AtomicBool,
     #[cfg(feature = "usage")]
     earnings: Option<Arc<earnings::EarningsReader>>,
 }
@@ -117,14 +126,20 @@ pub struct Lium {
 struct Memory {
     /// What Lium said last, if nothing that hostmux did since can have changed it.
     seen: Option<Seen>,
+    /// When the first of the answers was asked for that all said the same as the last one.
+    same_since: Duration,
+    /// The last answer came in the first half of a look, which has not had its second one yet.
+    is_half: bool,
     /// Since when every answer has shown the node as paused, and by which pause.
-    closed: Option<(Option<String>, Duration)>,
+    closed: Option<(Pause, Duration)>,
     /// When hostmux last asked for a pause.
     asked: Option<Duration>,
     /// The end of that is not known, and it can still come until then.
     late: Option<Duration>,
-    /// A note that could not be written.
-    unwritten: Option<Note>,
+    /// Somebody has a GPU or is about to, so the node is to be paused.
+    is_needed: bool,
+    /// What the file is to hold and could not be given: a note, or nothing.
+    owed: Option<Option<Note>>,
     /// When each container of Lium's own job was first seen here.
     jobs: BTreeMap<String, Duration>,
     /// The host was told that the node is paused, and not by hostmux.
@@ -132,6 +147,17 @@ struct Memory {
     /// How far the key's end had come when the host was last told.
     told_end: usize,
     notices: Vec<String>,
+}
+
+/// What tells one pause from another: its ID, and when it was asked for.
+type Pause = (Option<String>, Option<String>);
+
+/// What is on this machine that Lium started.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Here {
+    containers: BTreeSet<String>,
+    /// One of them is a rental's.
+    has_rental: bool,
 }
 
 /// What Lium said at one moment.
@@ -143,46 +169,45 @@ struct Seen {
     at: Duration,
     /// Lium did not answer as it does to the node's owner.
     denied: Option<AdapterError>,
-    /// The containers of Lium's that were here.
-    containers: BTreeSet<String>,
+    here: Here,
 }
 
 /// A rental. Lium gives one in every state here, also one that is starting or was stopped.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 struct Pod {
     gpu_count: String,
     gpu_uuids: Vec<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 struct Status {
     status: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 struct Card {
     uuid: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 struct Cards {
     #[serde(default)]
     details: Vec<Card>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 struct Specs {
     gpu: Option<Cards>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 struct About {
     specs: Specs,
 }
 
 /// The node, as Lium describes it. There is more in the answer, such as the node's address and its
 /// owner's. That is not read out of it.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 struct Node {
     id: String,
     gpu_type: Option<String>,
@@ -214,6 +239,11 @@ impl Node {
         let known = ["rented", "hidden", "offline", "validating"];
         let state = self.listing_state.as_deref();
         self.is_paused() && state.is_some_and(|state| known.contains(&state))
+    }
+
+    fn pause(&self) -> Pause {
+        let asked = self.new_rentals_pause_requested_at.clone();
+        (self.pause_id.clone(), asked)
     }
 
     fn is_by(&self, pause: &str) -> bool {
@@ -297,6 +327,40 @@ impl Seen {
             || node.rented_gpu_count > 0
             || !node.rented_gpu_uuids.is_empty()
             || !self.rentals.is_empty()
+    }
+
+    /// Whether both say the same, whenever that was.
+    fn is_like(&self, other: &Self) -> bool {
+        self.node == other.node && self.rentals == other.rentals && self.denied == other.denied
+    }
+
+    /// Whether anybody could rent the whole node now, and hostmux may see that as its owner.
+    fn is_on_offer(&self) -> bool {
+        self.denied.is_none()
+            && !self.node.is_paused()
+            && !self.is_rented()
+            && !self.here.has_rental
+            && self.node.listing_state.as_deref() == Some("listed")
+    }
+}
+
+impl Memory {
+    /// Whether two answers said this, so far apart that they are two. Only such a one is kept: who
+    /// is given it again then learns nothing that Lium did not say twice.
+    fn is_steady(&self, seen: &Seen, pace: &Pace) -> bool {
+        seen.at >= self.same_since + pace.apart
+    }
+
+    /// Whether a pause that hostmux asked for may still come, of which it learned nothing.
+    fn is_late(&self, now: Duration) -> bool {
+        self.late.is_some_and(|until| now < until)
+    }
+}
+
+impl Note {
+    /// Whether the node shows the pause that this is about.
+    fn is_of(&self, node: &Node) -> bool {
+        self.pause.as_deref().is_some_and(|it| node.is_by(it))
     }
 }
 
@@ -393,6 +457,7 @@ impl Lium {
             clock: clock.clone(),
             pace: Pace::default(),
             note: directory.map(|it| it.join(NOTE)),
+            is_alone: options.is_alone,
         })?;
         #[cfg(feature = "usage")]
         let lium = match options.earnings {
@@ -422,6 +487,8 @@ impl Lium {
             machine: parts.machine,
             shelf: Shelf { file: parts.note },
             memory: Mutex::default(),
+            is_alone: parts.is_alone,
+            is_anew: AtomicBool::new(false),
             #[cfg(feature = "usage")]
             earnings: None,
         })
@@ -449,7 +516,7 @@ impl Lium {
     /// Lium cannot be reached, does not take the key or has no such node.
     pub fn look(&self) -> Result<Look, AdapterError> {
         let until = self.deadline();
-        let seen = self.ask(&mut self.memory(), BTreeSet::new(), until)?;
+        let seen = self.ask(&mut self.memory(), Here::default(), until)?;
         match &seen.denied {
             Some(error) => Err(error.clone()),
             None => Ok(self.shown(&seen)),
@@ -554,13 +621,10 @@ impl Lium {
 
     /// Asks Lium for the node, and then for its rentals: whoever came before the node was paused is
     /// in an answer that was asked for after one that shows the pause.
-    fn ask(
-        &self,
-        memory: &mut Memory,
-        containers: BTreeSet<String>,
-        until: Duration,
-    ) -> Result<Seen, AdapterError> {
-        memory.seen = None;
+    fn ask(&self, memory: &mut Memory, here: Here, until: Duration) -> Result<Seen, AdapterError> {
+        // If this brings nothing, what was said before is no answer to it either.
+        let before = memory.seen.take();
+        memory.is_half = false;
         let at = self.client.now();
         let node: Result<Node, _> = self.client.read(&Call::Node, until);
         let (node, mut denied) = match node {
@@ -595,16 +659,20 @@ impl Lium {
         };
         memory.closed = match (node.is_closed(), memory.closed.take()) {
             (false, _) => None,
-            (true, Some((pause, since))) if pause == node.pause_id => Some((pause, since)),
-            (true, _) => Some((node.pause_id.clone(), self.client.now())),
+            (true, Some((pause, since))) if pause == node.pause() => Some((pause, since)),
+            (true, _) => Some((node.pause(), self.client.now())),
         };
-        Ok(Seen {
+        let seen = Seen {
             node,
             rentals,
             at,
             denied,
-            containers,
-        })
+            here,
+        };
+        if !before.is_some_and(|before| before.is_like(&seen)) {
+            memory.same_since = at;
+        }
+        Ok(seen)
     }
 
     fn as_stranger(&self) -> String {
@@ -618,35 +686,56 @@ impl Lium {
 
     /// The same for the owner alone. Nothing is changed on an answer for a stranger.
     fn own(&self, memory: &mut Memory, until: Duration) -> Result<Seen, AdapterError> {
-        let seen = self.ask(memory, BTreeSet::new(), until)?;
+        let seen = self.ask(memory, Here::default(), until)?;
         match &seen.denied {
             Some(error) => Err(error.clone()),
             None => Ok(seen),
         }
     }
 
-    /// What Lium said, if that is not too old, or what it says now.
+    /// What Lium said, if that may be kept, or what it says now. `here` is given in the second half
+    /// of a look.
     fn recent(
         &self,
         memory: &mut Memory,
-        containers: Option<BTreeSet<String>>,
+        here: Option<Here>,
         until: Duration,
     ) -> Result<Seen, AdapterError> {
-        let now = self.client.now();
-        let known = memory.seen.as_mut().filter(|seen| {
-            let is_same = containers
-                .as_ref()
-                .is_none_or(|now| *now == seen.containers);
-            is_same && now < seen.at + self.client.pace().every
-        });
-        if let Some(seen) = known {
-            return Ok(seen.clone());
+        if self.is_anew.swap(false, Ordering::SeqCst) {
+            memory.seen = None;
         }
-        let before = memory.seen.as_ref().map(|it| it.containers.clone());
-        let containers = containers.or(before).unwrap_or_default();
-        let seen = self.ask(memory, containers, until)?;
+        let pace = self.client.pace();
+        let is_half = std::mem::take(&mut memory.is_half) && here.is_some();
+        if let Some(seen) = &memory.seen {
+            let now = self.client.now();
+            let is_same = here.as_ref().is_none_or(|here| *here == seen.here);
+            let limit = match memory.is_steady(seen, pace) {
+                true if self.can_be_slow(memory, seen) => pace.idle,
+                true => pace.every,
+                // The two halves of one look are one answer.
+                false if is_half => pace.apart,
+                false => Duration::ZERO,
+            };
+            if is_same && now < seen.at + limit {
+                return Ok(seen.clone());
+            }
+        }
+        let is_first = here.is_none();
+        let before = memory.seen.as_ref().map(|it| it.here.clone());
+        let here = here.or(before).unwrap_or_default();
+        let seen = self.ask(memory, here, until)?;
         memory.seen = Some(seen.clone());
+        memory.is_half = is_first;
         Ok(seen)
+    }
+
+    /// Whether a renter who comes there can do nobody any harm until hostmux looks again. Whoever
+    /// wants a GPU asks anew.
+    fn can_be_slow(&self, memory: &Memory, seen: &Seen) -> bool {
+        self.is_alone
+            && !memory.is_needed
+            && !memory.is_late(self.client.now())
+            && seen.is_on_offer()
     }
 
     /// Whether this answer was asked for so long after the pause showed that whoever came before it
@@ -655,105 +744,157 @@ impl Lium {
         let closed = memory
             .closed
             .as_ref()
-            .filter(|it| it.0 == seen.node.pause_id);
+            .filter(|it| it.0 == seen.node.pause());
         seen.node.is_closed()
             && closed.is_some_and(|(_, since)| seen.at >= *since + self.client.pace().settle)
     }
 
-    fn write(&self, memory: &mut Memory, note: &Note) -> Result<(), AdapterError> {
-        memory.unwritten = Some(note.clone());
-        self.shelf.write(note).map_err(failed)?;
-        memory.unwritten = None;
+    /// Gives the file what it is to hold, if it could not be given that before. Only this process
+    /// knows it, such as the ID of a pause that Lium just made.
+    fn settle_up(&self, memory: &mut Memory) -> Result<(), AdapterError> {
+        match &memory.owed {
+            None => return Ok(()),
+            Some(Some(note)) => self.shelf.write(note).map_err(failed)?,
+            Some(None) => self.shelf.clear().map_err(failed)?,
+        }
+        memory.owed = None;
         Ok(())
     }
 
-    fn clear(&self, memory: &mut Memory) -> Result<(), AdapterError> {
-        memory.unwritten = None;
-        self.shelf.clear().map_err(failed)
+    fn write(&self, memory: &mut Memory, note: &Note) -> Result<(), AdapterError> {
+        memory.owed = Some(Some(note.clone()));
+        self.settle_up(memory)
     }
 
-    /// What is written down, for a node that shows so. What it says of a pause that is not there
-    /// any more, or is not known to be hostmux's, goes: that pause is the host's or Lium's to lift.
+    fn clear(&self, memory: &mut Memory) -> Result<(), AdapterError> {
+        memory.owed = Some(None);
+        self.settle_up(memory)
+    }
+
+    /// What is written down, for a node that Lium shows so to its owner.
+    ///
+    /// A pause whose ID is known stays written down, whatever an answer shows: it may be behind.
+    /// But one that an answer did not show has to be proved again. Only [`Self::resume`] and
+    /// [`Self::pause`] learn for certain that it has gone. A pause that is there after a lost answer
+    /// is the host's to lift.
     fn note_for(&self, memory: &mut Memory, node: &Node) -> Result<Found, AdapterError> {
-        if let Some(note) = memory.unwritten.clone() {
-            // Only this process knows it, such as the ID of a pause that Lium just made.
-            self.write(memory, &note)?;
-        }
+        self.settle_up(memory)?;
         let found = self.shelf.read(&self.node).map_err(failed)?;
-        let Found::Note(note) = &found else {
+        let Found::Note(mut note) = found else {
             return Ok(found);
         };
-        let what = match (&note.pause, node.is_paused()) {
-            (Some(pause), true) if node.is_by(pause) => return Ok(found),
-            // It is asked for, or was and did not come yet.
-            (None, false) if note.state == State::Pausing => return Ok(found),
-            (_, false) => None,
-            (None, true) => Some(
-                "hostmux asked Lium to pause your node and got no clear answer. A pause is there, \
-                 and whether it is hostmux's or your own cannot be told",
-            ),
-            (Some(_), true) => Some(
-                "The pause that hostmux made on Lium has gone, and another one is there that \
-                 hostmux did not make",
-            ),
-        };
-        self.clear(memory)?;
-        memory.late = None;
-        if let Some(what) = what {
-            memory.notices.push(format!("{what}. {}", stays()));
-            memory.told_paused = true;
+        match &note.pause {
+            None if node.is_paused() => {
+                self.clear(memory)?;
+                self.tell_of_another(memory, State::Asking);
+                return Ok(Found::Nothing);
+            }
+            Some(pause)
+                if note.state == State::Paused && !(node.is_by(pause) && node.is_closed()) =>
+            {
+                note.state = State::Pausing;
+                self.write(memory, &note)?;
+            }
+            _ => {}
         }
-        Ok(Found::Nothing)
+        Ok(Found::Note(note))
     }
 
-    /// Asks for a pause, and looks until it is proved. `is_first` says that nothing was written
-    /// down before.
+    /// Tells the host of a pause that hostmux does not know to be its own, where it had come this
+    /// far with one.
+    fn tell_of_another(&self, memory: &mut Memory, state: State) {
+        let what = match state {
+            State::Asking => {
+                "hostmux asked Lium to pause your node and got no clear answer. A pause is there, \
+                 and whether it is hostmux's or your own cannot be told"
+            }
+            _ => {
+                "The pause that hostmux made on Lium has gone, and another one is there that \
+                 hostmux did not make"
+            }
+        };
+        memory.late = None;
+        memory.notices.push(format!("{what}. {}", stays()));
+        memory.told_paused = true;
+    }
+
+    /// Asks for a pause, and looks until it is proved. `before` is what was written down. Lium's
+    /// answer says for certain whether a pause that is in it is still there: a node has one at the
+    /// most.
     fn pause(
         &self,
         memory: &mut Memory,
-        is_first: bool,
+        before: Option<Note>,
         until: Duration,
     ) -> Result<(), AdapterError> {
+        let known = before.as_ref().and_then(|it| it.pause.clone());
         let mut note = Note::new(self.node.clone());
-        self.write(memory, &note)?;
+        note.pause.clone_from(&known);
+        if let Err(error) = self.write(memory, &note) {
+            // Nothing was asked for, so nothing may say that it was.
+            memory.owed = Some(before);
+            let _ = self.settle_up(memory);
+            return Err(error);
+        }
         memory.seen = None;
         memory.closed = None;
         let made = self.client.pause(until);
         memory.asked = Some(self.client.now());
-        match made {
+        let made = match made {
             Ok(made) if made.id != self.node.as_str() => {
-                Err(failed("Lium answered about another node"))
+                return Err(failed("Lium answered about another node"));
             }
-            Ok(made) if !made.paused_by_this_call => {
-                self.clear(memory)?;
-                Err(failed(
-                    "the node was paused by somebody else while hostmux was about to do it. It is \
-                     looked at anew",
-                ))
-            }
-            Ok(made) => {
-                let Some(pause) = pause_id(made.pause_id) else {
-                    return Err(failed(
-                        "Lium paused the node and did not say which pause that is, so hostmux could \
-                         not lift it again",
-                    ));
-                };
-                note.pause = Some(pause);
-                self.write(memory, &note)?;
-                self.prove(memory, note, until)
-            }
-            Err(trouble @ Trouble::Unclear(_)) => {
-                memory.late = Some(self.client.now() + LATEST);
-                Err(trouble.into())
-            }
+            Ok(made) => made,
             Err(trouble) => {
-                // An earlier request may still come, and then the note has to be there.
-                if is_first {
-                    self.clear(memory)?;
+                if matches!(trouble, Trouble::Unclear(_)) {
+                    memory.late = Some(self.client.now() + LATEST);
+                } else {
+                    // An earlier request may still come, and then its note has to be there.
+                    memory.owed = Some(before);
+                    self.settle_up(memory)?;
                 }
-                Err(trouble.into())
+                return Err(trouble.into());
             }
+        };
+        let pause = pause_id(made.pause_id);
+        if made.paused_by_this_call {
+            note.pause = pause;
+            if note.pause.is_none() {
+                self.write(memory, &note)?;
+                return Err(failed(
+                    "Lium paused the node and did not say which pause that is, so hostmux could not \
+                     lift it again",
+                ));
+            }
+            note.state = State::Pausing;
+            self.write(memory, &note)?;
+            return self.prove(memory, note, until);
         }
+        if known.is_some() && pause.is_none() {
+            // It may be the one that is known.
+            memory.owed = Some(before);
+            self.settle_up(memory)?;
+            return Err(failed("Lium does not say which pause is there"));
+        }
+        if known.is_some() && pause == known {
+            let is_lifted = before.is_some_and(|it| it.state == State::Resuming);
+            if is_lifted {
+                // That may still come, so there has to be another one after it.
+                self.resume(memory, note, until)?;
+                return self.pause(memory, None, until);
+            }
+            note.state = State::Pausing;
+            self.write(memory, &note)?;
+            return self.prove(memory, note, until);
+        }
+        self.clear(memory)?;
+        if let Some(before) = before {
+            self.tell_of_another(memory, before.state);
+        }
+        Err(failed(
+            "the node is paused, and not by hostmux, though it did not show so right before. It is \
+             looked at anew",
+        ))
     }
 
     /// Looks until hostmux's pause surely is there, and was for long enough.
@@ -786,7 +927,8 @@ impl Lium {
         }
     }
 
-    /// Lifts hostmux's own pause, and looks until it has gone.
+    /// Lifts hostmux's own pause, whether an answer shows it or not, until Lium says that it has
+    /// gone, and then looks until that shows. Lium says so for certain: it goes by the ID.
     fn resume(
         &self,
         memory: &mut Memory,
@@ -794,28 +936,39 @@ impl Lium {
         until: Duration,
     ) -> Result<(), AdapterError> {
         let pause = note.pause.clone().unwrap_or_default();
-        note.state = State::Resuming;
+        let before = std::mem::replace(&mut note.state, State::Resuming);
         self.write(memory, &note)?;
-        memory.seen = None;
         let call = Call::Resume {
             pause: pause.clone(),
         };
-        match self.client.change(&call, until) {
-            // What it does late it does to this pause alone.
-            Ok(()) | Err(Trouble::Unclear(_) | Trouble::AnotherPause) => {}
-            Err(trouble) => return Err(trouble.into()),
-        }
+        let mut lost = None;
+        let mut is_gone = false;
         loop {
-            let seen = self.own(memory, until)?;
-            if !seen.node.is_by(&pause) {
-                // It says so if another one is there.
-                return self.note_for(memory, &seen.node).map(drop);
+            memory.seen = None;
+            if !is_gone {
+                // What an earlier one does late it does to this pause alone.
+                match self.client.change(&call, until) {
+                    Ok(()) | Err(Trouble::AnotherPause) => is_gone = true,
+                    Err(Trouble::Unclear(why)) => lost = Some(why),
+                    Err(trouble) => return Err(trouble.into()),
+                }
+            }
+            if is_gone {
+                let seen = self.own(memory, until)?;
+                if !seen.node.is_by(&pause) {
+                    self.clear(memory)?;
+                    if seen.node.is_paused() {
+                        self.tell_of_another(memory, before);
+                    }
+                    return Ok(());
+                }
             }
             let poll = self.client.now() + self.client.pace().poll;
             if !self.client.wait_until(poll, until) {
-                return Err(failed(
-                    "Lium still shows hostmux's pause, after hostmux lifted it",
-                ));
+                return Err(match (is_gone, lost) {
+                    (false, Some(why)) => AdapterError::Unreachable(why),
+                    _ => failed("Lium still shows hostmux's pause, after hostmux lifted it"),
+                });
             }
         }
     }
@@ -831,7 +984,7 @@ impl Lium {
             let is_job = container.name.starts_with(IDLE_JOB);
             if is_job {
                 let since = *memory.jobs.entry(container.id.clone()).or_insert(now);
-                if now >= since + JOB_ENDS {
+                if now >= since + JOB_BEGINS {
                     // If it computes, the driver says so.
                     continue;
                 }
@@ -892,6 +1045,10 @@ impl Adapter for Lium {
         false
     }
 
+    fn ask_anew(&self) {
+        self.is_anew.store(true, Ordering::SeqCst);
+    }
+
     /// Lium has no call that says what a key may do. That this one may pause shows with the first
     /// pause.
     fn health(&self) -> Result<(), AdapterError> {
@@ -906,13 +1063,14 @@ impl Adapter for Lium {
         let inventory = self.machine.containers().map_err(|MachineError(why)| {
             failed(format!("this machine's containers cannot be read: {why}"))
         })?;
-        let theirs = inventory.containers.iter().filter(|it| {
-            [RENTAL, IDLE_JOB]
-                .iter()
-                .any(|start| it.name.starts_with(start))
-        });
-        let theirs = theirs.map(|it| it.id.clone()).collect();
-        let seen = self.recent(&mut memory, Some(theirs), until)?;
+        let is_rental = |it: &Container| it.name.starts_with(RENTAL);
+        let theirs = inventory.containers.iter();
+        let theirs = theirs.filter(|it| is_rental(it) || it.name.starts_with(IDLE_JOB));
+        let here = Here {
+            containers: theirs.map(|it| it.id.clone()).collect(),
+            has_rental: inventory.containers.iter().any(is_rental),
+        };
+        let seen = self.recent(&mut memory, Some(here), until)?;
         let node = &seen.node;
         let all: BTreeSet<GpuId> = inventory.gpus.iter().map(|gpu| gpu.id.clone()).collect();
         if node.gpus().as_ref() != Some(&all) {
@@ -925,7 +1083,11 @@ impl Adapter for Lium {
         let found = match &seen.denied {
             None => self.note_for(&mut memory, node)?,
             // A stranger's answer can be old, and is no ground to forget a pause.
-            Some(_) => self.shelf.read(&self.node).map_err(failed)?,
+            Some(_) => match &memory.owed {
+                Some(Some(note)) => Found::Note(note.clone()),
+                Some(None) => Found::Nothing,
+                None => self.shelf.read(&self.node).map_err(failed)?,
+            },
         };
         let class = match node.rented_as_spot {
             true => Class::Interruptible,
@@ -955,9 +1117,7 @@ impl Adapter for Lium {
         now.busy.retain(|gpu| !now.rentals.contains_key(gpu));
         match (&found, node.is_paused()) {
             (Found::Note(note), true)
-                if note.state == State::Paused
-                    && node.is_closed()
-                    && note.pause.as_deref().is_some_and(|it| node.is_by(it)) =>
+                if note.state == State::Paused && node.is_closed() && note.is_of(node) =>
             {
                 let is_free = |gpu: &GpuId| !now.rentals.contains_key(gpu);
                 now.blocked = all.into_iter().filter(is_free).collect();
@@ -968,8 +1128,7 @@ impl Adapter for Lium {
                 now.off_market =
                     !seen.is_rented() && now.busy.is_empty() && self.is_settled(&memory, &seen);
                 if !std::mem::replace(&mut memory.told_paused, true) {
-                    let is_late = memory.late.is_some_and(|until| self.client.now() < until);
-                    let what = match is_late {
+                    let what = match memory.is_late(self.client.now()) {
                         true => {
                             "New rentals of your node are paused on Lium. hostmux asked for a pause \
                              before and got no clear answer, so it may be its own"
@@ -1000,20 +1159,24 @@ impl Adapter for Lium {
     fn block(&self, block: &Block) -> Result<(), AdapterError> {
         let until = self.deadline();
         let mut memory = self.memory();
+        memory.is_needed = !block.gpus.is_empty();
         let mut seen = self.own(&mut memory, until)?;
         if block.gpus.is_empty() {
             return Ok(());
         }
         let found = self.note_for(&mut memory, &seen.node)?;
         match (found, seen.node.is_paused()) {
-            (Found::Note(note), true) => match note.state {
-                State::Paused if seen.node.is_closed() => Ok(()),
-                State::Paused | State::Pausing => self.prove(&mut memory, note, until),
+            (Found::Note(note), _) => match (note.is_of(&seen.node), note.state) {
+                // It was shown, and for long enough, or this would be another state.
+                (true, State::Paused) => Ok(()),
                 // That it is lifted may still come, so there has to be another one after that.
-                State::Resuming => {
+                (true, State::Resuming) => {
                     self.resume(&mut memory, note, until)?;
-                    self.pause(&mut memory, true, until)
+                    self.pause(&mut memory, None, until)
                 }
+                (true, _) => self.prove(&mut memory, note, until),
+                // The answer may be behind. Lium says which one is there, and makes one if none is.
+                (false, _) => self.pause(&mut memory, Some(note), until),
             },
             (Found::Damaged, true) => Err(failed("whether hostmux paused the node is not known")),
             (Found::Nothing, true) => {
@@ -1038,16 +1201,14 @@ impl Adapter for Lium {
                     false => Ok(()),
                 }
             }
-            (found, false) => {
-                let is_first = !matches!(found, Found::Note(_));
-                self.pause(&mut memory, is_first, until)
-            }
+            (Found::Nothing | Found::Damaged, false) => self.pause(&mut memory, None, until),
         }
     }
 
     fn unblock(&self, keep: &Block) -> Result<(), AdapterError> {
         let until = self.deadline();
         let mut memory = self.memory();
+        memory.is_needed = !keep.gpus.is_empty();
         loop {
             let seen = self.own(&mut memory, until)?;
             let is_paused = seen.node.is_paused();
@@ -1060,26 +1221,34 @@ impl Adapter for Lium {
                 }
                 Found::Note(note) => note,
             };
-            if is_paused {
-                return match (keep.gpus.is_empty(), note.state) {
-                    (true, _) => self.resume(&mut memory, note, until),
-                    (false, State::Paused) => Ok(()),
-                    (false, State::Pausing) => self.prove(&mut memory, note, until),
-                    (false, State::Resuming) => {
+            let is_shown = note.is_of(&seen.node);
+            if !keep.gpus.is_empty() {
+                return match (is_shown, note.state) {
+                    (true, State::Paused) => Ok(()),
+                    (true, State::Resuming) => {
                         self.resume(&mut memory, note, until)?;
-                        self.pause(&mut memory, true, until)
+                        self.pause(&mut memory, None, until)
                     }
+                    (true, _) => self.prove(&mut memory, note, until),
+                    // There is nothing to take away, and `block` asks for what is needed.
+                    (false, _) => Ok(()),
                 };
             }
             // What was asked for last may still come.
-            let asked = *memory.asked.get_or_insert(self.client.now());
-            let settled = asked + self.client.pace().settle;
-            if self.client.now() >= settled {
-                return self.clear(&mut memory);
+            if note.state == State::Asking && !is_paused {
+                let asked = *memory.asked.get_or_insert(self.client.now());
+                let settled = asked + self.client.pace().settle;
+                if self.client.now() < settled {
+                    if !self.client.wait_until(settled, until) {
+                        return Err(no_time("to see whether the node is paused"));
+                    }
+                    continue;
+                }
             }
-            if !self.client.wait_until(settled, until) {
-                return Err(no_time("to see whether the node is paused"));
-            }
+            return match &note.pause {
+                Some(_) => self.resume(&mut memory, note, until),
+                None => self.clear(&mut memory),
+            };
         }
     }
 }

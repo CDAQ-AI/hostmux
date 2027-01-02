@@ -108,6 +108,7 @@ impl Pass {
         let what = match self.days_left(now) {
             Some(days) if days > WARNED[0] => return None,
             Some(0) => "ends today".to_owned(),
+            Some(1) => format!("ends on {}, in 1 day", self.last_day),
             Some(days) => format!("ends on {}, in {days} days", self.last_day),
             None => format!("ended on {}", self.last_day),
         };

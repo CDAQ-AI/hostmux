@@ -88,6 +88,13 @@ fn it_keeps_the_contract_of_an_adapter() {
         host.pace.request = Duration::from_millis(400);
         Play(host)
     });
+    // With nobody else to keep a renter from, it asks less often, and keeps all of it too.
+    contract::check(|| {
+        let mut host = Host::new(3);
+        host.pace.request = Duration::from_millis(400);
+        host.is_alone = true;
+        Play(host)
+    });
 }
 
 fn error(result: Result<impl std::fmt::Debug, AdapterError>) -> String {
@@ -392,8 +399,11 @@ fn liums_own_job_is_waited_for_and_an_empty_one_is_not() {
         Some(Refusal::GpuBusy),
         "it can still compute"
     );
-    host.tick(&coordinator, 80);
-    ask("b").expect("a hold");
+    // Lium's page lets such a job fetch its model for two hours before it computes.
+    host.tick(&coordinator, 2 * 60 * 60 / 5);
+    assert_eq!(ask("b").err(), Some(Refusal::GpuBusy), "it may still begin");
+    host.tick(&coordinator, 60 * 60 / 5);
+    ask("c").expect("a hold");
 }
 
 /// What does not fit this machine or what hostmux knows is no answer.
@@ -506,7 +516,7 @@ fn a_pause_without_its_effect_is_none() {
 /// finds its way, and the node can be rented at the end.
 #[test]
 fn a_restart_at_any_moment_leaves_no_pause_of_hostmuxs() {
-    for state in ["pausing", "paused", "resuming"] {
+    for state in ["asking", "pausing", "paused", "resuming"] {
         for (is_paused, keep) in [
             (true, Block::default()),
             (true, held(&[0])),
@@ -526,7 +536,7 @@ fn a_restart_at_any_moment_leaves_no_pause_of_hostmuxs() {
             let adapter = host.adapter();
             let seen = adapter.observe().expect("an observation");
             let is_proved = state == "paused" && is_paused;
-            assert_eq!(seen.unsettled, is_paused && !is_proved, "{case}");
+            assert_eq!(seen.unsettled, !is_proved, "{case}");
             assert_eq!(seen.blocked.len(), usize::from(is_proved), "{case}");
             adapter.unblock(&keep).expect("settled");
             if !keep.gpus.is_empty() {
@@ -580,7 +590,7 @@ fn a_pause_whose_answer_was_lost_is_never_lifted() {
 #[test]
 fn only_a_pause_that_lium_calls_hostmuxs_is_taken_for_it() {
     for (field, value, why) in [
-        ("paused_by_this_call", json!(false), "by somebody else"),
+        ("paused_by_this_call", json!(false), "not by hostmux"),
         ("pause_id", Value::Null, "which pause that is"),
         ("pause_id", json!("../../1"), "which pause that is"),
         ("id", json!(OTHER_NODE), "about another node"),
@@ -611,9 +621,31 @@ fn another_pause_in_its_place_is_not_lifted() {
     host.clock.advance(60 * SECOND);
     let seen = adapter.observe().expect("an observation");
     assert!(seen.blocked.is_empty() && !seen.off_market, "{seen:?}");
+    // That an answer does not show its own is no proof. Lium's word on that very pause is.
+    assert!(seen.unsettled && host.note.exists(), "{seen:?}");
+    adapter.unblock(&Block::default()).expect("settled");
+    let seen = adapter.observe().expect("an observation");
     assert!(seen.notices[0].contains("did not make"), "{seen:?}");
-    adapter.unblock(&Block::default()).expect("nothing to do");
-    assert_eq!(host.sent(), [true]);
+    assert_eq!(seen.notices.len(), 1);
+    assert!(host.lium.is_paused() && !host.note.exists());
+    assert_eq!(host.sent(), [true, false]);
+
+    // The same while somebody has a GPU. The other pause keeps the node closed.
+    let host = Host::new(1);
+    let adapter = host.adapter();
+    adapter.block(&held(&[0])).expect("a block");
+    host.lium.pause_by_hand(true);
+    host.clock.advance(60 * SECOND);
+    adapter.observe().expect("an observation");
+    adapter.unblock(&held(&[0])).expect("nothing to do");
+    assert!(error(adapter.block(&held(&[0]))).contains("not by hostmux"));
+    adapter.block(&held(&[0])).expect("the other one holds");
+    assert!(!host.note.exists() && host.lium.is_paused());
+    let told = adapter.observe().expect("an observation").notices;
+    assert!(
+        told.len() == 1 && told[0].contains("did not make"),
+        "{told:?}"
+    );
 
     // The same right before hostmux lifts its own.
     let host = Host::new(1);
@@ -843,7 +875,7 @@ fn the_end_of_the_key_is_told_in_good_time() {
         "in 14 days",
         "in 7 days",
         "in 3 days",
-        "in 1 day",
+        "in 1 day.",
         "ends today",
         "ended on",
     ];
@@ -876,6 +908,13 @@ fn no_message_holds_a_key_or_what_lium_sent() {
         assert!(said.starts_with("Err"), "{said}");
         assert!(!said.contains("invented"), "{said}");
     }
+    // A redirect says nothing against the key.
+    host.lium.fault(|it| it.answer = Some((302, String::new())));
+    let said = host.adapter().health();
+    assert!(
+        matches!(&said, Err(AdapterError::Failed(why)) if why.contains("moved")),
+        "{said:?}"
+    );
 }
 
 /// Lium says for how long hostmux is to wait, and it does.
@@ -1058,6 +1097,30 @@ fn a_days_earnings_are_the_sum_of_what_lium_says() {
     assert_eq!(
         (payouts[0].amount.to_string().as_str(), &*payouts[0].state),
         ("12.50", "paid")
+    );
+
+    // A day that is not final is none, also if Lium has a number for it.
+    for (field, value) in [
+        ("idle_settling", json!(true)),
+        ("idle_usd", Value::Null),
+        ("rented_extra_usd", Value::Null),
+    ] {
+        host.lium.fault(|it| {
+            it.days = json!([row("2025-12-30", NODE, json!(0.0))]);
+            it.days[0][field] = value;
+        });
+        let said = reader.read(day("2025-12-01"), day("2026-01-01"));
+        assert!(said.expect("a statement").days.is_empty(), "{field}");
+    }
+    // Without the idle pay there are only parts.
+    host.lium.fault(|it| {
+        it.days = json!([row("2025-12-30", NODE, json!(1.0))]);
+        it.has_no_idle_pay = true;
+    });
+    let refused = reader.read(day("2025-12-01"), day("2026-01-01"));
+    assert!(
+        matches!(refused, Err(NoStatement::Failed { .. })),
+        "{refused:?}"
     );
 
     host.lium.fault(|it| it.key_is_over = true);

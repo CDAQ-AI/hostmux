@@ -23,7 +23,7 @@ use super::{
 use crate::adapter::AdapterError;
 use crate::adapter::lium::{
     IDLE_JOB, LEAST, Limits, Lium, Look as Seen, NAME, NO_SUCH_NODE, NODES, NOTE, Note, Others,
-    Pace, Parts, Pass, addresses, is_same_price,
+    Pace, Parts, Pass, State as Stage, addresses, is_same_price,
 };
 use crate::clock::{Clock, SystemClock};
 use crate::engine::change::{Change, NAME as USER};
@@ -124,7 +124,7 @@ fn note(look: &dyn Look) -> Result<Option<(String, Option<Note>)>, Trouble> {
 }
 
 /// Whether hostmux made the pause that Lium shows. One that it only asked for counts too, as long
-/// as nobody looked at what became of it.
+/// as it does not know what became of that.
 fn is_hostmuxs(look: &dyn Look, node: &NodeId, seen: &Seen) -> Result<bool, Trouble> {
     let Some(shown) = &seen.pause else {
         return Ok(false);
@@ -133,11 +133,9 @@ fn is_hostmuxs(look: &dyn Look, node: &NodeId, seen: &Seen) -> Result<bool, Trou
         return Ok(false);
     };
     // One that cannot be read says at least that there was a pause.
-    Ok(
-        note.is_none_or(|note| {
-            note.node == *node && (note.pause.is_none() || note.pause == *shown)
-        }),
-    )
+    Ok(note.is_none_or(|note| {
+        note.node == *node && (note.state == Stage::Asking || note.pause == *shown)
+    }))
 }
 
 /// The price as a listing.
@@ -236,6 +234,7 @@ impl LiumRecipe {
             pace: self.pace,
             // Setup pauses nothing.
             note: None,
+            is_alone: false,
         });
         let lium = Arc::new(lium.map_err(Trouble::Unknown)?);
         sessions.push((node.clone(), key.clone(), lium.clone()));
@@ -446,7 +445,8 @@ impl LiumRecipe {
             notes.push(
                 "A Default Job is on this machine. While one uses a GPU, hostmux gives that GPU to \
                  no marketplace that asks for it. With Lium's Miner Empty Job in its place the GPUs \
-                 are free, and an idle node \"earns no unrented incentive\" \
+                 count as free once it was there for three hours, and an idle node \"earns no \
+                 unrented incentive\" \
                  (https://docs.lium.io/providers/portal/default-jobs)"
                     .to_owned(),
             );
@@ -810,12 +810,7 @@ impl Recipe for LiumRecipe {
         Ok(())
     }
 
-    fn leftover(
-        &self,
-        setting: &Value,
-        look: &dyn Look,
-        is_after: bool,
-    ) -> Result<Vec<String>, String> {
+    fn leftover(&self, setting: &Value, look: &dyn Look, _: bool) -> Result<Vec<String>, String> {
         let name = MachineId::of_entry(setting).map_or_else(String::new, |it| format!(" {it}"));
         let stays = format!(
             "hostmux does not resume new rentals by itself, because nothing would pause them then \
@@ -833,15 +828,15 @@ impl Recipe for LiumRecipe {
             return Ok(Vec::new());
         }
         let is_paused = || -> Result<bool, Trouble> {
-            let (_, lium) = self.session_of(setting, look)?;
-            let is_paused = |seen: Seen| seen.pause.is_some();
-            let is_now = is_paused(lium.look().map_err(trouble)?);
-            if !is_now && is_after {
-                // What the coordinator asked for last shows after a while.
-                self.clock.sleep(self.pace.settle);
-                return Ok(is_paused(lium.look().map_err(trouble)?));
+            let (node, lium) = self.session_of(setting, look)?;
+            let is_paused = || is_hostmuxs(look, &node, &lium.look().map_err(trouble)?);
+            if is_paused()? {
+                return Ok(true);
             }
-            Ok(is_now)
+            // What the coordinator asked for last shows after a while, and the note says that
+            // there was something.
+            self.clock.sleep(self.pace.settle);
+            is_paused()
         };
         match is_paused() {
             Ok(true) => Ok(vec![format!(
