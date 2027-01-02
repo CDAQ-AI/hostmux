@@ -383,6 +383,11 @@ impl Double {
         self.state().pause.as_ref().map(|it| it.id.clone())
     }
 
+    /// Since when that pause is there in truth, also if nobody asked Lium since.
+    pub fn paused_since(&self) -> Option<Duration> {
+        self.state().pause.as_ref().map(|it| it.since)
+    }
+
     /// Whether this pause was asked for through the API, and not by hand.
     pub fn was_asked_for(&self, pause: &str) -> bool {
         self.state().asked.contains(pause)

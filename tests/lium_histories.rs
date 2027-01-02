@@ -9,7 +9,8 @@
 //! the host lifted on Lium's page a moment ago, and one that leaves a pause out which is there for two
 //! minutes.
 //!
-//! `HISTORIES=<number>` says how many, and `SEED=<number>` plays one alone and shows it.
+//! `HISTORIES=<number>` says how many, `FIRST=<number>` with which seed they begin, and
+//! `SEED=<number>` plays one alone and shows it. Those of [`ALWAYS`] are played each time.
 
 #![cfg(feature = "lium")]
 
@@ -36,6 +37,9 @@ use world::cdaq;
 
 /// How many histories are played.
 const HISTORIES: u64 = 200;
+/// In these a request takes effect late, while nobody looks, and then an answer may leave its pause
+/// out only for as long as that pause is there in truth.
+const ALWAYS: [u64; 3] = [31_014_650, 31_004_604, 31_012_092];
 /// On so many threads.
 const THREADS: u64 = 4;
 
@@ -69,7 +73,7 @@ struct Play {
     is_hosts_untold: bool,
     /// A pause was told as one that may be hostmux's.
     told_unsure: bool,
-    /// Since when the pause is there, at the latest.
+    /// Since when it is as it was at the last check. Lium knows when a pause began.
     since: Duration,
     /// Lium's answers leave the pause out.
     is_shown_open: bool,
@@ -280,7 +284,9 @@ impl Play {
             }
         }
         if self.before != now {
-            self.since = self.host.clock.elapsed();
+            // A request that came late can have taken effect long before this look.
+            let since = self.host.lium.paused_since();
+            self.since = since.unwrap_or_else(|| self.host.clock.elapsed());
         }
         self.before = now;
         if self.is_shown_open && !self.is_new() {
@@ -347,14 +353,16 @@ fn whatever_happens_to_a_pause_it_is_known_whose_it_is() {
         return;
     }
     let histories = number("HISTORIES").unwrap_or(HISTORIES);
-    let some = |first: u64| {
-        let seeds = (first..=histories).step_by(usize::try_from(THREADS).expect("a few"));
+    let begin = number("FIRST").unwrap_or(1);
+    let some = |thread: u64| {
+        let seeds = (begin..begin + histories).chain(ALWAYS);
+        let seeds = seeds.filter(|seed| seed % THREADS == thread);
         let played = seeds.map(|seed| play(seed, false).map_err(|it| format!("{seed}: {it}")));
         played.collect::<Vec<_>>()
     };
     let played: Vec<_> = std::thread::scope(|scope| {
-        let threads: Vec<_> = (1..=THREADS)
-            .map(|first| scope.spawn(move || some(first)))
+        let threads: Vec<_> = (0..THREADS)
+            .map(|thread| scope.spawn(move || some(thread)))
             .collect();
         let ended = threads.into_iter().map(|it| it.join().expect("a thread"));
         ended.flatten().collect()
