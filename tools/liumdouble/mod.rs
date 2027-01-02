@@ -44,7 +44,7 @@ pub const NODE: &str = "0a1b2c3d-0000-4000-8000-000000000001";
 /// A node of another account.
 pub const OTHER_NODE: &str = "0a1b2c3d-0000-4000-8000-000000000002";
 /// A key of the account, with the scopes `read` and `price`.
-pub const KEY: &str = "lpk_invented-key-of-the-account";
+pub const KEY: &str = "lpk_invented_key_of_the_account";
 /// One with the scope `read` alone.
 pub const READING_KEY: &str = "lpk_invented-key-that-reads";
 /// The day on which they end, as their owner knows.
