@@ -123,6 +123,53 @@ fn note(look: &dyn Look) -> Result<Option<(String, Option<Note>)>, Trouble> {
     })
 }
 
+/// Why no price may be sent now, by what hostmux wrote down of its own pause. The file stays once a
+/// pause is over, so that it is there says nothing.
+fn keeps_the_price(look: &dyn Look, node: &NodeId) -> Result<Option<String>, Trouble> {
+    let Some((path, note)) = note(look)? else {
+        return Ok(None);
+    };
+    let Some(note) = note else {
+        return Ok(Some(format!(
+            "whether hostmux has the node paused cannot be told, because {path} cannot be \
+             understood. Once nobody has this machine, look at the node on {NODES}. If new rentals \
+             are paused there by hostmux, resume them. Then remove that file and run this again"
+        )));
+    };
+    // That one on another node is over does not matter here, nor does one that may still come there.
+    if note.state == Stage::Lifted && (note.late.is_none() || note.node != *node) {
+        return Ok(None);
+    }
+    if note.node != *node {
+        return Ok(Some(format!(
+            "{path} says that hostmux paused or asked to pause another node, {}, and not that this \
+             is over. Once nobody has this machine, look at that node on {NODES}. If it is not \
+             paused by hostmux any more, remove that file and run this again",
+            note.node
+        )));
+    }
+    let why = match note.state {
+        Stage::Lifted => {
+            "hostmux asked Lium to pause the node and got no clear answer, and that pause can still \
+             come. Run this again in some minutes"
+        }
+        Stage::Asking => {
+            "hostmux asked Lium to pause the node for another marketplace, or is about to, and does \
+             not know yet what came of that. Run this again in some minutes"
+        }
+        Stage::Pausing | Stage::Paused => {
+            "hostmux has the node paused on Lium now, because another marketplace's renter has a GPU \
+             or GPUs are kept for one, and Lium does not say what a new price does then. Run this \
+             once it can be rented again, which `hostmux verify` says"
+        }
+        Stage::Resuming => {
+            "hostmux is lifting its pause of the node, and Lium has yet to say that it is over. Run \
+             this once it can be rented again, which `hostmux verify` says"
+        }
+    };
+    Ok(Some(why.to_owned()))
+}
+
 /// Whether hostmux made the pause that Lium shows. One that it only asked for counts too, as long
 /// as it does not know what became of that, and one that it lifted, which an older answer shows.
 fn is_hostmuxs(look: &dyn Look, node: &NodeId, seen: &Seen) -> Result<bool, Trouble> {
@@ -345,12 +392,8 @@ impl LiumRecipe {
                  {NODES}, or answer `keep`"
             ));
         }
-        if there.is_hostmuxs {
-            return blocked(
-                "hostmux has the node paused on Lium now, because another marketplace's renter has \
-                 a GPU or GPUs are kept for one, and Lium does not say what a new price does then. \
-                 Run this once it can be rented again, which `hostmux verify` says",
-            );
+        if let Some(why) = keeps_the_price(at.look, &there.node)? {
+            return blocked(why);
         }
         let Some(model) = seen.model.clone() else {
             return Err(Trouble::Unknown(
@@ -518,8 +561,8 @@ impl LiumRecipe {
         let lium = self.session(node, &key).map_err(refused)?;
         let may = |now: &Seen| -> Result<(), String> {
             // The coordinator writes it down before it pauses the node.
-            if note(at.look).map_err(Trouble::why)?.is_some() {
-                return Err("hostmux pauses the node now for another marketplace".to_owned());
+            if let Some(why) = keeps_the_price(at.look, node).map_err(Trouble::why)? {
+                return Err(why);
             }
             if Some(shown(now)) != offer.was || now.follows_market {
                 return Err(

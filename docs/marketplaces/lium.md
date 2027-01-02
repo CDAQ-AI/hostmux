@@ -165,7 +165,7 @@ The file belongs to the coordinator's user, `hostmux`, and nobody else can read 
 
 **Lium takes only prices within its limits for the GPU model.** hostmux reads them when it makes the plan, and refuses a price outside them, or a model for which there are none. A Spot node has another least price, 0.005 dollars. Above Lium's soft limit for the model an idle node earns no idle pay, and the plan says so.
 
-hostmux changes no price while **Follow the market** is on, because Lium would replace it within the hour, and none while hostmux has the node paused. The tier, the prices for Spot and for the first hours, GPU splitting and the job stay yours to set in the portal. If Lium does not show the new price, hostmux says so and does not send it again by itself.
+hostmux changes no price while **Follow the market** is on, because Lium would replace it within the hour, and none while hostmux has the node paused, or cannot tell whether it has. Setup then says which of the two it is. The tier, the prices for Spot and for the first hours, GPU splitting and the job stay yours to set in the portal. If Lium does not show the new price, hostmux says so and does not send it again by itself.
 
 ## What a pause costs
 
@@ -203,7 +203,7 @@ In a build with the feature `usage`, `sudo hostmux usage earnings on lium` turns
 | A pause is there, and whether it is hostmux's or your own cannot be told | The same |
 | Lium does not answer as it does to the owner of the node | The key has ended, was revoked, lacks the scope `read` or is another account's. Make [a new one](#the-key) |
 | The GPUs that Lium knows of the node are not the ones of this machine | Check `machine` in the settings. It is another node, or a GPU is missing |
-| The file in which hostmux writes down whether it paused the node cannot be understood | `lium-pause.json` is damaged. Once nobody has a GPU of the machine, resume the node on its page |
+| The file in which hostmux writes down whether it paused the node cannot be understood | `lium-pause.json` is damaged. Once nobody has a GPU of the machine, resume the node on its page. If a price is not changed because of it, remove the file then, and run setup again |
 | Lium answered 403 when hostmux paused the node | The key lacks the scope `price` |
 
 ## What Lium does not say
@@ -223,7 +223,7 @@ hostmux takes the careful side of each of these. It has not been seen yet which 
 | Which job an idle node runs, and whether its container is there while it fetches its model | Takes a container for an empty one only after three hours without load |
 | What a pause does to one that you asked for with "once the whole node is free" (`new_rentals_pause_when_free_at`) | Does not read it. hostmux's own pause could change it, so look at the node's page if you use it |
 | Whether the owner is always told `idle_pay_state`, by which hostmux knows that the key counts | Takes an answer without it for a stranger's, and gives no GPU to anybody |
-| What a new price does to a node that is paused | Changes none while hostmux has the node paused |
+| What a new price does to a node that is paused | Changes none while hostmux has the node paused, or cannot tell whether it has |
 
 ## The settings
 

@@ -12,17 +12,20 @@ mod page;
 #[path = "support/setup.rs"]
 #[allow(dead_code)]
 mod support;
+#[path = "support/temp.rs"]
+mod temp;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use hostmux::Exit;
-use hostmux::adapter::lium::Pace;
+use hostmux::adapter::lium::{self, Lium, Pace, Pass};
+use hostmux::adapter::{Adapter, Block};
 use hostmux::clock::ManualClock;
 use hostmux::engine::host::FileAt;
 use hostmux::engine::simulated::{Item, SimulatedHost};
-use hostmux::names::Class;
+use hostmux::names::{Class, NodeId};
 use hostmux::recipe::lium::{KEY_FILE, LiumRecipe};
 use hostmux::recipe::{Choice, Choices, Kit, TWO_WATCHED, list};
 use liumdouble::{KEY, LAST_DAY, NODE, OTHER_NODE, SECRETS, Server};
@@ -54,6 +57,42 @@ fn file(text: &str) -> Item {
 /// Where the coordinator writes down that it paused the node.
 fn note() -> String {
     format!("/var/lib/hostmux/{}", hostmux::adapter::lium::NOTE)
+}
+
+/// What the coordinator's adapter leaves written down after this, on a Lium of its own.
+fn written(happens: impl FnOnce(&Lium, &Server)) -> String {
+    let clock = Arc::new(ManualClock::default());
+    let server = Server::start(2, clock.clone());
+    let directory = temp::TempDir::new();
+    let file = directory.path().join(lium::NOTE);
+    let adapter = Lium::new(lium::Parts {
+        address: server.address(),
+        limits: None,
+        node: NodeId::try_from(NODE).expect("a node's ID"),
+        pass: Pass::new(&format!("{KEY}@{LAST_DAY}")).expect("a key and its last day"),
+        machine: server.machine(),
+        clock,
+        pace: Pace::default(),
+        note: Some(file.clone()),
+        is_alone: false,
+    })
+    .expect("an adapter");
+    happens(&adapter, &server);
+    std::fs::read_to_string(file).expect("a note")
+}
+
+/// A block for somebody who has a GPU elsewhere.
+fn held() -> Block {
+    let gpus = [liumdouble::Double::gpu(0)];
+    Block {
+        gpus: gpus.clone().into(),
+        held: gpus.into(),
+        ..Block::default()
+    }
+}
+
+fn while_held() -> String {
+    written(|adapter, _| adapter.block(&held()).expect("a pause"))
 }
 
 /// A machine that is on Lium, and a host with their key.
@@ -141,7 +180,9 @@ impl Scene {
     /// The coordinator paused the node, and wrote that down.
     fn is_paused_by_hostmux(&self) {
         self.lium.pause_by_hand(true);
-        self.host.put(&note(), "{}");
+        let pause = self.lium.pause_now();
+        let text = json!({"format": 1, "node": NODE, "state": "paused", "pause": pause});
+        self.host.put(&note(), &text.to_string());
     }
 
     fn verify(&self) -> (Exit, Value) {
@@ -394,15 +435,78 @@ fn count_looks(lium: &liumdouble::Double, looks: Arc<AtomicUsize>) {
     });
 }
 
+/// The note stays once a hold has ended. It keeps no price from being changed after that.
+#[test]
+fn a_price_is_changed_after_a_hold_has_ended() {
+    let over = written(|adapter, _| {
+        adapter.block(&held()).expect("a pause");
+        adapter.unblock(&Block::default()).expect("its end");
+    });
+    assert!(over.contains("\"state\":\"lifted\""), "{over}");
+    let scene = Scene::new();
+    scene.setup("change", "2.5", Exit::Ok);
+    scene.host.put(&note(), &over);
+    scene.setup("change", "3", Exit::Ok);
+    assert_eq!(scene.lium.sent().len(), 2);
+}
+
+/// Otherwise nothing is sent, and the host is told what is so.
+#[test]
+fn a_price_is_not_changed_while_the_node_is_or_may_be_paused() {
+    let lost = |adapter: &Lium, server: &Server| {
+        server.fault(|it| it.loses_answer = true);
+        assert!(adapter.block(&held()).is_err());
+    };
+    let cases = [
+        (while_held(), "\"paused\"", "hostmux has the node paused"),
+        (
+            written(lost),
+            "\"asking\"",
+            "does not know yet what came of that",
+        ),
+        (
+            written(|adapter, server| {
+                lost(adapter, server);
+                adapter.observe().expect("an observation");
+            }),
+            "\"lifted\"",
+            "can still come",
+        ),
+        (
+            written(|adapter, server| {
+                adapter.block(&held()).expect("a pause");
+                server.fault(|it| it.refuses = Some((403, "forbidden")));
+                assert!(adapter.unblock(&Block::default()).is_err());
+            }),
+            "\"resuming\"",
+            "is lifting its pause",
+        ),
+        ("{}".to_owned(), "{}", "cannot be understood"),
+        (
+            while_held().replace(NODE, OTHER_NODE),
+            OTHER_NODE,
+            "another node",
+        ),
+    ];
+    for (text, state, says) in cases {
+        assert!(text.contains(state), "{text}");
+        let scene = Scene::new();
+        scene.setup("change", "2.5", Exit::Ok);
+        scene.host.put(&note(), &text);
+        scene.refuses("change", "3", Exit::Attention, says);
+    }
+}
+
 #[test]
 fn a_price_is_sent_only_over_the_one_that_the_plan_shows() {
     type Comes = fn(&SimulatedHost, &liumdouble::Double);
-    let cases: [(Comes, usize, &str); 4] = [
+    let cases: [(Comes, usize, &str); 5] = [
         (
-            |host, _| host.put(&note(), "{}"),
+            |host, _| host.put(&note(), &while_held()),
             0,
-            "hostmux pauses the node now for another marketplace",
+            "hostmux has the node paused",
         ),
+        (|host, _| host.put(&note(), "{}"), 0, "cannot be understood"),
         (
             |host, _| support::hold(host),
             0,
