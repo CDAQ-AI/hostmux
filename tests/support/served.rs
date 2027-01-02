@@ -52,6 +52,21 @@ pub fn ready() -> SimulatedHost {
 
 /// The machine with this coordinator at its socket, and settings that name its marketplaces.
 pub fn serve(host: &SimulatedHost, coordinator: &Arc<Coordinator>) {
+    let (coordinator, digest) = (Arc::clone(coordinator), name_marketplaces(host));
+    host.set_coordinator(Some(Arc::new(move |method, path, _| {
+        let mut report = serde_json::to_value(coordinator.report()).expect("JSON");
+        report["status"]["settings_digest"] = json!(digest);
+        match (method, path) {
+            ("GET", "/v1/report") => Ok((200, report)),
+            ("GET", "/v1/status") => Ok((200, report["status"].clone())),
+            _ => panic!("asked to {method} {path}"),
+        }
+    })));
+}
+
+/// Has the machine's settings name the marketplaces of a [`World`]. Returns their digest, by which
+/// a coordinator says that it was started with them.
+pub fn name_marketplaces(host: &SimulatedHost) -> String {
     let text = host.text(SETTINGS).expect("the settings");
     let mut settings: Value = serde_json::from_str(&text).expect("JSON");
     settings["watched"] = json!([{ "marketplace": "watched-1", "key_file": "/etc/the.key" }]);
@@ -70,17 +85,6 @@ pub fn serve(host: &SimulatedHost, coordinator: &Arc<Coordinator>) {
         };
         file.bytes = settings.clone().into_bytes();
     });
-    // It was started with them.
-    let (coordinator, digest) = (Arc::clone(coordinator), sha256(settings.as_bytes()));
-    host.set_coordinator(Some(Arc::new(move |method, path, _| {
-        let mut report = serde_json::to_value(coordinator.report()).expect("JSON");
-        report["status"]["settings_digest"] = json!(digest);
-        match (method, path) {
-            ("GET", "/v1/report") => Ok((200, report)),
-            ("GET", "/v1/status") => Ok((200, report["status"].clone())),
-            _ => panic!("asked to {method} {path}"),
-        }
-    })));
     // Alpha is connected no more, and a key that is still there, or on record, would say that
     // something is left.
     let mut record: Value =
@@ -98,4 +102,5 @@ pub fn serve(host: &SimulatedHost, coordinator: &Arc<Coordinator>) {
         };
         file.bytes = record.to_string().into_bytes();
     });
+    sha256(settings.as_bytes())
 }

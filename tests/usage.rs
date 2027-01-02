@@ -13,6 +13,7 @@ mod page;
 #[allow(dead_code)]
 mod scene;
 #[path = "support/served.rs"]
+#[allow(dead_code)]
 mod served;
 #[path = "support/setup.rs"]
 #[allow(dead_code)]
