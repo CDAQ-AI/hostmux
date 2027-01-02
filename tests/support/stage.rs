@@ -282,8 +282,6 @@ struct Notes {
     double_told: Vec<(GpuId, [Marketplace; 2])>,
     /// The same of a marketplace that does not say which GPUs they are.
     many_told: Vec<(usize, Gpus)>,
-    /// The same of those together who do not say which.
-    together_told: Vec<(usize, Gpus)>,
     /// The renters on a GPU that is kept for another marketplace: the GPU, for whom, and whose.
     kept_told: Vec<(GpuId, Marketplace, Marketplace)>,
     gone_told: BTreeMap<(GpuId, String), bool>,
@@ -455,7 +453,6 @@ impl Stage {
             notes.machine_told = false;
             notes.double_told.clear();
             notes.many_told.clear();
-            notes.together_told.clear();
             notes.kept_told.clear();
             notes.gone_told.clear();
             let is_saved = notes.save_failed.is_none();
@@ -847,14 +844,14 @@ impl Stage {
                     ));
                 }
             }
-            let is_told = notes.many_told.iter().any(|(at, _)| *at == index);
-            if self.has_too_many(notes, index) && !is_told {
+            let told = (index, self.others_on(notes, index));
+            if self.has_too_many(notes, index) && !notes.many_told.contains(&told) {
                 faults.push(format!("nobody is told of too many renters: {own}"));
             }
         }
         let have_looked = notes.markets.iter().all(|it| it.pass.look.is_some());
         if let Some(together) = self.too_many_together(notes, true).filter(|_| have_looked) {
-            if !notes.together_told.contains(&together) {
+            if !notes.many_told.contains(&together) {
                 faults.push("nobody is told of too many renters on two together".to_owned());
             }
         }
@@ -978,10 +975,16 @@ impl Stage {
             .collect();
         // A hold that was released after the look takes nothing back that was told by it.
         self.judge_what_was_told(notes);
+        // Two reasons can have the same sentence, which stands for as long as one of them does.
+        let together = self.too_many_together(notes, false);
         let many: Vec<_> = std::mem::take(&mut notes.many_told);
         notes.many_told = many
             .into_iter()
-            .filter(|(index, gpus)| {
+            .filter(|told| {
+                if together.as_ref() == Some(told) {
+                    return true;
+                }
+                let (index, gpus) = told;
                 let others = self.others_on(notes, *index);
                 let market = &notes.markets[*index];
                 let is_many = |count| count + others.len() > self.gpus.len();
@@ -990,10 +993,6 @@ impl Stage {
                 is_kept && !market.unplaced.is_empty() && others == *gpus
             })
             .collect();
-        let together = self.too_many_together(notes, false);
-        notes
-            .together_told
-            .retain(|told| together.as_ref() == Some(told));
         let kept: Vec<_> = std::mem::take(&mut notes.kept_told);
         notes.kept_told = kept
             .into_iter()
@@ -1877,14 +1876,8 @@ impl Alerts for On {
                 let is_so = stage.has_too_many(&notes, renter) && others.iter().eq(gpus);
                 let told = (renter, gpus.iter().cloned().collect::<Gpus>());
                 let is_together = stage.too_many_together(&notes, true).as_ref() == Some(&told);
-                let is_twice = (is_so && notes.many_told.contains(&told))
-                    || (is_together && notes.together_told.contains(&told));
-                if is_so {
-                    notes.many_told.push(told.clone());
-                }
-                if is_together {
-                    notes.together_told.push(told);
-                }
+                let is_twice = notes.many_told.contains(&told);
+                notes.many_told.push(told);
                 match is_twice {
                     true => Some("told twice"),
                     false => (!is_so && !is_together).then_some("not so"),
